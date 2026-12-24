@@ -6,7 +6,7 @@
 
 # Tab groups
 
-- **Status:** specification; being built ([#538](https://github.com/preck-dev/project-sisu/issues/538)). Built: the list of tabs and groups, the keys that move a tab, and the file of the tabs of last time. Not yet: the look, the menus, the drag and what a screen reader hears
+- **Status:** specification; being built ([#538](https://github.com/preck-dev/project-sisu/issues/538)). Built: the list of tabs and groups, the keys that move a tab or a group, the file of the tabs of last time, the look, folding by a press or a key, and what a screen reader hears of a label and a tab. Not yet: the menus (GR3, GR4), dragging onto a tab or a label (GR5), leaving a group at the band's edge and Escape restoring the group (GR6), dragging a label (GR7)
 - **Date:** 23 December 2026
 - **Builds on:** [the tabs](tabs.md) (rules TB1 to TB12), [the main window](main-window.md) (the look and the sizes), [the palette](palette.md) (the six colours), [the commands table](commands.md)
 - **Not here:** saved groups that stay after they are closed, a list of the tabs of a folded group on pointing at its label, choosing several tabs at once, a second window, vertical tabs
@@ -62,7 +62,7 @@ Tabs in the one row can be put in a group. A group has a name, one of six colour
   #end
   ```
 
-  `<tab>` stands for one tab character. The second field is `open` or `folded`, the last is the name and may be empty. Only tabs with a page of the web are written (TB11), and a group with none of them is not written. At the start the window shows the first tab that is in no folded group; if there is none, it shows the first tab and opens its group. (Today rule TB11 shows the first address of the file; it changes with the build.) A file without such lines is read as before. A line that is not understood is passed over, and the addresses are still opened. Nothing about groups is sent anywhere. The groups of a private window, when there is one, are never written, as its tabs are not.
+  `<tab>` stands for one tab character. The second field is `open` or `folded`, the last is the name and may be empty. Only tabs with a page of the web are written (TB11), and a group with none of them is not written. At the start the window shows the first tab that is in no folded group; if there is none, it shows the first tab and opens its group. A file without such lines is read as before. A line that is not understood is passed over, and the addresses are still opened. Nothing about groups is sent anywhere. The groups of a private window, when there is one, are never written, as its tabs are not.
 
 **Look**
 

@@ -75,7 +75,7 @@ use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
-    ResourceTimingType,
+    ResourceTimingType, cancel_async_fetch,
 };
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
 use percent_encoding::percent_decode;
@@ -131,14 +131,17 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
+use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{LivePromiseReferences, Trusted};
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::csp::{CspReporting, GlobalCspReporting, Violation};
 use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
@@ -157,12 +160,14 @@ use crate::dom::servoparser::{ParserContext, ServoParser};
 use crate::dom::types::DebuggerGlobalScope;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::webrtc::rtcpeerconnection::RTCPeerConnection;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 #[cfg(feature = "devtools")]
 use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
+use crate::event_loop::held_responses::HeldResponses;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -181,7 +186,9 @@ use crate::runtime::script_runtime::{
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
+use crate::tasks::task::TaskBox;
 use crate::tasks::task_queue::TaskQueue;
+use crate::tasks::task_source::TaskSourceName;
 
 pub(crate) struct RealmPrerequisites {
     pub(crate) user_scripts: Rc<Vec<UserScript>>,
@@ -201,6 +208,14 @@ fn with_optional_script_thread<R>(f: impl FnOnce(Option<&ScriptThread>) -> R) ->
 
 pub(crate) fn with_script_thread<R: Default>(f: impl FnOnce(&ScriptThread) -> R) -> R {
     with_optional_script_thread(|script_thread| script_thread.map(f).unwrap_or_default())
+}
+
+/// The count of bytes of a response that a message carries.
+fn response_bytes(message: &FetchResponseMsg) -> usize {
+    match message {
+        FetchResponseMsg::ProcessResponseChunk(_, chunk) => chunk.len(),
+        _ => 0,
+    }
 }
 
 // We borrow the incomplete parser contexts mutably during parsing,
@@ -315,6 +330,10 @@ pub struct ScriptThread {
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
+
+    /// The parts of navigation responses that wait for their document to be fully active.
+    #[no_trace]
+    held_responses: RefCell<HeldResponses<PipelineId, FetchResponseMsg>>,
 
     /// An [`ImageCacheFactory`] to use for creating [`ImageCache`]s for all of the
     /// child `Pipeline`s.
@@ -448,7 +467,10 @@ pub struct ScriptThread {
     privileged_urls: Vec<ServoUrl>,
 
     /// Whether no proxy is set (XP12).
-    connection_is_direct: bool,
+    connection_is_direct: Cell<bool>,
+
+    /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
+    peer_connections: DOMTracker<RTCPeerConnection>,
 
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
@@ -1051,6 +1073,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
+                    held_responses: Default::default(),
                     senders,
                     receivers,
                     image_cache_factory,
@@ -1091,7 +1114,8 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
-                    connection_is_direct: state.connection_is_direct,
+                    connection_is_direct: Cell::new(state.connection_is_direct),
+                    peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -1443,6 +1467,7 @@ impl ScriptThread {
             document.is_fully_active() &&
                 !document.window().throttled() &&
                 (document.animation_manager().running_animation_count() != 0 ||
+                    document.animation_manager().script_animations_present() ||
                     document.has_active_request_animation_frame_callbacks())
         });
 
@@ -1456,7 +1481,18 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        //
+        // Not so for script animations: the renderer only ticks after it has repainted, and
+        // it does not repaint a display list that shows nothing new (a change too small to
+        // see, or of something invisible). The animation would stop until something else
+        // woke the page, and `finished` would not come. So the timer below is set as well;
+        // a tick from the renderer comes first and cancels it.
+        let script_animations = self.documents.borrow().iter().any(|(_, document)| {
+            document.is_fully_active() &&
+                !document.window().throttled() &&
+                document.animation_manager().script_animations_present()
+        });
+        if running_animations && built_any_display_lists && !script_animations {
             return;
         }
 
@@ -1568,6 +1604,9 @@ impl ScriptThread {
 
         debug!("Processing {} messages", sequential.len());
         for message in sequential.drain(..) {
+            let Some(message) = self.hold_unless_runnable(message) else {
+                continue;
+            };
             let result = match message
                 .pipeline_id()
                 .and_then(|id| self.documents.borrow().find_global(id))
@@ -1606,6 +1645,130 @@ impl ScriptThread {
         );
 
         ControlFlow::Continue(())
+    }
+
+    /// Whether a task for this pipeline has to wait before it may run.
+    /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model:fully-active>
+    fn must_wait_for_fully_active(&self, pipeline_id: PipelineId) -> bool {
+        // Without a document there is nothing to wait for: its response headers create it.
+        self.documents
+            .borrow()
+            .find_document(pipeline_id)
+            .is_some_and(|document| {
+                !document.is_fully_active() ||
+                    // Keep the order: it is fully active again, but what was held is not out yet.
+                    self.task_queue.has_held_tasks(&pipeline_id)
+            })
+    }
+
+    /// A task of a document that is not fully active is not runnable. The queue holds such tasks
+    /// back as they arrive, but a document can stop being fully active between that and their
+    /// turn. A navigation response is the input of a parser, so it is a task of the document
+    /// too: a script that is parsed while the document is not fully active is skipped, and
+    /// nothing runs it later.
+    ///
+    /// Returns the message if it is to be handled now.
+    fn hold_unless_runnable(&self, message: MixedMessage) -> Option<MixedMessage> {
+        let pipeline_id = match &message {
+            MixedMessage::FromScript(MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                _,
+                _,
+                Some(pipeline_id),
+                _,
+            ))) |
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                pipeline_id,
+                ..
+            }) => *pipeline_id,
+            _ => return Some(message),
+        };
+        if !self.must_wait_for_fully_active(pipeline_id) {
+            return Some(message);
+        }
+        match message {
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                message, ..
+            }) => {
+                // The rest of a response that the parser throws away is not kept.
+                if matches!(
+                    *message,
+                    FetchResponseMsg::ProcessResponseChunk(..) |
+                        FetchResponseMsg::ProcessResponseEOF(..)
+                ) && self.response_is_discarded(pipeline_id)
+                {
+                    return Some(MixedMessage::FromScript(
+                        MainThreadScriptMsg::NavigationResponse {
+                            pipeline_id,
+                            message,
+                        },
+                    ));
+                }
+                self.hold_navigation_response(pipeline_id, *message);
+            },
+            MixedMessage::FromScript(task) => self.task_queue.hold(task, &pipeline_id),
+            _ => unreachable!("Only messages from script have a pipeline above."),
+        }
+        None
+    }
+
+    /// Whether the parser of a navigation throws away what is still to come of its response: the
+    /// document is one that we made up (media, unknown type, error or refusal), the parser was
+    /// aborted, or the response was given up.
+    fn response_is_discarded(&self, pipeline_id: PipelineId) -> bool {
+        !self
+            .incomplete_parser_contexts
+            .0
+            .borrow()
+            .iter()
+            .any(|(id, context)| *id == pipeline_id && !context.discards_body())
+    }
+
+    /// Keeps a part of a navigation response as a networking task of its document. Past
+    /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
+    /// is cancelled instead, and the page is loaded again when it is shown (`DiscardLeftPage`).
+    fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
+        let request_id = message.request_id();
+        let bytes = response_bytes(&message);
+        let kept = self
+            .held_responses
+            .borrow_mut()
+            .push(pipeline_id, message, bytes);
+        let task: Box<dyn TaskBox> = if kept {
+            Box::new(task!(feed_parser: move |cx| {
+                with_script_thread(|script_thread| {
+                    let message = script_thread
+                        .held_responses
+                        .borrow_mut()
+                        .pop(&pipeline_id, response_bytes);
+                    if let Some(message) = message {
+                        script_thread.handle_navigation_response(cx, pipeline_id, message);
+                    }
+                })
+            }))
+        } else {
+            cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
+            // A frame of another site cannot be loaded again by itself: the whole page is asked
+            // for again. The task below is for a page that is shown again before that is heard.
+            if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+                window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
+            }
+            Box::new(task!(load_again: move |cx| {
+                with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
+            }))
+        };
+        self.task_queue.hold(
+            MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                ScriptThreadEventCategory::NetworkEvent,
+                task,
+                Some(pipeline_id),
+                TaskSourceName::Networking,
+            )),
+            &pipeline_id,
+        );
     }
 
     fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -1958,6 +2121,9 @@ impl ScriptThread {
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
             },
+            ScriptThreadMessage::SetWebViewHidden(pipeline_id, hidden) => {
+                self.handle_set_webview_hidden_msg(cx, pipeline_id, hidden)
+            },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
                 source_webview,
@@ -2115,6 +2281,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::RefreshCursor(pipeline_id) => {
                 self.handle_refresh_cursor(cx, pipeline_id);
+            },
+            ScriptThreadMessage::SetConnectionIsDirect(direct) => {
+                self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
                 let mut current_preferences = prefs::get().clone();
@@ -3065,6 +3234,27 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn handle_set_webview_hidden_msg(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        hidden: bool,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_webview_hidden(hidden);
+            window.Document().system_visibility_state_changed(cx);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.webview_hidden = hidden;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -3486,6 +3676,12 @@ impl ScriptThread {
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
+            // The end of the response may be held back, and is then dropped.
+            self.held_responses.borrow_mut().remove(&pipeline_id);
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
 
             document.event_handler().clear_custom_cursors();
             let window = document.window();
@@ -3509,6 +3705,7 @@ impl ScriptThread {
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
+            document.script_animations().clear();
 
             if !document.window_detached() {
                 // We discard the browsing context after requesting layout shut down,
@@ -3535,6 +3732,13 @@ impl ScriptThread {
         // Prevent any further work for this Pipeline.
         self.task_queue
             .remove_tasks_for_exiting_pipeline(&pipeline_id);
+
+        // A page that is closed before its response has arrived is loaded no more. Left in the
+        // list, it would be exited again when the thread ends, long after the constellation
+        // closed it, and the first process refuses that.
+        self.incomplete_loads
+            .borrow_mut()
+            .retain(|load| load.pipeline_id != pipeline_id);
 
         debug!("{pipeline_id}: Sending PipelineExited message to constellation");
         self.senders
@@ -3724,7 +3928,7 @@ impl ScriptThread {
         &self,
         cx: &mut JSContext,
         metadata: &Metadata,
-        incomplete: InProgressLoad,
+        mut incomplete: InProgressLoad,
         origin: MutableOrigin,
         inherited_cookie_url: Option<ServoUrl>,
     ) -> DomRoot<Document> {
@@ -3778,6 +3982,40 @@ impl ScriptThread {
             iframe_in_this_script_thread ||
                 self.documents.borrow().find_document(*parent_id).is_none()
         });
+
+        // The page that holds this frame may have been left while the response was on its way.
+        // The constellation tells a new pipeline of that only after it has been activated, which
+        // is too late for a response that is parsed before. So ask now.
+        // <https://html.spec.whatwg.org/multipage/#fully-active>
+        let parent_is_fully_active = parent_info.map(|parent_pipeline| {
+            if let Some(parent) = self.documents.borrow().find_document(parent_pipeline) {
+                return parent.is_fully_active();
+            }
+            let (result_sender, result_receiver) = generic_channel::channel().unwrap();
+            let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
+                parent_pipeline,
+                result_sender,
+            );
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((webview_id, incomplete.pipeline_id, msg))
+                .expect("Failed to send to constellation.");
+            result_receiver
+                .recv()
+                .expect("Failed to get the activity of the parent from constellation.")
+        });
+        // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
+        // now, and would skip its scripts for good in a document that was not fully active.
+        let is_fetched = !matches!(
+            incomplete.load_data.url.as_str(),
+            "about:blank" | "about:srcdoc"
+        ) && incomplete.load_data.js_eval_result.is_none();
+        if is_fetched &&
+            parent_is_fully_active == Some(false) &&
+            incomplete.activity == DocumentActivity::FullyActive
+        {
+            incomplete.activity = DocumentActivity::Active;
+        }
 
         // Create the window and document objects.
         // <https://html.spec.whatwg.org/multipage/#set-up-a-window-environment-settings-object>
@@ -3941,6 +4179,10 @@ impl ScriptThread {
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
 
+        // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
+        window.set_webview_hidden(incomplete.webview_hidden);
+        document.set_initial_visibility_state();
+
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {
             // https://html.spec.whatwg.org/multipage/#navigating-across-documents:delaying-load-events-mode-2
@@ -3962,29 +4204,14 @@ impl ScriptThread {
                     incomplete.pipeline_id,
                     UpdatePipelineIdReason::Navigation,
                 );
-            } else {
-                // For any cross-origin iframe, we need to ask the constellation whether the
-                // pipeline is fully active or not. This is required so that during initial
-                // document creation, the parent proxy can be queried for information such
-                // as document origin and document ancestor origin location.
-                let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-                let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
-                    parent_pipeline,
-                    result_sender,
-                );
-                self.senders
-                    .pipeline_to_constellation_sender
-                    .send((webview_id, incomplete.pipeline_id, msg))
-                    .expect("Failed to send to constellation.");
-                let is_parent_fully_active = result_receiver
-                    .recv()
-                    .expect("Failed to get top-level id from constellation.");
-                if is_parent_fully_active {
-                    window_proxy
-                        .parent()
-                        .expect("Must either have a frame element or remote proxy")
-                        .set_pipeline_id(parent_pipeline);
-                }
+            } else if parent_is_fully_active == Some(true) {
+                // For any cross-origin iframe, the parent proxy has to know the parent's
+                // pipeline during initial document creation, so that it can be queried for
+                // information such as document origin and document ancestor origin location.
+                window_proxy
+                    .parent()
+                    .expect("Must either have a frame element or remote proxy")
+                    .set_pipeline_id(parent_pipeline);
             }
         }
 
@@ -4847,7 +5074,28 @@ impl ScriptThread {
 
     /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
     pub(crate) fn connection_is_direct() -> bool {
-        with_script_thread(|script_thread| script_thread.connection_is_direct)
+        with_script_thread(|script_thread| script_thread.connection_is_direct.get())
+    }
+
+    pub(crate) fn track_peer_connection(connection: &RTCPeerConnection) {
+        with_script_thread(|script_thread| script_thread.peer_connections.track(connection))
+    }
+
+    /// Rule XP12 of `docs/design/proxy.md`, for a change while pages are open.
+    fn set_connection_is_direct(&self, cx: &mut JSContext, direct: bool) {
+        self.connection_is_direct.set(direct);
+        if direct {
+            return;
+        }
+        // Collected first: closing runs script, which may look at the list.
+        let mut connections = vec![];
+        self.peer_connections
+            .for_each(|connection| connections.push(connection));
+        for connection in connections {
+            let global = connection.global();
+            let mut realm = enter_auto_realm(cx, &*global);
+            connection.Close(&mut realm.current_realm());
+        }
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
@@ -5023,6 +5271,13 @@ impl ScriptThread {
     ) -> DomRoot<Window> {
         let webview_state = self.shared_webview_state(webview_state);
         let webview_id = webview_state.id;
+        // On Boa a realm's `this` is fixed when the realm is made: a browsing context that has a `WindowProxy`
+        // already gives it to the new window's realm.
+        #[cfg(not(feature = "spidermonkey"))]
+        if let Some(window_proxy) = self.window_proxies.find_window_proxy(browsing_context_id) {
+            use crate::DomObject as _;
+            js::dom::reuse_window_proxy(cx, window_proxy.reflector().get_jsobject());
+        }
         let window = Window::new(
             cx,
             webview_state,

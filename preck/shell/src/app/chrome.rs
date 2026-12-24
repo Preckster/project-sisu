@@ -109,7 +109,7 @@ impl App {
     /// Tells Windows where the tabs end, so that they are never taken for the title bar.
     pub(super) fn tell_frame(&self) {
         if self.chrome.is_some() {
-            let row = self.tab_geometry();
+            let row = self.strip_now();
             let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
             let tabs_end = self.window_edge() + look::GAP + row.seen_width() + button;
             frame::set_row(tabs_end, self.pixel_scale());
@@ -185,13 +185,13 @@ mod tests {
     #[test]
     fn a_field_keeps_the_keyboard_when_the_window_is_maximised_and_restored() {
         let window = |maximised| edged(column![text_input("", "")].into(), maximised);
-        let mut tree = Tree::new(&window(false));
+        let mut tree = Tree::new(window(false));
         tree.children[0].children[0]
             .state
             .downcast_mut::<FieldState>()
             .focus();
         for maximised in [true, false] {
-            tree.diff(&window(maximised));
+            tree.diff(window(maximised));
             let field = &tree.children[0].children[0];
             assert!(field.state.downcast_ref::<FieldState>().is_focused());
         }

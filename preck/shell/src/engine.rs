@@ -33,12 +33,13 @@ use servo::{
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
     NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
@@ -49,6 +50,7 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
+use crate::switch::WindowKind;
 
 mod clear;
 mod find;
@@ -367,13 +369,32 @@ struct Delegate(Rc<Shared>, Option<Hook>);
 
 /// The requests that no open tab is there for: a page whose tab has been closed can still have a
 /// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
-/// too (issue #787). There is no page on screen for which a stop would be counted.
-struct NoTab(Option<Hook>);
+/// too (issue #787). There is no page on screen for which a stop would be counted. The page of
+/// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
+/// not know it.
+struct NoTab(
+    Option<Hook>,
+    Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Set when the engine says that it draws no more.
+    Rc<Cell<bool>>,
+);
 
 impl ServoDelegate for NoTab {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.2.set(true);
+        }
+    }
+
     fn load_web_resource(&self, load: WebResourceLoad) {
         if let Some(hook) = &self.0 {
-            hook.intercept(load, None);
+            let tab = load.request().webview_id.and_then(|id| {
+                self.1
+                    .borrow_mut()
+                    .page_of(&id, Instant::now())
+                    .map(str::to_owned)
+            });
+            hook.intercept(load, tab.as_deref());
         }
     }
 }
@@ -403,13 +424,17 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
             pixels
-                .chunks_exact_mut(4)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
                 .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image
             .data()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         PixelFormat::K8 => image
@@ -419,7 +444,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
             .collect(),
         PixelFormat::KA8 => image
             .data()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
     };
@@ -846,6 +873,10 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The pages of the tabs that have been closed, for the blocker.
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Whether the engine draws no more: the window says that it has to be started again.
+    drawing_stopped: Rc<Cell<bool>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -905,7 +936,13 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
-        servo.set_delegate(Rc::new(NoTab(blocker.clone())));
+        let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
+        let drawing_stopped: Rc<Cell<bool>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(
+            blocker.clone(),
+            closed.clone(),
+            drawing_stopped.clone(),
+        )));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -916,6 +953,9 @@ impl Engine {
             "dom_async_clipboard_enabled",
             // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
             "dom_intersection_observer_enabled",
+            // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
+            // without them (issue #663). `preck-headless` switches it on too.
+            "dom_web_animations_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -926,6 +966,8 @@ impl Engine {
             servo,
             context,
             blocker,
+            closed,
+            drawing_stopped,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -992,15 +1034,31 @@ impl Engine {
     }
 
     /// Closes the page with this number. The page that is shown stays shown; if it was this one,
-    /// the page that took its number is, or the last one. The last page cannot be closed (the
-    /// window closes instead): that answers `false`.
-    pub fn close_tab(&mut self, index: usize) -> bool {
+    /// the page that has the number `coming` once this one is gone is shown. That page is shown
+    /// before this one is closed, and no other: a page in a folded group may not be shown, not
+    /// even for a moment (rule GR9 of `docs/design/ux/tab-groups.md`). The last page cannot be
+    /// closed (the window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize, coming: usize) -> bool {
         if self.views.len() < 2 || index >= self.views.len() {
             return false;
         }
+        if index == self.active {
+            // The number it has while the closed page is still in the list.
+            self.select_tab(coming + usize::from(coming >= index));
+        }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
-        drop(self.views.remove(index));
+        let view = self.views.remove(index);
+        // What it sent may still be on the way. There are no private windows yet.
+        if let Some(url) = view.webview.url() {
+            self.closed.borrow_mut().remember(
+                view.webview.id(),
+                url.to_string(),
+                WindowKind::Ordinary,
+                Instant::now(),
+            );
+        }
+        drop(view);
         if index < self.active {
             self.active -= 1;
         }
@@ -1182,9 +1240,27 @@ impl Engine {
         self.follow_location();
     }
 
+    /// Whether the engine draws no more, so that the browser has to be started again
+    /// (issue #968).
+    pub fn drawing_stopped(&self) -> bool {
+        self.drawing_stopped.get()
+    }
+
+    /// Ends the thread that draws the shown page, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_for_testing(&self) {
+        self.servo
+            .break_drawing_thread_for_testing(&self.view().webview);
+    }
+
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
         self.view().page()
+    }
+
+    /// Whether the page in front asks for rendering updates, as for an animation that moves.
+    pub fn animating(&self) -> bool {
+        self.view().webview.animating()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.

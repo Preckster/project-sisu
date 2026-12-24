@@ -28,12 +28,12 @@ use js::rust::{
     Handle as RustHandle, HandleObject as RustHandleObject, MutableHandle as RustMutableHandle,
     MutableHandleObject as RustMutableHandleObject,
 };
+#[cfg(not(feature = "spidermonkey"))]
+use script_bindings::proxyhandler::generic_proxy_getter;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::proxyhandler::set_property_descriptor;
-#[cfg(feature = "spidermonkey")]
 use script_bindings::str::DOMString;
 
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::root::Root;
@@ -41,9 +41,7 @@ use crate::dom::bindings::root::Root;
 use crate::dom::bindings::utils::has_property_on_prototype;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::globalscope::GlobalScope;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::window::Window;
-#[cfg(feature = "spidermonkey")]
 use crate::js::conversions::ToJSValConvertible;
 
 #[cfg(feature = "spidermonkey")]
@@ -311,15 +309,35 @@ pub(crate) fn create(
 }
 
 /// The named properties object of `Window` (`WindowProperties`, between the global's prototype object and
-/// `EventTarget`'s): the names of the window's frames and of the named elements of its document, read from a
-/// proxy. A proxy's traps are what the engine's `host-objects` give, which is milestone 6e's, and no Boa
-/// back end of the generator asks for the object before then (it notes "named properties object", `6e`), so this
-/// is not reached by a page, with frames or without.
+/// `EventTarget`'s): the names of the window's frames and of the named elements of its document
+/// (`js::dom::new_named_properties_object`, over the `NamedGetter` of `Window`).
 #[cfg(not(feature = "spidermonkey"))]
 pub(crate) fn create(
-    _cx: &mut js::context::JSContext,
-    _proto: js::rust::HandleObject,
-    _properties_obj: js::rust::MutableHandleObject,
+    cx: &mut js::context::JSContext,
+    proto: js::rust::HandleObject,
+    mut properties_obj: js::rust::MutableHandleObject,
 ) {
-    js::boa_stub!("the named properties object of Window", "6e")
+    properties_obj.set(js::dom::new_named_properties_object(
+        cx,
+        proto,
+        "WindowProperties",
+        named_property,
+    ));
+}
+
+/// The value of the name `name` in the window whose global object is `global`, if the window supports it.
+#[cfg(not(feature = "spidermonkey"))]
+fn named_property(
+    context: &mut js::dom::interface::Context,
+    global: &js::dom::interface::JsObject,
+    name: &js::dom::proxy::JsString,
+) -> js::dom::interface::JsResult<Option<js::dom::interface::JsValue>> {
+    generic_proxy_getter::<Window>(context, global, |cx, window, rval, found| {
+        let name = DOMString::from(name.to_std_string_lossy());
+        if let Some(value) = window.NamedGetter(cx, name) {
+            value.to_jsval(cx, rval);
+            *found = true;
+        }
+        true
+    })
 }

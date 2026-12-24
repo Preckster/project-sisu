@@ -65,6 +65,7 @@ impl App {
             },
             Command::PressFocused => match self.access_state().focus {
                 Focus::Tab(index) => return self.show_tab(index),
+                Focus::Group(id) => return self.toggle_group(id),
                 Focus::Button(button) => return self.press(button),
                 Focus::Stop(index) => return self.activate(index),
                 Focus::Line(index) => return self.line_press(index),
@@ -114,7 +115,8 @@ impl App {
             },
             Command::Cancel => {
                 // Escape closes the suggestions first, and keeps what was typed (rule G3).
-                if self.suggestions.take().is_some() {
+                if self.suggestions.is_some() {
+                    self.close_panel_of_field();
                     return Task::none();
                 }
                 // Escape while a tab is dragged puts it back where it was picked up (rule TB7).

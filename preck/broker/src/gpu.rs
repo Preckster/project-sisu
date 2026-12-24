@@ -4,9 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the first process has given a content process of the things that draw: 2D canvases,
-//! WebGL contexts, WebXR layer managers and GL video players (checks 33 to 35, F6 of
-//! `docs/design/process-broker.md`).
+//! What the first process has given a content process of the things that draw: 2D canvases
+//! and WebGL contexts (checks 33 and 34, F6 of `docs/design/process-broker.md`).
 //!
 //! Each of these lives in a thread of the first process, which names it by a number that it makes
 //! (a counter) and answers to whoever sends a message with the number in it. Every content
@@ -31,10 +30,10 @@ use webrender_api::ImageKey;
 use crate::Refused;
 use crate::record::ProcessRecord;
 
-/// How many answers from the first process's threads (a new canvas, a new WebGL context, a layer
-/// manager, a player id) a process may be waiting for at once. Each has a thread of the first
-/// process that waits for the answer, as a request for a storage bottle has (check 30); a page
-/// waits for one answer at a time on each of its threads.
+/// How many answers from the first process's threads (a new canvas, a new WebGL context) a
+/// process may be waiting for at once. Each has a thread of the first process that waits for the
+/// answer, as a request for a storage bottle has (check 30); a page waits for one answer at a time
+/// on each of its threads.
 pub const MOST_PENDING_REPLIES: usize = 32;
 
 /// How many 2D canvases one process may have at once (check 33). A canvas is a pixel buffer in the
@@ -64,13 +63,6 @@ pub const MOST_WEBGL_AREA: u64 = 1 << 26;
 
 /// The most pixels that all of one process's WebGL contexts hold together (check 34).
 pub const MOST_WEBGL_PIXELS: u64 = 1 << 27;
-
-/// How many WebXR layer managers a process may have at once (check 34). A session has one.
-pub const MOST_LAYER_MANAGERS: usize = 16;
-
-/// How many GL video players one process may have at once (check 35). Each has a thread of the
-/// first process.
-pub const MOST_PLAYERS: usize = 64;
 
 /// How many image keys the first process records as given to one process (check 33). A key is
 /// one number of 8 bytes in the first process's memory; a page keeps one for each image, canvas
@@ -106,12 +98,6 @@ pub(crate) struct Gpu {
     contexts: HashMap<u64, u64>,
     context_pixels: u64,
     webgl_gate: Option<GenericSender<WebGLMsg>>,
-    /// The WebXR layer managers that the WebGL thread made for this process.
-    layer_managers: HashSet<u32>,
-    /// The GL video players that the GL player thread made for this process (check 35).
-    players: HashSet<u64>,
-    /// Players that were asked for and have no number yet.
-    players_asked: usize,
 }
 
 impl ProcessRecord {
@@ -286,7 +272,7 @@ impl ProcessRecord {
     }
 
     // -----------------------------------------------------------------------------------------
-    // WebGL contexts and WebXR layer managers (check 34).
+    // WebGL contexts (check 34).
 
     /// Whether another context of `pixels` may be asked for.
     pub(crate) fn may_have_context(&self, pixels: u64) -> Result<(), String> {
@@ -385,88 +371,6 @@ impl ProcessRecord {
 
     pub(crate) fn webgl_gate(&self) -> Option<GenericSender<WebGLMsg>> {
         self.gpu().webgl_gate.clone()
-    }
-
-    /// Whether another WebXR layer manager may be asked for.
-    pub(crate) fn may_have_layer_manager(&self) -> Result<(), String> {
-        if self.gpu().layer_managers.len() >= MOST_LAYER_MANAGERS {
-            return Err(format!(
-                "it has {MOST_LAYER_MANAGERS} WebXR layer managers already"
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn grant_layer_manager(&self, manager: u32) -> bool {
-        let mut gpu = self.gpu();
-        if gpu.closed || gpu.layer_managers.len() >= MOST_LAYER_MANAGERS {
-            return false;
-        }
-        gpu.layer_managers.insert(manager);
-        true
-    }
-
-    pub fn holds_layer_manager(&self, manager: u32) -> bool {
-        self.gpu().layer_managers.contains(&manager)
-    }
-
-    pub(crate) fn release_layer_manager(&self, manager: u32) -> bool {
-        self.gpu().layer_managers.remove(&manager)
-    }
-
-    pub(crate) fn take_layer_managers(&self) -> Vec<u32> {
-        self.gpu().layer_managers.drain().collect()
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // GL video players (check 35).
-
-    /// Whether another player may be asked for: not more than [`MOST_PLAYERS`], counting those
-    /// that have no number yet.
-    pub(crate) fn may_have_player(&self) -> Result<(), String> {
-        let gpu = self.gpu();
-        if gpu.players.len() + gpu.players_asked >= MOST_PLAYERS {
-            return Err(format!("it has {MOST_PLAYERS} video players already"));
-        }
-        Ok(())
-    }
-
-    /// Say that one more player was asked for, if the process may have it.
-    pub(crate) fn begin_player(&self) -> Result<(), String> {
-        let mut gpu = self.gpu();
-        if gpu.players.len() + gpu.players_asked >= MOST_PLAYERS {
-            return Err(format!("it has {MOST_PLAYERS} video players already"));
-        }
-        gpu.players_asked += 1;
-        Ok(())
-    }
-
-    /// The player thread made the player `id` for this process (answering one of its requests).
-    pub(crate) fn grant_player(&self, id: u64) -> bool {
-        let mut gpu = self.gpu();
-        gpu.players_asked = gpu.players_asked.saturating_sub(1);
-        if gpu.closed {
-            return false;
-        }
-        gpu.players.insert(id)
-    }
-
-    /// A request for a player that was never answered (the thread gave no number).
-    pub(crate) fn forget_player_request(&self) {
-        let mut gpu = self.gpu();
-        gpu.players_asked = gpu.players_asked.saturating_sub(1);
-    }
-
-    pub fn holds_player(&self, id: u64) -> bool {
-        self.gpu().players.contains(&id)
-    }
-
-    pub(crate) fn release_player(&self, id: u64) -> bool {
-        self.gpu().players.remove(&id)
-    }
-
-    pub(crate) fn take_players(&self) -> Vec<u64> {
-        self.gpu().players.drain().collect()
     }
 }
 

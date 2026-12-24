@@ -182,7 +182,7 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Button that opens a tab | 28; icon 16 |
 | Window buttons | 32; icons 12 to 15; 8 before them and 6 after |
 | Gap between tabs / inside a group | 4 / 2 |
-| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
+| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side, no wider than a tab; a folded label is 30 high, has the pale colour behind it and no band. In high contrast an edge takes the place of the colour ([tab groups](tab-groups.md), GR12) |
 
 ### Toolbar and address field (#545)
 
@@ -293,7 +293,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [DL7](downloads.md#2-what-we-do-and-why) | The page has the rows and buttons of the panel | Also a search field, "Open folder", and groups "In progress" and by day | #549 |
 | [BK5](bookmarks.md#2-what-we-do-and-why) | A row has two buttons, "Edit" and "Delete" | A button with three dots that opens a menu with both | #549 |
 | [BK10](bookmarks.md#2-what-we-do-and-why) | No bookmarks bar | Still none in the window. The bookmarks page has two parts, "Bookmarks bar" and "Other bookmarks" | #549 |
-| [HI4](history.md#2-what-we-do-and-why) | One list; "3 hours ago"; buttons "Delete" and "Delete all from this site" | Days as headings, the time before each row, a cross for "Delete", a menu with "Open in a new tab" and "Delete all from this site". The times need the system's time zone, which the window does not read yet | #549 |
+| [HI4](history.md#2-what-we-do-and-why) | One list; "3 hours ago"; buttons "Delete" and "Delete all from this site" | Days as headings, the time before each row, a cross for "Delete", a menu with "Open in a new tab" and "Delete all from this site". The times are those of the system's time zone | #549 |
 | [EL2](settings.md#32-the-rules) | At the left the seven categories | A sidebar with "Library" (Bookmarks, History, Downloads, with counts) over "Settings", shared by the four pages, with icons; "About" shows the version. "Put all settings back", which is not drawn, stands at the end of General | #548 |
 | [EF11](settings.md#61-the-rules) | A button under the search field, "Show the settings that can send something from this computer" | Beside the field, "Only settings that can send something". Its name is the words on it; the long sentence becomes its description | #548 |
 | [EP1](settings.md#52-privacy-and-protection) | Two choices; tick boxes in the window of today | Circles of one choice, in one card; other settings as rows in cards | #548 |
@@ -349,6 +349,7 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | The modes: "You stay signed in to sites when you close the browser. A page without encryption opens, marked “Not secure”." and "Cookies and site data are deleted every time you close the browser. A page without encryption opens only after you agree." | `uf_1` to `uf_3` and `pf_1` to `pf_3` of [the first-run screen](../first-run.md#12-every-word-of-the-screen) | What a mode does to embedded sites' cookies is in the comparison, and in Settings in the setting below | #553 |
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
+| "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
 
 ## 8. What the pictures do not draw
 

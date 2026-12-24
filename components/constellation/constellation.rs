@@ -200,10 +200,14 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
-use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::sharedworker::{
+    SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
+};
+use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
@@ -1159,10 +1163,18 @@ where
             load_data,
             viewport_details: initial_viewport_details,
             user_content_manager_id,
+            webview_hidden,
             target_snapshot_params,
             frame_name: name,
         };
-        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
+        let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
+        let pipeline = match Pipeline::spawn(
+            new_pipeline_info,
+            event_loop,
+            self,
+            webview_hidden,
+            is_in_its_tab,
+        ) {
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
@@ -1361,7 +1373,7 @@ where
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
                 _ => {
-                    // This can only be a error reading on a closed lifeline receiver.
+                    // A process has ended and has been collected.
                     let process_index = index - 7;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
@@ -1388,9 +1400,7 @@ where
                             }
                         },
                         #[cfg(feature = "multiprocess")]
-                        SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process, None)
-                        },
+                        SharedWorkerManagerHost::Process => {},
                     }
                 }
             },
@@ -1409,7 +1419,7 @@ where
             },
             #[cfg(feature = "multiprocess")]
             Request::RemoveProcess(index) => {
-                // The lifeline of a content process has closed: the process has ended. If
+                // A content process has ended (the thread of its lifeline collected it). If
                 // pages were still running in it, it did not end because they were done.
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
@@ -1664,6 +1674,17 @@ where
                     for event_loop in event_loops {
                         let _ = event_loop
                             .send(ScriptThreadMessage::PreferencesUpdated(updates.clone()));
+                    }
+                }
+            },
+            EmbedderToConstellationMessage::SetConnectionIsDirect(direct) => {
+                // For the content processes that start from now on, and for those there are.
+                self.connection_is_direct = direct;
+                for event_loop in self.event_loops() {
+                    if let Err(error) =
+                        event_loop.send(ScriptThreadMessage::SetConnectionIsDirect(direct))
+                    {
+                        warn!("Could not tell an event loop about the proxy: {error}");
                     }
                 }
             },
@@ -1965,6 +1986,9 @@ where
             },
             ScriptToConstellationMessage::DiscardDocument => {
                 self.handle_discard_document(webview_id, source_pipeline_id);
+            },
+            ScriptToConstellationMessage::DiscardLeftPage => {
+                self.handle_discard_left_page(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::DiscardTopLevelBrowsingContext => {
                 self.handle_close_top_level_browsing_context(webview_id);
@@ -2593,10 +2617,16 @@ where
         #[cfg(feature = "multiprocess")]
         if let Some(channels) = self.shared_worker_channels.get(key) {
             if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
-                channels.admitted.record.hold_pipeline(
+                let is_frame = self
+                    .browsing_contexts
+                    .get(&pipeline.browsing_context_id)
+                    .is_some_and(|context| context.parent_pipeline_id.is_some());
+                channels.admitted.record.hold_pipeline_as(
                     pipeline_id,
                     webview_id,
                     &pipeline.load_data.url,
+                    is_frame,
+                    self.belongs_to_its_tab(pipeline_id),
                 );
             }
             return channels.script_to_constellation.clone();
@@ -2613,7 +2643,7 @@ where
         &self,
         key: &(ImmutableOrigin, bool),
         senders: &mut SharedWorkerManagerSenders,
-    ) {
+    ) -> Option<SharedWorkerRecord> {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess &&
             let Some(channels) = self.shared_worker_channels.get(key)
@@ -2630,9 +2660,11 @@ where
                 record,
                 senders.namespace_request_sender.clone(),
             );
+            return Some(record.clone());
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (key, senders);
+        None
     }
 
     /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
@@ -2668,23 +2700,24 @@ where
 
     /// The channel to the network that the manager of the service workers of `origin` is given:
     /// in several processes, one of its own that the first process checks, for a record that holds
-    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9).
+    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9). The record
+    /// is returned too: the manager's lifeline is watched with it.
     fn service_worker_resource_threads(
         resource_threads: &ResourceThreads,
         origin: &ImmutableOrigin,
-    ) -> ResourceThreads {
+    ) -> (ResourceThreads, Option<Arc<preck_broker::ProcessRecord>>) {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
-            return preck_broker::admit_worker(
+            let admitted = preck_broker::admit_worker(
                 format!("ServiceWorkerManager({})", origin.ascii_serialization()),
                 origin,
                 resource_threads,
-            )
-            .resource_threads;
+            );
+            return (admitted.resource_threads, Some(admitted.record));
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = origin;
-        resource_threads.clone()
+        (resource_threads.clone(), None)
     }
 
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
@@ -3229,20 +3262,23 @@ where
                 let (own_sender, receiver) =
                     generic_channel::channel().expect("Failed to create IPC channel!");
 
+                #[cfg_attr(not(feature = "multiprocess"), expect(unused_variables))]
+                let (resource_threads, manager_record) = Self::service_worker_resource_threads(
+                    if is_private {
+                        &self.private_resource_threads
+                    } else {
+                        &self.public_resource_threads
+                    },
+                    &origin,
+                );
+
                 let sw_senders = SWManagerSenders {
                     constellation_sender: if is_private {
                         self.private_sw_manager_sender.clone()
                     } else {
                         self.sw_manager_sender.clone()
                     },
-                    resource_threads: Self::service_worker_resource_threads(
-                        if is_private {
-                            &self.private_resource_threads
-                        } else {
-                            &self.public_resource_threads
-                        },
-                        &origin,
-                    ),
+                    resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
@@ -3258,12 +3294,11 @@ where
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
                     if let Ok(process) = content.spawn_multiprocess() {
-                        let crossbeam_receiver = receiver.route_preserving_errors();
                         self.process_manager.add(
-                            crossbeam_receiver,
+                            receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
-                            None,
+                            manager_record.expect("a manager's process has a record"),
                         );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
@@ -4475,6 +4510,7 @@ where
             load_info.load_data,
             // An iframe that a page of the process made.
             true,
+            self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4581,8 +4617,9 @@ where
             // followup message will arrive to the Constellation to hide it.
             false, /* hidden */
             load_data,
-            // A window that a page opened is the top of its own web view.
+            // A window that a page opened is the top of its own web view, and belongs to it.
             false,
+            true,
         );
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
@@ -5512,8 +5549,15 @@ where
             }
         }
 
-        let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
+        // The pages that are still alive go first, and then the ones that must load again. Such a
+        // page may be a frame of a live one, and it is in its tab only if that one is shown when it
+        // is made (docs/design/process-broker.md, check 42). The map has no order of its own.
+        let (alive, to_load_again): (Vec<_>, Vec<_>) = browsing_context_changes
             .drain()
+            .partition(|(_, reloader)| matches!(reloader, NeedsToReload::No(_)));
+        let pipelines_awaiting_activation: FxHashSet<_> = alive
+            .into_iter()
+            .chain(to_load_again)
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
                 if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
                     let Some(url) = url_to_load.get(&pipeline_id)
@@ -5747,6 +5791,9 @@ where
             };
 
         self.unload_document(old_pipeline_id);
+
+        // The first process hears that the page has its tab again before the page wakes up.
+        self.tell_processes_what_the_tab_shows(webview_id);
 
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
             #[cfg(feature = "devtools")]
@@ -6349,6 +6396,7 @@ where
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
+                pipeline.send_webview_hidden(hidden);
             }
         }
     }
@@ -6538,6 +6586,7 @@ where
                     new_context_info.inherited_secure_context,
                     new_context_info.upgrade_insecure_navigations_set,
                 );
+                self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(change.new_pipeline_id);
             },
             Some(old_pipeline_id) => {
@@ -6555,12 +6604,14 @@ where
                         NeedsToReload::Yes(..) => (None, None),
                     }
                 } else {
+                    let past_entry = change
+                        .entry_behind
+                        .unwrap_or(NeedsToReload::No(old_pipeline_id));
+                    let kept_pipeline_id = past_entry.alive_pipeline_id();
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: change
-                            .entry_behind
-                            .unwrap_or(NeedsToReload::No(old_pipeline_id)),
+                        old_reloader: past_entry,
                     };
 
                     let mut pipelines_to_close = vec![];
@@ -6570,7 +6621,15 @@ where
                     for diff in diffs_to_close {
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
-                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() {
+                                // A traversal that has to load a document again moves the
+                                // history before that document is there. A navigation in that
+                                // time finds the page still shown among the future entries. It
+                                // stays open only if it is the page of the new past entry: an
+                                // address typed during a traversal of the whole tab follows the
+                                // entry that the history is on instead.
+                                if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
+                                    Some(pipeline_id) != kept_pipeline_id
+                                {
                                     pipelines_to_close.push(pipeline_id);
                                 }
                             },
@@ -6592,6 +6651,7 @@ where
                     (Some(pipelines_to_close), Some(states_to_close))
                 };
 
+                self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
 
@@ -7096,6 +7156,39 @@ where
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
+    /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
+    /// does, if `left_page_to_discard` allows it.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_discard_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return warn!("{pipeline_id}: Discarding after closure of {webview_id}");
+        };
+        let context_of = |id: PipelineId| {
+            self.pipelines
+                .get(&id)
+                .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
+        };
+        let top = left_page_to_discard(
+            pipeline_id,
+            webview_id,
+            |id| self.pipelines.get(&id).map(|pipeline| pipeline.webview_id),
+            |id| context_of(id)?.parent_pipeline_id,
+            |id| context_of(id).map(|context| context.pipeline_id),
+            webview
+                .pending_changes
+                .iter()
+                .map(|change| change.new_pipeline_id),
+            |id| {
+                self.pipelines
+                    .get(&id)
+                    .is_some_and(|pipeline| pipeline.load_data.method.as_str() == "GET")
+            },
+        );
+        if let Some(top) = top {
+            self.handle_discard_document(webview_id, top);
+        }
+    }
+
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
@@ -7149,6 +7242,9 @@ where
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
             return warn!("fn close_pipeline: {pipeline_id}: Closing twice");
         };
+
+        // The page has left its tab, also if its process never says that it has exited.
+        self.tell_processes_that_a_page_left_its_tab(pipeline);
 
         // Inform script and paint that this pipeline has exited.
         if !pipeline.send_exit_message_to_script(dbc) {
@@ -7243,6 +7339,89 @@ where
             })
     }
 
+    /// Where `pipeline_id` is in its web view, for [`belongs_to_its_tab`].
+    fn place_in_tab(&self, pipeline_id: PipelineId) -> Option<Place> {
+        let pipeline = self.pipelines.get(&pipeline_id)?;
+        let browsing_context = self.browsing_contexts.get(&pipeline.browsing_context_id);
+        // `close_pipeline` takes a page out of `pipelines`, and the browsing context may go on
+        // naming it as its current one until another page is there (after a crash, for example).
+        if let Some(browsing_context) = browsing_context &&
+            browsing_context.pipeline_id == pipeline_id &&
+            browsing_context.pipelines.contains(&pipeline_id)
+        {
+            return Some(Place {
+                standing: Standing::Current,
+                parent: browsing_context.parent_pipeline_id,
+            });
+        }
+        let pending_change = self
+            .webviews
+            .get(&pipeline.webview_id)
+            .and_then(|webview| webview.pending_change_for_pipeline(pipeline_id));
+        let Some(change) = pending_change else {
+            return Some(Place {
+                standing: Standing::Past,
+                parent: None,
+            });
+        };
+        let parent = match &change.new_browsing_context_info {
+            Some(info) => info.parent_pipeline_id,
+            None => browsing_context?.parent_pipeline_id,
+        };
+        Some(Place {
+            standing: Standing::Pending,
+            parent,
+        })
+    }
+
+    /// Whether `pipeline_id` gives its process its web view (docs/design/process-broker.md, check
+    /// 42).
+    fn belongs_to_its_tab(&self, pipeline_id: PipelineId) -> bool {
+        belongs_to_its_tab(pipeline_id, |page| self.place_in_tab(page))
+    }
+
+    /// The process of each page of `webview_id`, and the shared worker managers that the page
+    /// connected to, hear whether the page belongs to what the web view shows. The requests of a
+    /// process are for a web view only while it has such a page (docs/design/process-broker.md,
+    /// check 42): a page that stays in the session history does not keep the web view, nor do its
+    /// frames, whether they are there or still loading.
+    ///
+    /// Call it before a page is told that it is active again, so that what the page asks for then
+    /// is for its web view.
+    fn tell_processes_what_the_tab_shows(&self, webview_id: WebViewId) {
+        for (pipeline_id, pipeline) in &self.pipelines {
+            if pipeline.webview_id != webview_id {
+                continue;
+            }
+            if self.belongs_to_its_tab(*pipeline_id) {
+                pipeline.event_loop.enter_tab(*pipeline_id);
+                #[cfg(feature = "multiprocess")]
+                for channels in self.shared_worker_channels.values() {
+                    channels.admitted.record.enter_tab(*pipeline_id);
+                }
+            } else {
+                self.tell_processes_that_a_page_left_its_tab(pipeline);
+            }
+        }
+    }
+
+    /// `pipeline` is no longer part of what its web view shows: it was left, or closed. Its process
+    /// need not confirm it (check 42).
+    fn tell_processes_that_a_page_left_its_tab(&self, pipeline: &Pipeline) {
+        pipeline.event_loop.leave_tab(pipeline.id);
+        #[cfg(feature = "multiprocess")]
+        for channels in self.shared_worker_channels.values() {
+            channels.admitted.record.leave_tab(pipeline.id);
+        }
+    }
+
+    /// Whether a page that is made in the page `parent_pipeline_id`, or at the top of its web view,
+    /// gives its process the web view (check 42). Ask before the page's process is told of the
+    /// page: its first request may be there right after.
+    fn a_new_page_belongs_to_its_tab(&self, parent_pipeline_id: Option<PipelineId>) -> bool {
+        a_page_made_in_belongs_to_its_tab(parent_pipeline_id, |page| self.place_in_tab(page))
+    }
+
     /// Send the frame tree for the given webview to `Paint`.
     #[servo_tracing::instrument(skip_all)]
     fn set_frame_tree_for_webview(&mut self, webview_id: WebViewId) {
@@ -7260,6 +7439,7 @@ where
         self.paint_proxy
             .send(PaintMessage::SetFrameTreeForWebView(webview_id, frame_tree));
 
+        self.tell_processes_what_the_tab_shows(webview_id);
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
         };

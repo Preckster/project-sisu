@@ -98,6 +98,13 @@ class ServoProtocol(WebDriverProtocol):
         self.webdriver.start()
 
 
+def release_input_sources(protocol):
+    # The WebDriver session, and so its input sources, lasts from one test to the next. An id that the
+    # last test used for one type of source is an "invalid argument" for another type.
+    # (testharness tests release theirs in `close_old_windows`.)
+    protocol.action_sequence.release()
+
+
 class ServoTestharnessExecutor(WebDriverTestharnessExecutor):
     supports_testdriver = True
     protocol_cls = ServoProtocol
@@ -128,6 +135,10 @@ class ServoRefTestExecutor(WebDriverRefTestExecutor):
                                           capabilities=capabilities,
                                           debug_info=debug_info)
 
+    def _screenshot(self, protocol, url, timeout):
+        release_input_sources(protocol)
+        return super()._screenshot(protocol, url, timeout)
+
     def on_environment_change(self, new_environment):
         self.protocol.webdriver.extension.change_prefs(
             self.last_environment.get("prefs", {}),
@@ -145,6 +156,10 @@ class ServoCrashtestExecutor(WebDriverCrashtestExecutor):
                                             timeout_multiplier, screenshot_cache,
                                             capabilities=capabilities,
                                             debug_info=debug_info)
+
+    def do_crashtest(self, protocol, url, timeout):
+        release_input_sources(protocol)
+        return super().do_crashtest(protocol, url, timeout)
 
     def on_environment_change(self, new_environment):
         self.protocol.webdriver.extension.change_prefs(

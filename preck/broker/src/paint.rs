@@ -16,6 +16,8 @@
 //! `check` has no wildcard arm: a new kind of message in `PaintMessage` does not compile here
 //! until someone has said which of these it is.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -23,17 +25,49 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
-use paint_api::{CrossProcessPaintApi, PaintMessage};
+use paint_api::{
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+};
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::ImageKey;
+use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey};
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
+use crate::record::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
+
+/// The fonts and font instances that a process has added to painting and not deleted (#968).
+/// [`check`] reads it, and [`rule`] writes it for a message that it passes on.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    fonts: HashSet<FontKey>,
+    instances: HashSet<FontInstanceKey>,
+}
+
+/// That a key is one of the window that the message is for.
+fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Result<(), Refused> {
+    if key == IdNamespace::from(painter) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named a key of another window than {painter}"),
+    ))
+}
+
+/// That `held` has `key` already, or room for it.
+fn room<K: Eq + Hash>(message: &'static str, held: &HashSet<K>, key: &K) -> Result<(), Refused> {
+    if held.len() < MOST_FONT_KEYS || held.contains(key) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it has {MOST_FONT_KEYS} of them already"),
+    ))
+}
 
 /// What only the first process sends: the constellation's and painting's own.
 fn first_process_only(message: &'static str) -> Result<(), Refused> {
@@ -109,6 +143,49 @@ fn painter(
     ))
 }
 
+/// Whether painting may be given an image that a content process describes with `descriptor`,
+/// with `length` bytes of pixels.
+fn image_of(descriptor: &ImageDescriptor, length: usize) -> Result<(), Refused> {
+    check_image_descriptor(descriptor, length).map_err(|reason| {
+        Refused::new(
+            "UpdateImages",
+            format!("of an image, {descriptor:?} with {length} bytes: {reason}"),
+        )
+    })
+}
+
+/// The same for an image in either of the forms that a message carries it in. An external image
+/// is a number for something that a thread of the first process owns. Only the first process makes
+/// these numbers and uses them: the images of WebGL and WebGPU are given to painting by their
+/// threads, and a content process draws its video from raw frames (check 35).
+fn image(descriptor: &ImageDescriptor, data: &SerializableImageData) -> Result<(), Refused> {
+    match data {
+        SerializableImageData::Raw(pixels) => image_of(descriptor, pixels.len()),
+        SerializableImageData::External(external) => Err(Refused::new(
+            "UpdateImages",
+            format!(
+                "it named the external image {}, and only the first process may",
+                external.id.0
+            ),
+        )),
+    }
+}
+
+/// **Check 18, the images.** The keys are not looked at (F19 (b)).
+fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
+    match update {
+        ImageUpdate::AddImage(_, descriptor, data, _) => image(descriptor, data),
+        ImageUpdate::UpdateImage(_, descriptor, data, _) => image(descriptor, data),
+        // An image whose pixels are not all there ends the bundle, for painting as well.
+        ImageUpdate::AddImages(bundle) => bundle
+            .iter()
+            .try_for_each(|(_, descriptor, pixels)| image_of(&descriptor, pixels.len())),
+        // It describes a part of an image that painting has already. The painter compares the two.
+        ImageUpdate::UpdateImageForAnimation(..) => Ok(()),
+        ImageUpdate::DeleteImage(_) => Ok(()),
+    }
+}
+
 /// Whether the process that `record` stands for may send `message`.
 pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
     match message {
@@ -168,16 +245,37 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             }
             Ok(())
         },
-        PaintMessage::UpdateImages(named, _) => painter(record, "UpdateImages", *named),
+        PaintMessage::UpdateImages(named, updates) => {
+            painter(record, "UpdateImages", *named)?;
+            updates.iter().try_for_each(image_update)
+        },
         PaintMessage::GenerateFontKeys(_, _, _, named) => {
             painter(record, "GenerateFontKeys", *named)
         },
-        PaintMessage::AddFont(named, ..) => painter(record, "AddFont", *named),
-        PaintMessage::AddSystemFont(named, _, _) => painter(record, "AddSystemFont", *named),
+        PaintMessage::AddFont(named, key, ..) => {
+            painter(record, "AddFont", *named)?;
+            of_painter("AddFont", *named, key.0)?;
+            room("AddFont", &record.fonts().fonts, key)
+        },
+        // The handle names a file of the system's fonts, which painting opens: the font service
+        // of the first process adds these (check 32).
+        PaintMessage::AddSystemFont(..) => first_process_only("AddSystemFont"),
         // The variations are read by the glyph rasteriser of the first process: as few as the
-        // font service takes (check 32).
-        PaintMessage::AddFontInstance(named, .., variations) => {
+        // font service takes (check 32). WebRender `assert!`s that it knows the font (#968).
+        PaintMessage::AddFontInstance(named, instance, font, .., variations) => {
             painter(record, "AddFontInstance", *named)?;
+            of_painter("AddFontInstance", *named, instance.0)?;
+            of_painter("AddFontInstance", *named, font.0)?;
+            {
+                let held = record.fonts();
+                if !held.fonts.contains(font) {
+                    return Err(Refused::new(
+                        "AddFontInstance",
+                        format!("it named {font:?}, a font that it has not added or has deleted"),
+                    ));
+                }
+                room("AddFontInstance", &held.instances, instance)?;
+            }
             if variations.len() > MOST_FONT_VARIATIONS {
                 return Err(Refused::new(
                     "AddFontInstance",
@@ -403,7 +501,34 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 },
             }
         },
+        PaintMessage::RemoveFonts(painter, mut keys, mut instances) => {
+            let named = keys.len() + instances.len();
+            {
+                let mut held = record.fonts();
+                keys.retain(|key| held.fonts.remove(key));
+                instances.retain(|instance| held.instances.remove(instance));
+            }
+            let others = named - keys.len() - instances.len();
+            if others > 0 {
+                record.refuse(
+                    CHANNEL,
+                    "RemoveFonts",
+                    format!("it named {others} fonts or instances that it has not added"),
+                );
+            }
+            record.note_passed(CHANNEL);
+            Some(PaintMessage::RemoveFonts(painter, keys, instances))
+        },
         message => {
+            match &message {
+                PaintMessage::AddFont(_, key, ..) => {
+                    record.fonts().fonts.insert(*key);
+                },
+                PaintMessage::AddFontInstance(_, instance, ..) => {
+                    record.fonts().instances.insert(*instance);
+                },
+                _ => {},
+            }
             record.note_passed(CHANNEL);
             Some(message)
         },

@@ -16,7 +16,7 @@ use embedder_traits::{
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
 use image::RgbaImage;
-use log::{debug, error, info, warn};
+use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
     PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
@@ -26,6 +26,7 @@ use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
     SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    check_image_descriptor,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -41,8 +42,8 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
-    SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
+    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
+    ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
     DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
@@ -51,14 +52,16 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData, ImageKey,
-    NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey,
-    PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo,
-    SpatialId, TransformStyle,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
+    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
+    SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
+use crate::drawing::DrawingWatch;
+use crate::font_resources::KnownFonts;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
@@ -136,6 +139,16 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// The fonts that this painter's WebRender instance has been given.
+    fonts: KnownFonts,
+
+    /// Whether the threads of WebRender still draw. Once they do not, this painter makes no
+    /// call into WebRender any more.
+    pub(crate) drawing: DrawingWatch,
+
+    /// Whether the end of drawing has been acted on.
+    drawing_end_noticed: bool,
 }
 
 impl Drop for Painter {
@@ -144,8 +157,11 @@ impl Drop for Painter {
             error!("Failed to make the rendering context current: {error:?}");
         }
 
-        self.webrender_api.stop_render_backend();
-        self.webrender_api.shut_down(true);
+        // With a thread gone, the shutdown would wait for an answer that does not come.
+        self.drawing.guard(|| {
+            self.webrender_api.stop_render_backend();
+            self.webrender_api.shut_down(true);
+        });
 
         if let Some(renderer) = self.webrender_renderer.take() {
             renderer.deinit();
@@ -232,9 +248,14 @@ impl Painter {
         ));
 
         let painter_id = PainterId::next();
+        let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
             webrender_gl.clone(),
-            Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
+            Box::new(RenderNotifier::new(
+                painter_id,
+                paint.paint_proxy.clone(),
+                drawing.clone(),
+            )),
             webrender::WebRenderOptions {
                 // We force the use of optimized shaders here because rendering is broken
                 // on Android emulators with unoptimized shaders. This is due to a known
@@ -260,7 +281,7 @@ impl Painter {
                 // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
                 namespace_alloc_by_client: true,
                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
-                scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
+                scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing.clone()))),
                 shared_font_namespace: Some(painter_id.into()),
                 ..Default::default()
             },
@@ -293,6 +314,9 @@ impl Painter {
             webrender_gl,
             last_mouse_move_position: None,
             frame_delayer: Default::default(),
+            fonts: Default::default(),
+            drawing,
+            drawing_end_noticed: false,
             animation_image_cache: FxHashMap::default(),
             web_content_animator: WebContentAnimator::new(
                 paint.event_loop_waker.clone_box(),
@@ -376,7 +400,8 @@ impl Painter {
 
     pub(crate) fn needs_repaint(&self) -> bool {
         let repaint_reason = self.needs_repaint.get();
-        if repaint_reason.is_empty() {
+        // After the end nothing is drawn, so the embedder is not told of new frames (#968).
+        if repaint_reason.is_empty() || self.drawing.has_ended() {
             return false;
         }
 
@@ -411,6 +436,11 @@ impl Painter {
 
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn render(&mut self, time_profiler_channel: &ProfilerChan) {
+        // The picture stays as it was, and no screenshot is taken of it.
+        if self.drawing.has_ended() {
+            return;
+        }
+
         let refresh_driver = self.refresh_driver.clone();
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
@@ -616,11 +646,16 @@ impl Painter {
     pub(crate) fn hit_test_at_point_with_api_and_document(
         webrender_api: &RenderApi,
         webrender_document: DocumentId,
+        drawing: &DrawingWatch,
         point: DevicePoint,
     ) -> Vec<PaintHitTestResult> {
         // DevicePoint and WorldPoint are the same for us.
         let world_point = WorldPoint::from_untyped(point.to_untyped());
-        let results = webrender_api.hit_test(webrender_document, world_point);
+        let Some(results) =
+            drawing.guard(|| webrender_api.hit_test(webrender_document, world_point))
+        else {
+            return Vec::new();
+        };
 
         results
             .items
@@ -639,8 +674,41 @@ impl Painter {
 
     pub(crate) fn send_transaction(&mut self, transaction: Transaction) {
         let _ = self.rendering_context.make_current();
-        self.webrender_api
-            .send_transaction(self.webrender_document, transaction);
+        // With the line in `RenderNotifier`, tells a frame never made from a report lost (#805).
+        trace!(
+            "Sending a transaction, {} frames pending.",
+            self.pending_frames.get()
+        );
+        self.drawing.guard(|| {
+            self.webrender_api
+                .send_transaction(self.webrender_document, transaction)
+        });
+    }
+
+    /// Acts once on the end of WebRender's threads: the screenshots that wait are failed, and
+    /// `true` says that the embedder is to be told.
+    pub(crate) fn notice_end_of_drawing(&mut self) -> bool {
+        if self.drawing_end_noticed || !self.drawing.has_ended() {
+            return false;
+        }
+        self.drawing_end_noticed = true;
+        error!(
+            "WebRender's drawing thread has ended. {} cannot draw any more: \
+             the browser has to be started again.",
+            self.painter_id
+        );
+        self.screenshot_taker.fail_all_requests();
+        true
+    }
+
+    /// Ends the scene builder with a panic, as a fault in WebRender would: it has no document
+    /// of this number.
+    pub(crate) fn break_drawing_thread_for_testing(&mut self) {
+        let mut transaction = Transaction::new();
+        transaction.generate_frame(0, true, false, RenderReasons::TESTING);
+        let document = DocumentId::new(self.webrender_document.namespace_id, u32::MAX);
+        self.drawing
+            .guard(|| self.webrender_api.send_transaction(document, transaction));
     }
 
     /// Adds a reset operation that resets all dynamic properties in this WebRender instance,
@@ -843,7 +911,13 @@ impl Painter {
             WebRenderDebugOption::RenderTargetDebug => webrender::DebugFlags::RENDER_TARGET_DBG,
         };
         flags.toggle(flag);
-        renderer.set_debug_flags(flags);
+        if self
+            .drawing
+            .guard(|| renderer.set_debug_flags(flags))
+            .is_none()
+        {
+            return;
+        }
 
         let mut txn = Transaction::new();
         self.generate_frame(&mut txn, RenderReasons::TESTING);
@@ -855,8 +929,12 @@ impl Painter {
     }
 
     pub(crate) fn report_memory(&self) -> MemoryReport {
-        self.webrender_api
-            .report_memory(MallocSizeOfOps::new(servo_allocator::usable_size, None))
+        self.drawing
+            .guard(|| {
+                self.webrender_api
+                    .report_memory(MallocSizeOfOps::new(servo_allocator::usable_size, None))
+            })
+            .unwrap_or_default()
     }
 
     pub(crate) fn change_running_animations_state(
@@ -1233,16 +1311,12 @@ impl Painter {
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
-                    let Some(image) = self.animation_image_cache.get(&image_key) else {
-                        error!("Could not find image key in image cache.");
+                    let Some(image) =
+                        animation_frame(&self.animation_image_cache, image_key, &desc)
+                    else {
                         continue;
                     };
-                    txn.update_image(
-                        image_key,
-                        desc,
-                        ImageData::new_shared(image.clone()),
-                        &DirtyRect::All,
-                    );
+                    txn.update_image(image_key, desc, image, &DirtyRect::All);
                 },
             }
         }
@@ -1284,17 +1358,17 @@ impl Painter {
         // In single process mode, this avoids a copy, as it only clones the
         // GenericSharedMemory which has cheap clones.
         let data = Arc::unwrap_or_clone(data).into_arc_vec();
-        let mut transaction = Transaction::new();
-        transaction.update_resources(vec![ResourceUpdate::AddFont(webrender::AddFont::Raw(
-            font_key, data, index,
-        ))]);
-        self.send_transaction(transaction);
+        self.add_to_known_fonts(webrender::AddFont::Raw(font_key, data, index));
     }
 
     pub(crate) fn add_system_font(&mut self, font_key: FontKey, native_handle: NativeFontHandle) {
-        let mut transaction = Transaction::new();
-        transaction.add_native_font(font_key, native_handle);
-        self.send_transaction(transaction);
+        self.add_to_known_fonts(webrender::AddFont::Native(font_key, native_handle));
+    }
+
+    fn add_to_known_fonts(&mut self, font: webrender::AddFont) {
+        if let Some(transaction) = self.fonts.add(font) {
+            self.send_transaction(transaction);
+        }
     }
 
     pub(crate) fn add_font_instance(
@@ -1312,31 +1386,22 @@ impl Painter {
             vec![]
         };
 
-        let mut transaction = Transaction::new();
-
-        transaction.add_font_instance(
+        if let Some(transaction) = self.fonts.add_instance(
             instance_key,
             font_key,
             size,
-            Some(font_instance_options),
-            Some(font_instance_platform_options),
+            font_instance_options,
+            font_instance_platform_options,
             variations,
-        );
-
-        self.send_transaction(transaction);
+        ) {
+            self.send_transaction(transaction);
+        }
     }
 
     pub(crate) fn remove_fonts(&mut self, keys: Vec<FontKey>, instance_keys: Vec<FontInstanceKey>) {
-        let mut transaction = Transaction::new();
-
-        for instance in instance_keys.into_iter() {
-            transaction.delete_font_instance(instance);
+        if let Some(transaction) = self.fonts.remove(keys, instance_keys) {
+            self.send_transaction(transaction);
         }
-        for key in keys.into_iter() {
-            transaction.delete_font(key);
-        }
-
-        self.send_transaction(transaction);
     }
 
     pub(crate) fn set_viewport_description(
@@ -1373,6 +1438,7 @@ impl Painter {
                 self.refresh_driver.clone(),
                 self.webrender_document,
                 property_binding_key,
+                self.drawing.clone(),
             ));
     }
 
@@ -1554,6 +1620,13 @@ impl Painter {
         rect: Option<WebViewRect>,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
+        if self.drawing.has_ended() {
+            self.screenshot_taker.fail_new_request(callback);
+            // Nothing else may happen for a long time, and the callback waits for a turn.
+            self.drawing.wake();
+            return;
+        }
+
         let Some(webview) = self.webview_renderers.get(&webview_id) else {
             return;
         };
@@ -1587,6 +1660,7 @@ impl Painter {
         let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
             &self.webrender_api,
             self.webrender_document,
+            &self.drawing,
             last_mouse_move_position,
         )
         .first()
@@ -1741,13 +1815,22 @@ pub(crate) enum PaintMetricState {
 /// Hook implementation to boost webrender thread priority.
 struct BoostWebRenderThread;
 
+/// The hooks of the scene builder, which owns them: so this hears of its end (#968).
+struct SceneBuilderThreadHooks(DrawingWatch);
+
+impl Drop for SceneBuilderThreadHooks {
+    fn drop(&mut self) {
+        self.0.end_if_panicking();
+    }
+}
+
 impl RenderBackendHooks for BoostWebRenderThread {
     fn init_thread(&self) {
         servo_base::threadboost::boost_thread(ThreadPriority::Elevated, BoostAffinity::Boost);
     }
 }
 
-impl SceneBuilderHooks for BoostWebRenderThread {
+impl SceneBuilderHooks for SceneBuilderThreadHooks {
     fn register(&self) {
         servo_base::threadboost::boost_thread(ThreadPriority::Elevated, BoostAffinity::Boost);
     }
@@ -1771,4 +1854,71 @@ impl SceneBuilderHooks for BoostWebRenderThread {
     fn poke(&self) {}
 
     fn deregister(&self) {}
+}
+
+/// The pixels of an animated image for the frame that `descriptor` describes. `None` if there is
+/// no such image, or if the frame does not lie within it: a content process says where the frame
+/// is, and only the painter knows how long the image is.
+fn animation_frame(
+    images: &FxHashMap<ImageKey, Arc<Vec<u8>>>,
+    key: ImageKey,
+    descriptor: &ImageDescriptor,
+) -> Option<ImageData> {
+    let Some(image) = images.get(&key) else {
+        error!("Could not find image key in image cache.");
+        return None;
+    };
+    if let Err(reason) = check_image_descriptor(descriptor, image.len()) {
+        error!("Leaving out a frame of an animated image: {reason}");
+        return None;
+    }
+    Some(ImageData::new_shared(image.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use embedder_traits::EventLoopWaker;
+    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+
+    use super::*;
+
+    struct NoWake;
+
+    impl EventLoopWaker for NoWake {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(NoWake)
+        }
+
+        fn wake(&self) {}
+    }
+
+    #[test]
+    fn a_scene_builder_that_panics_ends_drawing() {
+        let drawing = DrawingWatch::new(Box::new(NoWake));
+        let hooks = SceneBuilderThreadHooks(drawing.clone());
+        let thread = std::thread::spawn(move || {
+            let _hooks = hooks;
+            panic!("the scene builder ends");
+        });
+        assert!(thread.join().is_err());
+        assert!(drawing.has_ended());
+    }
+
+    #[test]
+    fn a_frame_of_an_animation_lies_within_its_image() {
+        // Two frames of 2 by 2 pixels.
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let images = FxHashMap::from_iter([(key, Arc::new(vec![0; 32]))]);
+        let has_frame_at = |key, offset| {
+            let mut descriptor =
+                ImageDescriptor::new(2, 2, ImageFormat::BGRA8, ImageDescriptorFlags::empty());
+            descriptor.offset = offset;
+            animation_frame(&images, key, &descriptor).is_some()
+        };
+        assert!(has_frame_at(key, 0));
+        assert!(has_frame_at(key, 16));
+        assert!(!has_frame_at(key, 17));
+        assert!(!has_frame_at(key, -1));
+        assert!(!has_frame_at(ImageKey::new(IdNamespace(1), 2), 0));
+    }
 }

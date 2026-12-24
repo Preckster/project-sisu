@@ -149,7 +149,7 @@ fn worker_messages() -> Vec<(&'static str, M)> {
             M::ScheduleBroadcast(
                 routers,
                 BroadcastChannelMsg {
-                    origin: origin.clone(),
+                    origin,
                     channel_name: "x".into(),
                     data: Default::default(),
                 },
@@ -189,6 +189,7 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
         ),
         ("ActivateDocument", M::ActivateDocument),
         ("DiscardDocument", M::DiscardDocument),
+        ("DiscardLeftPage", M::DiscardLeftPage),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (

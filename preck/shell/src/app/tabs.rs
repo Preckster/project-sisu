@@ -18,9 +18,11 @@
 use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
+use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
-use crate::title_bar;
+use crate::tab::group::GroupId;
+use crate::{group_view, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -41,8 +43,9 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
     }
 }
 
-/// The row of `count` tabs in a window of this width, inside a border of `edge` on each side.
-fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabRow {
+/// The room and the sizes of the row of tabs in a window of this width, inside a border of
+/// `edge` on each side.
+fn row_sizes(window_width: f32, own_buttons: bool, edge: f32) -> Sizes {
     let width = window_width - 2.0 * (look::GAP + edge);
     // The window's own buttons take their room at the right of the row.
     let taken = if own_buttons {
@@ -54,24 +57,49 @@ fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabR
     let pad = look::RING_WIDTH;
     // The button that opens a tab, with its own room for the ring.
     let button = look::NEW_TAB_TARGET + 2.0 * pad;
-    TabRow {
-        count,
+    Sizes {
         room: (width - button - taken).max(0.0),
         pad,
+        inside: look::GROUP_PAD,
         least: look::TAB_MIN_WIDTH,
         most: look::TAB_MAX_WIDTH,
     }
 }
 
 impl App {
-    /// Where the tabs of the row are (`tab_row.rs`).
-    pub(super) fn tab_geometry(&self) -> TabRow {
-        row_of(
-            self.tabs.len(),
-            self.window_width,
-            self.chrome.is_some(),
-            self.window_edge(),
-        )
+    /// The labels of the groups of tabs.
+    pub(super) fn group_labels(&self) -> Vec<group_view::Label> {
+        let mut labels: Vec<group_view::Label> = Vec::new();
+        for id in self.tabs.iter().filter_map(|tab| tab.group) {
+            if labels.iter().all(|label| label.group != id) &&
+                let Some(group) = self.tabs.group(id)
+            {
+                labels.push(group_view::Label::new(group, self.tabs.tabs_of(id).len()));
+            }
+        }
+        labels
+    }
+
+    /// Where everything in the row of tabs is (`group_row.rs`).
+    pub(super) fn tab_strip(&self, labels: &[group_view::Label]) -> Strip {
+        let entries = group_row::entries(self.tabs.iter().map(|tab| tab.group), |id| {
+            labels
+                .iter()
+                .find(|label| label.group == id)
+                .map(|label| (label.width, label.folded))
+        });
+        let sizes = row_sizes(self.window_width, self.chrome.is_some(), self.window_edge());
+        Strip::new(&entries, sizes)
+    }
+
+    /// The row as it is now.
+    pub(super) fn strip_now(&self) -> Strip {
+        self.tab_strip(&self.group_labels())
+    }
+
+    /// What the pointer is on in the row.
+    fn pointed_at(&self) -> Option<Hit> {
+        self.strip_now().hit(self.tabs_pointer?, self.tab_scroll)
     }
 
     /// What stands on each tab beside its words.
@@ -82,10 +110,32 @@ impl App {
             .collect()
     }
 
+    /// The groups of tabs, for the accessibility tree and the keyboard.
+    pub(super) fn group_facts(&self) -> Vec<access::GroupFact> {
+        let mut facts: Vec<access::GroupFact> = Vec::new();
+        for (first, tab) in self.tabs.iter().enumerate() {
+            let Some(group) = tab.group.and_then(|id| self.tabs.group(id)) else {
+                continue;
+            };
+            if facts.last().is_none_or(|fact| fact.id != group.id) {
+                facts.push(access::GroupFact {
+                    id: group.id,
+                    name: group.label().to_owned(),
+                    folded: group.folded,
+                    first,
+                    count: self.tabs.tabs_of(group.id).len(),
+                });
+            }
+        }
+        facts
+    }
+
     /// The tab that the pointer is on.
     pub(super) fn pointed_tab(&self) -> Option<usize> {
-        self.tab_geometry()
-            .tab_at(self.tabs_pointer?, self.tab_scroll)
+        match self.pointed_at()? {
+            Hit::Tab(index) => Some(index),
+            Hit::Label(_) => None,
+        }
     }
 
     /// The words of a tab: its title, and what its page is using, if it is using something (rule
@@ -126,8 +176,8 @@ impl App {
     /// Where the keyboard goes when a tab has just been shown: if it was in the row, it stays
     /// there, on the tab that is shown; otherwise it is where a new page of that kind puts it.
     fn focus_after_showing(&self) -> Focus {
-        if matches!(self.focus, Focus::Tab(_)) {
-            return Focus::Tab(self.tabs.active_index());
+        if let Some(in_row) = self.focus.after_showing(self.tabs.active_index()) {
+            return in_row;
         }
         match self.tabs.active().content {
             Content::Start(StartPage::NewTab) => Focus::Address,
@@ -144,7 +194,7 @@ impl App {
         self.refresh_report_text();
         self.refresh_settings();
         self.refresh_bookmarks();
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
@@ -162,8 +212,12 @@ impl App {
 
     /// Scrolls the row, if it has to be, so that the tab that is shown is in sight.
     fn reveal_active(&mut self) -> Task<Message> {
-        let row = self.tab_geometry();
-        let wanted = row.reveal(self.tabs.active_index(), self.tab_scroll);
+        self.reveal_in_row(Hit::Tab(self.tabs.active_index()))
+    }
+
+    /// Scrolls the row, if it has to be, so that a tab or a label is in sight.
+    pub(super) fn reveal_in_row(&mut self, hit: Hit) -> Task<Message> {
+        let wanted = self.strip_now().reveal(hit, self.tab_scroll);
         if (wanted - self.tab_scroll).abs() < 0.5 {
             return Task::none();
         }
@@ -175,6 +229,29 @@ impl App {
                 y: None,
             },
         )
+    }
+
+    /// Folds or opens a group, as a press on its label does (rules GR8 and GR9).
+    pub(super) fn toggle_group(&mut self, id: GroupId) -> Task<Message> {
+        let Some(name) = self.tabs.group(id).map(|group| group.label().to_owned()) else {
+            return Task::none();
+        };
+        let show = match self.tabs.toggle_folded(id) {
+            Ok(show) => show,
+            Err(_) => {
+                self.tabs_said = Some(strings::GROUP_CANNOT_FOLD.to_owned());
+                return Task::none();
+            },
+        };
+        let before = self.focus;
+        let shown = show.map_or_else(Task::none, |index| self.show_tab(index));
+        let folded = self.tabs.group(id).is_some_and(|group| group.folded);
+        self.tabs_said = Some(strings::group_folded(&name, folded));
+        let kept = before.after_folding(id, self.focus);
+        if kept != self.focus {
+            return shown.chain(self.set_focus(kept));
+        }
+        shown.chain(self.reveal_in_row(Hit::Label(id)))
     }
 
     /// Shows the tab in this place (rule TB6). What the tab that was shown kept for itself goes
@@ -189,6 +266,7 @@ impl App {
         ) else {
             return Task::none();
         };
+        self.leave_history_menu();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
@@ -250,11 +328,8 @@ impl App {
             return Task::none();
         }
         if let Some(engine) = &mut self.engine {
-            engine.close_tab(index);
-            // The list may pass a folded group by (rule GR9), which the engine does not know of.
-            if was_shown {
-                engine.select_tab(self.tabs.active_index());
-            }
+            // The list says which tab comes, which may be past a folded group (rule GR9).
+            engine.close_tab(index, self.tabs.active_index());
         }
         if was_shown {
             // Another tab is shown in its place: what the closed tab kept goes with it (what it
@@ -350,6 +425,16 @@ impl App {
 
     /// Moves the shown tab one step, as the keys do (rules TB7 and GR6).
     fn step_tab(&mut self, by: isize) -> Task<Message> {
+        // With the keyboard on a label the whole group moves (rule GR7).
+        if let Focus::Group(id) = self.focus {
+            let moves = self.tabs.move_group(id, by);
+            let mut tasks: Vec<Task<Message>> = moves
+                .into_iter()
+                .map(|(from, to)| self.follow_move(from, to))
+                .collect();
+            tasks.push(self.reveal_in_row(Hit::Label(id)));
+            return Task::batch(tasks);
+        }
         match self.tabs.step(self.tabs.active_index(), by) {
             Some((from, to)) => self.follow_move(from, to),
             None => Task::none(),
@@ -392,33 +477,54 @@ impl App {
     /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
     /// no tab is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
-        let row = self.tab_geometry();
+        if !self.hand.is_down() {
+            return Task::none();
+        }
+        let strip = self.strip_now();
         let scroll = self.tab_scroll;
-        match self.hand.pointer(&row, point.x, scroll) {
+        let tabs = &self.tabs;
+        match self.hand.pointer(point.x, |from| {
+            strip.place_at(point.x, scroll, from, |id| tabs.span(id))
+        }) {
             Some((from, to)) => self.move_tab(from, to),
             None => Task::none(),
         }
     }
 
-    /// The left button was pressed on a tab: it is shown, and it can be dragged.
+    /// The left button was pressed on the row. A tab is shown, and it can be dragged; a label
+    /// waits for the button to be let go.
     pub(super) fn tabs_pressed(&mut self) -> Task<Message> {
+        self.label_pressed = None;
+        self.tabs_said = None;
         let Some(x) = self.tabs_pointer else {
             return Task::none();
         };
-        let Some(index) = self.tab_geometry().tab_at(x, self.tab_scroll) else {
-            return Task::none();
+        let index = match self.pointed_at() {
+            Some(Hit::Tab(index)) => index,
+            Some(Hit::Label(id)) => {
+                self.label_pressed = Some(id);
+                return Task::none();
+            },
+            None => return Task::none(),
         };
         let shown = self.show_tab(index);
         self.hand.press(index, x);
         shown
     }
 
+    /// The left button was let go over the row: on the label that it was pressed on, that
+    /// folds or opens the group.
+    pub(super) fn tabs_released(&mut self) -> Task<Message> {
+        self.hand.release();
+        match self.label_pressed.take() {
+            Some(id) if self.pointed_at() == Some(Hit::Label(id)) => self.toggle_group(id),
+            _ => Task::none(),
+        }
+    }
+
     /// The middle button was let go over the row: the tab under it closes (rule TB5).
     pub(super) fn tabs_middle(&mut self) -> Task<Message> {
-        let Some(x) = self.tabs_pointer else {
-            return Task::none();
-        };
-        match self.tab_geometry().tab_at(x, self.tab_scroll) {
+        match self.pointed_tab() {
             Some(index) => self.close_tab(index),
             None => Task::none(),
         }
@@ -553,6 +659,57 @@ impl App {
             .collect()
     }
 
+    /// What the window says of the field and its panel, for the page test of typing.
+    pub(super) fn typing_facts(&self) -> check_typing::Facts {
+        check_typing::Facts {
+            field: self.tabs.active().address.clone(),
+            panel: self.suggestions.as_ref().map(|panel| {
+                (
+                    panel.rows.len(),
+                    panel.enter_line().spoken(),
+                    panel.highlighted,
+                )
+            }),
+        }
+    }
+
+    /// Writes the two pages of the page test of typing into the folder of the profile, keeps the
+    /// bookmark that the run starts with, and sets the script up.
+    pub(super) fn start_typing_check(&mut self) -> Result<(), String> {
+        let folder = self
+            .options
+            .profile
+            .clone()
+            .ok_or("the page test of typing needs a profile folder")?
+            .join("typing-pages");
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("the folder of the pages could not be made: {error}"))?;
+        let mut addresses = Vec::new();
+        for (name, contents) in check_tabs::PAGES.into_iter().take(2) {
+            let path = folder.join(name);
+            std::fs::write(&path, contents)
+                .map_err(|error| format!("{name} could not be written: {error}"))?;
+            let url = Url::from_file_path(&path)
+                .map_err(|()| format!("{name} has no file address"))?
+                .to_string();
+            addresses.push(url);
+        }
+        let pages: [String; 2] = addresses
+            .try_into()
+            .map_err(|_| "there are not two pages".to_owned())?;
+        let (title, address) = check_typing::BOOKMARK;
+        self.bookmarks
+            .bookmarks
+            .add_link(&[], title, address, history::now());
+        self.options.address = Some(pages[0].clone());
+        self.script = Some(Script::typing(
+            pages,
+            self.options.check_typing_enter.as_deref(),
+            self.options.screenshot.clone(),
+        ));
+        Ok(())
+    }
+
     /// Writes the three pages of the page test into the folder of the profile, and sets the script
     /// up. In the first run (`again` is false) the profile is made to ask for the tabs of last
     /// time, and the first page is the one that the window starts with; in the second, the window
@@ -632,7 +789,8 @@ mod tests {
     fn a_full_row_leaves_room_for_the_windows_border() {
         let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
         for edge in [0.0, look::EDGE_WIDTH] {
-            let row = row_of(40, 600.0, true, edge);
+            let entries = group_row::entries((0..40).map(|_| None), |_| None);
+            let row = Strip::new(&entries, row_sizes(600.0, true, edge));
             let used =
                 2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
             assert_eq!(used, 600.0, "{edge}");
@@ -641,8 +799,8 @@ mod tests {
 
     #[test]
     fn the_windows_buttons_take_their_room_from_the_row() {
-        let with = row_of(40, 600.0, true, 0.0).room;
-        let without = row_of(40, 600.0, false, 0.0).room;
+        let with = row_sizes(600.0, true, 0.0).room;
+        let without = row_sizes(600.0, false, 0.0).room;
         assert_eq!(without - with, title_bar::BUTTONS_ROOM);
     }
 

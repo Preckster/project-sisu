@@ -762,6 +762,9 @@ pub enum GamepadHapticEffectType {
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct WebResourceRequest {
+    /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
+    /// for a request that belongs to no tab.
+    pub webview_id: Option<WebViewId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
@@ -1229,6 +1232,9 @@ pub enum ScreenshotCaptureError {
     CouldNotReadImage,
     /// The WebView that this screenshot request was made for no longer exists.
     WebViewDoesNotExist,
+    /// WebRender's drawing thread has ended, and no picture is made any more. The browser has
+    /// to be started again.
+    DrawingStopped,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
