@@ -336,6 +336,8 @@ The download appears only after all the parts passed. In run 50638499611 the bui
    - **GStreamer fetches nothing by itself, issue #569:** `python3 etc/ci/check_media_network.py target/debug/servoshell` gives a video element an HLS playlist that names a second one on another server, with no proxy, with the proxy of the environment and with the browser's proxy preference, and fails if anything asks for the second one ([`media/gstreamer-plugins.md`](media/gstreamer-plugins.md)). It takes about 20 s.
 4. **The programs of `preck/` that are built and run**, one line each, in alphabetical order:
    - **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it.
+     Each line of the test ends with the time that the check took, so when the step gets slower the log says which check did (issue #954).
+     The test server answers on `127.0.0.1` and on `::1`: the pages of another site are asked for as `localhost`, which the engine looks for at `::1` first, and on Windows a refused connection takes about two seconds before the next address is tried.
      It loads five pages (a form with a file among them), a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`).
      It is the place in the workflow that was kept free for #5.
      Since issue #85 page content runs in content processes by default, so this run also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
