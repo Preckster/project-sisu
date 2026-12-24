@@ -40,9 +40,6 @@ pub(crate) struct ImageBitmapRenderingContext {
     origin_clean: Cell<bool>,
     #[no_trace]
     image_key: Cell<Option<ImageKey>>,
-    /// Whether the image has been added to WebRender (first render uses add_image,
-    /// subsequent renders use update_image).
-    image_added: Cell<bool>,
 }
 
 impl ImageBitmapRenderingContext {
@@ -55,7 +52,6 @@ impl ImageBitmapRenderingContext {
             bitmap: DomRefCell::new(None),
             origin_clean: Cell::new(true),
             image_key: Cell::new(None),
-            image_added: Cell::new(false),
         }
     }
 
@@ -73,29 +69,44 @@ impl ImageBitmapRenderingContext {
         )
     }
 
+    /// The image is added at once, as one transparent pixel, and only changed from then on.
     pub(crate) fn set_image_key(&self, image_key: ImageKey) {
         self.image_key.set(Some(image_key));
+        self.send_image(image_key, Self::nothing(), None);
     }
 
+    /// What painting is given when there is nothing to show: an image has to have pixels.
+    fn nothing() -> Snapshot {
+        Snapshot::cleared(Size2D::new(1, 1))
+    }
+
+    /// Returns whether a new frame is needed to show the image.
     pub(crate) fn update_rendering(&self, epoch: Epoch) -> bool {
         let Some(image_key) = self.image_key.get() else {
             return false;
         };
 
-        // An image without pixels cannot be given to painting. Then, as in the blank bitmap mode,
-        // the canvas shows nothing: the image it has, if any, becomes one transparent pixel (its
-        // key cannot be used again once the image is deleted), and otherwise none is added yet.
-        let bitmap = self
+        // Without a bitmap (the blank bitmap mode), and with one that has no pixels, the canvas
+        // shows nothing. The image is not deleted: its key could not be used again.
+        let snapshot = self
             .bitmap
             .borrow()
             .as_ref()
             .filter(|bitmap| !bitmap.size().is_empty())
-            .cloned();
-        let snapshot = match bitmap {
-            Some(bitmap) => bitmap,
-            None if self.image_added.get() => Snapshot::cleared(Size2D::new(1, 1)),
-            None => return false,
+            .cloned()
+            .unwrap_or_else(Self::nothing);
+        self.send_image(image_key, snapshot, Some(epoch));
+        true
+    }
+
+    /// Changes the image in painting, for the rendering update `epoch`, or adds it if that is
+    /// `None`.
+    fn send_image(&self, image_key: ImageKey, snapshot: Snapshot, epoch: Option<Epoch>) {
+        // Here we get the paint API from the canvas element's window.
+        let HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(ref canvas) = self.canvas else {
+            return;
         };
+        let canvas: &HTMLCanvasElement = canvas;
 
         let size = snapshot.size();
         let format = match snapshot.format() {
@@ -112,19 +123,13 @@ impl ImageBitmapRenderingContext {
         };
         let data = SerializableImageData::Raw(shared.shared_memory());
 
-        // Here we get the paint API from the canvas element's window.
-        if let HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(ref canvas) = self.canvas {
-            let canvas: &HTMLCanvasElement = canvas;
-            let doc = canvas.owner_document();
-            let paint_api = doc.window().paint_api();
-            if self.image_added.get() {
-                paint_api.update_image(image_key, descriptor, data, Some(epoch));
-            } else {
-                paint_api.add_image(image_key, descriptor, data, false);
-                self.image_added.set(true);
-            }
+        let doc = canvas.owner_document();
+        let paint_api = doc.window().paint_api();
+        if epoch.is_some() {
+            paint_api.update_image(image_key, descriptor, data, epoch);
+        } else {
+            paint_api.add_image(image_key, descriptor, data, false);
         }
-        false
     }
 
     /// <https://html.spec.whatwg.org/multipage/#set-an-imagebitmaprenderingcontext's-output-bitmap>
