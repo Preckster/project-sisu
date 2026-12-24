@@ -53,7 +53,7 @@ These other workflows are **not** among the six and are not required checks:
 
 - `.github/workflows/release-build.yml`: it does not run for pull requests or pushes, only when a release is published (or by hand), and it attaches a Windows zip of the browser window to that release ([Releases](#releases)).
 - `.github/workflows/codeql.yml`: it scans the code once a week ([Code scanning](#code-scanning)).
-- `.github/workflows/windows-start-loop.yml`: it is started by hand ("The start loop" under [Rules](#rules-that-the-workflows-follow)).
+- `.github/workflows/windows-start-loop.yml`: it is started by hand ("The start loop" under [What every workflow has in common](#what-every-workflow-has-in-common)).
 - `.github/workflows/job.yml`: it is started by hand too and runs one script of a branch ([Jobs by hand](#jobs-by-hand)).
 - `.github/workflows/windows-lockdown.yml` (issue #944): it runs `cargo test -p preck-process` on `windows-11-arm` and `windows-2025`, so that the pieces of the Windows lockdown are shown on Windows 11 and Windows Server 2025 beside the Windows Server 2022 of the Windows check. It runs for a pull request into `dev` or `main` that changes `preck/process/` or the workflow itself, and at no other time. Windows 10 has no runner and is tried by a person.
 
@@ -73,6 +73,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `Wait for a server of a check (etc/ci/wait_for_server.py)`: the tests of the wait for [the servers that a check starts](#the-servers-that-a-check-starts).
 - `Rules of the build cache (etc/ci/check_build_cache.py)`: what the workflows may do with the build cache (below).
 - `Tests of the runner of a job started by hand (etc/ci/job_run.py)`: see [Jobs by hand](#jobs-by-hand).
+- `Tests of the clean-up of the branches of jobs (etc/ci/job_branches.py)`: which branches of jobs are deleted, see [Jobs by hand](#jobs-by-hand).
 - `Tests of the check of a release's tag (etc/ci/check_release_version.py)`: the tag against the version of the program, see [Releases](#releases).
 - `Tests of the list of retried tests (etc/ci/flaky_tests.py)`: what names the tests that passed only on a retry in the two build workflows.
 - `Tests of the runs of the smoke test side by side (etc/ci/smoke_runs.py)`: what runs the runs of the headless smoke test at the same time (below): that they do run at the same time, that a failed run and one that does not end fail the step, and that no output is lost.
@@ -208,6 +209,7 @@ An entry that no package needs any more is taken out in the same way, in both fi
 - **writes, without keeping them, the page of a build with the `boa` feature and of one without it** (`preck-js`, which is where the feature is). The first must hold `boa_engine` with the line "Copyright (c) 2019 Jason Williams", and `wasmtime` with the text of the Apache License 2.0 with the LLVM exceptions; the second must hold neither. No program turns the feature on yet, so this is what shows that a program that does will list Boa;
 - **fails when a package of an Apache 2.0 licence has a NOTICE file that the page does not hold** (issue #179). Section 4(d) of the Apache licence asks that a copy of the attribution notices in a work's NOTICE file travel with the work, and `cargo about` writes the licence text of a package and not its NOTICE. For each program, for Linux and for Windows, the script reads the packages that the build uses (`cargo metadata --locked`, without our own packages and without the ones that only tests use), and for each one whose licence names Apache and that has a file called `NOTICE`, `NOTICE.txt`, `NOTICES.md` or the like at the top of its directory, requires every line of the file to be on the page. The message names the package and says what to do: put the file on the page (an entry in `about.toml`), or, if someone has read it and it does not belong there, add the package to `NOTICES_REVIEWED` in the script, with the reason. No package of the three programs has such a file at the moment, so the check passes without any entry; the self-test makes up packages that do and shows that the check fails for them and passes once the page holds the text. SpiderMonkey's source tree holds NOTICE files in the Python tools under `third_party`, which are not in a build, and only the top of a package's directory counts;
 - **fails when `cargo-about` is not the version the tree is written for** (`CARGO_ABOUT_VERSION` in the script), because another version can write another page;
+- **tries again when a licence file could not be taken** (issue #1297). The entries of `about.toml` for the packages of Iced download the file from Iced's repository. When that fails, `cargo about` only warns, exits with 0 and writes the licence's standard wording without the copyright notice. The script reads the warning, runs `cargo about` again after 10, 30 and 90 seconds, and then fails with the warning, which names the package and the reason;
 - **needs no build.** It reads `Cargo.lock` and the manifests, and the crates in Cargo's cache; `cargo-deny` has put them there just before.
 
 A pull request that adds or updates a dependency, changes a feature of a published program, or changes `about.toml` or `etc/about.hbs`, and does not write the pages again, fails here. **Run it yourself:** `python3 etc/ci/licence_pages.py check`. **To make it pass,** `python3 etc/ci/licence_pages.py write` and commit the three pages. `python3 etc/ci/licence_pages.py fill <tag>` is not part of the check: a release build runs it to put its tag into the pages before it compiles (docs/releasing.md, step 2).
@@ -295,6 +297,8 @@ It adds the time of compiling Boa and Wasmtime in check mode.
 
 **servoshell on Boa.** Another step, since issue 14 of milestone 4 (`design/boa-swap/milestone-4.md`, decisions D1 to D4; issue #443), checks the Boa build of `servoshell`: `cargo check --locked -p servoshell --no-default-features --features boa,default_engine,media-gstreamer`. It is what `./mach build --features boa` builds (`mach` turns the default features off and gives `default_engine`, the media stack and `boa`, without `js_jit` and `spidermonkey`; see [building.md](building.md#building-with-boa-the-experimental-engine)), checked and not built: `preck-js` and the four scripting crates (`script`, `script_bindings`, `script_webcrypto`, `script_webgpu`), `layout`, `servo` and `servoshell` are type-checked and borrow-checked with every web feature of a real build and the developer tools. `script`, `script_webcrypto`, `script_webgpu`, `servo` and `servoshell` have the features `spidermonkey` (the default) and `boa`, as `script_bindings` has, each handed on to `js`, `script_bindings`, `malloc_size_of` and the crates below it; with both engines on, the build is SpiderMonkey's only, so the check turns the default off. **Until issue 14 this step was a ratchet** (issue 1 of the milestone, decision D2): `cargo check` of `script` ended with status 101 while files did not build, and a script compared the files with an error with lists of the files that did not build yet, one list for each issue of the milestone (`docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt`), and failed for a file that had an error and was on no list, and for a listed file that had none, so that a list only shrank. The last lists, 17 files of issue 3 (tracing) and one of issue 4, were emptied by issue 14, which also fixed the errors that stood behind them in `layout`, `servo` and `servoshell` (there were none: those crates name no engine) and in the stand-in; the lists, the ratchet, `script_on_boa.py manifests` and `stand-ins` and `script_on_boa.sh` are gone, and **a file that stops building on Boa fails this step**. The step also runs the self-test of `stub_count.py` and prints `stub_count.py --scripting`: the count of `js::boa_stub!` in the scripting crates and the stand-in, by the marker of the milestone that ports the path (decision D3: `5`, `6a` to `6e`, `7`, `8`, `9`, never an issue of milestone 4; a stub with another marker fails the step). The warnings of the build are not turned into errors: a file of `script` that carries two engines has imports that only one of them uses (75 warnings of `servo-script` on Boa when issue 14 was written). **Run it yourself**, in a checkout that has built the workspace once: the command above. The build itself is a step of the Linux job (below).
 
+**The browser without content processes (issue #1211).** Every build of the browser has the feature `multiprocess`, but it can be left out: `servo` has it in its default features only, and the workspace depends on `servo` without them. The C API (`ffi/capi`) does not name the feature. A last step keeps that build compiling: `cargo check --locked -p servo-capi`, which builds `servo` and `servo-constellation` without it. The tests of `servo-constellation` need the feature, and say so when it is missing.
+
 ### Documents only
 
 **What is skipped, and when (issue #566).** `Linux build and test` and `Windows build and test` each begin with a small job (`Linux changed files` and `Windows changed files`) that runs `python3 etc/ci/builds_needed.py decide`; `Clippy`, which is one job, runs it in its second step. It reads the list of files that the pull request changes: the checked-out merge commit against its first parent, the base branch, with a renamed file listed under both names. The builds are skipped only when **all** of this holds:
@@ -337,7 +341,7 @@ Pushes to `dev` and `main` and pull requests into `main` run everything.
 **Why (issue #477).** `Linux build and test` and `Windows build and test` used to run every step one after another in one job: on pull request #476, 39 and 40 minutes, of which the build itself was 5 and 7 (the build cache works, [below](#the-build-cache)). The rest was set-up and tests that do not depend on one another. Each workflow now has:
 
 1. **One job for each part**, with a fixed name, so that it can be required: the parts run at the same time, each on a runner of its own, each with the same set-up (checkout, tools, its store of compiled crates, the system packages or the Rust toolchain) and then the steps of its own part. The list of steps is written once, in the job `build` (the YAML anchor `part-steps`), and the other parts run the same list; every other step is skipped by `github.job`, the job's id, in its `if:`. A skipped step costs nothing, so the file keeps the steps in one list, in the alphabetical order of their `cargo test` commands, which `etc/ci/check_checks_doc.py` reads.
-2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which needs all the parts, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#rules-that-the-workflows-follow)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). A part that was wanted must have succeeded and every other must be skipped.
+2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which needs all the parts, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#what-every-workflow-has-in-common)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). A part that was wanted must have succeeded and every other must be skipped.
 3. **On a push to `dev` only, a job that deletes older stores** (`Linux stores, older ones deleted`, `Windows ...`; [below](#the-build-cache)).
 
 | Linux part | Runs |
@@ -385,7 +389,7 @@ The download appears only after all the parts passed. In run 50638499611 the bui
 
 **Adding a test step.** Write it in the place its command takes in the alphabetical order, with `if: ${{ !cancelled() && github.job == '<part>' }}` where `<part>` is `build`, `unit`, `engines`, `pages` or `boa` on Linux and `build`, `window` or `unit` on Windows; put it in the part whose time it adds the least to, and add its row to [Tests of each crate](#tests-of-each-crate) as before. A step that needs the build of its part (the checks after `./mach build`) keeps `steps.<id>.conclusion == 'success'` in its condition, as before. A new part is a row of `PARTS` in `etc/ci/builds_needed.py`, a job like the others, its id in the `needs` of the last job and of the job that deletes older stores, its name in [The required checks](#the-required-checks) (`etc/ci/check_checks_doc.py` fails until all of that is done) and, by the owner or the orchestrator, in the two rulesets.
 
-**Times.** Before and after on three runs each: [Before and after issue #477](#before-and-after-issue-477).
+**Times.** Before and after on three runs each: [Before and after issue #477](checks/history/times.md#before-and-after-issue-477).
 
 ### The required checks
 
@@ -496,7 +500,7 @@ done
    Without the variable those two tests do nothing.
    Other tests of `servo-net` read Microsoft's downloaded list of distrusted certificates from the runner and trust lists made for them, one of them written below a key of the user's registry that the test deletes again (issue #875).
 7. **Tests of each crate: the `cargo test` commands of the table [Tests of each crate](#tests-of-each-crate)**, one step each, in the order of the table. `./mach test-unit` covers none of them. The table says what each is and which of them run on Linux only.
-8. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
+8. **Report.** The disk and memory used (see [Runner usage](checks/history/times.md#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
 
@@ -824,7 +828,7 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-js-check -p preck-dom-check` | Linux | JavaScript engine tests, issue #39, and the model of the DOM structs, issue #142, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`. Both builds must pass. The packages and features of both commands are repeated in `preck/dom-check/tests/compile_fail.rs` (`OUTER`); change them together. The doc tests of `preck-js-check` (`borrow_rules`, issue 19) run in it as well. `./mach test-unit` covers none of them. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-js-measure` | Linux | The program of the measurement of Boa against SpiderMonkey ([`measurements/boa-vs-spidermonkey.md`](measurements/boa-vs-spidermonkey.md), issue #6), built with SpiderMonkey: the tests run it on small files and check what it reports (`ok`, `threw`, `aborted`, the promise jobs of a file, the stand-in for the page). `./mach test-unit` covers none of them. |
 | `cargo test -p preck-js-measure --no-default-features --features boa` | Linux | The same tests with the program built on Boa, so that both engines give the same answers to them. |
-| `cargo test -p preck-media` | Linux | The protocol between a content process and its media process and both ends of it (issue #460, section 8.4 of [`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md)), with a pretended player and no media library: a clip plays from start to end over the real channel; each end refuses what the other may not send (one test for each limit); a frame block is not written before it is done with; a media process that ends or stops answering gives every player an error, and so does a panic of the thread that reads it or a frame in a block that can still be shrunk; what waits for a player is bounded; both ends sleep while there is nothing to do. `tests/starting.rs`: a backend that has its media process started when it is needed does so at the first player and again after one is lost, reports the lost one, gives an error where none can be started, and does not count the time of a start as time without an answer. |
+| `cargo test -p preck-media` | Linux | The protocol between a content process and its media process and both ends of it (issue #460, section 8.4 of [`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md)), with a pretended player and no media library: a clip plays from start to end over the real channel; each end refuses what the other may not send (one test for each limit); a frame block is not written before it is done with; a media process that ends or stops answering gives every player an error, and so does a panic of the thread that reads it or a frame in a block that can still be shrunk; what waits for a player is bounded; both ends sleep while there is nothing to do. `tests/starting.rs`: a backend that has its media process started when it is needed does so at the first player and again after one is lost, reports the lost one, gives an error where none can be started, and does not count the time of a start as time without an answer. `tests/sound.rs`: the pipe of the sound, with pretended devices: a flood neither makes the reader wait nor grows its memory; samples in pieces arrive unchanged; a writer that stops gives silence; a muted stream is silent; a device that is missing, goes and comes back; the players of one process are added up; the offset with a device of 200 ms latency. |
 | `cargo test -p preck-process` | Linux and Windows | The crate through which every child process is started (issue #90, [`design/process-launch.md`](design/process-launch.md)). One item for each test file [below](#cargo-test--p-preck-process). |
 | `cargo test -p preck-process --release --test lockdown_log` | Linux | A release build does not contain that mode (issue #935): neither its lines nor the names of its variables are in a program that has the whole lockdown in it, and a child that is told to log starts and writes nothing. It runs without `sccache`, so that nothing of a release build goes into the build cache; it compiles some 30 small crates, under a minute. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
@@ -989,7 +993,7 @@ the Windows job does not build Boa.
   since issue #94, that the few files which describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and the others of `MACHINE_INFORMATION`) can be read and nothing next to them (`/proc/self/status`, a path with `..`, an open to write), and that a read which is allowed leaves no line in the log;
   that the child's first line in the log is `preck-lockdown: content process <number>: open, socket and exec are refused ...`, which the smoke test with `--sandbox` requires of every content process;
   since issue #621, that the child finds nothing of the process that started it in `/proc` (a made-up secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`), also through the lockdown's own descriptor of `/`, under a mount namespace and under Landlock, while the same child with no lockdown finds all five, that what is next to the listed files (`cgroup.procs`, `cpuidle`, `vulnerabilities`) cannot be opened, that every call that changes a file's mode, owner, size, times or attributes is refused and logged and leaves the file as it was, and that the files which describe the machine are read under either rule;
-  since issue #937, that what is not on the allow list is refused and named (among them `kill`, `tgkill` of another process, `clone` with each namespace flag, `setns`, `fallocate`, an `ioctl` off the short list, `bind`, `connect`, mapping a file as code with `mmap`, memory made writable and executable, `memfd_create` without `MFD_NOEXEC_SEAL` (a unit test has the rules of a kernel without the flag), setting another limit than that on descriptors, each call that sends or receives with `MSG_OOB`, a `getsockopt` for anything but `SO_SNDBUF`, attaching a socket filter with `setsockopt`), each of which a child with no lockdown is not refused with `EPERM`, that what the list gives works, that a call newer than the list gets `ENOSYS`, that the limit on addresses is set, and the one on threads in a mount namespace and not under Landlock.
+  since issue #937, that what is not on the allow list is refused and named (among them `kill`, `tgkill` of another process, `clone` with each namespace flag, `setns`, `fallocate`, an `ioctl` off the short list, `bind`, `connect`, mapping a file as code with `mmap`, memory made writable and executable, `memfd_create` without `MFD_NOEXEC_SEAL` (a unit test has the rules of a kernel without the flag), setting another limit than that on descriptors, each call that sends or receives with `MSG_OOB`, a `getsockopt` for anything but `SO_SNDBUF`, attaching a socket filter with `setsockopt`, on x86-64 `arch_prctl`), each of which a child with no lockdown is not refused with `EPERM`, that what the list gives works, that a call newer than the list gets `ENOSYS`, that the limit on addresses is set, and the one on threads in a mount namespace and not under Landlock.
 - `tests/lockdown_log.rs`: Since issue #935, on Linux, the mode that logs what an allow list would refuse ([`design/process-lockdown-linux.md`](design/process-lockdown-linux.md), 2.8) in a real child:
   a call that is not listed is written once and runs, also with every signal blocked (without the setting the same calls are refused);
   a new process is written and a new thread is not;
@@ -998,6 +1002,7 @@ the Windows job does not build Boa.
   a child that has a second thread is not started;
   without the variable nothing is.
 - `tests/media_lockdown.rs`: Since issue #460, on Linux, the lockdown of the media process ([`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md), section 8.3) in a real child, under a mount namespace and under Landlock: that the threads of another program of the user do not count against the limit on threads (set in a mount namespace, none under Landlock), that under Landlock threads with the default stack end with `EAGAIN` before there are as many as the limit on addresses holds stacks (issue #1236), and that on a kernel without `MFD_NOEXEC_SEAL` (stood for by a filter) shared memory is made and sent without it (issue #1154); the listed files can be read, also through a link, and no other;
+  the writing end of the sound's pipe is kept, and the pipe ends with the child;
   nothing can be written, created, renamed or removed, with the system call filter and without it;
   no program and no new process can be started;
   no socket can be made or connected;
@@ -1210,7 +1215,7 @@ a count above zero fails the test.
 
 ## The window with pages in content processes
 
-Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (`Linux build and test` after the same checks without it, `Windows build and test` in its window part), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back; it then ends the processes again and checks that asking for another address leaves the crash too. A second test in the same file starts `preck-shell --check-location --multiprocess` and checks that a content process is started. It is not one of the six checks' names; it is part of the two build checks.
+Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (`Linux build and test` after the same checks without it, `Windows build and test` in its window part), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back with its scripts (issue #1030); it then ends the processes again and checks that asking for another address leaves the crash too, and last that the process of an empty page (`about:blank`), which is not fetched, also leaves the page for a crashed tab. A second test in the same file starts `preck-shell --check-location --multiprocess` and checks that a content process is started. It is not one of the six checks' names; it is part of the two build checks.
 
 **What the page tests leave out with content processes**, each marked in its test: `blocker_no_tab` that the requests still on the way when their tab is closed arrive with blocking off, and that each is asked about with blocking on (they are not sent on; that none arrives with blocking on is still checked), `downloads_page` that the sandboxed frame asks for its file (it never does; that no row is offered is still checked), and `permission_page` what the window keeps of a clipboard read that the broker refuses before the window hears of it (issue #1061).
 
@@ -1394,17 +1399,19 @@ The branch must be made from a `dev` that has the workflow. On any other branch,
 
 **What is kept.** One artefact for each part, `job-part-<n>`, for 7 days: `job.log`, `exit_code.txt` and what the script put there. The run's page shows the exit code, the minutes, `summary.md` and the last lines of the log. A part whose script did not end with 0 is red.
 
+**The branch goes when its run has ended (issue #1286).** `python3 etc/ci/job_branches.py` deletes the branches whose name begins with `job/` if every run on them, of any workflow, has ended, and each was cancelled or ended more than 24 hours ago. A cancelled run therefore does not hold its branch for those 24 hours. A branch with a run that waits or runs stays, and so does one with no run for the commit it points to (it may just have been pushed); no other branch is looked at. The project calls it once a day, with `gh` signed in to an account that may delete branches; nothing in this repository starts it. `--dry-run` prints every `job/` branch with what would happen to it and why, and changes nothing. The log and the results of a run do not need the branch: `gh run view` and `gh run download` work without it for as long as GitHub keeps them. To run a deleted branch's script again, push the branch again.
+
 **At most 16 of these jobs run at once**, over all runs, not counting those on `linux-arm`, which have one group of their own and so run one at a time, so that the checks of pull requests keep their places (on 23 December 2026 at 21:22 CET GitHub ran 107 jobs of this repository at once and 80 waited). Each job waits in one of 16 concurrency groups, its **place** (`queue: max`, up to 100 waiting in each). When a run starts, each of its parts takes the place with the least work before it: the sum of the time limits of the running and waiting parts of this workflow there. The job `Plan` reads them from GitHub, for which it, and no other job, has `actions: read`; a part's name says its place and its job's time limit (`Part 2 (place 7, 105 min)`), and a part of a branch whose `job.yml` is older and names no place is counted in the place of its run number among the first ten, with 105 minutes. A branch made before there were 16 places still uses the first ten only. If the list cannot be read, each part takes the place of its run number and the log of `Plan` says so. A place is chosen once: a part does not move when another place gets free earlier, and runs started within seconds of each other do not see one another. The work of the workflow's own steps is in `etc/ci/job_run.py`; `python3 etc/ci/job_run.py --self-test` tries it, and the `Style` check runs that.
 
 ## The build cache
 
-**What it is (issue #403).** Before, every run of `Linux build and test` and `Windows build and test` compiled the whole of Servo and its crates from nothing, on every round of every pull request and on every push to `dev`. Now each of the two jobs keeps what it compiled, and the next run takes it from there. On pull requests with a small change to a source file, the median job time went from 55.7 to 27.3 minutes on Linux and from 43.3 to 23.7 on Windows ([the figures](#the-figures-of-issue-403)).
+**What it is (issue #403).** Before, every run of `Linux build and test` and `Windows build and test` compiled the whole of Servo and its crates from nothing, on every round of every pull request and on every push to `dev`. Now each of the two jobs keeps what it compiled, and the next run takes it from there. On pull requests with a small change to a source file, the median job time went from 55.7 to 27.3 minutes on Linux and from 43.3 to 23.7 on Windows ([the figures](checks/history/build-cache.md#the-figures-of-issue-403)).
 
 **How it works.** The jobs use [`sccache`](https://github.com/mozilla/sccache) 0.21.0, Mozilla's compiler cache, as `RUSTC_WRAPPER`. For each compiler call it hashes everything the call reads (the compiler, the arguments, the source files, the compiled crates it links against) and keeps the result under that hash. A call with the same hash later gets the stored result and does not compile. On Linux `CCACHE=sccache` does the same for SpiderMonkey's own C++ files, which `cargo test` compiles from source (a Cargo feature set that the prebuilt library of `./mach build` does not cover; about 10 minutes of each of two steps before). The store is a folder on the runner's disk (`$RUNNER_TEMP/sccache`, set with `SCCACHE_DIR`, no network store), and an artefact carries the folder from one run to the next ([The parts' own stores](#the-parts-own-stores-issue-592)).
 
 **Why not the `target` folder.** That is the usual way, and it does not fit here. `target` is 73 GB after the Linux job; GitHub keeps 10 GB of caches for the whole repository. `sccache` keeps only compiled crates, compressed, some GB for a part.
 
-**Why not GitHub's cache (issue #592).** Until 24 December 2026 the parts shared one cache for each system, carried by `actions/cache` (`restore` at the start, `save` by a job of its own after a push to `dev`). One Linux and one Windows cache took 8.8 GB of the 10 GB that GitHub keeps for a repository, so there was no room for two generations, GitHub removed caches by itself and left jobs without one ([The caches in real runs](#the-caches-in-real-runs-issue-592)), and as good as all of each cache was read by the last run, so there was nothing to leave out. A higher limit costs money. Artefacts are counted apart and cost a public repository nothing. No workflow uses `actions/cache` any more, and `etc/ci/check_build_cache.py` in the `Style` check fails if one does ([above](#style)). [`release-build.yml`](#releases) has no store at all and does not switch `sccache` on, so a published build is compiled from nothing.
+**Why not GitHub's cache (issue #592).** Until 24 December 2026 the parts shared one cache for each system, carried by `actions/cache` (`restore` at the start, `save` by a job of its own after a push to `dev`). One Linux and one Windows cache took 8.8 GB of the 10 GB that GitHub keeps for a repository, so there was no room for two generations, GitHub removed caches by itself and left jobs without one ([The caches in real runs](checks/history/build-cache.md#the-caches-in-real-runs-issue-592)), and as good as all of each cache was read by the last run, so there was nothing to leave out. A higher limit costs money. Artefacts are counted apart and cost a public repository nothing. No workflow uses `actions/cache` any more, and `etc/ci/check_build_cache.py` in the `Style` check fails if one does ([above](#style)). [`release-build.yml`](#releases) has no store at all and does not switch `sccache` on, so a published build is compiled from nothing.
 
 **The hash and the key.** A store holds one entry for each compile, so a store from an older commit, or from before a change of `Cargo.lock`, is not wrong: it has some entries that nothing asks for. When the folder is over its size, `sccache` drops the entries that were used least recently.
 
@@ -1422,93 +1429,9 @@ The branch must be made from a `dev` that has the workflow. On any other branch,
 
 **How to clear it.** If a store is suspected (a build that is wrong only when it is warm), delete it and run again ([The parts' own stores](#the-parts-own-stores-issue-592)).
 
-### The figures of issue #403
-
-Median of five runs of each job, on pull requests with a small change, before and after. **Before:** the five last pull request runs on 17 December, before this change. **After:** five runs of the changed workflows on a branch of this issue. Each run is one base commit plus one small change to a source file, a different one each time (see the second table): the five were pushed in turn, each read the cache that the base commit had saved, the way a pull request reads the cache of `dev`, and wrote nothing (the save steps were skipped, as they are for a pull request). Only runs that passed with every step run (or skipped by the step's own condition: the saves, and on Windows the publish steps that only a push to `dev` runs) are counted. The issue's own figures, from the last 50 runs, are 47 minutes (90th percentile 62) for Linux and 39 (47) for Windows.
-
-| Job time, minutes | Linux | Windows |
-| --- | --- | --- |
-| Before: the five runs | 67.2, 50.2, 47.5, 65.5, 55.7 | 36.6, 44.7, 51.3, 43.2, 43.3 |
-| **Before: median** | **55.7** | **43.3** |
-| No cache (the first runs; the base commit's run also saved) | 65.9, 63.0, 69.8 | 39.7, 58.1 |
-| After: the five runs | 25.8, 27.3, 30.8, 27.8, 27.2 | 23.7, 30.7, 27.3, 23.4, 22.9 |
-| **After: median** | **27.3** | **23.7** |
-
-The five changes of the "after" runs, and what each cost (job minutes and the share of the Rust compiles that hit the cache, from `sccache --show-stats` in each run):
-
-| Small change | Linux | Windows |
-| --- | --- | --- |
-| A warning of `preck-process` (a library of the window and the broker) | 25.8, 98.22% | 23.7, 98.91% |
-| A debug message in `script` (the largest crate) | 27.3, 98.76% | 30.7, 99.15% |
-| A typo in a debug message of `net` | 30.8, 99.16% | 27.3, 99.03% |
-| A debug message in `layout` | 27.8, 99.50% | 23.4, 99.40% |
-| The message of an assertion in a test of `preck-blocker` | 27.2, 98.76% | 22.9, 99.88% |
-
-An earlier set of runs on empty commits (no change to any source file, the best case for a compiler cache) gave the same medians, 27.3 and 23.7, but with failed runs among them, so it is not the figure used. With a real change the slowest run of each job is 5 to 8 minutes slower than the fastest (Linux 25.8 to 30.8, Windows 22.9 to 30.7): the runners differ (the `./mach bootstrap` step alone took 2.2 to 10.5 minutes on Linux before), and the time of a run depends a little on how many crates sit above the one that changed. All ten runs passed. One Windows run (the test of the preck-blocker message) stopped for 28 minutes in the step `preck-shell --check-place`, which had no time limit of its own then (the job's is 150 minutes); it was cancelled and the run was repeated on the same commit and the same cache, and the repeat (22.9) is the figure.
-
-Where the time went, in one run of each (minutes; the steps that are not listed are the same before and after; the "after" run is the median run of the five):
-
-| Step | Linux before | Linux after | Windows before | Windows after |
-| --- | --- | --- | --- | --- |
-| Make room on the disk (new) | | 2.2 | | |
-| Restore the cache (new; only a push to `dev` saves) | | 1.4 | | 0.7 |
-| `./mach bootstrap`, or `.\mach fetch` and GStreamer | 2.3 | 3.1 | 3.1 | 2.7 |
-| Build | 6.7 | 3.4 | 12.1 | 2.6 |
-| Build the browser window | 2.7 | 2.0 | 5.7 | 1.5 |
-| `./mach test-unit` | 4.9 | 4.0 | 11.4 | 7.6 |
-| Tests with SpiderMonkey (`cargo test`, two steps) | 17.4 | 3.2 | | |
-| The rest | 10.7 | 8.0 | 13.0 | 8.6 |
-| **Job** | **44.7** | **27.3** | **45.3** | **23.7** |
-
-The test steps that remain are linking the test programs and running the tests, which no compiler cache can take away. On Windows the `./mach test-unit` step is still 7.6 minutes.
-
-**The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits above. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, the least recently used first, so the total can stand above 10 GB for a while after a push. Which cache it keeps is its choice, hence the deleting of older caches ([above](#the-build-cache)).
-
-**Left for later.** `./mach bootstrap` (the system packages, 2 to 10 minutes) could be cached; it was left out because `apt` packages need root to restore and the gain varies with the runner. The `Clippy` job (8 minutes) compiles the same crates with other flags, which `sccache` cannot share; it was left out of this issue's scope, which names the two build jobs.
-
-### The caches in real runs (issue #592)
-
-This section and the trial figures below are from the time of the shared cache.
-
-Read from the runs of `dev` and of pull requests from 22 December 2026, 05:35, to 23 December, 11:30 (all times here are UTC), and their job logs. No run was started for this.
-
-**Waiting runs of `dev`.** Each of the three workflows had 49 pushes, several times three within ten minutes (for example at 10:38, 10:43 and 10:46 on 23 December). No two runs of one workflow had jobs at the same time. Three runs of one workflow were unfinished at once only for up to 3 seconds, while GitHub cancelled the waiting run that a new push had replaced.
-
-**The caches after three pushes.** For each system, the last three pushes before 11:30 that saved a cache each ended with the older cache deleted. At 11:30 `dev` had one Linux cache (5,255,155,838 bytes) and one Windows cache (3,563,048,484 bytes), each the newest saved. With the small caches of [code scanning](#code-scanning) the repository held 9.15 billion bytes in caches; GitHub's limit is 10 GB.
-
-**We can be left without a cache, and were.** A run does not say when GitHub removes a cache, so the causes below are read from the order of events.
-
-| System | No cache | Jobs that found none | What came before |
-| --- | --- | --- | --- |
-| Linux | 22 December, from between 09:33 and 09:39 until 12:58 | 96, in 22 runs | A new Linux cache was saved at 09:28 and a new Windows cache at 09:35, while the older ones were still there: the jobs that delete them waited for a runner. By 09:39 both Linux caches were gone, the one saved 11 minutes before included. |
-| Windows | 23 December, until 04:01 (found missing at 03:06; last found on 22 December, 14:36) | 12, in 4 runs | The job that deletes the older Linux cache was cancelled (22 December, 15:14), so two Linux caches stayed beside the Windows cache. |
-
-So GitHub does not always keep the cache that was saved last. The time between a save and the deleting was 8 to 68 minutes for the 13 saves before 09:30 on 23 December whose older caches were deleted, and 31 seconds to 5 minutes for the 7 saves after, as the wait for a runner shrank. A short time makes a loss less likely but does not rule it out. For two caches of each system to fit in 10 GB, one Linux and one Windows cache together would have to stay under 5 GB, against 8.8 GB now; a higher limit costs money. Neither was done.
-
-Two other kinds of miss have nothing to do with the deleting. On 23 December between 08:30 and 09:30, 11 Linux jobs found the cache, gave up downloading it (`Failed to restore: The operation was aborted`) and compiled without one, while other jobs restored it. And one Windows job on 22 December at 07:06 found none, although others did around that time. Why was not looked into. Since then every restore is tried once more when it found no key: a download that is given up only warns, so the next step, "Restore the build cache, second try", asks again before the job compiles without a cache. It also runs when there is no cache at all, which then costs a few seconds; a second try that is given up too adds what the first one took (the 11 downloads of that hour ended after 20 to 57 s). On 24 December a job run by hand waited 10 minutes for a download that then ended with `Server failed to authenticate the request` and no cache (run 51546452404). The `Style` check failed if a restore had no second try.
-
-**Five pull requests before and after jobs stopped waiting.** From about 10:00 on 23 December jobs started almost at once (median wait for a runner 22 seconds in that hour, against 10 to 52 minutes in each of the seven hours before). The rows are the last five pull requests whose runs of both systems started before 09:00 and passed, and the first five that started after 10:00 and passed. The rates are `sccache`'s "Cache hits rate (Rust)" in percent. "Longest part" is the time of the slowest part of a run, without waiting; "result" is from the start of the run to the end of its last job; both are in minutes. The Boa parts are left out of the rates (nothing of a Boa build is saved; 0% on Linux, 3% on Windows). "-" is a part that could not download the cache.
-
-| Pull request | Linux: build, unit, engines, pages | Windows: build, window, unit | Longest part: Linux, Windows | Result: Linux, Windows |
-| --- | --- | --- | --- | --- |
-| 679 | 44, 41, 42, 38 | 53, 44, 49 | 39.2, 23.5 | 106, 62 |
-| 704 | -, 41, -, 38 | 53, 44, 49 | 41.4, 23.9 | 88, 69 |
-| 676 | 44, 41, 42, 38 | 53, 44, 49 | 32.6, 23.9 | 76, 68 |
-| 722 | 44, 41, 42, - | 53, 44, 49 | 40.4, 18.8 | 69, 54 |
-| 712 | 44, 41, 42, 38 | 53, 44, 49 | 30.6, 24.6 | 67, 50 |
-| **Median before** | | | **39.2, 23.9** | **76, 62** |
-| 715 | 44, 85, 95, 72 | 76, 61, 56 | 19.5, 22.9 | 26, 26 |
-| 739 | 44, 100, 100, 87 | 79, 67, 56 | 20.6, 19.9 | 24, 21 |
-| 731 | 44, 100, 100, 87 | 79, 67, 56 | 18.2, 22.4 | 20, 25 |
-| 685 | 44, 99, 100, 87 | 79, 67, 56 | 20.5, 21.6 | 23, 25 |
-| 686 | 44, 98, 99, 85 | 79, 65, 56 | 16.8, 23.8 | 25, 25 |
-| **Median after** | | | **19.5, 22.4** | **24, 25** |
-
-The two groups differ in more than the wait: their caches were of different commits, and some parts of the earlier five had a download that was given up. The rates are well under the 98% and more that [the figures of issue #403](#the-figures-of-issue-403) saw with a cache of the base commit, most of all in the Linux build part and on Windows. Why was not tested. One thing seen: at each save the Linux folder held 6.2 to 10.1 billion bytes and was cut to 5 GiB, oldest files first, so not everything that the parts compile is kept.
-
 ### What is stored (issue #592)
 
-Artefacts are what the workflows store; they are counted apart from GitHub's 10 GB of caches. The aim is to stay below 50 GB of them. On 23 December 2026 there were about 105 GB, 57 GB of it what the parts had handed on to the jobs that save the caches.
+Artefacts are what the workflows store; they are counted apart from GitHub's 10 GB of caches. The aim is to stay below 50 GB of them.
 
 | Artefact | What needs it | Each | Deleted | About how much at once |
 | --- | --- | --- | --- | --- |
@@ -1520,8 +1443,6 @@ Artefacts are what the workflows store; they are counted apart from GitHub's 10 
 
 **Running failed jobs again.** What one job hands to another is deleted only after the second job has succeeded, so "Re-run failed jobs" finds what it needs for a day, as before. To run again a job that had passed and that takes such an artefact (`Windows download`), use "Re-run all jobs".
 
-The downloads made before the retention was shortened keep their 30 days.
-
 ### The parts' own stores (issue #592)
 
 Every part of the two build workflows keeps what it compiles in a store of its own: the folder of `sccache`, as one tar file in the artefact `sccache-store-<system>-<part>` (`linux-` `build`, `unit`, `engines`, `pages`, `boa`; `windows-` `build`, `window`, `unit`, `boa`). The names are the groups of the matrix (`etc/ci/builds_needed.py`); a new part needs its name in `etc/ci/build_store.py`, or the `Style` check fails.
@@ -1532,220 +1453,24 @@ Every part of the two build workflows keeps what it compiles in a store of its o
 - **If the store cannot be had** (none yet, expired, the download fails or stalls), the step warns, leaves no half of a store behind and the part builds without it. A download that fails is tried once more. The script reads GitHub's answers as UTF-8: until 24 December Python on Windows read them as cp1252, a commit title with a character that cp1252 does not have stopped the fetch step, and the Windows Boa part compiled from nothing (seen in the `dev` runs 51581413758 and 51595751514, 0% of the Rust compiles hit). The script gives up a call of `gh` after 5 minutes (the download took 63 s in the trial); the step's own limit of 12 minutes is the backstop. When no artefact of the name exists at all, one call finds that out.
 - **Clearing it.** Delete the artefacts named `sccache-store-<store>` (in the run's page, or `gh api --method DELETE repos/<owner>/<repo>/actions/artifacts/<id>`).
 
-**Measured on Linux** (23 December 2026, on a branch for the trial only: a store made from nothing at commit `eaf180b978`, used to build `1a6559c8d0`, eight commits later; run 51357735583 made it, run 51364367845 built both ways side by side):
-
-| Step | As before (the shared cache) | With its own store |
-| --- | --- | --- |
-| Getting the compiled crates | restore 32 s | download 63 s, unpacking 6 s |
-| The tests of the glue on Boa | 8 min 42 s (without `sccache`) | 3 min 43 s |
-| `./mach build --features boa` | 8 min 22 s | 3 min 56 s |
-| **Together** | **17 min 36 s** | **8 min 48 s** |
-
-In the workflow a push to `dev` also spends the time of packing and uploading. The two runs were on two runners, and one run each: the figures of a single part vary by a few minutes between runners.
-
-The store is 1.77 GB (3,164 files); packing and uploading it took 14 s. With it 96% of the compiles hit, and 91% of the Rust ones (992 of 1,089), both counted over the two steps together. What still misses or cannot be kept, of the 3,090 compile requests of the two steps together: 97 Rust compiles that missed (the eight commits changed code), and the calls that `sccache` does not keep, among them 207 of `-MM` (C dependency lists), 154 binaries and 63 proc macros; linking is done every time.
-
-**Measured on Windows** (23 December 2026, run 51428985710: each way built `f9ae90fb99` on one runner, with `target` removed before; the store was made from nothing at `30f7e0cb97`, a few merges older):
-
-| Compiles of | As before (the shared cache) | With its own store | Saved |
-| --- | --- | --- | --- |
-| `servoshell on Boa` | 804 s, 3% of the Rust compiles hit | 411 s, 95% | 6 min 33 s |
-| `build, smoke tests, crates` | 580 s, 82% | 453 s, 95% | 2 min 7 s |
-
-The Boa part's store was 1.49 GB. In this trial a store of its own saved the Windows build part less than the three minutes that issue #592 asks, so it got one only when the shared cache went away ([below](#what-each-part-saves)).
-
-**Measured on the Linux build part** (23 December 2026, run 51454760247: each way built `3bbd0f2c06` on one runner, with `target` removed before; the store was made from nothing at `c0c5bb8b04`, a few merges older):
-
-| Compiles of | As before (the shared cache) | With its own store | Saved |
-| --- | --- | --- | --- |
-| `build, smoke tests, window` (`crown` and the three builds) | 540 s, 56% of the Rust compiles hit | 344 s, 89% | 3 min 16 s |
-
-The store was 1.75 GB when made and 2.25 GB after the newer commit was built with it; packing took 15 s. The tests of the part were not run in the trial.
-
-**Why 2 GiB on Linux** (24 December 2026). With a limit of 3 GiB the store `linux-boa` grew from 1.77 GB to 3.22 GB, which is that limit, and fetching it took 72, 152 and 178 s in three runs (51492520798, 51476352594 and 51467207665), against 22 to 46 s in most runs at 1.8 GB. In the store of run 51491333641 the build had written or read only 1.77 GB (3,162 of 3,659 files). `sccache` drops the files that were used longest ago first, so a limit of 2 GiB keeps all of those, with about 0.37 GB to spare. That the hits stay the same is worked out from the times of the files; it was not built with the smaller limit. The next build (run 51507380530) bears this out: of the 3.19 GB in its store it had written or read 1.77 GB, and 88.8% of its Rust compiles hit. It added 374 MB, so the room to spare is about what one build adds. In the trial above, the store of the Linux build part was 1.75 GB after one build and 2.25 GB after the newer commit, which is over the new limit of 2.15 GB, so there the files used longest ago are dropped. Its first store on `dev` was 1.75 GB (run 51507380530). A limit of 1.5 GiB would be too small for either.
-
-**The first runs with the 2 GiB limit** (24 December, UTC). The limit stays. Run 51535145204, the first push run with it, fetched stores made before it (92.95% of the Rust compiles hit in the build part and 94.86% in the Boa part; fetched in 83 and 145 s) and uploaded the first ones made under it (2.15 GB each). The second, run 51551403469, fetched those: 87.8% in the build part (70 s) and 90.0% in the Boa part (31 s). A third had not run when this was written, so pull request jobs stand beside them:
-
-| Part | Store it fetched | Jobs | Rust hits | Fetch time |
-| --- | --- | --- | --- | --- |
-| `build, smoke tests, window` | made under the limit (run 51535145204) | 16 | 87.5 to 88.2%, median 87.9 | 29 to 101 s, median 61 |
-| the same, the same morning | made before it (run 51529234286, 2.75 GB), `dev` at `b9728bc592` or later | 12 | 86.6 to 88.2%, median 88.1 | 43 to 190 s, median 73 |
-| the same, the same morning | made before it (run 51529234286), `dev` at `a6ddfeef96` | 3 | 92.6 to 93.0% | 48 to 163 s |
-| `servoshell on Boa` | made under the limit (run 51535145204) | 8 | 89.8 to 90.2% | 36 to 93 s |
-
-Before the limit the figures were 88.6% (build) and 88.8 to 89.8% (Boa). The build part is 0.7 points under its figure. The limit is not the cause: with the same old, larger store, the same morning, the jobs on `dev` at `a6ddfeef96` hit 92.6 to 93.0% and those on newer commits about 88%. The drop came with what `dev` gained in between (`eeab42c00e`, which changes `Cargo.lock`, and `b9728bc592`).
-
-<a id="what-each-part-saves"></a>**What each part saves** (24 December 2026). Under two minutes, a part would get no store. The checks of the pull request that made these stores ran six parts with no compiled crates at all (runs 51608923228 and 51608923226). Beside them are the medians of the same parts with the shared cache, 21 to 23 December. So the difference is what compiled crates of an older commit saved; a store of the part's own is taken to save at least as much, which was not measured. It is one run for each part, and the workflows and `dev` changed between the two sides, so read the minutes as rough.
-
-| Part | With the shared cache (median of jobs) | With nothing (one job) | Difference | Folder after that build | Limit on a push to `dev` |
-| --- | --- | --- | --- | --- | --- |
-| Linux `unit` | 17.7 min (91) | 27.8 min | 10 min | 1.9 GiB | 2500 MiB |
-| Linux `engines` | 17.1 min (41) | 46.6 min | 29 min | 2.7 GiB | 3500 MiB |
-| Linux `pages` | 14.1 min (42) | 25.9 min | 12 min | 1.1 GiB | 1500 MiB |
-| Windows `build` | 26.0 min (92) | 39.1 min | 13 min | 1.5 GiB | 2 GiB |
-| Windows `window` | 16.5 min (94) | 40.5 min | 24 min | 1.3 GiB | 1800 MiB |
-| Windows `unit` | 21.2 min (94) | 29.3 min | 8 min | 1.3 GiB | 1800 MiB |
-
-All six keep a store. The other limits are 2 GiB for the Linux `build` and `boa` parts (below) and 1800 MiB for the Windows `boa` part (its folder was 1.2 GiB after a build from nothing). A pull request uploads nothing and keeps the wider limits, 5 GiB on Linux and 3500 MiB on Windows. The new limits have not run on `dev` yet: look at the hit rates of the first runs that fetch stores made under them.
+**The limits.** `SCCACHE_CACHE_SIZE` on a push to `dev`: 2 GiB for the Linux `build` and `boa` parts, 2500 MiB for `unit`, 3500 MiB for `engines`, 1500 MiB for `pages`; 2 GiB for the Windows `build` part and 1800 MiB for `window`, `unit` and `boa`. A pull request uploads nothing and keeps wider limits, 5 GiB on Linux and 3500 MiB on Windows. With 3 GiB the store `linux-boa` grew to the limit and took two to three times as long to fetch; 1.5 GiB would be too small for the Linux `build` part. How the limits were chosen: [the measurements of issue #592](checks/history/build-cache.md#measurements-of-the-parts-own-stores).
 
 **The space.** At their limits the nine stores are about 20 GB together. For the minutes between the uploads of one system and the deleting of its older stores there are two of each of that system's, under the 40 GB that issue #592 allows them. The Enterprise plan that includes 50 GB of artefact storage ends about 22 January 2027. GitHub's billing page (read on 24 December 2026) gives 500 MB of artefact storage, shared with GitHub Packages, to the Free plans for persons and organisations, and a price of $0.25 per GB and month above the allowance. It describes the allowances under private repositories and says nothing definite about public ones. Look at the first runs after that date. If an upload of a store is refused, its step warns without failing the part, the store expires after 14 days and the part is as slow as before. Other uploads do not forgive this: a refused upload of `windows-programs-staged` fails the Windows build part on `dev`.
 
-### The longest part, before and after (issue #592)
-
-Five pull requests each; the longest part of a run, without waiting, in minutes. **Before** is 23 December, shortly after 10:00 UTC (the pull requests 715, 739, 731, 685 and 686 of [the table above](#the-caches-in-real-runs-issue-592)). **After** is 24 December, with the stores of Windows Boa and of the Linux build part (#975).
-
-| System | Before | Median | After (runs) | Median |
-| --- | --- | --- | --- | --- |
-| Linux | 19.5, 20.6, 18.2, 20.5, 16.8 | 19.5 | 22.0, 20.4, 24.5, 23.5, 29.5 (51515592360, 51515819580, 51516080538, 51516625491, 51517118462) | 23.5 |
-| Windows | 22.9, 19.9, 22.4, 21.6, 23.8 | 22.4 | 31.3, 31.2, 31.0, 27.9, 29.2 (51518785773, 51519277852, 51519813465, 51520998524, 51521682890) | 31.0 |
-
-The longest part did not get shorter: more was added to it than the stores took away. On Linux the steps of `build, smoke tests, window` show this. The columns are medians in seconds of five pull requests of 23 December, 20:30 to 21:10 UTC (runs 51430435334, 51427013716, 51426911167, 51425962981, 51424981515), of the 38 that passed between 22:00 and 03:45 UTC without a store, and of the five after (the first four Linux runs above and 51517118462).
-
-| Step | 23 December evening | Without a store, later | With the store |
-| --- | --- | --- | --- |
-| Getting the compiled crates | 54 | 53 | 33 |
-| `./mach build` | 408 | 367 | 336 |
-| `./mach build -p preck-shell` | 197 | 178 | 198 |
-| The three smoke runs together | 209 | 434 | 452 |
-| `preck-shell --check-typing` under `strace` | not there yet | 44 | 46 |
-| The part | 1,194 | 1,429 | 1,403 |
-
-- **The smoke test takes twice as long.** #839 added three cases to the four checks "Back over a frame": each went from 8 to 24 seconds (#971), and they run in all three smoke runs, which is over 3 minutes. Five more checks came too. The typing step (#551) is another 45 seconds.
-- **The store saves less here than it did in the trial.** The Rust hits went from 63 to 70% (five of the runs without a store) to 88.5 to 88.6%, but the two builds together took about as long as before: 367 and 178 seconds against 336 and 198. The same build takes from 4.5 to 6 minutes on different runners, more than what the store saves. Why the 3 minutes of the trial do not show was not found out.
-
-**The three largest steps** of that part, with the store: `./mach build` (336 s), `./mach build -p preck-shell` (198 s) and the headless smoke test (159 s; with `--sandbox` and `--single-process`, which follow it, 452 s).
-
-**What could take five minutes off** (as worked out before any of it was tried; the first was done since, and takes 195 and 228 s for the one step on Linux and 246 s on Windows, one Windows run, against about 450 and 527 s):
-
-- Run the three smoke runs side by side in one step. They take 452 s one after another, and the longest is about 160 s, so at most 4.9 minutes less. Most of a check is waiting, and each run looks only for the content processes of its own engine; whether four cores are enough for all three at once has to be measured.
-- Or give the browser window a part of its own (its build, 198 s, and the steps that run it). That needs no change to any test but one more runner for each push. By the figures of eight later runs (51557524602 to 51560501583) it does not pay: the new part would set itself up and compile the engine itself, about 12 minutes on that runner (worked out, not tried: its set-up, plus the time of `./mach build`, plus the window's checks), to take about 5 minutes off the check (median 316 s). It would use about 6 minutes more runner time than the window takes now.
-- Either way the whole check gets shorter by less than the part does when another part becomes the longest. In the five runs after, the unit tests took 16 to 29.5 minutes, the engine tests 14 to 18 and the page tests 14 to 21.
-
 ## How long they take
 
-The six checks start together, so the time a contributor waits is that of the slowest, which is one of the two build and test checks (18 to 24 minutes, [below](#before-and-after-issue-477)). The first table and the runs under it are older, from before the two jobs ran in parts.
+The six checks start together, so the time a contributor waits is that of the slowest, which is one of the two build and test checks (18 to 24 minutes, [before and after issue #477](checks/history/times.md#before-and-after-issue-477)). The figures of earlier runs, of time, memory and disk, are in [history](checks/history/times.md).
 
-### The six checks
+**What we propose if a Windows run fails for lack of memory** (none of this has been tried or measured, and none of it weakens what is built), in this order: fewer compiler jobs for the build and for compiling the tests, with `.\mach build -j 3` and `CARGO_BUILD_JOBS=3` set for `.\mach test-unit` (cargo reads that variable), which is slower and keeps fewer compiler processes in memory at once; then no debugging information at all, `CARGO_PROFILE_DEV_DEBUG=0` instead of `line-tables-only`, which makes the object files and the linker's work smaller. The jobs have not been changed, because [the four passing runs](checks/history/times.md#runner-usage) do not show that either is needed, and each costs minutes on one of the two slowest checks. A failure for lack of memory should be reported in the pull request that finds it, with the run's number, and the fix made in its own pull request.
 
-Measured on pull request #30 itself (https://github.com/Preckster/project-sisu/pull/30), the run of 9 December 2026 that started at 18:38 UTC, on GitHub-hosted runners (4 cores and 16 GB of memory for both `ubuntu-24.04` and `windows-2022`; the figures differ by a few minutes from run to run, see below).
+**Disk.** The Linux and the Windows runner have room left, but not for ever: `target/` will grow as we add crates and as Servo grows. If a job runs out, say so in the pull request that finds it, and propose a fix. The options for disk, none of them tried here and none of them weakening what is built: no debugging information at all (`CARGO_PROFILE_DEV_DEBUG=0`, which makes `target/` smaller); deleting what the runner image carries and we do not need (`/usr/local/lib/android`, `/usr/share/dotnet` and `/opt/ghc` on `ubuntu-24.04`, which Servo's workflows clear with a third-party action that we do not use). Dropping a test or a platform would weaken the checks, and is not on that list.
 
-| Job | Time | Where it went |
-| --- | --- | --- |
-| `Style` | 2 min 26 s | as before: the checkout, the tools, Rust and `./mach test-tidy` |
-| `Dependencies` | 1 min 14 s | as before |
-| `Sign-off` | 23 s | as before |
-| `Clippy` | 8 min 21 s | checkout 22 s, tools and `./mach bootstrap` 160 s, `./mach clippy` 313 s |
-| `Linux build and test` | 19 min 33 s | checkout 27 s, tools 2 s, `./mach bootstrap` 172 s, `crown` 2 s, **build 625 s**, Servo's smoke test 7 s, headless program 10 s and its smoke test 6 s, script tests 7 s, **unit tests 307 s**, `cargo test -p preck-headless` 1 s |
-| `Windows build and test` | 31 min 40 s | checkout 58 s, tools 8 s, Rust 49 s, `.\mach fetch` and GStreamer 187 s, `crown` 7 s, **build 874 s**, Servo's smoke test 4 s, headless program 16 s and its smoke test 12 s, **unit tests 672 s** |
-| **Wait for all six** | **31 min 44 s** | from the pull request being pushed to the last check finishing |
-| **Runner time, all six** | **63 min 37 s** | 2:26 + 1:14 + 0:23 + 8:21 + 19:33 + 31:40, of which 31:40 is Windows |
+## Other pages
 
-Where the time goes in the two build jobs: the build itself is about half (46% on Windows, 53% on Linux), compiling and running the unit tests is a quarter to a third (the tests run in 39 s on Linux, 1,117 of them, and in 176 s on Windows, 1,109 of them with one skipped; the rest is compiling them), and the preparation takes under a fifth.
+What only tells the past:
 
-**The figures vary.** Seven runs of the jobs were made while this page was written, each with the jobs as they were at the time:
-
-| Run (what was different) | `Linux build and test` | `Windows build and test` | `Clippy` |
-| --- | --- | --- | --- |
-| 1. Full debugging information; `./mach bootstrap` compiles `cargo-binstall` | 28 min 47 s (build 10 min 38 s, tests 11 min 47 s) | 46 min 31 s (build 13 min 25 s, tests 28 min 15 s) | 20 min 12 s (the `apt` mirror took 9 min) |
-| 2. `cargo-binstall` downloaded, `apt` mirror preferred | 23 min 35 s (build 11 min 24 s, tests 8 min 11 s) | build 18 min 9 s; cancelled by the next push during the tests | 8 min 35 s |
-| 3. As 2, with line tables only (the setting the jobs now have) | 17 min 43 s (build 9 min 10 s, tests 5 min 30 s) | 32 min 28 s (build 15 min 54 s, tests 10 min 44 s) | 7 min 50 s |
-| 4. As 3, with the headless smoke test (issue #5) and the report of disk and memory (the table above) | 19 min 33 s | 31 min 40 s | 8 min 21 s |
-| 5. As 4, with the documents of this page added (the jobs unchanged) | 14 min 36 s | 26 min 25 s | 10 min 5 s |
-| 6. As 5, after merging `dev` again (the jobs unchanged; a fast runner for Windows: build 8 min 20 s, tests 8 min 24 s) | 16 min 54 s | 21 min | 7 min 51 s |
-| 7. As 6, on the final head of pull request #30 (only documents changed) | 16 min 36 s | 26 min 20 s (build 11 min 41 s, tests 9 min 23 s) | 7 min 14 s |
-
-For the choice of line tables only, one more run measured the Windows build at 11 min 41 s and its unit tests at 9 min 31 s with that setting, on a separate copy of the workflow. The build of the same code on Windows has taken between 8 min 20 s and 18 min 9 s on different runners, so the figures above are not a promise. At that time one could expect 15 to 20 minutes on Linux and 21 to 35 on Windows.
-
-### Before and after issue #477
-
-Issue #477 asked for a pull request's checks to finish in about 20 minutes and not 40, without dropping a test, and set 25 minutes for the slowest check on three runs in a row. Measured as the time from the start of a run to the end of its last job, with the figures of the Actions API (it includes the wait for a runner, a few seconds here, and the last job that waits for the parts, under a minute on a runner of its own).
-
-**Before.** Three green pull request runs of each workflow with every step in one job, 21 December 2026, on the branches `boa/445-reftests` and `fix/511-answers-do-not-block-first-process` (each with its own change to the code):
-
-| Run (workflow run id) | Linux | Windows |
-| --- | --- | --- |
-| 1 (`50890615226`, `50890615075`) | 37.1 min | 26.1 min |
-| 2 (`50893373212`, `50893373225`) | 41.2 min | 41.9 min |
-| 3 (`50878380922`, `50878380947`) | 41.0 min | 41.1 min |
-| **Median** | **41.0 min** | **41.1 min** |
-
-**After.** Three runs of the changed workflows on pull request #478, 21 and 22 December 2026 (commits `55cc8ce7e`, `1226b85cc` and `bfd89c066`; the last two are empty, so the code and the restored cache are the same in all three and the differences are the runners'):
-
-| Run (workflow run id) | Linux, wall | Linux parts (build, unit, engines, pages, Boa) | Windows, wall | Windows parts (build, window, unit) |
-| --- | --- | --- | --- | --- |
-| 1 (`50913375985`, `50913376042`) | 21.5 min | 13.3, 18.7, 20.9, 12.8, 11.7 | 17.0 min | 15.3, 14.9, 16.9 |
-| 2 (`50917786680`, `50917786072`) | 20.3 min | 15.5, 15.0, 20.1, 14.5, 12.3 | 23.4 min | 14.0, 17.5, 23.2 |
-| 3 (`50923178364`, `50923178198`) | 17.8 min | 15.5, 17.2, 15.7, 15.4, 9.8 | 23.5 min | 14.4, 15.8, 23.3 |
-| **Median** | **20.3 min** | | **23.4 min** | |
-
-The median went from 41.0 to 20.3 minutes on Linux and from 41.1 to 23.4 on Windows. The slowest of the six checks took 21.5, 23.4 and 23.5 minutes in the three runs: under the 25 of the issue, not always the 20 that it hoped for. The long parts are the engine tests on Linux and the unit tests on Windows (`.\mach test-unit`).
-
-**These three runs do not have the tests of the glue on Boa** (issue #447), which `dev` got while this change was in review. They run in the part `servoshell on Boa`, which had the most time to spare: it took 9.8 to 12.3 minutes in the three runs, and the step took 260 to 401 s on its own pull request.
-
-In run 2 one test of the Linux engine tests part failed, so `Linux build and test` was red: `a_short_file_is_stopped_sooner_than_the_limits_say` (`preck/js-measure/tests/run.rs`) with Boa allows 30 seconds and took about 31 on a slow runner. The test is from `dev`, not from this change, and every step of the part still ran, so the time of the run is counted. It passed in runs 1 and 3; its limit is close to what a debug Boa build needs.
-
-**The build cache hit rate of each part** ("Report the build cache"; the figures of run 3; those of runs 1 and 2 are within half a point; all three restored the cache that the old single job saved on the push of commit `d7bb532e` to `dev`):
-
-| Part | Rust compiles that hit the cache | Rust misses |
-| --- | --- | --- |
-| Linux, build | 98.3% | 18 |
-| Linux, unit tests | 65.3% | 439 |
-| Linux, engine tests | 42.1% | 577 |
-| Linux, page tests | 52.9% | 371 |
-| Linux, servoshell on Boa | 0.0% (C and C++: 72%) | 858 |
-| Windows, build | 99.9% | 1 |
-| Windows, window | 70.0% | 242 |
-| Windows, unit tests | 61.1% | 350 |
-
-The Boa part is not meant to hit: nothing of a Boa build is saved ([above](#the-parts-of-the-two-build-jobs)). In run 1 the Linux unit-test part, and in run 3 the Linux build part, also missed 228 C and C++ compiles; why was not looked into.
-
-The parts start with an empty `target` and so ask `sccache` for every crate they need, where the one job asked only for the crates that an earlier step had not already built (Cargo reuses what is in `target`). The crates that the build part compiles with `crown` are in the cache, and hit. The likely reason for the misses of the others (this was not tested): the same crates compiled without `crown`, which is what the unit tests, the window and the page tests do, have another compiler for `sccache` (`crown` and `rustc`), so another hash, and the one job never asked for them, because Cargo took the crate that the build step had made. **The cache saved by the old single job therefore has no entry for them, and the runs above pay for that.** The job that saves the cache after a push to `dev` now keeps what the parts compiled (the Boa part's excepted), so after the first push to `dev` with this change the unit, window, engine and page parts should hit more often and be faster. That has **not** been measured: a pull request cannot save the cache. If the first pull requests after that push do not show higher rates, the cause is in this paragraph.
-
-**What is not shorter.** The runner time of a run is longer, not shorter: the Linux parts add up to 74 to 77 minutes and the Windows parts to 47 to 55, against 37 to 41 and 26 to 42 minutes in one job each, because each part checks out, restores the cache and installs the system packages or fetches the crates again, and tests compile crates that the one job had already built. The repository is public, so GitHub-hosted runners are free for it, but on a Gitea runner that would count. The wall times above were measured with almost no waiting for a runner; they can be longer when several pull requests run together, because one push to a pull request takes 17 runners and all pull requests share what GitHub runs for the account at once (about 60 jobs on 23 December 2026).
-
-### Runner usage
-
-| | `Linux build and test` | `Windows build and test` | `Clippy` |
-| --- | --- | --- | --- |
-| Runner | `ubuntu-24.04`, 4 cores, 16 GB, 145 GB disk (57 GB used at the start) | `windows-2022`, 4 cores, 16 GB, `D:` for the code and the build output | `ubuntu-24.04`, as for Linux |
-| Memory, peak | 6,529 to 6,966 MiB in use over four runs, the file cache not counted (6,966 on the final head) | 11,822 to 15,631 MiB in use over four runs, out of 16,379 MiB: the lowest memory available was 4,077, 3,031, 4,557 and **748 MiB** (see below) | 4,563 to 4,612 MiB over four runs |
-| Disk added by the job | 36 GB: `target/` 27 GB, the rest the system packages, the Rust toolchains and the crates | 43 GB on `D:`, at the end | 9 GB (`target/` 2.9 GB) |
-| Disk left at the end | 52 GB of 145 GB | 118 GB free on `D:`, 82 GB free on `C:` | 80 GB of 145 GB |
-
-No runner ran out of memory or disk. The margins are: **memory on Windows**, which is small, and **disk on Linux**, where the job used a little under half of the 88 GB the runner has free at the start.
-
-**Memory on Windows, plainly.** Four runs measured it (the measurement was added in run 4, and the sampling is every five seconds, so a shorter dip may have been missed). The lowest memory available, out of 16,379 MiB, was:
-
-| Run | Lowest available | In use at the peak |
-| --- | --- | --- |
-| 48376366359 (run 4) | 4,077 MiB | 12,302 MiB |
-| 48383471592 (run 5) | 3,031 MiB | 13,348 MiB |
-| 48390934152 (run 6) | 4,557 MiB | 11,822 MiB |
-| 48395214466 (run 7, the final head of pull request #30) | **748 MiB** | **15,631 MiB, about 95%** |
-
-So the job has come within about 0.7 GiB of the runner's memory, and between runs the lowest figure varied by a factor of six. The counter, Windows' "Available MBytes", counts the file cache that Windows can give back as available, so 748 MiB is a real squeeze, not a failure: every one of the four runs passed. We do not know which step the dips came from; the job reports only the lowest figure. Treat the Windows job as one that could fail for lack of memory on a bad run, and look at it first when it does. On Linux the margin is wide (at most 6,966 MiB of 16 GB, in four runs).
-
-**What we propose if a Windows run fails for lack of memory** (none of this has been tried or measured, and none of it weakens what is built), in this order: fewer compiler jobs for the build and for compiling the tests, with `.\mach build -j 3` and `CARGO_BUILD_JOBS=3` set for `.\mach test-unit` (cargo reads that variable), which is slower and keeps fewer compiler processes in memory at once; then no debugging information at all, `CARGO_PROFILE_DEV_DEBUG=0` instead of `line-tables-only`, which makes the object files and the linker's work smaller. The jobs have not been changed, because the four passing runs do not show that either is needed, and each costs minutes on one of the two slowest checks. A failure for lack of memory should be reported in the pull request that finds it, with the run's number, and the fix made in its own pull request.
-
-**Disk.** Both leave room, but not for ever: `target/` will grow as we add crates and as Servo grows. If a job runs out, say so in the pull request that finds it, and propose a fix. The options for disk, none of them tried here and none of them weakening what is built: no debugging information at all (`CARGO_PROFILE_DEV_DEBUG=0`, which makes `target/` smaller); deleting what the runner image carries and we do not need (`/usr/local/lib/android`, `/usr/share/dotnet` and `/opt/ghc` on `ubuntu-24.04`, which Servo's workflows clear with a third-party action that we do not use). Dropping a test or a platform would weaken the checks, and is not on that list.
-
-**Cost.** GitHub rounds each job up to a whole minute when it counts billable time, which makes 3 + 2 + 1 + 9 + 20 + 32 = 67 minutes for one set of runs. This repository is public, and standard GitHub-hosted runners are free for public repositories, so the number GitHub reports as billable is 0 for each of the three build runs (`gh api repos/preck-dev/project-sisu/actions/runs/<id>/timing`). On a private repository, Windows minutes count twice. On Gitea runners the cost will be whatever those runners cost: allow about 155 minutes of runner time, about 51 of them on Windows, for each push to a pull request (since issue #477; the 67 above is from before the parts), and a Windows runner is needed, which Gitea has to be given.
-
-### The three fast checks
-
-Measured on pull request #17 itself (https://github.com/Preckster/project-sisu/pull/17), first run, commit `e6dbff3`, on GitHub-hosted `ubuntu-24.04` runners.
-
-| Job | Time | Where it went |
-| --- | --- | --- |
-| `Style` | 2 min 11 s | checkout 22 s, tools 2 s, Rust 19 s, `./mach test-tidy` 82 s |
-| `Dependencies` | 1 min 15 s | checkout 24 s, tools under 1 s, Rust 20 s, `cargo deny` 26 s |
-| `Sign-off` | 8 s | checkout 5 s, check under 1 s |
-
-A second run, on a throwaway pull request with a badly formatted Rust function (run 48340685342), took 2 min 41 s for `Style`, 1 min 19 s for `Dependencies` and 10 s for `Sign-off`. Expect the first figure to vary by about 30 seconds from run to run.
-
-The check on direct engine calls added one step to `Style` (pull request #47, run 48382787004): the step took 1 s, and `Style` took 2 min 11 s as a whole, which is what it took before. On a throwaway pull request that adds an import to a file that is not on the list (run 48382833215), `Style` failed after 28 s, at that step, and the log named the file.
-
-The licence pages added two steps to `Dependencies` (pull request #277, run 48902437588): installing `cargo-about` took under 1 s, and the check that the pages are up to date took 5 min 30 s. `Dependencies` then took 6 min 48 s as a whole. The time is `cargo about` reading the licence files of the packages of each program (`Cargo.lock` has 1,282 in all), once for each of the three programs and for each of the two variants of Boa.
+- [The build cache: figures and measurements](checks/history/build-cache.md) (issues #403 and #592).
+- [How long the checks took](checks/history/times.md), with the memory and disk they used.
 
 ## How we know that nothing runs for `servo-upstream`
 
