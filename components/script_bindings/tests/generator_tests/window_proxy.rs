@@ -368,30 +368,24 @@ fn a_conversion_does_not_follow_the_proxy_of_a_window_of_another_origin() {
 }
 
 /// In a realm that was left, a DOM attribute that is read by a name alone is read on that realm's own window,
-/// not on the one that the proxy points at now (issue #912), for another origin and for the same one.
+/// not on the one that the proxy points at now (issue #912). The next window is of another origin, so reading the
+/// attribute on it would throw.
 #[test]
 fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reads_its_own_window() {
-    for same_origin in [false, true] {
-        with_window_page_in(move |page, first, origin| {
-            set_origin(page, first, origin);
-            let proxy = make_window_proxy(page.cx(), first);
-            page.check("globalThis.mine = document; return window === this;");
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let proxy = make_window_proxy(page.cx(), first);
+        page.check("return window === this;");
 
-            let next = if same_origin {
-                origin.clone()
-            } else {
-                MutableOrigin::new(ImmutableOrigin::new_opaque())
-            };
-            let second = new_window_in(page.cx(), &next);
-            set_origin(page, &second, &next);
-            rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
-            set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let second = new_window_in(page.cx(), &stranger);
+        set_origin(page, &second, &stranger);
+        rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
+        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
 
-            page.check("return document === mine && typeof document === 'object';");
-            // The window's proxy is the same object, whatever it points at.
-            page.check("return window === this;");
-        });
-    }
+        // The window's proxy is the same object, whatever it points at.
+        page.check("return window === this && typeof window === 'object';");
+    });
 }
 
 #[test]

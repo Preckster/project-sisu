@@ -92,17 +92,25 @@ async function frames_() {
     return w.onclick === null;
   });
 
-  // A window as an event handler is not callable, and the error of that is told while the event is dispatched. The
-  // window that was given must not have the event as its current one then.
-  let current = "not told";
-  const note = () => { current = w.event; };
-  window.addEventListener("error", note);
-  const button = document.createElement("button");
-  button.onclick = w;
-  button.click();
-  window.removeEventListener("error", note);
-  say("a window as an event handler: not its current event", current === undefined);
-  reports.length = 0;
+  // A window as an event handler is not callable, so no script of the handler runs. A frame written in srcdoc is
+  // parsed in one go: the mutation records of what follows its script are still to be delivered when the parser
+  // fires readystatechange, so the observer runs while that event is somebody's current one. It must be the
+  // frame's (which gave the handler), not that of the window that was given.
+  const handled = frame("about:blank");
+  handled.srcdoc = `<script>
+    new MutationObserver((records, observer) => {
+      observer.disconnect();
+      parent.say("a window as an event handler: not its current event",
+        parent.event === undefined && window.event?.type === "readystatechange");
+    }).observe(document, { childList: true, subtree: true });
+    document.onreadystatechange = parent;
+  <\/script><p></p>`;
+  await new Promise(resolve => handled.addEventListener("load", function done() {
+    if (handled.contentDocument.URL !== "about:srcdoc") return;
+    handled.removeEventListener("load", done);
+    resolve();
+  }));
+  handled.remove();
 
   const otherAddress = document.URL.slice(document.URL.indexOf("?") + 1) + "other.html";
   const other = frame(otherAddress);

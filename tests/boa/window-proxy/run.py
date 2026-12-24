@@ -21,7 +21,7 @@ from pathlib import Path
 
 # The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
 PAGES = [
-    ("index.html", "W625", 48, []),
+    ("index.html", "W625", 51, []),
     ("named.html", "W632", 26, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
 ]
