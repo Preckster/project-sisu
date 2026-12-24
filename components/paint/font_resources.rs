@@ -199,11 +199,17 @@ mod tests {
 
     /// A frame with one glyph of a font instance that need not be known yet.
     fn send_text(api: &mut RenderApi, document: DocumentId, instance: FontInstanceKey) {
-        send_texts(api, document, &[(instance, 8.0)]);
+        send_texts(api, document, &[(instance, 8.0)], 40.0);
     }
 
-    /// A frame with one glyph of each instance, at its distance from the left.
-    fn send_texts(api: &mut RenderApi, document: DocumentId, texts: &[(FontInstanceKey, f32)]) {
+    /// A frame with one glyph of each instance, at its distance from the left, all on the
+    /// line `line` from the top.
+    fn send_texts(
+        api: &mut RenderApi,
+        document: DocumentId,
+        texts: &[(FontInstanceKey, f32)],
+        line: f32,
+    ) {
         let pipeline = PipelineId(0, 1);
         let mut builder = webrender_api::DisplayListBuilder::new(pipeline);
         builder.begin();
@@ -218,7 +224,7 @@ mod tests {
                 bounds,
                 &[GlyphInstance {
                     index: 5,
-                    point: LayoutPoint::new(x, 40.0),
+                    point: LayoutPoint::new(x, line),
                 }],
                 instance,
                 ColorF::BLACK,
@@ -496,12 +502,17 @@ mod tests {
         let (deleted, deleted_instance) = add(&mut api, FONT.to_vec());
         let (_, kept_instance) = add(&mut api, other_data);
 
-        // Draws a frame and counts the black pixels of its left and its right half.
+        // Draws a frame and counts the black pixels of its left and its right half. The
+        // text is on another line each time: WebRender keeps the picture of what has not
+        // changed, and would not draw it again.
+        let mut line = 40.0;
         let mut draw = |api: &mut RenderApi| {
+            line += 1.0;
             send_texts(
                 api,
                 document,
                 &[(deleted_instance, 4.0), (kept_instance, 36.0)],
+                line,
             );
             frames
                 .recv_timeout(Duration::from_secs(30))
