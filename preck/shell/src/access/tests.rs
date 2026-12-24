@@ -382,6 +382,11 @@ fn a_group_is_said_in_words_and_a_folded_tab_is_not_in_the_tree() {
     assert_eq!(folded[&label].is_expanded(), Some(false));
     assert!(folded[&label].supports_action(Action::Expand));
     assert!(!folded.contains_key(&tab));
+    // Nor does the list name it: a child without a node is a broken tree.
+    assert_eq!(
+        folded[&TAB_LIST].children(),
+        [node_of(Focus::Tab(0)), label, NEW_TAB]
+    );
     assert_eq!(folded[&TAB_LIST].size_of_set(), Some(1));
     assert_eq!(focus_of(label, 2), Some(Focus::Group(3)));
 }
