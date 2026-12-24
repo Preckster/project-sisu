@@ -603,6 +603,27 @@ fn unregister(name: &str) -> mem::ProfilerMsg {
     mem::ProfilerMsg::UnregisterReporter(name.to_owned())
 }
 
+/// Check 50: a page that starts too many workers. The reporter that is one too many is refused,
+/// and so is its `UnregisterReporter`; neither ends the process.
+#[test]
+fn check_50_a_page_with_too_many_reporters_does_not_end_its_process() {
+    let (record, _) = process();
+    let prefix = unique("dedicated-worker-reporter-most");
+    for index in 0..MOST_REPORTERS {
+        assert!(profilers::memory_rule(&record, register(&format!("{prefix}-{index}"))).is_some());
+    }
+    let more = format!("{prefix}-more");
+    never_ends::never_ends(&record, || {
+        assert!(profilers::memory_rule(&record, register(&more)).is_none());
+    });
+    never_ends::never_ends(&record, || {
+        assert!(profilers::memory_rule(&record, unregister(&more)).is_none());
+    });
+}
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
 fn wait_for_refusals(record: &ProcessRecord, count: usize) {
     let began = Instant::now();
     while record.refused() < count {
