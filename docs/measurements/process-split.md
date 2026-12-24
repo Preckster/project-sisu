@@ -102,7 +102,7 @@ lockdown 70 of 72. A single site takes between x 1.04 and x 1.40 the memory of o
 page then answered no script. It is not always so: as the tenth tab of the memory measurement the same site
 loaded in all three rounds with the lockdown. The cause is being looked for with `process-split/hang.py`.
 
-### What the figures do not say
+## What the figures do not say
 
 - `servoshell` was measured and not our window, which has parts of its own.
 - The small pages come from the same machine. Their times hold no network, so they show what the split adds
