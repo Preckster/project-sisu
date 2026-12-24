@@ -428,12 +428,14 @@ fn test_frame_apart_that_passes_the_viewer_is_seen_in_front_of_it() {
 }
 
 /// What a frame that runs apart is told is in the coordinates of its page, also when the
-/// frame is turned: the left edge of its page is then on the right.
+/// frame is turned: the left edge of its page is then on the right. The frame is also moved,
+/// as it is told again only when the share of its target that is seen changes. It is below
+/// the top of the window, so that the coordinates of the two pages differ.
 #[test]
 fn test_frame_apart_turned_round_is_told_its_own_coordinates() {
     let told = told_after(&format!(
-        "{APART} await apart('left:-60px;top:0;width:100px;height:100px', \
-           'rotate(180deg)', 'true:0,0,40,100');"
+        "{APART} await apart('left:-60px;top:40px;width:100px;height:100px', \
+           'translateX(20px) rotate(180deg)', 'true:0,0,60,100');"
     ));
-    assert_eq!(told, "true:0,0,40,100");
+    assert_eq!(told, "true:0,0,60,100");
 }
