@@ -949,6 +949,8 @@ pub struct Engine {
     scale: Cell<f32>,
     zoom: Cell<f32>,
     keyboard: Cell<bool>,
+    /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
+    minimised: Cell<bool>,
     /// The place that pages that are allowed to know the location are told, for every page
     /// (`engine/location.rs`).
     place: location::SharedPlace,
@@ -1092,6 +1094,7 @@ impl Engine {
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
+            minimised: Cell::new(false),
             place: Rc::default(),
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
@@ -1218,12 +1221,29 @@ impl Engine {
 
     fn show_active(&self) {
         let view = self.view();
-        view.webview.show();
+        // In a minimised window no page is shown, whichever tab comes to the front.
+        if !self.minimised.get() {
+            view.webview.show();
+        }
         view.webview.set_focused(self.keyboard.get());
         view.shared.frame_ready.set(true);
         view.shared.changed();
         // A page that watches and was told nothing while it was behind is told now (LP3).
         self.follow_location();
+    }
+
+    /// Says whether the window is minimised (issue #990). The page that is shown is hidden
+    /// while it is, and is shown again when the window comes back. It keeps its size, and its
+    /// sound goes on.
+    pub fn set_minimised(&self, minimised: bool) {
+        if self.minimised.replace(minimised) == minimised {
+            return;
+        }
+        if minimised {
+            self.view().webview.hide();
+        } else {
+            self.show_active();
+        }
     }
 
     /// Moves the page with this number to another place in the list. The one that is shown stays

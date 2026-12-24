@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command, Options};
 use preck_shell::data_folder::{self, Held, Nothing, Opened};
-use preck_shell::{address, content_process, licences, limit};
+use preck_shell::{address, content_process, drawing, licences, limit};
 
 /// Takes the folder that this run keeps things in (rules DF1 to DF9), and tells `options` which
 /// it is, or why there is none. `None`: another window has the folder and took the address, and
@@ -83,6 +83,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         },
     };
+
+    // What draws the window, which Iced reads from the environment.
+    // SAFETY: the program has started no thread yet.
+    unsafe { drawing::choose(options.software) };
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.

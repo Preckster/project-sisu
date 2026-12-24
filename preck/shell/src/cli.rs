@@ -109,6 +109,8 @@ Options:
                        or for a picture does this too, unless --profile names a folder.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --software           Draw the window on the processor. Without it the graphics card draws it,
+                       and the processor where there is no card that can.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
@@ -207,6 +209,8 @@ pub struct Options {
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
+    /// `--software`: the processor draws the window (`drawing.rs`).
+    pub software: bool,
 }
 
 impl Default for Options {
@@ -242,6 +246,7 @@ impl Default for Options {
             check_place: false,
             check_stop: false,
             multiprocess: false,
+            software: false,
         }
     }
 }
@@ -305,6 +310,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.downloads_folder = Some(PathBuf::from(path));
             },
             "--multiprocess" => options.multiprocess = true,
+            "--software" => options.software = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
