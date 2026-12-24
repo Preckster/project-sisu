@@ -1284,11 +1284,22 @@ impl WorkerGlobalScope {
     }
 
     /// Run what has come for a load that the running script waits for. `close()` lets that script
-    /// go on, so this runs also when the worker is closing.
-    pub(crate) fn process_event_of_running_script(&self, msg: CommonScriptMsg, cx: &mut JSContext) {
+    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end, and
+    /// nothing was run.
+    pub(crate) fn process_event_of_running_script(
+        &self,
+        msg: CommonScriptMsg,
+        cx: &mut JSContext,
+    ) -> bool {
         // This waits while the worker is suspended. Its `false` means that the worker is closing.
         self.wait_until_resumed();
+        // Ending the worker interrupts its script once. A handler run from here would take that
+        // interrupt, and the script that waits for it would go on.
+        if self.is_told_to_end() {
+            return false;
+        }
         self.run_event(msg, cx);
+        true
     }
 
     fn run_event(&self, msg: CommonScriptMsg, cx: &mut JSContext) {

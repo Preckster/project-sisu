@@ -1718,7 +1718,11 @@ impl XMLHttpRequest {
                     },
                 };
                 match worker {
-                    Some(worker) => worker.process_event_of_running_script(message, cx),
+                    Some(worker) => {
+                        if !worker.process_event_of_running_script(message, cx) {
+                            return Err(Error::Abort(None));
+                        }
+                    },
                     None => {
                         if !global.process_event(cx, message) {
                             // We're exiting.

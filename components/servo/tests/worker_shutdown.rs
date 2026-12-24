@@ -38,6 +38,9 @@ const NEVER: &str = "/never.js";
 /// The path that the server answers after half a second.
 const LATE: &str = "/late";
 
+/// The path that the server answers after 5 milliseconds.
+const QUICK: &str = "/quick";
+
 type Files = &'static [(&'static str, &'static str)];
 
 /// A server of its own thread: the servers of `net::test_util` run on the engine's async runtime,
@@ -76,6 +79,9 @@ fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave
     }
     if path == LATE {
         thread::sleep(Duration::from_millis(500));
+    }
+    if path == QUICK {
+        thread::sleep(Duration::from_millis(5));
     }
     let (content_type, body) = match files.iter().find(|(name, _)| *name == path) {
         Some((_, body)) => ("text/javascript", *body),
@@ -719,6 +725,59 @@ fn test_what_a_worker_posted_goes_with_the_transferred_port() {
 #[test]
 fn test_terminate_a_closed_worker_after_an_answered_request() {
     terminate_a_worker_that_loads("/closes-answered-then-waits.js");
+}
+
+/// Workers that send one synchronous request after another, and catch whatever fails. The loop in
+/// the handler is there so that an interrupt is noticed inside it.
+const POLLS: Files = &[
+    (
+        "/polls.js",
+        "postMessage(0); for (;;) { try { const request = new XMLHttpRequest();\
+         request.onload = () => { for (let i = 0; i < 20; i++) {} };\
+         request.open('GET', '/quick', false); request.send() } catch (error) {} }",
+    ),
+    (
+        "/closes-polls.js",
+        "postMessage(0); close(); for (;;) { try { const request = new XMLHttpRequest();\
+         request.onload = () => { for (let i = 0; i < 20; i++) {} };\
+         request.open('GET', '/quick', false); request.send() } catch (error) {} }",
+    ),
+];
+
+/// `terminate()` comes while answers are on their way. None of them may run a handler any more, or
+/// the handler takes the interrupt and the worker's script goes on for ever. Several workers, so
+/// that this is so for one of them at least.
+fn terminate_workers_that_poll(worker: &str) {
+    let browser = Browser::new(POLLS, 20);
+    browser.run(
+        &browser.webview,
+        &format!(
+            "window.begun = 0; window.workers = Array.from({{length: 12}}, () => {{\
+             const worker = new Worker('{worker}'); worker.onmessage = () => begun++;\
+             return worker }}); 'started'"
+        ),
+    );
+    browser.spin_until("the workers did not begin", || {
+        browser.run(&browser.webview, "begun") == JSValue::Number(12.)
+    });
+    thread::sleep(Duration::from_millis(300));
+    browser.run(
+        &browser.webview,
+        "for (const worker of workers) worker.terminate(); 'ended'",
+    );
+    thread::sleep(Duration::from_millis(200));
+    // A worker that did not end keeps this from returning.
+    browser.shut_down();
+}
+
+#[test]
+fn test_terminate_workers_while_answers_are_on_their_way() {
+    terminate_workers_that_poll("/polls.js");
+}
+
+#[test]
+fn test_terminate_closed_workers_while_answers_are_on_their_way() {
+    terminate_workers_that_poll("/closes-polls.js");
 }
 
 /// The wait for a worker's synchronous request still ends at its timeout.
