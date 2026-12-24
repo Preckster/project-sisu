@@ -359,11 +359,11 @@ impl Painter {
         let scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
-            .filter_map(|webview_renderer| {
-                let (zoom, scroll_result) = webview_renderer
+            .flat_map(|webview_renderer| {
+                let (zoom, scroll_results) = webview_renderer
                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
-                scroll_result
+                scroll_results
             })
             .collect();
 
@@ -1090,6 +1090,7 @@ impl Painter {
         };
 
         let pipeline_id = pipeline_id.into();
+        webview_renderer.cancel_scroll_glide(pipeline_id, external_scroll_id);
         let Some(pipeline_details) = webview_renderer.pipelines.get_mut(&pipeline_id) else {
             return;
         };
@@ -1119,6 +1120,17 @@ impl Painter {
 
         self.generate_frame(&mut transaction, RenderReasons::APZ);
         self.send_transaction(transaction);
+    }
+
+    /// Move the glides of this `WebView` on. Returns whether some are still on their way.
+    pub(crate) fn advance_scroll_glides(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return false;
+        };
+        let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
+        let keep_observing = webview_renderer.keep_observing_scroll_glides();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+        keep_observing
     }
 
     pub(crate) fn scroll_viewport_by_delta(
@@ -1722,7 +1734,13 @@ impl Painter {
             self.refresh_cursor()
         }
 
-        if repaint_needed || self.animation_callbacks_running() {
+        // A glide moves on when a frame is painted, also after one that looks like the last.
+        if repaint_needed ||
+            self.animation_callbacks_running() ||
+            self.webview_renderers
+                .values()
+                .any(WebViewRenderer::scroll_glides_running)
+        {
             self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
         }
 

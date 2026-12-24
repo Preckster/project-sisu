@@ -606,8 +606,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
         headers: _,
         method: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
-        // what a process gains by writing it.
+        // gave to another process. `docs/design/process-broker/877-marks-of-the-first-process.md` says of
+        // each what a process gains by writing it.
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,

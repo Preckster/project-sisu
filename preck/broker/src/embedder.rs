@@ -14,7 +14,8 @@
 //! on the router thread of the first process, which is where the gate's thread is for the others.
 //!
 //! [`check`] has **no wildcard arm**: a new variant of `EmbedderMsg` does not compile until
-//! someone has said what is checked of it (section 5.6 of the design note has a row for each).
+//! someone has said what is checked of it
+//! (`docs/design/process-broker/398-embedder-messages.md` has a row for each).
 //! It uses up the act of the user that it finds (a read) and counts the question that it lets by:
 //! it is the rule, and [`rule`] is what a callback calls. It also says whether the message comes
 //! too late ([`Timing`]), from the same answer of the record: a page can be left, or shown again,
@@ -481,7 +482,7 @@ fn allowed(
 }
 
 /// Whether `record`'s process may send `message` to the embedder, and whether it comes in time.
-/// Section 5.6 of the design note has a row for each message.
+/// `docs/design/process-broker/398-embedder-messages.md` has a row for each message.
 ///
 /// The record is asked **once** whether the page is shown, and that answer decides about the
 /// question, the act of the person and the [`Timing`] alike. Asked twice, a page that was left in
