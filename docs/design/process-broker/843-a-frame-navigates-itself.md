@@ -16,6 +16,14 @@ The record holds one entry for each iframe, not for each question: the last numb
 
 **What a taken-over process of a frame can do.** It can ask for loads of its own frame as often as it likes, as a page's script can. A page that the frame has left may still have its process (it is kept in the history): a load that such a page asks for from another event loop than the parent's is dropped (`load_url`, as for a tab), so it cannot replace the page that the frame shows now. The same rule is applied again when the parent answers: a kept load is made only while the page that asked for it is still the frame's page. A frame that has gone Back meanwhile is not taken away from that page by a late answer. The parent's `<iframe>` waits for the number that it made, so it is then told which page the frame has (`settle_frame`). The rule is a function of its own (`route_frame_load`) with unit tests.
 
+## Stop, and loads that are newer than the question (#1322)
+
+A question that waits can be overtaken. The parent's `<iframe>` therefore keeps the number that it made **beside** what it loads itself (`HTMLIFrameElement::asked_pipeline_id`), with a hold of its own on the `load` event of its page. It becomes the element's load only when a page with that number shows up. A question that is not answered by a load is settled with `UpdatePipelineIdReason::NotLoaded`, which names the page that the frame has, and takes back only what the question added.
+
+- **Stop** drops the questions of the tab's frames and settles each (`handle_stop_msg`).
+- **A load of the parent's own** into the frame, a new `src` for one, drops the question too: an answer that then has no question settles the `<iframe>`, which may have been asked after it started its own load.
+- **A reload** that the frame asks for while another page is on its way into it is not made (`load_url`): it would take that page's place.
+
 ## Tests
 
-`check_15_only_a_load_that_the_constellation_asked_about_is_answered_and_once` and `check_15_a_frame_that_asks_often_costs_no_answer_of_its_parent` in `preck/broker/tests/pages.rs`; the smoke test's checks "a frame navigates itself", with `preck/headless/tests/broker/self-navigation.html`; the unit tests in `components/constellation/frame_request.rs`. Not covered by a test: the parent giving the frame another address (`src`) while the frame's question waits.
+`check_15_only_a_load_that_the_constellation_asked_about_is_answered_and_once` and `check_15_a_frame_that_asks_often_costs_no_answer_of_its_parent` in `preck/broker/tests/pages.rs`; the smoke test's checks "a frame navigates itself", with `preck/headless/tests/broker/self-navigation.html`; the unit tests in `components/constellation/frame_request.rs`; in the engine `components/servo/tests/multiprocess/frame_stop_reload.rs`, which also has the parent giving the frame another address (`src`) while the frame's question waits.

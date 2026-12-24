@@ -1,0 +1,243 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Stop and Reload while a frame of another site waits for the page around it to answer
+//! (issue #1322).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use http::header::{CONTENT_TYPE, HeaderValue};
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use net::test_util::{Server, make_body, make_server};
+use servo::{JSValue, NavigationRequest, WebView, WebViewBuilder, WebViewDelegate};
+use servo_config::opts;
+use url::Url;
+
+use crate::common::{ServoTest, evaluate_javascript};
+use crate::{comes_true, spin_for_at_most};
+
+tests![
+    test_stop_ends_the_reload_of_a_frame_in_one_process,
+    test_stop_ends_the_reload_of_a_frame_in_several_processes,
+    test_a_new_src_outlasts_a_reload_that_waits_in_one_process,
+    test_a_new_src_outlasts_a_reload_that_waits_in_several_processes,
+    test_a_reload_leaves_the_new_src_that_is_on_its_way_in_one_process,
+    test_a_reload_leaves_the_new_src_that_is_on_its_way_in_several_processes,
+];
+
+/// The page around the frame. It writes down the `load` events of its frame and its own, and
+/// does `ON_GO` when the frame says that it is about to reload.
+const PAGE: &str = r#"<!DOCTYPE html><title>page</title><body><script>
+const log = [];
+const busy = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };
+addEventListener('load', () => log.push('window'));
+const frame = document.createElement('iframe');
+frame.addEventListener('load', () => log.push(frame.src.endsWith('/new') ? 'new' : 'first'));
+const there = `http://127.0.0.1:${location.port}`;
+frame.src = `${there}/frame`;
+addEventListener('message', () => { ON_GO }, {once: true});
+document.body.append(frame);
+</script>IMAGE"#;
+
+/// The first page of the frame. It tells the page around it and then reloads, after `WAIT`.
+const FRAME: &str = r#"<!DOCTYPE html><title>frame</title><script>
+addEventListener('load', () => setTimeout(() => {
+  parent.postMessage('go', '*');
+  setTimeout(() => location.reload(), WAIT);
+}, 100));
+</script>"#;
+
+/// The paths that were asked of the server.
+type Asked = Arc<Mutex<Vec<String>>>;
+
+fn server(on_go: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
+    let asked = Asked::default();
+    let asked_here = asked.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let path = request.uri().path().to_owned();
+            let before = {
+                let mut asked = asked_here.lock().unwrap();
+                asked.push(path.clone());
+                asked.iter().filter(|other| **other == path).count() - 1
+            };
+            let body = match path.as_str() {
+                "/page" => PAGE.replace("ON_GO", on_go).replace(
+                    "IMAGE",
+                    if image { "<img src='/image'>" } else { "" },
+                ),
+                // Only the first answer reloads, or the frame would go on for ever.
+                "/frame" if before == 0 => FRAME.replace("WAIT", &wait.to_string()),
+                // The image holds back the `load` of the page, and ends before the new page
+                // of the frame comes.
+                "/image" => {
+                    thread::sleep(Duration::from_secs(2));
+                    String::new()
+                },
+                "/new" => {
+                    thread::sleep(Duration::from_secs(4));
+                    "<!DOCTYPE html><title>new</title>".to_owned()
+                },
+                _ => "<!DOCTYPE html><title>other</title>".to_owned(),
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    let mut page = url.url().into_url().join("page").unwrap();
+    page.set_host(Some("localhost")).unwrap();
+    (server, page, asked)
+}
+
+/// Notes the addresses that are about to be loaded, and allows each.
+#[derive(Default)]
+struct Navigations(RefCell<Vec<String>>);
+
+impl WebViewDelegate for Navigations {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        self.0.borrow_mut().push(request.url.path().to_owned());
+        request.allow();
+    }
+}
+
+fn browser(multiprocess: bool) -> ServoTest {
+    ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    })
+}
+
+fn open(servo_test: &ServoTest, page: Url) -> (WebView, Rc<Navigations>) {
+    let navigations = Rc::new(Navigations::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(navigations.clone())
+        .url(page)
+        .build();
+    (webview, navigations)
+}
+
+fn times(asked: &Asked, path: &str) -> usize {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|other| *other == path)
+        .count()
+}
+
+fn log(servo_test: &ServoTest, webview: &WebView) -> String {
+    match evaluate_javascript(servo_test, webview.clone(), "log.join(' ')") {
+        Ok(JSValue::String(log)) => log,
+        other => panic!("The log of the page gave {other:?}"),
+    }
+}
+
+/// Issue #1322: the person stops while the frame's reload waits for the page around it, which
+/// is busy. The frame is not loaded again, and takes a new `src` afterwards as before.
+fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let (_server, page, asked) = server("busy(2000);", 0, false);
+    let (webview, navigations) = open(&servo_test, page);
+
+    // The first load of the frame and its reload.
+    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+        navigations
+            .0
+            .borrow()
+            .iter()
+            .filter(|path| *path == "/frame")
+            .count() <
+            2
+    });
+    assert!(!late, "{:?}", navigations.0.borrow());
+    webview.stop();
+
+    // The page is no longer busy and has answered.
+    spin_for_at_most(&servo_test, Duration::from_secs(3), || true);
+    assert_eq!(times(&asked, "/frame"), 1);
+
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "frame.src = `${there}/new`; 'run'",
+    )
+    .unwrap();
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.includes('new') && log.includes('window')"
+    ));
+    assert_eq!(log(&servo_test, &webview), "first window new");
+}
+
+/// Issue #1322: the page around the frame gives it a new `src` before it answers the frame's
+/// reload. The new page gets its `load` event, and the page around it its own only after.
+fn test_a_new_src_outlasts_a_reload_that_waits(multiprocess: bool) {
+    assert_new_page_stays(multiprocess, "busy(1000); frame.src = `${there}/new`;", 0);
+}
+
+/// Issue #1322: the frame reloads while the new `src` of the page around it is on its way.
+fn test_a_reload_leaves_the_new_src_that_is_on_its_way(multiprocess: bool) {
+    assert_new_page_stays(multiprocess, "frame.src = `${there}/new`;", 700);
+}
+
+fn assert_new_page_stays(multiprocess: bool, on_go: &'static str, wait: u32) {
+    let servo_test = browser(multiprocess);
+    let (_server, page, asked) = server(on_go, wait, true);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    spin_for_at_most(&servo_test, Duration::from_secs(7), || {
+        times(&asked, "/new") == 0
+    });
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.includes('new') && log.includes('window')"
+    ));
+    spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
+    assert_eq!(log(&servo_test, &webview), "first new window");
+    assert_eq!(times(&asked, "/frame"), 1);
+}
+
+fn test_stop_ends_the_reload_of_a_frame_in_one_process() {
+    test_stop_ends_the_reload_of_a_frame(false);
+}
+
+fn test_stop_ends_the_reload_of_a_frame_in_several_processes() {
+    test_stop_ends_the_reload_of_a_frame(true);
+}
+
+fn test_a_new_src_outlasts_a_reload_that_waits_in_one_process() {
+    test_a_new_src_outlasts_a_reload_that_waits(false);
+}
+
+fn test_a_new_src_outlasts_a_reload_that_waits_in_several_processes() {
+    test_a_new_src_outlasts_a_reload_that_waits(true);
+}
+
+fn test_a_reload_leaves_the_new_src_that_is_on_its_way_in_one_process() {
+    test_a_reload_leaves_the_new_src_that_is_on_its_way(false);
+}
+
+fn test_a_reload_leaves_the_new_src_that_is_on_its_way_in_several_processes() {
+    test_a_reload_leaves_the_new_src_that_is_on_its_way(true);
+}

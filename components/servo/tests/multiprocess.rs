@@ -39,6 +39,7 @@ mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod fonts_that_go;
+    pub(crate) mod frame_stop_reload;
     pub(crate) mod left_page_frames;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
