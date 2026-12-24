@@ -93,9 +93,17 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
             .collect()
     }
 
+    /// Whether tasks for this pipeline are held back.
+    pub(crate) fn has_held_tasks(&self, pipeline_id: &PipelineId) -> bool {
+        self.inactive
+            .borrow()
+            .get(pipeline_id)
+            .is_some_and(|queue| !queue.is_empty())
+    }
+
     /// Hold back tasks for currently not fully-active documents.
     /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model:fully-active>
-    fn store_task_for_inactive_pipeline(&self, msg: T, pipeline_id: &PipelineId) {
+    pub(crate) fn hold(&self, msg: T, pipeline_id: &PipelineId) {
         if !self.is_pipeline_closed(pipeline_id) {
             let mut inactive = self.inactive.borrow_mut();
             let inactive_queue = inactive.entry(*pipeline_id).or_default();
@@ -136,7 +144,7 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
             if let Some(pipeline_id) = msg.pipeline_id() &&
                 !fully_active.contains(&pipeline_id)
             {
-                self.store_task_for_inactive_pipeline(msg, &pipeline_id);
+                self.hold(msg, &pipeline_id);
                 continue;
             }
             self.msg_queue.borrow_mut().push_back(msg);

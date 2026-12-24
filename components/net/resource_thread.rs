@@ -47,14 +47,13 @@ use servo_base::generic_channel::{
     self, CallbackSetter, GenericReceiver, GenericReceiverSet, GenericSelectionResult,
     GenericSender,
 };
+use servo_config::prefs::{self, PrefValue, PreferencesObserver};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::{Mutex as TokioMutex, watch};
 use uuid::Uuid;
 
 use crate::async_runtime::{init_async_runtime, spawn_task};
-use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, create_http_client, create_tls_config,
-};
+use crate::connector::{CACertificates, CertificateErrorOverrideManager, Road, verifier_for};
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
 use crate::door::ProxyConfig;
@@ -70,7 +69,7 @@ use crate::fetch::methods::{
 use crate::filemanager_thread::FileManager;
 use crate::hsts::{self, HstsList};
 use crate::http_cache::{HttpCache, HttpCacheAssignment};
-use crate::http_loader::{HttpState, http_redirect_fetch};
+use crate::http_loader::{HttpState, change_proxy, http_redirect_fetch};
 use crate::protocols::ProtocolRegistry;
 use crate::request_interceptor::RequestInterceptor;
 use crate::websocket_loader::create_handshake_request;
@@ -100,7 +99,7 @@ pub struct PrivateResourceThreadFactory {
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
-    proxy: Arc<ProxyConfig>,
+    follower: FollowProxyPreferences,
     spawned: u64,
 }
 
@@ -155,6 +154,7 @@ pub fn new_resource_threads(
         })
         .unwrap_or_default();
 
+    let follower = FollowProxyPreferences::new(ca_certificates.clone(), ignore_certificate_errors);
     let mut factory = PrivateResourceThreadFactory {
         devtools_sender,
         time_profiler_chan,
@@ -163,8 +163,7 @@ pub fn new_resource_threads(
         ca_certificates,
         ignore_certificate_errors,
         protocols,
-        // Read once, for all threads: a change needs a restart.
-        proxy: Arc::new(ProxyConfig::from_preferences()),
+        follower,
         spawned: 0,
     };
     let (public_core, private_core) =
@@ -190,6 +189,7 @@ pub fn new_core_resource_thread(
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
 ) -> (CoreResourceThread, CoreResourceThread) {
+    let follower = FollowProxyPreferences::new(ca_certificates.clone(), ignore_certificate_errors);
     let mut factory = PrivateResourceThreadFactory {
         devtools_sender,
         time_profiler_chan,
@@ -198,7 +198,7 @@ pub fn new_core_resource_thread(
         ca_certificates,
         ignore_certificate_errors,
         protocols,
-        proxy: Arc::new(ProxyConfig::from_preferences()),
+        follower,
         spawned: 0,
     };
     new_public_and_private(&mut factory, storage_directory, cache_directory)
@@ -211,6 +211,8 @@ fn new_public_and_private(
     storage_directory: PathBuf,
     cache_directory: PathBuf,
 ) -> (CoreResourceThread, CoreResourceThread) {
+    // Once for all threads, before the first state is made: an observer is never removed.
+    prefs::add_observer(Box::new(factory.follower.clone()));
     let (public_setup_chan, public_setup_port) = generic_channel::channel().unwrap();
     spawn_resource_manager(
         factory.clone(),
@@ -240,7 +242,7 @@ fn spawn_resource_manager(
         ca_certificates,
         ignore_certificate_errors,
         protocols,
-        proxy,
+        follower,
         spawned: _,
     } = factory;
     let (report_chan, report_port) = generic_channel::channel().unwrap();
@@ -258,7 +260,7 @@ fn spawn_resource_manager(
                 devtools_sender,
                 time_profiler_chan,
                 embedder_proxy.clone(),
-                ca_certificates.clone(),
+                ca_certificates,
                 ignore_certificate_errors,
                 blob_token_communicator.clone(),
             );
@@ -266,12 +268,10 @@ fn spawn_resource_manager(
             let mut channel_manager = ResourceChannelManager {
                 resource_manager,
                 storage_directory,
-                ca_certificates,
-                ignore_certificate_errors,
                 cancellation_listeners: Default::default(),
                 backpressure_channels: Default::default(),
                 blob_token_communicator,
-                proxy,
+                follower,
                 is_private,
                 private_session_over: false,
             };
@@ -299,11 +299,9 @@ fn spawn_resource_manager(
 struct ResourceChannelManager {
     resource_manager: CoreResourceManager,
     storage_directory: PathBuf,
-    ca_certificates: CACertificates<'static>,
-    ignore_certificate_errors: bool,
     cancellation_listeners: FxHashMap<RequestId, Weak<CancellationListener>>,
     blob_token_communicator: Arc<Mutex<BlobTokenCommunicator>>,
-    proxy: Arc<ProxyConfig>,
+    follower: FollowProxyPreferences,
     /// Whether this thread serves the pages of a private session, not the ordinary ones.
     is_private: bool,
     /// Set when the private session of this thread has ended: what a page of it still asks is
@@ -340,13 +338,79 @@ fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
     }
 }
 
+/// Makes the states of all network threads, and takes a change of the proxy preferences over into
+/// each of them while the browser runs (XP10). It is called on the thread that sets the
+/// preferences, so the old connections are closed when that returns.
+#[derive(Clone)]
+struct FollowProxyPreferences {
+    /// Every state that is still in use. Locked while one is made, so that no change is missed.
+    states: Arc<Mutex<Vec<Weak<HttpState>>>>,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+}
+
+impl FollowProxyPreferences {
+    fn new(ca_certificates: CACertificates<'static>, ignore_certificate_errors: bool) -> Self {
+        Self {
+            states: Default::default(),
+            ca_certificates,
+            ignore_certificate_errors,
+        }
+    }
+
+    /// Make a state that connects under the configuration of this moment, and follow it.
+    fn add(
+        &self,
+        state: impl FnOnce(RwLock<Arc<Road>>, CertificateErrorOverrideManager) -> HttpState,
+    ) -> Arc<HttpState> {
+        let mut states = self.states.lock();
+        let proxy = Arc::new(ProxyConfig::from_preferences());
+        let override_manager = CertificateErrorOverrideManager::new();
+        let road = Road::new(
+            proxy.clone(),
+            verifier_for(&proxy),
+            self.ca_certificates.clone(),
+            self.ignore_certificate_errors,
+            override_manager.clone(),
+        );
+        let state = Arc::new(state(RwLock::new(Arc::new(road)), override_manager));
+        states.retain(|state| state.strong_count() > 0);
+        states.push(Arc::downgrade(&state));
+        state
+    }
+
+    fn follow(&self) {
+        let states = self.states.lock();
+        // A state of an ended session is in use as long as one of its requests is under way.
+        let states: Vec<_> = states.iter().filter_map(Weak::upgrade).collect();
+        if states.is_empty() {
+            return;
+        }
+        change_proxy(
+            &states.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            ProxyConfig::from_preferences,
+            self.ca_certificates.clone(),
+            self.ignore_certificate_errors,
+        );
+    }
+}
+
+impl PreferencesObserver for FollowProxyPreferences {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        if changes
+            .iter()
+            .any(|(name, _)| name.starts_with("network_proxy_"))
+        {
+            self.follow();
+        }
+    }
+}
+
 /// The state of ordinary pages, read from the profile.
 fn create_public_http_state(
     storage_directory: PathBuf,
     cache_directory: PathBuf,
-    ca_certificates: CACertificates<'static>,
-    ignore_certificate_errors: bool,
-    proxy: Arc<ProxyConfig>,
+    follower: &FollowProxyPreferences,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 ) -> Arc<HttpState> {
     let auth_cache =
@@ -356,24 +420,15 @@ fn create_public_http_state(
     let cookie_jar = servo_base::read_json_from_file(&storage_directory, "cookie_jar.json")
         .unwrap_or_else(|_| CookieStorage::new(150));
 
-    let override_manager = CertificateErrorOverrideManager::new();
-    Arc::new(HttpState {
+    follower.add(|road, override_manager| HttpState {
         hsts_list: RwLock::new(hsts_list),
         cookie_jar: RwLock::new(cookie_jar),
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public(cache_directory)),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates,
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy,
+        road,
+        verifier_for,
         override_manager,
         embedder_proxy,
     })
@@ -381,29 +436,18 @@ fn create_public_http_state(
 
 /// The state of private pages, with nothing in it: no cookie, file, connection or TLS session.
 fn create_private_http_state(
-    ca_certificates: CACertificates<'static>,
-    ignore_certificate_errors: bool,
-    proxy: Arc<ProxyConfig>,
+    follower: &FollowProxyPreferences,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 ) -> Arc<HttpState> {
-    let override_manager = CertificateErrorOverrideManager::new();
-    Arc::new(HttpState {
+    follower.add(|road, override_manager| HttpState {
         hsts_list: RwLock::new(HstsList::default()),
         cookie_jar: RwLock::new(CookieStorage::new(150)),
         auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates,
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy,
+        road,
+        verifier_for,
         override_manager,
         embedder_proxy,
     })
@@ -427,9 +471,7 @@ impl ResourceChannelManager {
             create_public_http_state(
                 self.storage_directory.clone(),
                 cache_directory,
-                self.ca_certificates.clone(),
-                self.ignore_certificate_errors,
-                self.proxy.clone(),
+                &self.follower,
                 embedder_proxy.clone(),
             )
         };
@@ -542,12 +584,7 @@ impl ResourceChannelManager {
         &self,
         embedder_proxy: &GenericEmbedderProxy<NetToEmbedderMsg>,
     ) -> Arc<HttpState> {
-        create_private_http_state(
-            self.ca_certificates.clone(),
-            self.ignore_certificate_errors,
-            self.proxy.clone(),
-            embedder_proxy.clone(),
-        )
+        create_private_http_state(&self.follower, embedder_proxy.clone())
     }
 
     fn process_report(&mut self, msg: ReportsChan, http_state: &Arc<HttpState>) {
