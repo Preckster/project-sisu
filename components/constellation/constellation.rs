@@ -7255,6 +7255,9 @@ where
             self.close_browsing_context(webview_id, *child_browsing_context);
         }
 
+        // The page holds no lock from now on, also if it is busy and releases late.
+        self.release_screen_wake_lock(pipeline_id);
+
         // Note, we don't remove the pipeline now, we wait for the message to come back from
         // the pipeline.
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -7263,7 +7266,6 @@ where
 
         // The page has left its tab, also if its process never says that it has exited.
         self.tell_processes_that_a_page_left_its_tab(pipeline);
-        self.release_screen_wake_lock(pipeline_id);
 
         // Inform script and paint that this pipeline has exited.
         if !pipeline.send_exit_message_to_script(dbc) {
