@@ -241,6 +241,7 @@ fn after_a_click_the_report_has_a_ring_on_its_two_fields_only() {
                     edit: |_| (),
                     press: |_| (),
                 },
+                1.0,
             ));
         })
     };
