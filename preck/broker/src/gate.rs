@@ -257,8 +257,10 @@ where
     N: Fn() + Send + 'static,
 {
     // For the gates that a process is admitted with, before it has sent anything.
-    gate_direct_inner(record, channel, target, rule, finish, passed, None, None, None)
-        .expect("the content process's own gate")
+    gate_direct_inner(
+        record, channel, target, rule, finish, passed, None, None, None,
+    )
+    .expect("the content process's own gate")
 }
 
 /// [`gate_direct_then`] for a gate that is made **because of a message of the process** (its
@@ -277,7 +279,17 @@ where
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
 {
-    gate_direct_inner(record, channel, target, rule, finish, || {}, None, late, None)
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        finish,
+        || {},
+        None,
+        late,
+        None,
+    )
 }
 
 // Each is a part of the gate that only some gates have.

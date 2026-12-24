@@ -584,10 +584,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
 ///
 /// An update of an image that the process has deleted was on its way: it is taken out of its
 /// message, and is no refusal. So is a deleted image that painting is asked to wait for.
-pub fn rule(
-    record: &Arc<ProcessRecord>,
-    mut message: PaintMessage,
-) -> Option<PaintMessage> {
+pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
         record.refuse(CHANNEL, refused.message, refused.reason);
         return None;

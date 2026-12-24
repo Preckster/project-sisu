@@ -135,7 +135,6 @@ fn admit(
             }
         },
         Some(Box::new(|record, message| check(record, message).is_ok())),
-        None,
     )
     .map_err(|reason| record.refuse(CHANNEL, "CreateCanvasPaintThread", reason))
     .ok()

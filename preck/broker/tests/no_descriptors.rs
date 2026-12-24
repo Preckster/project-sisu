@@ -229,7 +229,11 @@ fn a_claim_whose_gates_cannot_be_made_stays_with_the_page() {
     }
     let transfer = transfer.join().expect("the transfer");
 
-    assert!(!with_no_room(|| files::hand_over_claim(&page_record, &manager, &transfer)));
+    assert!(!with_no_room(|| files::hand_over_claim(
+        &page_record,
+        &manager,
+        &transfer
+    )));
     assert!(page_record.holds_token(blob, sent));
     assert!(!manager.holds_token(blob, sent));
     assert_eq!((page_record.refused(), manager.refused()), (0, 1));

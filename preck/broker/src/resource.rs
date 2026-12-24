@@ -632,7 +632,6 @@ fn every_field_is_known(builder: &RequestBuilder) {
         crash: _,
         is_internal_request: _,
         backpressure_mode: _,
-        purpose: _,
         // Only asks for one more answer to the process itself (`to_accept`).
         wants_acceptance: _,
         // Written over by the first process (`rule`), so that what the content process wrote in
