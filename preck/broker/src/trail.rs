@@ -35,6 +35,8 @@ pub enum Step {
     MadeActive,
     /// The process is about to be told that the page is fully active: the page runs from then on.
     Woken,
+    /// The process is about to be told that the page is not fully active (any more).
+    ToldNotActive,
     /// The record let go of the page.
     Released,
 }

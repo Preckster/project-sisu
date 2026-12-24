@@ -31,12 +31,13 @@ use preck_broker::{
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, channel};
 use servo_base::id::{
-    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+    BrowsingContextId, Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId,
+    WebViewId,
 };
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, HistoryTraversalSource,
-    LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
-    SessionHistoryTraversalRequest, TraversalDirection,
+    KeyboardScroll, LoadData, NavigationHistoryBehavior, RemoteFocusOperation,
+    ScriptToConstellationMessage, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -432,8 +433,32 @@ fn all_that_show(
                 MediaSessionEvent::SetMetadata(MediaMetadata::new("a song".to_owned())),
             )),
         ),
+        // These two name the page that is scrolled or gets the focus, which is another one; the
+        // sender is `page`.
+        (
+            "ForwardKeyboardScroll",
+            AnyPage,
+            false,
+            of_page(ScriptToConstellationMessage::ForwardKeyboardScroll(
+                self::page(8),
+                KeyboardScroll::Down,
+            )),
+        ),
+        (
+            "FocusRemoteBrowsingContext",
+            AnyPage,
+            false,
+            of_page(ScriptToConstellationMessage::FocusRemoteBrowsingContext(
+                BrowsingContextId::from(tab),
+                RemoteFocusOperation::Viewport,
+            )),
+        ),
     ]
 }
+
+/// The messages of the table that name another page. A page that was closed may not do that at
+/// all, not even in the time that an honest page needs to hear of it (check 17).
+const NAME_ANOTHER_PAGE: [&str; 2] = ["ForwardKeyboardScroll", "FocusRemoteBrowsingContext"];
 
 /// A page's read of the clipboard needs an act of the person each time.
 fn click(record: &ProcessRecord, page: PipelineId) {
@@ -535,6 +560,7 @@ fn check_43_a_page_that_was_closed_shows_nothing() {
     record.release_pipeline(page(1));
     for (name, _, after_leaving, said) in all_that_show(tab, page(1), false) {
         let wanted = match after_leaving {
+            _ if NAME_ANOTHER_PAGE.contains(&name) => Fate::Refused,
             true => Fate::Passed,
             false => Fate::Dropped,
         };
@@ -619,6 +645,35 @@ fn check_43_a_number_that_nobody_knows_is_shown_with_the_page_that_it_is_in() {
     record.enter_tab(page(1));
     record.give_away_pipeline(made);
     assert_eq!(shown(), Shown::No, "it is another process's page now");
+}
+
+/// One message asks for a frame for every window in which the process drew something. A window
+/// whose page was just left gets none, and the others get theirs.
+#[test]
+fn check_43_a_window_whose_page_was_left_does_not_cost_another_its_frame() {
+    let [tab, other] = tabs();
+    let both = [PainterId::from(tab), PainterId::from(other)];
+    let record = process_with_a_page_in(tab);
+    record.hold_pipeline(page(2), other, &url(OWN));
+    let drawn = || match paint::rule(&record, PaintMessage::GenerateFrame(both.to_vec())) {
+        Some(PaintMessage::GenerateFrame(painters)) => painters,
+        Some(_) => panic!("another message"),
+        None => Vec::new(),
+    };
+    assert_eq!(drawn(), both);
+    record.leave_tab(page(2));
+    assert_eq!(drawn(), both[..1]);
+    record.leave_tab(page(1));
+    assert_eq!(drawn(), []);
+    record.enter_tab(page(2));
+    assert_eq!(drawn(), both[1..]);
+    assert_eq!(record.refused(), 0);
+
+    // One that was left for longer makes the message one that no honest process sends.
+    record.enter_tab(page(1));
+    record.leave_tab_at(page(1), long_ago());
+    assert_eq!(drawn(), []);
+    assert_eq!(record.refused(), 1);
 }
 
 /// What a message that comes too late is answered, where its sender waits: as when the person says

@@ -159,7 +159,9 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
 /// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
 /// list of a page, and the word that a page is gone.
 ///
-/// The viewport (how the page is zoomed) is the top page's to say.
+/// The viewport (how the page is zoomed) is the top page's to say. Of the windows that a
+/// `GenerateFrame` names this is the one that is shown the least: [`rule`] takes out those that show
+/// no page of the process now, and passes the message on for the others.
 ///
 /// No wildcard arm, as in [`check`].
 fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
@@ -476,21 +478,31 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
 
 /// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
 /// just been left is dropped and not counted (check 43): when the page is shown again it draws
-/// itself anew. What has someone waiting
-/// for an answer (a blocking request for an image key) has its reply channel dropped with the
-/// message, and gets an error, as it does when painting is gone.
+/// itself anew. One `GenerateFrame` is for all windows in which a script thread drew something, so
+/// a window whose page was just left is taken out of it, and the others get their frame. What has
+/// someone waiting for an answer (a blocking request for an image key) has its reply channel
+/// dropped with the message, and gets an error, as it does when painting is gone.
 ///
 /// A request for an image key is passed on with a reply of its own: the key that painting answers
 /// with is recorded as the process's before the process has it (check 33: a canvas may be given
 /// only a key that the process was given).
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
-    match check(record, &message) {
-        Ok(()) if shown(record, &message).is_some_and(|shown| shown != Shown::Now) => return None,
-        Ok(()) => {},
-        Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
-            return None;
+pub fn rule(
+    record: &std::sync::Arc<ProcessRecord>,
+    mut message: PaintMessage,
+) -> Option<PaintMessage> {
+    if let Err(refused) = check(record, &message) {
+        record.refuse(CHANNEL, refused.message, refused.reason);
+        return None;
+    }
+    let is_shown = match &mut message {
+        PaintMessage::GenerateFrame(painters) => {
+            painters.retain(|named| record.shown_in_painter(*named) == Shown::Now);
+            !painters.is_empty()
         },
+        message => shown(record, message).is_none_or(|shown| shown == Shown::Now),
+    };
+    if !is_shown {
+        return None;
     }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {

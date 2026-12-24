@@ -673,6 +673,9 @@ impl EventLoop {
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
             },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, _) => {
+                record.note_step(*pipeline, Step::ToldNotActive);
+            },
             _ => {},
         }
     }

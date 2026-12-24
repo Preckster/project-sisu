@@ -219,6 +219,9 @@ fn iframe(
 ///   row sends the second before the page can hear that the first took it away.
 /// * `MediaSessionEvent`: what plays in the tab. **A page that was just left may**: its media are
 ///   paused when it is left, and the window would show them playing for good.
+/// * `ForwardKeyboardScroll` and `FocusRemoteBrowsingContext` scroll another page and move the
+///   focus into it. That page may be the one that took the sender's place, so the **sender** is
+///   asked about: the constellation hands both on without looking at it.
 fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown, Shown)> {
     use ScriptToConstellationMessage as M;
     let (webview, pipeline, content) = message;
@@ -233,6 +236,9 @@ fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown,
         M::TraverseHistory(request) => Some((record.shown_in(request.webview_id), Shown::Lately)),
         M::MediaSessionEvent(named, _) => {
             Some((record.shown_page(*named, *webview), Shown::Lately))
+        },
+        M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
+            Some((record.shown_page(*pipeline, *webview), Shown::Now))
         },
         _ => None,
     }

@@ -1743,15 +1743,19 @@ impl ProcessRecord {
             })
     }
 
-    /// Whether the user activated a page of the window of `painter` that the process holds
-    /// within `window` before now (an activation only: a command of the window is not an act that
-    /// asks for a session). It is not used up by being read (check 38).
+    /// Whether the user activated a page of the window of `painter` that the process holds, and
+    /// that its web view shows now, within `window` before now (an activation only: a command of
+    /// the window is not an act that asks for a session). It is not used up by being read
+    /// (check 38). The act on a page that was left since does not count: the click may have been
+    /// the one on the link that led away from it (check 43).
     pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
         let held = self.held();
         let now = Instant::now();
         held.pipelines
             .iter()
-            .filter(|(_, info)| PainterId::from(info.webview_id) == painter)
+            .filter(|(_, info)| {
+                PainterId::from(info.webview_id) == painter && info.in_tab == InTab::Yes
+            })
             .filter_map(|(id, _)| held.inputs.get(id))
             .any(|inputs| {
                 inputs

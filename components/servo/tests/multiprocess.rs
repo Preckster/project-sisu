@@ -428,6 +428,7 @@ fn test_records_are_told_what_a_tab_shows() {
                     "<!DOCTYPE html><title>first</title>\
                      <iframe id=frame src='http://127.0.0.1:{port}/frame'></iframe>\
                      <script>addEventListener('pagehide', () => {{\
+                       document.body.append(document.createElement('iframe'));\
                        const late = document.createElement('iframe');\
                        late.src = 'http://127.0.0.1:{port}/late';\
                        document.body.append(late);\
@@ -519,6 +520,20 @@ fn test_records_are_told_what_a_tab_shows() {
         }
     }
 
+    // The page also made a frame without an address, before the late one (which began as such a
+    // frame too). Its document was there at once, and has to hear that it is not in the tab: only
+    // then does it draw itself anew when it is woken.
+    let empty_frames = trail.pages(|told| {
+        told.step == Step::Held &&
+            told.shown == Shown::MadeOutOfTab &&
+            told.process == first_process
+    });
+    let [empty, _] = empty_frames[..] else {
+        panic!("the two frames in the first process: {:#?}", trail.0);
+    };
+    trail.assert_order((empty, Step::Held), (empty, Step::ToldNotActive));
+    assert!(trail.place(empty, Step::Woken).is_none());
+
     // Back: the first page and its frames are alive, and are shown before they are woken. The page
     // says its title as it wakes, and the tab has it.
     trail.begin();
@@ -534,7 +549,7 @@ fn test_records_are_told_what_a_tab_shows() {
     );
     trail.assert_order((second, Step::LeftTab), (first, Step::Woken));
     trail.assert_order((second, Step::LeftTab), (first, Step::MadeActive));
-    for shown in [first, frame] {
+    for shown in [first, frame, empty] {
         trail.assert_order((shown, Step::EnteredTab), (shown, Step::Woken));
     }
     assert!(trail.place(late, Step::EnteredTab).is_some());
