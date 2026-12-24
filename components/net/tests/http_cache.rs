@@ -762,7 +762,13 @@ async fn another_stored_part_is_asked_when_one_does_not_hold_the_range() {
 
 #[tokio::test]
 async fn a_stored_part_that_does_not_say_enough_is_not_used() {
-    for content_range in ["bytes 0-9/*", "bytes */0", "bytes */100", "bytes 0-0/0", "none"] {
+    for content_range in [
+        "bytes 0-9/*",
+        "bytes */0",
+        "bytes */100",
+        "bytes 0-0/0",
+        "none",
+    ] {
         let cache = cache_with(
             Some("bytes=0-9"),
             StatusCode::PARTIAL_CONTENT,

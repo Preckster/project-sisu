@@ -66,13 +66,17 @@ pub fn rests(has_keyboard: bool, edited: bool, address: &str) -> bool {
     !has_keyboard && !edited && !address.is_empty()
 }
 
+/// Words that are no address, to be cut at their end as an address is.
+pub fn plain(words: &str) -> Resting {
+    Resting {
+        rest: words.to_owned(),
+        ..Resting::default()
+    }
+}
+
 /// What the field shows at rest for the address `address`. Text that is not an address is shown
 /// as it is, with nothing strong.
 pub fn resting(address: &str) -> Resting {
-    let plain = |text: &str| Resting {
-        rest: text.to_owned(),
-        ..Resting::default()
-    };
     let Ok(url) = Url::parse(address.trim()) else {
         return plain(address);
     };
