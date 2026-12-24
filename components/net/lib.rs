@@ -6,6 +6,7 @@
 
 pub mod async_runtime;
 mod byte_range;
+pub mod connections;
 pub mod connector;
 pub mod cookie;
 pub mod cookie_storage;

@@ -271,15 +271,24 @@ fn window_of_wrapper(object: &JsObject) -> Option<JsObject> {
 /// The global object of the window that says who may use `object`: the one that a window proxy points at, or the
 /// one that a `Location` is of. `None` for any other object.
 fn guarded_global(object: &JsObject) -> Option<JsObject> {
-    if let Some(data) = window_data(object) {
-        return data
-            .downcast_ref::<WindowProxyData>()
-            .and_then(|data| data.target.borrow().clone());
+    if let Some(data) = object.downcast_ref::<WindowProxyData>() {
+        return target_of(&data);
+    }
+    // Every generated member asks this of its `this`: an object that is no proxy of ours is answered with this one
+    // look-up of a property. Only a proxy is asked for the mark as well.
+    let held = proxy_data(object)?;
+    if let Some(data) = held.downcast_ref::<WindowProxyData>() {
+        return target_of(&data);
     }
     if !is_window_checked(object) {
         return None;
     }
-    window_of_wrapper(&proxy_data(object)?)
+    window_of_wrapper(&held)
+}
+
+/// The global object that the window proxy with the data `data` points at.
+fn target_of(data: &WindowProxyData) -> Option<JsObject> {
+    data.target.borrow().clone()
 }
 
 /// Makes the handler of the interface `proto_id` in the current world, for an interface whose objects only a realm
