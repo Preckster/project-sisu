@@ -5,6 +5,7 @@
 use std::ops::{Deref, DerefMut};
 
 use malloc_size_of_derive::MallocSizeOf;
+use net_traits::request::RequestBuilder;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericCallback, GenericSender};
 use servo_url::ImmutableOrigin;
@@ -53,6 +54,33 @@ impl DerefMut for CacheStorageThreadHandle {
     }
 }
 
+/// <https://w3c.github.io/ServiceWorker/#dictdef-cachequeryoptions>
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CacheQueryOptions {
+    pub ignore_search: bool,
+    pub ignore_method: bool,
+    pub ignore_vary: bool,
+}
+
+/// <https://w3c.github.io/ServiceWorker/#dfn-relevant-request-response-list>
+pub type CacheHandle = GenericCallback<CacheOperation>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum CacheOperation {
+    /// <https://w3c.github.io/ServiceWorker/#cache-keys>
+    Keys {
+        request: Option<Box<RequestBuilder>>,
+        options: CacheQueryOptions,
+        callback: GenericCallback<CacheOperationResponse>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum CacheOperationResponse {
+    /// <https://w3c.github.io/ServiceWorker/#cache-keys>
+    KeysResult(Result<Vec<RequestBuilder>, String>),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum CacheStorageThreadMessage {
     /// <https://w3c.github.io/ServiceWorker/#cache-storage-has>
@@ -69,12 +97,6 @@ pub enum CacheStorageThreadMessage {
         proxy: StorageProxyMap,
         origin: ImmutableOrigin,
     },
-    /// <https://w3c.github.io/ServiceWorker/#cache-keys>
-    Keys {
-        cache_name: String,
-        callback: GenericCallback<CacheStorageThreadResponse>,
-        origin: ImmutableOrigin,
-    },
     DeleteCache {
         cache_name: String,
         callback: GenericCallback<CacheStorageThreadResponse>,
@@ -87,16 +109,16 @@ pub enum CacheStorageThreadMessage {
         callback: GenericCallback<CacheStorageThreadResponse>,
     },
     Exit(GenericSender<()>),
+    /// Drop every cache of private pages; their session has ended. Only the constellation
+    /// sends this, and only to the thread of private pages.
+    EndPrivateSession,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum CacheStorageThreadResponse {
     HasCacheResult(Result<bool, String>),
-    OpenCacheResult {
-        result: Result<(), String>,
-        cache_name: String,
-    },
-    KeysResult(Result<Vec<String>, String>),
+    /// <https://w3c.github.io/ServiceWorker/#cache-storage-open>
+    OpenCacheResult(Result<CacheHandle, String>),
     DeleteCacheResult(Result<bool, String>),
     CacheNames(Vec<String>),
 }

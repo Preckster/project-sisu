@@ -26,6 +26,7 @@ use net_traits::request::{
     CredentialsMode, Destination, InsecureRequestsPolicy, Origin, ParserMetadata,
     PreloadedResources, Referrer, RequestBuilder, RequestClient, RequestMode,
 };
+use pixels::ImageCodec;
 use script_bindings::cell::DomRefCell;
 use script_bindings::interfaces::HasOrigin;
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender, RoutedReceiver};
@@ -73,7 +74,9 @@ use crate::dom::workerglobalscope::{
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::ScriptThreadEventCategory::WorkerEvent;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::script_module::fetch_a_module_script_graph;
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
 use crate::tasks::task_source::TaskSourceName;
@@ -210,7 +213,7 @@ pub(crate) struct DedicatedWorkerGlobalScope {
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
     #[no_trace]
-    browsing_context: Option<BrowsingContextId>,
+    browsing_context_id: BrowsingContextId,
     #[conditional_malloc_size_of]
     animation_frame_provider_supported: Arc<AtomicBool>,
     animation_frame_provider_registered: Cell<bool>,
@@ -302,15 +305,17 @@ impl DedicatedWorkerGlobalScope {
         own_sender: Sender<DedicatedWorkerScriptMsg>,
         receiver: Receiver<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
-        browsing_context: Option<BrowsingContextId>,
+        browsing_context_id: BrowsingContextId,
         animation_frame_tick_sender: Option<GenericSender<WorkerAnimationFrameTick>>,
         animation_frame_tick_receiver: Option<RoutedReceiver<WorkerAnimationFrameTick>>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         control_receiver: Receiver<DedicatedWorkerControlMsg>,
         insecure_requests_policy: InsecureRequestsPolicy,
         font_context: Arc<FontContext>,
+        image_codec: Arc<dyn ImageCodec>,
     ) -> DedicatedWorkerGlobalScope {
         DedicatedWorkerGlobalScope {
             workerglobalscope: WorkerGlobalScope::new_inherited(
@@ -321,11 +326,13 @@ impl DedicatedWorkerGlobalScope {
                 runtime,
                 from_devtools_receiver,
                 closing,
+                told_to_end,
                 #[cfg(feature = "webgpu")]
                 gpu_id_hub,
                 insecure_requests_policy,
                 font_context,
                 None,
+                image_codec,
             ),
             webview_id,
             task_queue: TaskQueue::new(receiver),
@@ -333,7 +340,7 @@ impl DedicatedWorkerGlobalScope {
             parent_event_loop_sender,
             worker: DomRefCell::new(None),
             image_cache,
-            browsing_context,
+            browsing_context_id,
             animation_frame_provider_supported,
             animation_frame_provider_registered: Cell::new(false),
             animation_frame_ident: Cell::new(0),
@@ -361,9 +368,10 @@ impl DedicatedWorkerGlobalScope {
         own_sender: Sender<DedicatedWorkerScriptMsg>,
         receiver: Receiver<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
-        browsing_context: Option<BrowsingContextId>,
+        browsing_context_id: BrowsingContextId,
         animation_frame_tick_sender: Option<GenericSender<WorkerAnimationFrameTick>>,
         animation_frame_tick_receiver: Option<RoutedReceiver<WorkerAnimationFrameTick>>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
@@ -372,6 +380,7 @@ impl DedicatedWorkerGlobalScope {
         font_context: Arc<FontContext>,
         #[cfg(feature = "devtools")] debugger_global: Option<&DebuggerGlobalScope>,
         cx: &mut js::context::JSContext,
+        image_codec: Arc<dyn ImageCodec>,
     ) -> DomRoot<DedicatedWorkerGlobalScope> {
         let scope = Box::new(DedicatedWorkerGlobalScope::new_inherited(
             init,
@@ -385,9 +394,10 @@ impl DedicatedWorkerGlobalScope {
             own_sender,
             receiver,
             closing,
+            told_to_end,
             animation_frame_provider_supported,
             image_cache,
-            browsing_context,
+            browsing_context_id,
             animation_frame_tick_sender,
             animation_frame_tick_receiver,
             #[cfg(feature = "webgpu")]
@@ -395,6 +405,7 @@ impl DedicatedWorkerGlobalScope {
             control_receiver,
             insecure_requests_policy,
             font_context,
+            image_codec,
         ));
         let scope = DedicatedWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(
             cx,
@@ -426,15 +437,17 @@ impl DedicatedWorkerGlobalScope {
         worker_load_origin: WorkerScriptLoadOrigin,
         worker_options: &WorkerOptions,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
-        browsing_context: Option<BrowsingContextId>,
+        browsing_context_id: BrowsingContextId,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         control_receiver: Receiver<DedicatedWorkerControlMsg>,
         context_sender: Sender<ThreadSafeJSContext>,
         insecure_requests_policy: InsecureRequestsPolicy,
         policy_container: Arc<PolicyContainer>,
         font_context: Arc<FontContext>,
+        image_codec: Arc<dyn ImageCodec>,
     ) -> JoinHandle<()> {
         let event_loop_id = ScriptEventLoopId::installed()
             .expect("Should always be in a ScriptThread or in a dedicated worker");
@@ -457,6 +470,7 @@ impl DedicatedWorkerGlobalScope {
 
         thread::Builder::new()
             .name(format!("WW:{}", worker_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
@@ -478,7 +492,7 @@ impl DedicatedWorkerGlobalScope {
                     upgrade_insecure_navigations_set,
                     has_trustworthy_ancestor_origin: current_global_ancestor_trustworthy,
                     network_partition_key: None,
-                    top_level_url: None,
+                    top_level_url: init.top_level_url.clone(),
                 };
 
                 let event_loop_sender = ScriptEventLoopSender::DedicatedWorker {
@@ -560,9 +574,10 @@ impl DedicatedWorkerGlobalScope {
                     own_sender,
                     receiver,
                     closing,
+                    told_to_end,
                     animation_frame_provider_supported,
                     image_cache,
-                    browsing_context,
+                    browsing_context_id,
                     animation_frame_tick_sender,
                     animation_frame_tick_receiver,
                     #[cfg(feature = "webgpu")]
@@ -573,6 +588,7 @@ impl DedicatedWorkerGlobalScope {
                     #[cfg(feature = "devtools")]
                     debugger_global.as_deref(),
                     cx,
+                    image_codec,
                 );
 
                 #[cfg(feature = "devtools")]
@@ -1077,8 +1093,8 @@ impl DedicatedWorkerGlobalScope {
         Ok(())
     }
 
-    pub(crate) fn browsing_context(&self) -> Option<BrowsingContextId> {
-        self.browsing_context
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
     }
 
     pub(crate) fn report_csp_violations(&self, violations: Vec<Violation>) {

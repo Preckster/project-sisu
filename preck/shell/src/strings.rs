@@ -16,8 +16,10 @@ pub mod downloads;
 pub mod find;
 pub mod history;
 pub mod location;
+pub mod menu;
 pub mod permission;
 pub mod settings;
+pub mod sidebar;
 
 /// The name of the application, as the window title and nothing else shows it.
 pub const APP_NAME: &str = "Preck";
@@ -58,6 +60,35 @@ pub const GO_TO_LAST_TAB_COMMAND: &str = "Go to the last tab";
 /// the command close it for an assistive tool).
 pub const CLOSE_TAB_BUTTON: &str = "Close tab";
 
+// The colours of a group of tabs (`docs/design/ux/tab-groups.md`, rule GR2). A group with no name
+// is called by its colour's.
+pub const GROUP_BLUE: &str = "Blue";
+pub const GROUP_GREEN: &str = "Green";
+pub const GROUP_ORANGE: &str = "Orange";
+pub const GROUP_PURPLE: &str = "Purple";
+pub const GROUP_PINK: &str = "Pink";
+pub const GROUP_TEAL: &str = "Teal";
+
+/// The name of a group's label for a screen reader (rule GR13).
+pub fn group_label_name(name: &str, count: usize) -> String {
+    let tabs = if count == 1 { "tab" } else { "tabs" };
+    format!("Tab group {name}, {count} {tabs}")
+}
+
+/// The name of a tab that is in a group (rule GR13).
+pub fn tab_in_group(label: &str, group: &str) -> String {
+    format!("{label}, in group {group}")
+}
+
+/// What the status says when a group was folded or opened (rule GR13).
+pub fn group_folded(name: &str, folded: bool) -> String {
+    let done = if folded { "folded" } else { "opened" };
+    format!("Tab group {name} {done}.")
+}
+
+/// What the status says when a group cannot fold (rule GR8).
+pub const GROUP_CANNOT_FOLD: &str = "Every tab is in this group, so it cannot be folded.";
+
 /// The label of the command that goes to the tab with this number (1 to 8).
 pub fn go_to_tab(number: u8) -> &'static str {
     match number {
@@ -79,10 +110,21 @@ pub const NOT_SECURE: &str = "Not secure";
 pub const NO_TITLE: &str = "New tab";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
+/// Stands over the page's corner when the engine draws no more (issue #968).
+pub const DRAWING_STOPPED: &str =
+    "Pages can no longer be drawn. Close the window and start the browser again.";
 /// The name of the line under the toolbar, which is a status of its own: the other is the panel
 /// over the page's corner.
 pub const LINE_REGION: &str = "Message";
 pub const TAB: &str = "Tab";
+/// The window's own title bar, by the names that Windows gives its parts.
+pub const MINIMIZE: &str = "Minimize";
+pub const MAXIMIZE: &str = "Maximize";
+pub const RESTORE: &str = "Restore";
+pub const CLOSE_WINDOW: &str = "Close";
+pub const SYSTEM_MENU_BAR: &str = "System Menu Bar";
+pub const SYSTEM_MENU: &str = "System";
+
 /// The names of the groups the controls are in, for whatever reads the interface to a person.
 pub const TABS: &str = "Tabs";
 pub const NAVIGATION: &str = "Navigation";
@@ -92,7 +134,23 @@ pub const NAVIGATION: &str = "Navigation";
 pub const OVERLAY_DEMO: &str = "This panel is drawn by the window, over the page.";
 
 pub const NOTHING_TYPED: &str = "Type an address.";
-pub const NOT_AN_ADDRESS: &str = "That is not an address. Type a web address such as example.org, or the path of a file. There is no search yet.";
+pub const NOT_AN_ADDRESS: &str =
+    "That is not an address. Type a web address such as example.org, or the path of a file.";
+/// Rule S3 of the address field: what is said of a `javascript:` address.
+pub const NO_SCRIPTS: &str = "The address field does not run scripts.";
+/// The Enter line (section 4.2 of the address field): its bold first word, and what follows.
+pub const ENTER: &str = "Enter:";
+pub const ENTER_SEARCH: &str = "search with {engine} for “{text}”";
+pub const ENTER_GO: &str = "go to";
+pub const ENTER_SWITCH: &str = "switch to the tab “{title}”";
+pub const USER_DROPPED: &str =
+    "The part before @ is a user name, not the site. It will not be sent.";
+/// The kind of a row that goes to a tab that is open (rule G9).
+pub const SWITCH_TO_TAB: &str = "Switch to tab";
+/// How many rows stand under the Enter line, as a screen reader hears it (rule A5).
+pub const NO_SUGGESTIONS: &str = "No suggestions.";
+pub const ONE_SUGGESTION: &str = "1 suggestion.";
+pub const SOME_SUGGESTIONS: &str = "{count} suggestions.";
 
 // The new tab page (section 5.5 of the UX direction).
 pub const NEW_TAB_SITES: &str = "Your sites";
@@ -339,7 +397,7 @@ pub struct Control {
 }
 
 /// Every control of the window.
-pub const CONTROLS: [Control; 11] = [
+pub const CONTROLS: [Control; 9] = [
     Control {
         name: BACK,
         role: Role::Button,
@@ -356,18 +414,8 @@ pub const CONTROLS: [Control; 11] = [
         name: NEW_TAB_COMMAND,
         role: Role::Button,
     },
-    // The buttons to the window's own pages at the right end of the toolbar (issue #472): the
-    // words are those of their commands.
     Control {
-        name: bookmarks::SHOW_BOOKMARKS,
-        role: Role::Button,
-    },
-    Control {
-        name: history::SHOW_HISTORY,
-        role: Role::Button,
-    },
-    Control {
-        name: OPEN_SETTINGS,
+        name: menu::MENU,
         role: Role::Button,
     },
     Control {

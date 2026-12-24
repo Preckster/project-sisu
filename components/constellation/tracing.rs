@@ -86,6 +86,7 @@ mod from_embedder {
                 Self::SetNetworkOnlineState(..) => target!("SetNetworkOnlineState"),
                 Self::StoreCacheToDisk(..) => target!("StoreCacheToDisk"),
                 Self::ResetPermission(..) => target!("ResetPermission"),
+                Self::SetConnectionIsDirect(..) => target!("SetConnectionIsDirect"),
             }
         }
     }
@@ -139,6 +140,7 @@ mod from_script {
                 Self::DisentanglePorts(..) => target!("DisentanglePorts"),
                 Self::NewBroadcastChannelRouter(..) => target!("NewBroadcastChannelRouter"),
                 Self::RemoveBroadcastChannelRouter(..) => target!("RemoveBroadcastChannelRouter"),
+                Self::NewClientStorageConnection(..) => target!("NewClientStorageConnection"),
                 Self::NewBroadcastChannelNameInRouter(..) => {
                     target!("NewBroadcastChannelNameInRouter")
                 },
@@ -190,6 +192,7 @@ mod from_script {
                 Self::SetFinalUrl(..) => target!("SetFinalUrl"),
                 Self::LogEntry(..) => target!("LogEntry"),
                 Self::DiscardDocument => target!("DiscardDocument"),
+                Self::DiscardLeftPage => target!("DiscardLeftPage"),
                 Self::DiscardTopLevelBrowsingContext => target!("DiscardTopLevelBrowsingContext"),
                 Self::PipelineExited => target!("PipelineExited"),
                 Self::ForwardDOMMessage(..) => target!("ForwardDOMMessage"),
@@ -200,6 +203,7 @@ mod from_script {
                 Self::GetWebGPUChan(..) => target!("GetWebGPUChan"),
                 Self::TitleChanged(..) => target!("TitleChanged"),
                 Self::IFrameSizes(..) => target!("IFrameSizes"),
+                Self::IFrameVisibleParts(..) => target!("IFrameVisibleParts"),
                 Self::ReportMemory(..) => target!("ReportMemory"),
                 Self::FinishJavaScriptEvaluation(..) => target!("FinishJavaScriptEvaluation"),
                 Self::ForwardKeyboardScroll(..) => target!("ForwardKeyboardScroll"),

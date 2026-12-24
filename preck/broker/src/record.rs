@@ -17,23 +17,30 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::RequestId;
+use net_traits::request::{
+    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
+use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 
+use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::orb::SniffedMedia;
+use crate::resource;
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -85,6 +92,11 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 /// speaking for another's page, and must not be refused. The oldest is forgotten first. This
 /// bounds the memory; [`RELEASED_GRACE`] bounds the time.
 const MOST_RELEASED_PIPELINES: usize = 1024;
+
+/// How many web views a record remembers that a page of the process has left (check 42). The
+/// oldest is forgotten first, and a request that names it is then refused. The constellation puts
+/// the pages into the process, so this is not a way to fill the record.
+const MOST_LEFT_WEBVIEWS: usize = 1024;
 
 /// How long after the constellation has closed a page the process may still name it (and speak
 /// for its window through it). The process hears of the closing through a message that it is in
@@ -182,6 +194,37 @@ pub const MOST_REQUESTS: usize = 65_536;
 /// revoked (the one that a transfer disowns) is forgotten when this many newer ones were given.
 pub const MOST_FILE_TOKENS: usize = 65_536;
 
+/// How many kept answers (preloads) a record remembers that the process asked for. The oldest is
+/// forgotten first: a request that names it goes on without the name, and the network fetches the
+/// address again.
+pub const MOST_KEPT_ANSWERS: usize = 1024;
+
+/// The answers that the network keeps for a process: the number that the process made for each, and
+/// the one that the first process made in its place, which is the one that the network knows. The
+/// oldest is forgotten first.
+#[derive(Default)]
+struct KeptAnswers {
+    order: VecDeque<PreloadId>,
+    in_the_network: HashMap<PreloadId, PreloadId>,
+}
+
+impl KeptAnswers {
+    fn insert(&mut self, of_the_process: PreloadId, in_the_network: PreloadId) {
+        if self
+            .in_the_network
+            .insert(of_the_process.clone(), in_the_network)
+            .is_none()
+        {
+            self.order.push_back(of_the_process);
+        }
+        if self.order.len() > MOST_KEPT_ANSWERS &&
+            let Some(oldest) = self.order.pop_front()
+        {
+            self.in_the_network.remove(&oldest);
+        }
+    }
+}
+
 /// The file tokens that the first process gave a process, as pairs of the blob and the token.
 /// The oldest is forgotten first.
 #[derive(Default)]
@@ -240,6 +283,10 @@ impl FileTokens {
 pub(crate) struct TokenGates {
     pub(crate) revoke: GenericSender<CoreResourceMsg>,
     pub(crate) refresh: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for revoking, behind `revoke`.
+    pub(crate) network_revoke: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for refreshing, behind `refresh`.
+    pub(crate) network_refresh: GenericSender<CoreResourceMsg>,
 }
 
 /// Where a page stands in its web view, as the constellation tells the first process. A page at
@@ -257,9 +304,46 @@ enum Standing {
     Left,
 }
 
+/// Whether a page is part of what its web view shows, as the constellation tells the first process
+/// (check 42): the web view's page, a frame in it, or one that is on its way there. A page that
+/// another one took the place of stays in the session history, held, and its web view may show
+/// another site by then. (`Standing` is about the top of a web view only, and a frame has none.)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InTab {
+    Yes,
+    /// Another page took its place, or the place of a page that it is a frame of. What the page
+    /// asks for while it is unloaded arrives after that, so its web view is the page's for
+    /// [`RELEASED_GRACE`] longer, as for a page that was closed.
+    LeftAt(Instant),
+    /// It was made in a page that was no longer shown.
+    Never,
+}
+
+impl InTab {
+    /// Whether the web view of the page is one that a request of its process may be for.
+    fn gives_its_webview(self, now: Instant) -> bool {
+        match self {
+            InTab::Yes => true,
+            InTab::LeftAt(at) => now.saturating_duration_since(at) <= RELEASED_GRACE,
+            InTab::Never => false,
+        }
+    }
+}
+
+/// A pipeline that the constellation closed.
+struct Released {
+    pipeline: PipelineId,
+    webview_id: WebViewId,
+    is_frame: bool,
+    in_tab: InTab,
+    at: Instant,
+}
+
 /// What the first process knows of a pipeline that it put into a process.
 struct HeldPipeline {
     webview_id: WebViewId,
+    /// Whether its web view shows it (check 42).
+    in_tab: InTab,
     /// Whether it is an iframe of another page, as the constellation made it (a page of its own at
     /// the top of a web view is not). The process says it too, in a permission request
     /// (`PermissionSource::is_frame`), and what it says must be this.
@@ -349,6 +433,23 @@ struct Initiator {
     origin: ImmutableOrigin,
 }
 
+/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
+/// it put the page into the process.
+#[derive(Clone, Copy, Debug)]
+struct BodyWriter {
+    pipeline: PipelineId,
+    report: UnreadableReport,
+}
+
+/// A body that the constellation sent to this process inside a load for one of its iframes, which
+/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+#[derive(Debug)]
+struct CarriedBody {
+    context: BrowsingContextId,
+    address: String,
+    report: UnreadableReport,
+}
+
 /// A redirect that the network answered a navigation of the process with, which the process may
 /// follow once: the address that answered and the address that it redirects to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -424,6 +525,21 @@ impl Refusal {
     }
 }
 
+/// Whether the scheme of an origin is written in a way that the first process never writes it:
+/// as [`Scheme::Other`] with the text of a scheme that has a variant of its own (`https`), in
+/// whatever case. Such an origin is not equal to the real one of the same address, though both
+/// read the same as text and have the same site: a map of the first process that is kept by
+/// origin would have a second entry for it, and a rule about the scheme would not see it.
+/// `Scheme::from` makes the real one for every address.
+fn has_a_misspelt_scheme(origin: &ImmutableOrigin) -> bool {
+    match origin.scheme() {
+        Some(Scheme::Other(text)) => {
+            !matches!(Scheme::from(text.to_ascii_lowercase()), Scheme::Other(_))
+        },
+        _ => false,
+    }
+}
+
 /// The site of an origin: the registrable domain of its host, or the host if it is not a domain.
 /// An opaque origin has none.
 fn site_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
@@ -471,15 +587,22 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// Who wrote the bodies of those navigations (issue #835).
+    body_writers: VecDeque<BodyWriter>,
+    /// The bodies that the process was sent for its iframes and has not sent back yet.
+    carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
     answers: VecDeque<Answer>,
     /// The pipelines that the constellation has put into this process and has not closed.
     pipelines: HashMap<PipelineId, HeldPipeline>,
-    /// The ones that it closed lately, with their web views and when, the oldest first. One that
-    /// was closed longer than [`RELEASED_GRACE`] ago is not one any more.
-    released: VecDeque<(PipelineId, WebViewId, Instant)>,
+    /// The ones that it closed lately, the oldest first. One that was closed longer than
+    /// [`RELEASED_GRACE`] ago is not one any more.
+    released: VecDeque<Released>,
+    /// The web views of the pages that it closed, however long ago, the one that a page left last
+    /// at the end (check 42).
+    left_webviews: VecDeque<WebViewId>,
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
@@ -499,6 +622,10 @@ struct Held {
     namespaces_given: VecDeque<Instant>,
     /// The names of the memory reporters that the process registered (check 31).
     reporters: HashSet<String>,
+    /// The names that the collection of the process took out of `reporters`, and those of a
+    /// `RegisterReporter` that was read after it, whose `UnregisterReporter` the process may
+    /// still have on its way (check 31). It holds at most [`MOST_REPORTERS`].
+    collected_reporters: HashSet<String>,
     /// How many font keys and font instance keys the font service has given the process
     /// (check 32).
     font_keys: usize,
@@ -514,6 +641,8 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// The answers that the network keeps for the process (check 12).
+    kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
     file_tokens: FileTokens,
     /// The gates for the tokens of this process, made when the first one is given.
@@ -533,8 +662,12 @@ pub struct ProcessRecord {
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     held: Mutex<Held>,
-    /// What the process was given of the things that draw (checks 33 to 35, `crate::gpu`).
+    /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
+    /// The fonts that the process has added to painting (#968, `crate::paint`).
+    fonts: Mutex<crate::paint::Fonts>,
+    /// The addresses whose answer to this process sniffed as audio or video (check 12).
+    pub(crate) media: Arc<SniffedMedia>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
@@ -543,16 +676,32 @@ pub struct ProcessRecord {
     /// Whether the first message that passes on each channel is written to standard error
     /// ([`announce_passes`](ProcessRecord::announce_passes)).
     announce: std::sync::atomic::AtomicBool,
+    /// The scope that the gates read the process's messages in, so that the first process
+    /// answers into the senders that the process wrote without waiting for the process (F31,
+    /// `crate::answers`).
+    answers: Arc<Answers>,
+    /// Counts the messages of a request's own channel that the network could not read
+    /// ([`unreadable_report`](ProcessRecord::unreadable_report)).
+    unreadable: OnceLock<UnreadableListener>,
 }
 
 impl ProcessRecord {
+    pub(crate) fn fonts(&self) -> MutexGuard<'_, crate::paint::Fonts> {
+        self.fonts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A record for the content process that `label` names. It holds nothing yet.
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            unreadable: OnceLock::new(),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            fonts: Mutex::default(),
+            media: Arc::default(),
             process_id_known: Condvar::new(),
             log: true,
             // A test of the whole engine (`preck-headless smoke`) sets this, so that the first
@@ -565,11 +714,25 @@ impl ProcessRecord {
 
     /// A record whose refusals are kept and counted but not written to standard error.
     pub fn quiet(label: impl Into<String>) -> Arc<ProcessRecord> {
+        ProcessRecord::quiet_with_answer_bounds(label, AnswerBounds::default())
+    }
+
+    /// [`quiet`](ProcessRecord::quiet), with other bounds on the answers that the first process
+    /// may owe the process than the engine's (F31): for a test that fills them.
+    pub fn quiet_with_answer_bounds(
+        label: impl Into<String>,
+        bounds: AnswerBounds,
+    ) -> Arc<ProcessRecord> {
+        let label = label.into();
         Arc::new(ProcessRecord {
-            label: label.into(),
+            answers: Arc::new(Answers::new(&label, false, bounds)),
+            unreadable: OnceLock::new(),
+            label,
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            fonts: Mutex::default(),
+            media: Arc::default(),
             process_id_known: Condvar::new(),
             log: false,
             announce: std::sync::atomic::AtomicBool::new(false),
@@ -588,6 +751,13 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
+    /// what it counts: the senders that the first process answers into, and the answers that wait
+    /// for the process to read.
+    pub fn answers(&self) -> &Arc<Answers> {
+        &self.answers
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -651,6 +821,86 @@ impl ProcessRecord {
                 origin: origin.clone(),
             },
         );
+    }
+
+    /// The constellation puts the page of `pipeline` into this process with `load`: it names the
+    /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
+    /// it.
+    pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
+        self.name_page(pipeline, &load.url);
+        if let LoadOrigin::Script(initiator) = &load.load_origin {
+            self.name_initiator(pipeline, initiator.immutable());
+        }
+        let mut held = self.held();
+        held.body_writers
+            .retain(|writer| writer.pipeline != pipeline);
+        if let Some(body) = &load.data {
+            keep_newest(
+                &mut held.body_writers,
+                MOST_NAMED_PAGES,
+                BodyWriter {
+                    pipeline,
+                    report: body.unreadable_report(),
+                },
+            );
+        }
+    }
+
+    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
+    /// page into this process with a body.
+    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+        self.held()
+            .body_writers
+            .iter()
+            .find(|writer| writer.pipeline == pipeline)
+            .map(|writer| writer.report)
+    }
+
+    /// The constellation sends `load` to this process, for the iframe `context` of one of its
+    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
+    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
+    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+        let Some(body) = &load.data else {
+            return;
+        };
+        keep_newest(
+            &mut self.held().carried_bodies,
+            MOST_NAMED_PAGES,
+            CarriedBody {
+                context,
+                address: navigation_key(&load.url),
+                report: body.unreadable_report(),
+            },
+        );
+    }
+
+    /// Write into the body of a load that the process sent who wrote it: whoever the
+    /// constellation sent it from, if it is the body that the process was sent for the iframe
+    /// `context` ([`carry_body`](ProcessRecord::carry_body)), and the process itself otherwise.
+    /// What the process put there is written over.
+    pub(crate) fn stamp_body(
+        self: &Arc<Self>,
+        context: Option<BrowsingContextId>,
+        load: &mut LoadData,
+    ) {
+        let Some(body) = &mut load.data else {
+            return;
+        };
+        let carried = context.and_then(|context| {
+            let address = navigation_key(&load.url);
+            let mut held = self.held();
+            let position = held
+                .carried_bodies
+                .iter()
+                .position(|carried| carried.context == context && carried.address == address)?;
+            held.carried_bodies.remove(position)
+        });
+        let report = match carried {
+            Some(carried) => carried.report,
+            None => self.unreadable_report(),
+        };
+        body.set_unreadable_report(report);
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
@@ -721,25 +971,34 @@ impl ProcessRecord {
     /// [`hold_url`](ProcessRecord::hold_url)'s: a page that the process made, an `about:blank`
     /// iframe, is held without naming anything).
     pub fn hold_pipeline(&self, pipeline: PipelineId, webview: WebViewId, url: &ServoUrl) {
-        self.hold_pipeline_as(pipeline, webview, url, false);
+        self.hold_pipeline_as(pipeline, webview, url, false, true);
     }
 
     /// As [`hold_pipeline`](ProcessRecord::hold_pipeline), saying whether the page is an iframe of
     /// another page (the constellation knows: `parent_info`), which a permission request of the
-    /// page must say too.
+    /// page must say too, and whether it belongs to what its web view shows (check 42). A frame
+    /// that is made in a page that was left does not, and has no grace, or such a page could keep
+    /// the web view by making frames. The caller must know it now and cannot say it afterwards:
+    /// the process may ask for something for the page as soon as it hears of it.
     pub fn hold_pipeline_as(
         &self,
         pipeline: PipelineId,
         webview: WebViewId,
         url: &ServoUrl,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) {
         let mut held = self.held();
-        held.released.retain(|(id, ..)| *id != pipeline);
+        held.released.retain(|gone| gone.pipeline != pipeline);
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
                 webview_id: webview,
+                in_tab: if is_in_its_tab {
+                    InTab::Yes
+                } else {
+                    InTab::Never
+                },
                 is_frame,
                 standing: if is_frame {
                     Standing::Frame
@@ -781,20 +1040,57 @@ impl ProcessRecord {
             // readers either.
             let now = Instant::now();
             held.released
-                .retain(|(.., at)| now.saturating_duration_since(*at) <= RELEASED_GRACE);
+                .retain(|gone| now.saturating_duration_since(gone.at) <= RELEASED_GRACE);
             if held.released.len() >= MOST_RELEASED_PIPELINES {
                 held.released.pop_front();
             }
-            held.released.push_back((pipeline, gone.webview_id, when));
+            held.released.push_back(Released {
+                pipeline,
+                webview_id: gone.webview_id,
+                is_frame: gone.is_frame,
+                in_tab: gone.in_tab,
+                at: when,
+            });
+            held.left_webviews.retain(|left| *left != gone.webview_id);
+            keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
         }
     }
 
     /// The pipelines of `held` that were closed within [`RELEASED_GRACE`] before now.
     fn recently_released(held: &Held) -> impl Iterator<Item = (PipelineId, WebViewId)> + '_ {
+        Self::released_within_grace(held).map(|gone| (gone.pipeline, gone.webview_id))
+    }
+
+    fn released_within_grace(held: &Held) -> impl Iterator<Item = &Released> + '_ {
         let now = Instant::now();
-        held.released.iter().filter_map(move |(id, view, at)| {
-            (now.saturating_duration_since(*at) <= RELEASED_GRACE).then_some((*id, *view))
-        })
+        held.released
+            .iter()
+            .filter(move |gone| now.saturating_duration_since(gone.at) <= RELEASED_GRACE)
+    }
+
+    /// The web view of `pipeline` shows it (again): it is the web view's page, or a frame in it
+    /// (check 42).
+    pub fn enter_tab(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.in_tab = InTab::Yes;
+        }
+    }
+
+    /// The web view of `pipeline` no longer shows it: another page took its place, or the place of
+    /// a page that it is a frame of, and it stays in the session history; or it was closed, which
+    /// its process need not confirm (check 42).
+    pub fn leave_tab(&self, pipeline: PipelineId) {
+        self.leave_tab_at(pipeline, Instant::now());
+    }
+
+    /// As [`leave_tab`](ProcessRecord::leave_tab), at a time that the caller says. A page that has
+    /// left already left when it did: the constellation says it again at every change of the tab.
+    pub fn leave_tab_at(&self, pipeline: PipelineId, when: Instant) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            info.in_tab == InTab::Yes
+        {
+            info.in_tab = InTab::LeftAt(when);
+        }
     }
 
     /// The constellation made `pipeline`, a page at the top of its web view, the web view's page
@@ -842,6 +1138,18 @@ impl ProcessRecord {
             info.webview_id == webview &&
                 matches!(info.standing, Standing::Waiting | Standing::Active(_))
         })
+    }
+
+    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
+    /// load status may have been on its way when it lost the tab (check 26).
+    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
+            Self::released_within_grace(&held)
+                .any(|gone| !gone.is_frame && gone.webview_id == webview)
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
@@ -1065,6 +1373,90 @@ impl ProcessRecord {
         Self::knows_webview(&self.held(), webview)
     }
 
+    /// Whether the process holds a page of `webview`, or held one at any time (of the last
+    /// [`MOST_LEFT_WEBVIEWS`] that its pages left). It is not a right to speak for `webview`: see
+    /// [`webview_for_a_request`](ProcessRecord::webview_for_a_request).
+    pub fn has_held_webview(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        Self::knows_webview(&held, webview) || held.left_webviews.contains(&webview)
+    }
+
+    /// The web view that a request of the process is for, when the process says `named` (check
+    /// 42): `named` itself while it shows a page of the process, or a frame, and for
+    /// [`RELEASED_GRACE`] after that. A page in the session history does not keep its web view,
+    /// which may show another site.
+    ///
+    /// A shared worker names the tab of the page that made it for as long as it runs, also when
+    /// that page is gone and another page keeps the worker. Its request is then for a tab whose
+    /// own page is one of the process now (the page with the lowest number, so that it is the same
+    /// each time), or for none. A tab that shows only a frame of the process is not taken: its page
+    /// may be another site's, and did not ask.
+    pub fn webview_for_a_request(&self, named: WebViewId) -> Option<WebViewId> {
+        let held = self.held();
+        if Self::has_a_page_in_the_tab(&held, named) {
+            return Some(named);
+        }
+        held.pipelines
+            .iter()
+            .filter(|(_, info)| !info.is_frame && info.in_tab == InTab::Yes)
+            .min_by_key(|(id, _)| **id)
+            .map(|(_, info)| info.webview_id)
+    }
+
+    /// Whether `webview` shows a page or a frame of the process, or did [`RELEASED_GRACE`] ago or
+    /// less (check 42).
+    fn has_a_page_in_the_tab(held: &Held, webview: WebViewId) -> bool {
+        let now = Instant::now();
+        held.pipelines
+            .values()
+            .any(|info| info.webview_id == webview && info.in_tab.gives_its_webview(now)) ||
+            Self::released_within_grace(held)
+                .any(|gone| gone.webview_id == webview && gone.in_tab.gives_its_webview(now))
+    }
+
+    /// The web view that a navigation of `page` is for, when it names `named`, the web view of
+    /// `page` (check 42): that one while it shows `page` itself, or none. Another page of the
+    /// process in that web view does not count, and a navigation is never moved to another web
+    /// view: the question for a password would come up there. A number that the process made and
+    /// the constellation does not know yet is a frame of some page in that web view, so one of the
+    /// process's pages must be there.
+    ///
+    /// There is no [`RELEASED_GRACE`] here, as there is for other requests: the web view may show
+    /// another site a moment after the page left. No honest navigation needs it, because it is for
+    /// the page that is being loaded, which belongs to its web view from the start.
+    pub fn webview_for_a_navigation(
+        &self,
+        page: PipelineId,
+        named: WebViewId,
+    ) -> Option<WebViewId> {
+        let held = self.held();
+        let is_there = if let Some(info) = held.pipelines.get(&page) {
+            info.in_tab == InTab::Yes
+        } else if Self::released_within_grace(&held).any(|gone| gone.pipeline == page) {
+            false
+        } else {
+            held.pipelines
+                .values()
+                .any(|info| info.webview_id == named && info.in_tab == InTab::Yes)
+        };
+        is_there.then_some(named)
+    }
+
+    /// Whether `pipeline` is a frame, as the constellation made it, also for a page that was closed
+    /// within [`RELEASED_GRACE`]. A number that the process made and the constellation does not
+    /// know yet is a frame's. `None` for any other.
+    pub fn was_made_as_frame(&self, pipeline: PipelineId) -> Option<bool> {
+        let held = self.held();
+        if let Some(info) = held.pipelines.get(&pipeline) {
+            return Some(info.is_frame);
+        }
+        let closed = Self::released_within_grace(&held).find(|gone| gone.pipeline == pipeline);
+        match closed {
+            Some(gone) => Some(gone.is_frame),
+            None => Self::made_by_process(&held, pipeline).then_some(true),
+        }
+    }
+
     /// Whether the process holds a page of a window whose painter is `painter` (the web views of
     /// a window share one).
     pub fn holds_painter(&self, painter: PainterId) -> bool {
@@ -1242,8 +1634,13 @@ impl ProcessRecord {
         }
     }
 
-    /// The same for an origin. An opaque origin names no site, so it is held.
+    /// The same for an origin. An opaque origin names no site, so it is held. An origin whose
+    /// scheme is misspelt (`Other("https")`) is no origin of any address, so it is never held,
+    /// whatever its site.
     pub fn holds_site_of_origin(&self, origin: &ImmutableOrigin) -> bool {
+        if has_a_misspelt_scheme(origin) {
+            return false;
+        }
         match site_of_origin(origin) {
             Some(site) => self.held().sites.contains(&site),
             None => true,
@@ -1642,8 +2039,34 @@ impl ProcessRecord {
 
     /// Take every reporter off the record and return the names. After [`ProcessRecord::close`]
     /// none is added again, so what this returns is all that the process had in the profiler.
+    /// The names are kept as collected ones ([`ProcessRecord::reporter_was_collected`]).
     pub(crate) fn take_reporters(&self) -> Vec<String> {
-        self.held().reporters.drain().collect()
+        let mut held = self.held();
+        let names: Vec<String> = held.reporters.drain().collect();
+        held.collected_reporters.extend(names.iter().cloned());
+        names
+    }
+
+    /// **Check 31.** A `RegisterReporter` for `name` that is read after the record was closed:
+    /// remember the name, so that its `UnregisterReporter` is dropped without a refusal. False if
+    /// the name is remembered already, or the process has [`MOST_REPORTERS`] names. Call it only
+    /// for a closed record, or after [`add_reporter`](ProcessRecord::add_reporter) has failed,
+    /// which for a record that is not closed means that it has as many as that.
+    pub(crate) fn note_late_reporter(&self, name: &str) -> bool {
+        let mut held = self.held();
+        held.reporters.len() + held.collected_reporters.len() < MOST_REPORTERS &&
+            held.collected_reporters.insert(name.to_owned())
+    }
+
+    /// Whether [`ProcessRecord::take_reporters`] took the reporter `name` out and the process
+    /// has not unregistered it since.
+    pub(crate) fn reporter_was_collected(&self, name: &str) -> bool {
+        self.held().collected_reporters.contains(name)
+    }
+
+    /// The process has sent its own `UnregisterReporter` for a collected name: one for each.
+    pub(crate) fn forget_collected_reporter(&self, name: &str) {
+        self.held().collected_reporters.remove(name);
     }
 
     /// Whether this process registered the reporter `name`; take it off the record if it did.
@@ -1665,19 +2088,21 @@ impl ProcessRecord {
         self.held().client_storage_gate.clone()
     }
 
-    /// The process is gone, or going: let go of what keeps its gates alive, and of the cookie
-    /// listeners that it registered (they went with it).
+    /// The process is gone, or going: let go of what keeps its gates alive, of the cookie
+    /// listeners that it registered (they went with it), and of the numbers of its kept answers.
     pub fn close(&self) {
         {
             let mut held = self.held();
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();
+        self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
-        // The gates of the canvas, WebGL and GL player threads end with the process, and let go
-        // of what the process still held (checks 33 to 35).
+        // The gates of the canvas and WebGL threads end with the process, and let go
+        // of what the process still held (checks 33 and 34).
         self.close_gpu();
     }
 
@@ -1732,6 +2157,44 @@ impl ProcessRecord {
         COOKIE_LISTENERS.release(id, self.owner);
     }
 
+    /// The process has the network keep an answer, and calls it `id`. Returns the number that the
+    /// network is to keep it under, which the first process makes: no number that a process chose
+    /// reaches the network's store, which is one for all processes. An `id` that the process used
+    /// before means the new answer from now on. A record that is closed notes nothing any more.
+    pub fn keep_answer(&self, id: &PreloadId) -> PreloadId {
+        let in_the_network = PreloadId::default();
+        let mut held = self.held();
+        if !held.closed {
+            held.kept_answers.insert(id.clone(), in_the_network.clone());
+        }
+        in_the_network
+    }
+
+    /// Put the network's number in the place of each number in `names`, which the process wrote,
+    /// and take out those that are not of an answer kept for this process (or are forgotten).
+    pub fn translate_kept_answers(&self, names: &mut PreloadedResources) {
+        if names.is_empty() {
+            return;
+        }
+        let held = self.held();
+        names.retain(|_, id| match held.kept_answers.in_the_network.get(id) {
+            Some(in_the_network) => {
+                *id = in_the_network.clone();
+                true
+            },
+            None => false,
+        });
+    }
+
+    /// How many kept answers the record remembers.
+    pub fn kept_answers(&self) -> usize {
+        let held = self.held();
+        held.kept_answers
+            .order
+            .len()
+            .max(held.kept_answers.in_the_network.len())
+    }
+
     /// The process sets the history state `id`. Says whether it is the process's: it is not if
     /// another process set it first.
     pub fn claim_history_state(&self, id: HistoryStateId) -> bool {
@@ -1773,6 +2236,11 @@ impl ProcessRecord {
         self.held().file_tokens.remove(blob, token);
     }
 
+    /// The gates for this process's tokens, if it has been given any.
+    pub(crate) fn token_gates(&self) -> Option<TokenGates> {
+        self.held().token_gates.clone()
+    }
+
     /// The gates for this process's tokens: the ones that were made, or the ones that `make`
     /// makes now (the lock is held, so that two answers at once make one pair).
     pub(crate) fn token_gates_or_make(&self, make: impl FnOnce() -> TokenGates) -> TokenGates {
@@ -1788,6 +2256,23 @@ impl ProcessRecord {
 
     pub fn may_select_files_for_testing(&self) -> bool {
         self.held().file_selection_for_testing
+    }
+
+    /// What goes into a request of this process that is passed on, so that the network can have a
+    /// message of the request's own channels counted against the process (issue #835): the body's
+    /// chunks and a WebSocket's actions are written by the process and read past the gates.
+    pub fn unreadable_report(self: &Arc<Self>) -> UnreadableReport {
+        self.unreadable
+            .get_or_init(|| {
+                // Not the record itself: a listener must not keep a lost process's record.
+                let record = Arc::downgrade(self);
+                UnreadableListener::new(move |error| {
+                    if let Some(record) = record.upgrade() {
+                        record.refuse(resource::CHANNEL, "(unreadable)", error.to_owned());
+                    }
+                })
+            })
+            .report()
     }
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.
@@ -1818,6 +2303,19 @@ impl ProcessRecord {
         } else {
             format!("{}\n", refusal.line())
         };
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+
+    /// Say in the log that `channel` itself failed, and not one message of it, so its gate has
+    /// ended. It is no refusal: the process need not have done anything wrong.
+    pub(crate) fn note_channel_failed(&self, channel: &'static str, error: &std::io::Error) {
+        if !self.log {
+            return;
+        }
+        let line = format!(
+            "preck-broker: content process {}: the channel {channel} failed, and its gate ends: {error}\n",
+            self.label
+        );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 
@@ -1900,6 +2398,26 @@ mod tests {
         assert!(record.holds_site_of_origin(&url("https://x.a.example:8443/").origin()));
         assert!(!record.holds_site_of_origin(&url("http://b.example/").origin()));
         assert!(record.holds_site_of_origin(&ImmutableOrigin::new_opaque()));
+    }
+
+    /// The scheme of an origin is an enum with a variant for any other text, so a process can
+    /// write `https` in two ways that are not equal. Only the way that an address gives is held.
+    #[test]
+    fn an_origin_whose_scheme_is_misspelt_is_not_held() {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&url("https://a.example/"));
+        let with =
+            |scheme| ImmutableOrigin::Tuple(scheme, Host::Domain("a.example".to_owned()), 443);
+        assert_eq!(with(Scheme::Https), url("https://a.example/").origin());
+        assert!(record.holds_site_of_origin(&with(Scheme::Https)));
+        for text in ["http", "https", "file", "ftp", "ws", "wss", "HTTPS", "Http"] {
+            let misspelt = with(Scheme::Other(text.to_owned()));
+            assert_ne!(misspelt, with(Scheme::from(text.to_ascii_lowercase())));
+            assert!(!record.holds_site_of_origin(&misspelt), "{text}");
+        }
+        // A scheme that has no variant of its own is another scheme, and goes by its site.
+        let own_scheme = with(Scheme::Other("app".to_owned()));
+        assert!(record.holds_site_of_origin(&own_scheme));
     }
 
     #[test]
@@ -2192,7 +2710,13 @@ mod tests {
         let frame = pipeline(2);
         let unknown = pipeline(3);
         record.hold_pipeline(top, TEST_WEBVIEW_ID, &url("http://a.example/"));
-        record.hold_pipeline_as(frame, TEST_WEBVIEW_ID, &url("http://a.example/f"), true);
+        record.hold_pipeline_as(
+            frame,
+            TEST_WEBVIEW_ID,
+            &url("http://a.example/f"),
+            true,
+            true,
+        );
         assert_eq!(record.is_frame(top), Some(false));
         assert_eq!(record.is_frame(frame), Some(true));
         assert_eq!(record.is_frame(unknown), None);
@@ -2221,7 +2745,7 @@ mod tests {
         let nothing = || record.speaks_for_the_top_of(webview);
         assert!(!nothing());
         // An iframe has no say, however the constellation names it.
-        record.hold_pipeline_as(frame, webview, &url("http://a.example/f"), true);
+        record.hold_pipeline_as(frame, webview, &url("http://a.example/f"), true, true);
         record.activate_top_level(frame, Epoch(1));
         assert!(!nothing());
         assert!(!record.may_update_accessibility_tree(webview, tree(frame), Epoch(1)));

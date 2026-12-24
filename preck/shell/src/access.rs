@@ -44,8 +44,8 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, Affine, AriaCurrent, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 
 use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
@@ -61,26 +61,33 @@ use crate::panel::{Control, Panel, Row, View};
 use crate::permission::{Answer, Question};
 use crate::report_page::{Screen as ReportScreen, Stop as ReportStop};
 use crate::settings::describe::{Item as SettingsItem, Kind as SettingsKind};
+use crate::sidebar::{Entry, Sidebar};
 use crate::site_button::Button;
 use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
     find as strings_find, permission as strings_permission,
 };
+use crate::tab::group::GroupId;
+use crate::title_bar::WindowButton;
 use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;
 mod find;
+mod menu;
 mod notice;
 mod pages;
 mod panel;
 mod question;
 mod report;
 mod settings;
+mod sidebar;
 mod suggestions;
 
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
+use self::menu::{menu_button_node, menu_nodes};
+pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
 pub use self::notice::{line_button_node, line_button_of, ours_button_node, ours_button_of};
 pub use self::pages::{
@@ -96,6 +103,8 @@ use self::report::report_nodes;
 pub use self::report::report_radio_of;
 use self::settings::settings_nodes;
 pub use self::settings::{SettingsTree, settings_item_of, settings_node};
+use self::sidebar::sidebar_nodes;
+pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};
 
@@ -116,6 +125,24 @@ pub const ADDRESS: NodeId = NodeId(13);
 pub const SITE_BUTTON: NodeId = NodeId(14);
 /// The button at the end of the row of tabs, which opens a tab: a child of the list of tabs.
 pub const NEW_TAB: NodeId = NodeId(15);
+/// The title bar that the window draws itself, described as Windows describes its own: the
+/// system menu in a menu bar, and the three buttons.
+pub const TITLE_BAR: NodeId = NodeId(52);
+pub const SYSTEM_MENU_BAR: NodeId = NodeId(53);
+pub const SYSTEM_MENU: NodeId = NodeId(54);
+const WINDOW_BUTTONS: [NodeId; 3] = [NodeId(55), NodeId(56), NodeId(57)];
+
+/// The node of one of the window's three buttons.
+pub fn window_button_node(button: WindowButton) -> NodeId {
+    WINDOW_BUTTONS[button as usize]
+}
+
+/// The button of the window that a node stands for, if it stands for one.
+pub fn window_button_of(node: NodeId) -> Option<WindowButton> {
+    WindowButton::ALL
+        .into_iter()
+        .find(|button| window_button_node(*button) == node)
+}
 /// The find bar (`docs/design/ux/find-and-zoom.md`, rule FP3): a group between the toolbar and the
 /// page that holds its field, the count and three buttons; and the zoom indicator, a button
 /// inside the address field (rule PZ5).
@@ -211,12 +238,14 @@ pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
 /// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
 pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
-/// The three buttons at the right end of the toolbar that lead to the window's own pages
-/// ([`PAGE_BUTTONS`], issue #472, W1 of the research plan): the nodes of the bookmarks, the
-/// history and the settings.
-pub const BOOKMARKS_BUTTON: NodeId = NodeId(19);
-pub const HISTORY_BUTTON: NodeId = NodeId(28);
-pub const SETTINGS_BUTTON: NodeId = NodeId(29);
+/// The menu button, the last of the toolbar (rule MN1 of `docs/design/ux/menu.md`); the open
+/// menu, its line about an update and its zoom row. Its controls are `MENU_STOP + a number of
+/// their own` ([`menu_stop_node`]).
+pub const MENU_BUTTON: NodeId = NodeId(33);
+pub const MENU: NodeId = NodeId(34);
+pub const MENU_LINE: NodeId = NodeId(35);
+pub const MENU_ZOOM: NodeId = NodeId(36);
+const MENU_STOP: u64 = 850_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
@@ -255,8 +284,15 @@ pub const SUGGESTION_FIRST: u64 = 60_000;
 /// suggestions under it (rule BK11).
 pub const STAR: NodeId = NodeId(16);
 pub const SUGGESTIONS: NodeId = NodeId(17);
+/// The Enter line at the head of the panel, which can be pressed, and the status that says it
+/// when typing pauses (rules A5 and G3 of the address field).
+pub const ENTER_LINE: NodeId = NodeId(19);
+pub const ENTER_STATUS: NodeId = NodeId(28);
+pub const ENTER_STATUS_TEXT: NodeId = NodeId(29);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
+/// The labels of the groups of tabs: `GROUP_FIRST + the number of the group`.
+const GROUP_FIRST: u64 = 80_000;
 /// The text of the address field is in nodes of its own, from this one on: one for every
 /// [`RUN`] characters.
 pub const ADDRESS_TEXT: u64 = 1000;
@@ -269,6 +305,8 @@ pub const RUN: usize = 200;
 pub fn node_of(focus: Focus) -> NodeId {
     match focus {
         Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
+        Focus::Group(id) => NodeId(GROUP_FIRST + u64::from(id)),
+        Focus::Window(button) => window_button_node(button),
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Site => SITE_BUTTON,
         Focus::Address => ADDRESS,
@@ -281,21 +319,39 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Blocked => BLOCKED,
         Focus::Notification => NOTIFICATION_CLOSE,
         Focus::Downloads => DOWNLOADS_BUTTON,
+        Focus::MenuButton => MENU_BUTTON,
+        Focus::Menu(None) => MENU,
+        Focus::Menu(Some(stop)) => menu_stop_node(stop),
+        Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
         Focus::Question(QuestionStop::Answer(answer)) => answer_node(answer),
     }
 }
 
+/// The group whose label a node is.
+pub fn group_of(node: NodeId) -> Option<GroupId> {
+    let number = node.0.checked_sub(GROUP_FIRST)?;
+    (number < 10_000)
+        .then(|| GroupId::try_from(number).ok())
+        .flatten()
+}
+
 /// The control that a node stands for, if the node is one that can take the keyboard. An
 /// assistive tool that asks for the keyboard to be put on a node (the action `Focus`) is
 /// answered with this.
 pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
+    if let Some(id) = group_of(node) {
+        return Some(Focus::Group(id));
+    }
     if node == ADDRESS {
         return Some(Focus::Address);
     }
     if node == SITE_BUTTON {
         return Some(Focus::Site);
+    }
+    if let Some(button) = window_button_of(node) {
+        return Some(Focus::Window(button));
     }
     if node == STAR {
         return Some(Focus::Star);
@@ -318,8 +374,20 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     if node == DOWNLOADS_BUTTON {
         return Some(Focus::Downloads);
     }
+    if node == MENU_BUTTON {
+        return Some(Focus::MenuButton);
+    }
+    if node == MENU {
+        return Some(Focus::Menu(None));
+    }
+    if let Some(stop) = menu_stop_of(node) {
+        return Some(Focus::Menu(Some(stop)));
+    }
     if let Some(index) = download_panel_stop_of(node) {
         return Some(Focus::Download(index));
+    }
+    if let Some(entry) = side_entry_of(node) {
+        return Some(Focus::Side(entry));
     }
     if node == QUESTION_SENTENCE {
         return Some(Focus::Question(QuestionStop::Sentence));
@@ -353,17 +421,6 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
 /// The buttons of the toolbar, in the order they are drawn. Each is sent by one [`Command`].
 pub const BUTTONS: [Command; 3] = [Command::Back, Command::Forward, Command::Reload];
 
-/// The buttons at the right end of the toolbar, after the downloads button, that open the
-/// window's own pages: the bookmarks, the history and the settings (issue #472, W1 of the
-/// research plan, `docs/design/research-plan.md`, section 7.4). Each is the button of a command
-/// that also has a key, so a person with a pointer and a person with the keys reach the same
-/// page. They are there on every page, the pages themselves included.
-pub const PAGE_BUTTONS: [Command; 3] = [
-    Command::ShowBookmarks,
-    Command::ShowHistory,
-    Command::OpenSettings,
-];
-
 /// The node of the button that sends a command. A command with no button of its own (it is a
 /// key, or the address field's, or the site button's, which has a node of its own) has none. The
 /// match is complete on purpose: a command that is added must be given a place here, or the
@@ -378,9 +435,9 @@ pub fn button_node(command: Command) -> Option<NodeId> {
         Command::FindNext => Some(FIND_NEXT),
         Command::FindClose => Some(FIND_CLOSE),
         Command::ZoomReset => Some(ZOOM),
-        Command::ShowBookmarks => Some(BOOKMARKS_BUTTON),
-        Command::ShowHistory => Some(HISTORY_BUTTON),
-        Command::OpenSettings => Some(SETTINGS_BUTTON),
+        Command::ShowBookmarks |
+        Command::ShowHistory |
+        Command::OpenSettings |
         Command::GoToAddress |
         Command::FocusAddress |
         Command::Cancel |
@@ -411,7 +468,6 @@ pub fn button_node(command: Command) -> Option<NodeId> {
 pub fn command_of(node: NodeId) -> Option<Command> {
     BUTTONS
         .into_iter()
-        .chain(PAGE_BUTTONS)
         .chain([
             Command::NewTab,
             Command::FindPrevious,
@@ -427,6 +483,10 @@ pub fn command_of(node: NodeId) -> Option<Command> {
 pub enum Part {
     /// The tab with this number.
     Tab(usize),
+    /// The label of a group of tabs.
+    Group(GroupId),
+    /// One of the window's three buttons.
+    WindowButton(WindowButton),
     Toolbar,
     /// A button of the toolbar.
     Button(Command),
@@ -445,6 +505,8 @@ pub enum Part {
     Settings(usize),
     /// The star in the address field.
     Star,
+    /// An entry of the sidebar of the four pages.
+    Side(Entry),
     /// The find bar, its field, and one of its buttons; the zoom indicator in the address field.
     Find,
     FindField,
@@ -454,6 +516,8 @@ pub enum Part {
     Bookmarks(usize),
     /// The item with this number of the history page's list, as for the bookmarks page.
     History(usize),
+    /// The Enter line of the panel under the address field.
+    EnterLine,
     /// The list of suggestions under the address field, and its row with this number.
     Suggestions,
     Suggestion(usize),
@@ -469,6 +533,11 @@ pub enum Part {
     /// The card that shows a notification, and its button that closes it.
     Notification,
     NotificationClose,
+    /// The menu button, the open menu, its line about an update and a control of it.
+    MenuButton,
+    Menu,
+    MenuLine,
+    MenuStop(crate::menu::Stop),
     /// The downloads button, and its panel with one of its buttons by its number among the
     /// panel's stops; the page of downloads with one of its buttons by its number among the
     /// page's stops.
@@ -513,9 +582,29 @@ pub struct PageTree {
     pub shown: bool,
 }
 
+/// A group of tabs, as far as the tree and the keyboard are concerned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupFact {
+    pub id: GroupId,
+    /// What stands on its label: the name, or its colour's name.
+    pub name: String,
+    pub folded: bool,
+    /// The place of its first tab, and how many tabs it has.
+    pub first: usize,
+    pub count: usize,
+}
+
+impl GroupFact {
+    fn has(&self, tab: usize) -> bool {
+        (self.first..self.first + self.count).contains(&tab)
+    }
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    /// The window's own three buttons, while it draws its title bar: whether it is maximised.
+    pub window_buttons: Option<bool>,
     /// The star in the address field.
     pub star: Star,
     /// The find bar, while it is open (`docs/design/ux/find-and-zoom.md`, rule FP3).
@@ -533,6 +622,8 @@ pub struct State {
     /// The label of each tab, and the number of the active one.
     pub tabs: Vec<String>,
     pub active_tab: usize,
+    /// The groups of the tabs, in the order of the row.
+    pub groups: Vec<GroupFact>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     /// Whether there is an engine to reload with.
@@ -568,6 +659,8 @@ pub struct State {
     pub page_tree: Option<PageTree>,
     /// The settings page, while a tab shows it.
     pub settings: Option<SettingsTree>,
+    /// The sidebar, while a tab shows one of the four pages that have it.
+    pub side: Option<Sidebar>,
     /// The question that a site's request brought up, while it is open and its tab is shown
     /// (`permission/question.rs`).
     pub question: Option<Question>,
@@ -584,9 +677,19 @@ pub struct State {
     pub downloads: Option<DownloadBar>,
     /// The page of downloads, while the tab shows it. Its stops are the stops of the page.
     pub downloads_page: Option<DownloadScreen>,
+    /// The menu, while it is open, and whether its button carries the dot.
+    pub menu: Option<crate::menu::Menu>,
+    pub menu_dot: bool,
 }
 
 impl State {
+    /// Whether the tab in this place is in a folded group, and so not in the row.
+    pub fn is_folded_away(&self, tab: usize) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.folded && group.has(tab))
+    }
+
     /// Whether the button of a command can be pressed now.
     pub fn enabled(&self, command: Command) -> bool {
         match command {
@@ -663,9 +766,17 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if layout.scale != 1.0 {
         window.set_transform(Affine::scale(layout.scale));
     }
-    let mut window_children = vec![TAB_LIST, TOOLBAR];
-    if state.suggestions.is_some() {
-        window_children.push(SUGGESTIONS);
+    let mut window_children = vec![TAB_LIST];
+    if state.window_buttons.is_some() {
+        window_children.push(TITLE_BAR);
+    }
+    window_children.push(TOOLBAR);
+    if let Some(panel) = &state.suggestions {
+        window_children.extend([ENTER_LINE, ENTER_STATUS]);
+        // With no rows there is no empty list (section 4.2 of the address field).
+        if !panel.rows.is_empty() {
+            window_children.push(SUGGESTIONS);
+        }
     }
     // The line stands between the toolbar and the page, and the page of ours is the page's
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
@@ -697,6 +808,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     {
         window_children.push(DOWNLOADS_PANEL);
     }
+    if state.menu.is_some() {
+        window_children.push(MENU);
+    }
     if state.question.is_some() {
         window_children.push(QUESTION);
     }
@@ -709,11 +823,23 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs. The name of each tab is the words drawn on it.
     let mut tab_list = Node::new(Role::TabList);
     tab_list.set_label(strings::TABS);
-    // The size of the set is the list's, and the place of each tab in it is the tab's, counted
-    // from zero (the adapters add one), as for the categories of the settings.
-    tab_list.set_size_of_set(state.tabs.len());
+    // The size of the set is that of the tabs in sight, and the place of each tab in it is the
+    // tab's, counted from zero (the adapters add one), as for the categories of the settings.
+    let seen: Vec<usize> = (0..state.tabs.len())
+        .filter(|index| !state.is_folded_away(*index))
+        .collect();
+    tab_list.set_size_of_set(seen.len());
+    // The labels of the groups stand in the row before their first tab.
     let tab_nodes: Vec<NodeId> = (0..state.tabs.len())
-        .map(|index| NodeId(TAB_FIRST + index as u64))
+        .flat_map(|index| {
+            let label = state
+                .groups
+                .iter()
+                .find(|group| group.first == index)
+                .map(|group| node_of(Focus::Group(group.id)));
+            let tab = (!state.is_folded_away(index)).then(|| node_of(Focus::Tab(index)));
+            label.into_iter().chain(tab)
+        })
         .collect();
     // The button that opens a tab is the last child of the list: it is at the end of the row.
     tab_list.set_children(
@@ -726,7 +852,14 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs is where its tabs are, from the first one's left edge to the last one's
     // right edge, and the button after them; Iced's row has no place of its own to ask for.
     let tab_places: Vec<Rect> = (0..state.tabs.len())
+        .filter(|index| !state.is_folded_away(*index))
         .filter_map(|index| layout.parts.get(&Part::Tab(index)).copied())
+        .chain(
+            state
+                .groups
+                .iter()
+                .filter_map(|group| layout.parts.get(&Part::Group(group.id)).copied()),
+        )
         .chain(layout.parts.get(&Part::Button(Command::NewTab)).copied())
         .collect();
     if let Some(first) = tab_places.first() {
@@ -739,17 +872,39 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     new_tab.add_action(Action::Click);
     new_tab.add_action(Action::Focus);
     nodes.push((NEW_TAB, new_tab));
-    for (index, (id, label)) in tab_nodes.into_iter().zip(&state.tabs).enumerate() {
+    for group in &state.groups {
+        let mut label = Node::new(Role::Button);
+        label.set_label(strings::group_label_name(&group.name, group.count));
+        label.set_expanded(!group.folded);
+        set_bounds(&mut label, layout, Part::Group(group.id));
+        label.add_action(Action::Focus);
+        label.add_action(Action::Click);
+        label.add_action(if group.folded {
+            Action::Expand
+        } else {
+            Action::Collapse
+        });
+        nodes.push((node_of(Focus::Group(group.id)), label));
+    }
+    for (position, index) in seen.into_iter().enumerate() {
         let mut tab = Node::new(role_named(strings::TAB));
-        tab.set_label(label.clone());
+        let words = &state.tabs[index];
+        tab.set_label(match state.groups.iter().find(|group| group.has(index)) {
+            Some(group) => strings::tab_in_group(words, &group.name),
+            None => words.clone(),
+        });
         tab.set_selected(index == state.active_tab);
-        tab.set_position_in_set(index);
+        tab.set_position_in_set(position);
         set_bounds(&mut tab, layout, Part::Tab(index));
         // A tab can take the keyboard (Tab moves to it), and says so. Choosing it, as a screen
         // reader does with the SelectionItem pattern, shows it (rule TB6).
         tab.add_action(Action::Focus);
         tab.add_action(Action::Click);
-        nodes.push((id, tab));
+        nodes.push((node_of(Focus::Tab(index)), tab));
+    }
+
+    if let Some(maximised) = state.window_buttons {
+        title_bar_nodes(&mut nodes, maximised, layout);
     }
 
     // The toolbar: the buttons, then the site button, then the address field (rule SB1 and the
@@ -766,7 +921,7 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         .chain(state.zoom.map(|_| ZOOM))
         .chain([STAR])
         .chain(state.downloads.is_some().then_some(DOWNLOADS_BUTTON))
-        .chain(PAGE_BUTTONS.into_iter().filter_map(button_node))
+        .chain([MENU_BUTTON])
         .collect();
     toolbar.set_children(toolbar_children);
     nodes.push((TOOLBAR, toolbar));
@@ -797,7 +952,8 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     nodes.push((STAR, star));
 
-    for command in BUTTONS.into_iter().chain(PAGE_BUTTONS) {
+    menu_button_node(state, layout, &mut nodes);
+    for command in BUTTONS {
         let Some(id) = button_node(command) else {
             continue;
         };
@@ -874,6 +1030,10 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     if state.page_tree.is_some() {
         page_children.push(PAGE_HOLDER);
     }
+    // The sidebar is read before the page it stands beside.
+    if state.side.is_some() {
+        page_children.push(SIDE_NAV);
+    }
     if state.settings.is_some() {
         page_children.push(settings_node(0));
     }
@@ -887,6 +1047,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         page.set_children(page_children);
     }
     nodes.push((PAGE, page));
+    if let Some(sidebar) = &state.side {
+        sidebar_nodes(sidebar, layout, &mut nodes);
+    }
     if let Some(settings) = &state.settings {
         settings_nodes(settings, layout, &mut nodes);
         mark_own_page(&mut nodes, settings_node(0), strings::settings::ADDRESS);
@@ -945,6 +1108,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     question_nodes(state, layout, &mut nodes);
     notification_nodes(state, layout, &mut nodes);
     downloads_nodes(state, layout, &mut nodes);
+    if let Some(menu) = &state.menu {
+        menu_nodes(menu, layout, &mut nodes);
+    }
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
@@ -962,6 +1128,41 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // When the page has it and the page's tree has been sent, it is on the graft, which
         // is how a reader finds it on the node of the page that has it.
         focus: keyboard_node(state),
+    }
+}
+
+/// The title bar, the system menu and the three buttons.
+fn title_bar_nodes(nodes: &mut Vec<(NodeId, Node)>, maximised: bool, layout: &Layout) {
+    let mut bar = Node::new(Role::TitleBar);
+    bar.set_children(
+        [SYSTEM_MENU_BAR]
+            .into_iter()
+            .chain(WINDOW_BUTTONS)
+            .collect::<Vec<_>>(),
+    );
+    let places: Vec<Rect> = WindowButton::ALL
+        .into_iter()
+        .filter_map(|button| layout.parts.get(&Part::WindowButton(button)).copied())
+        .collect();
+    if let Some(first) = places.first() {
+        bar.set_bounds(places.iter().fold(*first, |all, place| all.union(*place)));
+    }
+    nodes.push((TITLE_BAR, bar));
+    let mut menu_bar = Node::new(Role::MenuBar);
+    menu_bar.set_label(strings::SYSTEM_MENU_BAR);
+    menu_bar.set_children(vec![SYSTEM_MENU]);
+    nodes.push((SYSTEM_MENU_BAR, menu_bar));
+    let mut menu = Node::new(Role::MenuItem);
+    menu.set_label(strings::SYSTEM_MENU);
+    menu.add_action(Action::Click);
+    nodes.push((SYSTEM_MENU, menu));
+    for button in WindowButton::ALL {
+        let mut node = Node::new(Role::Button);
+        node.set_label(button.name(maximised));
+        set_bounds(&mut node, layout, Part::WindowButton(button));
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        nodes.push((window_button_node(button), node));
     }
 }
 

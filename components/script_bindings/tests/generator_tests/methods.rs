@@ -28,7 +28,7 @@ use script_bindings::error::{ErrorResult, Fallible};
 use script_bindings::interfaces::PromiseHelpers;
 use script_bindings::record::Record;
 use script_bindings::root::DomRoot;
-use script_bindings::str::{DOMString, USVString};
+use script_bindings::str::{BorrowedDOMString, DOMString, USVString};
 use script_bindings::trace::RootedTraceableBox;
 
 use crate::DomTypeHolder;
@@ -46,6 +46,7 @@ use crate::dom::bindings::codegen::GenericBindings::{
     StorageBinding::Storage_Binding::StorageMethods,
     TestArgumentsBinding::TestArguments_Binding::TestArgumentsMethods,
     TestAttributeExtrasBinding::TestAttributeExtras_Binding::TestAttributeExtrasMethods,
+    TestBorrowedStringsBinding::TestBorrowedStrings_Binding::TestBorrowedStringsMethods,
     TestBuffersBinding::TestBuffers_Binding::TestBuffersMethods,
     TestCallbacksBinding::TestCallbacks_Binding::TestCallbacksMethods,
     TestDictionariesBinding::TestDictionaries_Binding::TestDictionariesMethods,
@@ -215,6 +216,23 @@ impl TestAttributeExtrasMethods<DomTypeHolder> for TestAttributeExtras {
         unused()
     }
     fn SetLax(&self, _value: DOMString) {
+        unused()
+    }
+}
+
+impl TestBorrowedStringsMethods<DomTypeHolder> for TestBorrowedStrings {
+    fn Matches(&self, _no_gc: &NoGC, _selectors: BorrowedDOMString<'_>) -> Fallible<bool> {
+        unused()
+    }
+    fn Closest(
+        &self,
+        _cx: &mut JSContext,
+        _selectors: BorrowedDOMString<'_>,
+        _depth: i32,
+    ) -> Option<DOMString> {
+        unused()
+    }
+    fn Owned(&self, _text: DOMString) -> bool {
         unused()
     }
 }
@@ -721,7 +739,7 @@ impl URLMethods<DomTypeHolder> for URL {
 
 impl WindowMethods<DomTypeHolder> for Window {
     fn Window(&self) -> DomRoot<Window> {
-        unused()
+        DomRoot::from_ref(self)
     }
     fn Document(&self) -> DomRoot<Document> {
         unused()

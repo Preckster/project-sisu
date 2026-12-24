@@ -10,7 +10,7 @@
 //! engine is changed: the calls wait for the threads that own the stores, so that when they
 //! return the data is gone and the next request is made without it.
 
-use servo::{SiteData, StorageType};
+use servo::{PageKind, SiteData, StorageType};
 
 use super::Engine;
 
@@ -26,15 +26,15 @@ impl Engine {
     /// A page that is open keeps what it has read until it is loaded again (rule CL4).
     pub fn clear_cookies_and_site_data(&self) -> usize {
         let manager = self.servo.site_data_manager();
-        manager.clear_cookies(None);
+        manager.clear_cookies(PageKind::Both, None);
         let names: Vec<String> = manager
-            .site_data(STORAGE)
+            .site_data(PageKind::Both, STORAGE)
             .iter()
             .map(SiteData::name)
             .collect();
         if !names.is_empty() {
             let sites: Vec<&str> = names.iter().map(String::as_str).collect();
-            manager.clear_site_data(&sites, STORAGE);
+            manager.clear_site_data(PageKind::Both, &sites, STORAGE);
         }
         names.len()
     }
@@ -43,14 +43,35 @@ impl Engine {
     pub fn sites_with_data(&self) -> Vec<String> {
         self.servo
             .site_data_manager()
-            .site_data(StorageType::all())
+            .site_data(PageKind::Both, StorageType::all())
             .iter()
             .map(SiteData::name)
             .collect()
     }
 
+    /// Forgets the pages of the closed tabs, which the content blocker keeps for late requests
+    /// (`crate::closed_tabs`): they are addresses of visited pages, so they go with the history
+    /// (rule CL2). A late request of such a tab is then judged as another site's.
+    pub fn forget_closed_tabs(&self) {
+        self.closed.borrow_mut().clear();
+    }
+
+    /// Forgets the pages of the closed tabs whose address is `gone`: what
+    /// [`Engine::forget_closed_tabs`] does, for a page or a site that was deleted from the
+    /// history.
+    pub fn forget_closed_tabs_at(&self, gone: impl Fn(&str) -> bool) {
+        self.closed.borrow_mut().forget(gone);
+    }
+
+    /// The addresses of closed tabs that are remembered.
+    #[cfg(test)]
+    pub(crate) fn closed_tab_pages(&self) -> Vec<String> {
+        let closed = self.closed.borrow();
+        closed.pages().into_iter().map(str::to_owned).collect()
+    }
+
     /// Clears the cache of the network layer (rule CL2).
     pub fn clear_cache(&self) {
-        self.servo.network_manager().clear_cache();
+        self.servo.network_manager().clear_cache(PageKind::Both);
     }
 }

@@ -31,8 +31,18 @@ use preck_shell::settings::profile::change;
 use preck_shell::settings::window::{self, opens_last_tabs};
 use preck_shell::site_state::{PageSite, SiteState};
 use preck_shell::switch::Blocker as SwitchBlocker;
+use preck_shell::tab::saved::SavedTabs;
 use preck_shell::tab::{Content, Tab, Tabs};
 use url::Url;
+
+/// A picture of one red pixel, the icon that the first page names.
+const RED_ICON: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 fn serve(listener: TcpListener) {
     for stream in listener.incoming().flatten() {
@@ -59,8 +69,21 @@ fn answer(mut stream: TcpStream) {
     }
     // The second page has a tracker on it, so that what the site button counts can be told to
     // belong to one tab.
+    if path == "/red.png" {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            RED_ICON.len()
+        );
+        let _ = stream.write_all(RED_ICON);
+        return;
+    }
     let (status, kind, body) = match path.as_str() {
-        "/one" => ("200 OK", "text/html", page("tab one", "")),
+        "/one" => (
+            "200 OK",
+            "text/html",
+            page("tab one", "<link rel=\"icon\" href=\"/red.png\">"),
+        ),
         "/two" => (
             "200 OK",
             "text/html",
@@ -197,6 +220,15 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &["tab one", "tab two", "tab three"],
     );
 
+    // Each tab has the icon of its own page and of no other (issue #546), with its colours in
+    // the order that the window draws them.
+    let pixels = |engine: &Engine, index| {
+        let icon = engine.page_of(index).and_then(|page| page.icon);
+        icon.map(|icon| icon.0.rgba.clone())
+    };
+    assert_eq!(pixels(&engine, 0), Some(vec![255, 0, 0, 255]));
+    assert_eq!(pixels(&engine, 2), None);
+
     // 2. Each tab has the page of its own: switching shows another, and the first is where it was.
     for (place, title) in [
         (1, "tab two"),
@@ -226,7 +258,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     let place = 1;
     let closed_tab = tabs.close(place).expect("a tab that can be closed");
     assert_eq!(closed_tab.address, address("two"));
-    assert!(engine.close_tab(place));
+    assert!(engine.close_tab(place, 0), "the first tab stays shown");
     parked.remove(place);
     assert_eq!(tabs.len(), 2);
     assert_eq!(
@@ -260,14 +292,47 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     );
     assert_eq!(tabs.active_index(), 0, "the tab that was shown still is");
 
-    // 6. The addresses of the tabs are written for the next start, in the order of the row, and
-    // a start that reads the profile again finds all three.
-    let addresses: Vec<String> = tabs.iter().filter_map(Tab::closed_address).collect();
+    // A new page of the same site that names no icon does not keep the old one.
+    engine.load(Url::parse(&address("three")).unwrap());
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab three", "tab two", "tab three"],
+    );
+    assert_eq!(pixels(&engine, 0), None);
+
+    // 6. The addresses of the tabs are written for the next start, in the order of the row, with
+    // their groups, and a start that reads the profile again finds all three and the group.
+    let (group, _) = tabs.new_group(1).expect("a group");
+    tabs.rename_group(group, "Research");
+    let written = SavedTabs::of(&tabs);
     assert_eq!(
-        addresses,
+        written.addresses(),
         [address("one"), address("two"), address("three")]
     );
-    loaded.remember_tabs(&addresses);
+    loaded.remember_tabs(&written);
+
+    // Closing the shown tab shows the tab that the list names and no other, also not for a
+    // moment the neighbour, which may be in a folded group (rule GR9).
+    // A page does not learn that it is out of sight (the engine only throttles it), so the
+    // engine's count of changes is read: showing a page raises it, and nothing else does while
+    // the engine is not spun.
+    engine.select_tab(0);
+    let changes = |engine: &Engine, index| engine.page_of(index).expect("a page").changes;
+    let neighbour = changes(&engine, 1);
+    let coming = changes(&engine, 2);
+    assert!(engine.close_tab(0, 1), "the third tab comes");
+    assert!(changes(&engine, 1) > coming, "the third tab is shown");
+    assert_eq!(
+        changes(&engine, 0),
+        neighbour,
+        "the neighbour was not shown"
+    );
+    // Showing it does raise the count.
+    engine.select_tab(0);
+    assert!(changes(&engine, 0) > neighbour);
     drop(engine);
 
     let again = window::load(Some(folder.path()), None, &BTreeSet::new());
@@ -278,15 +343,15 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     let store = again.store.expect("the profile has a folder");
     assert_eq!(
         store.last_tabs(),
-        [address("one"), address("two"), address("three")],
-        "all three tabs are there at the next start, in the order they were left"
+        written,
+        "all three tabs and the group are there at the next start, as they were left"
     );
 
     // 7. With the setting off nothing of the tabs is kept.
     let mut off = window::load(Some(folder.path()), None, &BTreeSet::new());
     let not_asked = change(&window::context(), &off.profile, "startup.open", "new_tab").after;
     off.keep(&not_asked);
-    off.remember_tabs(&addresses);
+    off.remember_tabs(&written);
     assert!(
         store.last_tabs().is_empty(),
         "the file of the tabs is taken away while the setting does not ask for them"

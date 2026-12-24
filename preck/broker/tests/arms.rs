@@ -30,7 +30,7 @@ use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg};
 use preck_broker::{ProcessRecord, Refused, resource, storage};
 use profile_traits::mem::{ProcessReports, ReportsChan};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel, oneshot};
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -79,7 +79,20 @@ fn other() -> ImmutableOrigin {
     url("https://shop.other.example/basket").origin()
 }
 
+/// `OpenCache` is refused outright while the preference of the Cache API is off, which is the
+/// default (`rules.rs` shows that). Here it is on, so that the origin and the bottle of the message
+/// are what is looked at. No test of this program switches it off again.
+fn switch_the_cache_api_on() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut preferences = servo_config::prefs::get().clone();
+        preferences.dom_serviceworker_enabled = true;
+        servo_config::prefs::set(preferences);
+    });
+}
+
 fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
+    switch_the_cache_api_on();
     let record = ProcessRecord::quiet("test");
     record.hold_url(&url("http://www.own.example/page.html"));
     record
@@ -384,7 +397,7 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
         ),
     ]);
 
-    // The Cache API: 5 of its 6 (the 6th is `Exit`).
+    // The Cache API: 4 of its 5 (the 5th is `Exit`).
     arms.extend([
         named(
             "cache-storage",
@@ -403,15 +416,6 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
                 cache_name: "c".to_owned(),
                 callback: blocking(),
                 proxy: proxy(bottle),
-                origin: o(),
-            }),
-        ),
-        named(
-            "cache-storage",
-            "Keys",
-            Message::Cache(CacheStorageThreadMessage::Keys {
-                cache_name: "c".to_owned(),
-                callback: blocking(),
                 origin: o(),
             }),
         ),
@@ -506,6 +510,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
         ),
         named(
             "web-storage",
+            "EndPrivateSession",
+            Message::Web(WebStorageThreadMsg::EndPrivateSession),
+        ),
+        named(
+            "web-storage",
             "CollectMemoryReport",
             Message::Web(WebStorageThreadMsg::CollectMemoryReport(reports())),
         ),
@@ -513,6 +522,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             "indexed-db",
             "Exit",
             Message::IndexedDb(IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender()))),
+        ),
+        named(
+            "indexed-db",
+            "EndPrivateSession",
+            Message::IndexedDb(IndexedDBThreadMsg::EndPrivateSession),
         ),
         named(
             "indexed-db",
@@ -533,9 +547,19 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             Message::Client(ClientStorageThreadMessage::Exit(sender())),
         ),
         named(
+            "client-storage",
+            "EndPrivateSession",
+            Message::Client(ClientStorageThreadMessage::EndPrivateSession),
+        ),
+        named(
             "cache-storage",
             "Exit",
             Message::Cache(CacheStorageThreadMessage::Exit(sender())),
+        ),
+        named(
+            "cache-storage",
+            "EndPrivateSession",
+            Message::Cache(CacheStorageThreadMessage::EndPrivateSession),
         ),
     ]
 }
@@ -571,6 +595,10 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
             CoreResourceMsg::DeleteCookie(url("http://www.own.example/"), "a".to_owned()),
         ),
         (
+            "ForgetPreloadsOfPage",
+            CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID),
+        ),
+        (
             "DeleteCookiesForSites",
             CoreResourceMsg::DeleteCookiesForSites(Vec::new(), sender()),
         ),
@@ -593,6 +621,11 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
             "CollectMemoryReport",
             CoreResourceMsg::CollectMemoryReport(reports()),
         ),
+        ("EndPrivateSession", CoreResourceMsg::EndPrivateSession),
+        (
+            "RetirePrivateSession",
+            CoreResourceMsg::RetirePrivateSession,
+        ),
         (
             "Exit",
             CoreResourceMsg::Exit(oneshot().expect("a one-shot channel").0),
@@ -608,8 +641,8 @@ fn check_2_every_arm_that_carries_an_origin_is_refused_for_another_site() {
     record.grant_bottle(41);
 
     let foreign = arms_with_an_origin(&other(), 41);
-    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 5 of the Cache API.
-    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 5);
+    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 4 of the Cache API.
+    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 4);
     for (name, message) in &foreign {
         let refused = message
             .check(&record)
@@ -676,8 +709,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     record.grant_bottle(41);
 
     let storage = storage_arms_of_the_first_process();
-    // 4 of web storage, 2 of IndexedDB, 2 of client storage, 1 of the Cache API.
-    assert_eq!(storage.len(), 4 + 2 + 2 + 1);
+    // 5 of web storage, 3 of IndexedDB, 3 of client storage, 2 of the Cache API.
+    assert_eq!(storage.len(), 5 + 3 + 3 + 2);
     for (name, message) in &storage {
         let refused = message
             .check(&record)
@@ -692,8 +725,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     }
 
     let network = network_arms_of_the_first_process();
-    // 14 of the 35 messages of the network.
-    assert_eq!(network.len(), 14);
+    // 17 of the 38 messages of the network.
+    assert_eq!(network.len(), 17);
     for (name, message) in &network {
         let refused = resource::check(&record, message)
             .expect_err(&format!("network::{name} must be refused"));

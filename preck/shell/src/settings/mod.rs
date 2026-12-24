@@ -12,6 +12,7 @@
 //! as a machine that takes one key at a time ([`page`]). Nothing knows of Iced or of the engine,
 //! so the tests of the specification's tables (rule ET1) need neither.
 
+pub mod cards;
 pub mod data;
 pub mod describe;
 pub mod fixed;

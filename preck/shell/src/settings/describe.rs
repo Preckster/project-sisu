@@ -16,9 +16,9 @@ use crate::strings::{location as location_words, settings as words};
 /// Where an item stands on the page (rule EL2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
-    /// The heading, the search field and the button under it.
+    /// The heading, the search field and the button beside it.
     Top,
-    /// The list of categories, and the button under it.
+    /// The list of categories.
     Side,
     /// The category that is shown, or the results of a search, or a question.
     Main,
@@ -113,6 +113,8 @@ pub struct Item {
     /// The mark "Changed by you" is on it.
     pub changed: bool,
     pub fixed: bool,
+    /// The control is greyed and does nothing; a line says why.
+    pub disabled: bool,
 }
 
 impl Item {
@@ -132,6 +134,7 @@ impl Item {
             place: None,
             changed: false,
             fixed: false,
+            disabled: false,
         }
     }
 
@@ -171,11 +174,12 @@ pub fn describe(page: &Page) -> Vec<Item> {
     items.push(
         Item::new(1, Region::Top, Kind::Button, words::FILTER_LEAVES).with(|item| {
             item.stop = Some(Stop::Filter);
+            item.description = vec![words::FILTER_SAYS.to_owned()];
             item.act = Act::Press(Stop::Filter);
             item.value = if page.leaves { words::ON } else { words::OFF }.to_owned();
         }),
     );
-    // The list of categories, and under it the button that puts everything back.
+    // The list of categories.
     items.push(
         Item::new(1, Region::Side, Kind::Categories, words::CAT_LIST).with(|item| {
             item.stop = Some(Stop::Categories);
@@ -199,25 +203,32 @@ pub fn describe(page: &Page) -> Vec<Item> {
             }),
         );
     }
-    items.push(
-        Item::new(1, Region::Side, Kind::Button, words::RESET_BUTTON).with(|item| {
-            item.stop = Some(Stop::PutAllBack);
-            item.act = Act::Press(Stop::PutAllBack);
-        }),
-    );
+    main(page, &mut items);
+    items
+}
+
+/// At the end of General, the button that puts everything back (rule ER2); and after whatever
+/// is shown, what was said of it and "Undo".
+fn reset_items(page: &Page, items: &mut Vec<Item>) {
+    if page.puts_all_back_here() {
+        items.push(
+            Item::new(1, Region::Main, Kind::Button, words::RESET_BUTTON).with(|item| {
+                item.stop = Some(Stop::PutAllBack);
+                item.act = Act::Press(Stop::PutAllBack);
+            }),
+        );
+    }
     if let Some(line) = &page.reset_line {
-        items.push(Item::new(1, Region::Side, Kind::Status, line.clone()));
+        items.push(Item::new(1, Region::Main, Kind::Status, line.clone()));
     }
     if page.undo.is_some() {
         items.push(
-            Item::new(1, Region::Side, Kind::Button, words::RESET_UNDO).with(|item| {
+            Item::new(1, Region::Main, Kind::Button, words::RESET_UNDO).with(|item| {
                 item.stop = Some(Stop::Undo);
                 item.act = Act::Press(Stop::Undo);
             }),
         );
     }
-    main(page, &mut items);
-    items
 }
 
 fn main_new_view(page: &Page, items: &mut Vec<Item>) {
@@ -318,12 +329,10 @@ fn main(page: &Page, items: &mut Vec<Item>) {
             words::FILTER_HEADING,
         ));
     } else {
-        items.push(Item::new(
-            1,
-            Region::Main,
-            Kind::Heading(2),
-            page.cat.name(),
-        ));
+        items.push(
+            Item::new(1, Region::Main, Kind::Heading(2), page.cat.name())
+                .with(|item| item.description = vec![page.cat.says().to_owned()]),
+        );
     }
     // What follows from the person's own act is said without moving the keyboard (rule ED5).
     // A line that stands under its own row (the two after a switch of the mode, rule EP3) is
@@ -395,6 +404,7 @@ fn main(page: &Page, items: &mut Vec<Item>) {
             }),
         );
     }
+    reset_items(page, items);
 }
 
 fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth: u8) {
@@ -517,6 +527,61 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 items.push(Item::new(depth + 1, region, Kind::Status, line));
             }
         },
+        Control::Choice if entry.id == "appearance.palette" => {
+            if page.facts.contrast_theme {
+                items.push(Item::new(
+                    depth,
+                    region,
+                    Kind::Status,
+                    words::CONTRAST_THEME,
+                ));
+            }
+            let value = page.value(entry.id);
+            items.push(
+                Item::new(depth, region, Kind::ModeGroup, name.clone()).with(|item| {
+                    item.value = page.context.words_of(entry, &value);
+                    item.description = description.clone();
+                    item.stop = Some(stop);
+                    item.changed = changed;
+                    item.fixed = fixed;
+                }),
+            );
+            for (stored, shown) in page.context.values_of(entry) {
+                let says = match stored.as_str() {
+                    "fjord" => words::PALETTE_FJORD_SAYS,
+                    "birch" => words::PALETTE_BIRCH_SAYS,
+                    "aurora" => words::PALETTE_AURORA_SAYS,
+                    _ => words::PALETTE_KAAMOS_SAYS,
+                };
+                items.push(
+                    Item::new(
+                        depth + 1,
+                        region,
+                        Kind::Mode {
+                            chosen: stored == value,
+                            moved: page.focus == stop &&
+                                page.on.as_deref() == Some(stored.as_str()),
+                        },
+                        shown,
+                    )
+                    .with(|item| {
+                        item.description = vec![says.to_owned()];
+                        item.stop = Some(stop);
+                        item.act = Act::Choose(entry.id, stored);
+                    }),
+                );
+            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
+        },
         Control::Choice => {
             let values = page.context.values_of(entry);
             if values.is_empty() {
@@ -530,8 +595,10 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
             let value = page.value(entry.id);
             let open = page.open && page.focus == stop;
             let now = page.context.words_of(entry, &value);
+            let short = drawn_value(entry.id, &value).unwrap_or(&now).to_owned();
             items.push(
                 Item::new(depth, region, Kind::Choice { open }, name.clone()).with(|item| {
+                    item.label = short;
                     item.value = now;
                     item.description = {
                         let mut all = description.clone();
@@ -545,6 +612,7 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                     item.act = Act::Press(stop);
                     item.changed = changed;
                     item.fixed = fixed;
+                    item.disabled = page.is_greyed(entry.id);
                 }),
             );
             if open {
@@ -590,9 +658,16 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                     item.act = Act::Press(stop);
                 }),
             );
-            for line in &description {
-                items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
-            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
         },
         Control::Place => {
             let stored = page.value(entry.id);
@@ -668,6 +743,17 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
         },
         Control::List => list_items(page, entry, items, depth, &description, &lines),
         Control::Keys => keys_items(page, entry, items, depth, &description),
+    }
+}
+
+/// The shorter words that the closed list shows for a value, where the design has them
+/// (`main-window.md`, section 7, "Words"). The entry of the open list and what a screen reader
+/// is told keep the full phrase.
+fn drawn_value(id: &str, stored: &str) -> Option<&'static str> {
+    match (id, stored) {
+        ("cookies.third_party", "partitioned") => Some(words::THIRD_PARTITIONED_DRAWN),
+        ("connections.https_only", "on") => Some(words::HTTPS_ONLY_DRAWN),
+        _ => None,
     }
 }
 
@@ -764,7 +850,10 @@ fn list_items(
             }),
         );
     }
-    if let Some(field) = &page.adding {
+    // Only the list with "Add a site" has the field.
+    if let Some(field) = &page.adding &&
+        buttons.contains(&ListButton::Add)
+    {
         items.push(
             Item::new(depth + 1, region, Kind::Field, words::ADD_FIELD).with(|item| {
                 item.value = field.text.clone();
@@ -990,6 +1079,15 @@ pub fn has_keyboard(page: &Page, item: &Item) -> bool {
     }
 }
 
+/// The item on the screen that has the keyboard, to be brought into view. The list of
+/// categories has the keyboard with the chosen category but is not drawn itself, so it is the
+/// category's row.
+pub fn drawn_keyboard(page: &Page, items: &[Item]) -> Option<usize> {
+    items
+        .iter()
+        .position(|item| item.kind != Kind::Categories && has_keyboard(page, item))
+}
+
 /// The names of the controls of the page, which the check of the Windows tree reads: the settings
 /// of the build in the category that is shown. Used by the self-check.
 pub fn control_names(items: &[Item]) -> Vec<String> {
@@ -1056,6 +1154,17 @@ mod tests {
     }
 
     #[test]
+    fn with_the_keyboard_on_the_categories_the_chosen_row_is_brought_into_view() {
+        let mut p = page(Profile::new(&Context::model()), OpenAt::Menu);
+        p.focus_stop(Stop::Categories);
+        p.show_category(Cat::About);
+        let items = describe(&p);
+        let at = drawn_keyboard(&p, &items).expect("a row");
+        assert!(matches!(items[at].kind, Kind::Category { selected: true }));
+        assert_eq!(items[at].name, "About");
+    }
+
+    #[test]
     fn a_switch_has_a_label_that_never_names_its_state_and_a_state_of_its_own() {
         let mut p = page(Profile::new(&Context::model()), OpenAt::OpenSettings);
         for on in [false, true] {
@@ -1098,6 +1207,68 @@ mod tests {
                 .description
                 .iter()
                 .any(|line| line == "Changed by you")
+        );
+    }
+
+    #[test]
+    fn the_downloads_folder_says_its_sentence_and_that_it_is_fixed_and_is_not_in_this_window() {
+        let folder = |context: Context, fixed: bool| {
+            let mut profile = Profile::new(&context);
+            let map = if fixed {
+                &mut profile.fixed
+            } else {
+                &mut profile.own
+            };
+            map.insert("downloads.folder".to_owned(), "kept elsewhere".to_owned());
+            let p = Page::open(
+                context,
+                Keymap::model(),
+                profile,
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            (describe(&p), p.stops())
+        };
+        let put_back = Stop::PutBack("downloads.folder");
+        let sentence = "Files you download are saved in this folder.";
+
+        let (items, stops) = folder(Context::model(), true);
+        let said = names(&items);
+        assert!(said.iter().any(|name| name == sentence));
+        assert!(said.iter().any(|name| name == words::FIXED_LINE));
+        assert!(!said.iter().any(|name| name == words::CHANGED_MARK));
+        assert!(!stops.contains(&put_back));
+
+        // This browser's window does not show the setting (rule EE10): neither button nor stop.
+        let (items, stops) = folder(crate::settings::window::context(), false);
+        assert!(!names(&items).iter().any(|name| name == sentence));
+        assert!(items.iter().all(|item| item.stop != Some(put_back)));
+        assert!(!stops.contains(&put_back));
+    }
+
+    #[test]
+    fn every_category_has_its_sentence_under_its_title() {
+        let mut p = page(Profile::new(&Context::model()), OpenAt::Menu);
+        let mut said: Vec<String> = Vec::new();
+        for cat in Cat::ALL {
+            p.show_category(cat);
+            let items = describe(&p);
+            let title = items
+                .iter()
+                .find(|item| item.kind == Kind::Heading(2))
+                .expect("the title");
+            assert_eq!(title.name, cat.name());
+            assert_eq!(title.description, [cat.says()], "{cat:?}");
+            said.extend(title.description.clone());
+        }
+        said.sort();
+        said.dedup();
+        assert_eq!(said.len(), Cat::ALL.len(), "no two categories say the same");
+        p.show_category(Cat::Privacy);
+        assert!(
+            describe(&p)
+                .iter()
+                .any(|item| item.description == [words::PRIVACY_PAGE_SAYS])
         );
     }
 

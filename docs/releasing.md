@@ -17,15 +17,15 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 ## How to use it
 
 1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`, which is what the tag will hold if nothing else is merged in between, so a fault is found before anything is public.
-2. **After the tag is cut and the release is published:** wait for the two files (about 30 minutes), download them, and go through every step. Do this before the release is announced anywhere.
+2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (about 50 minutes), download them, and go through every step. Do this before the release is announced anywhere.
 3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
 4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.
-5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo Preckster/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo Preckster/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
+5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo preck-dev/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo preck-dev/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
 
 The commands are run in the root of a clone of the repository, and need `gh` (signed in; reading is enough), `unzip` and `sha256sum`. Start with these lines, which the steps below use. The downloaded files go into a directory of their own, outside the clone:
 
 ```sh
-repo=Preckster/project-sisu
+repo=preck-dev/project-sisu
 tag=v1.2.3                                                # the tag of the release
 git fetch origin --tags
 dir=$(mktemp -d)
@@ -55,6 +55,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 12. Lists: the licence page, the notices and the licence text are there, and no PLACEHOLDER is left
 - [ ] 13. Lists: the lists file is kept, and it is written down that this release holds it
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
+- [ ] 15. `SECURITY.md` is right for this release
 ```
 
 ## The licence steps
@@ -84,7 +85,7 @@ gh api "repos/Preckster/boa/compare/$rev...preck-0.22" --jq .status         # mu
 
 Before the tag, the Boa commit is checked for what the tag will hold: the two lines that set and print `rev`, with `origin/dev:Cargo.lock` in place of `"$tag:Cargo.lock"`, and then the last line.
 
-**What keeps it so.** In the Boa fork, rulesets: its `preck-*` branches only move forward, and its tags never move (`gh api repos/Preckster/boa/rulesets --jq '.[].name'`). In this repository nothing enforces it: `gh api repos/Preckster/project-sisu/rulesets` lists three rulesets, all for branches, and none for tags. It is a rule for people: no `git tag -f`, no forced push of a tag, no `git push --delete origin <tag>`, and no `gh release delete --cleanup-tag`. A release that turns out wrong is followed by the next version. The commit id written down with the tick is how a later reader can tell that the tag is where it was.
+**What keeps it so.** In the Boa fork, rulesets: its `preck-*` branches only move forward, and its tags never move (`gh api repos/Preckster/boa/rulesets --jq '.[].name'`). In this repository nothing enforces it: `gh api repos/preck-dev/project-sisu/rulesets` lists three rulesets, all for branches, and none for tags. It is a rule for people: no `git tag -f`, no forced push of a tag, no `git push --delete origin <tag>`, and no `gh release delete --cleanup-tag`. A release that turns out wrong is followed by the next version. The commit id written down with the tick is how a later reader can tell that the tag is where it was.
 
 ### 2. The licence page is generated for exactly this build and names its tag
 
@@ -200,10 +201,10 @@ Before the tag, for what the tag will hold: `git ls-tree -r --name-only origin/d
 
 ```sh
 gh release view "$tag" --repo "$repo" --json body --jq .body | grep -o "https://github.com/$repo/tree/[-0-9A-Za-z._]*"
-# must print: https://github.com/Preckster/project-sisu/tree/<the tag>, and no address of another tag
+# must print: https://github.com/preck-dev/project-sisu/tree/<the tag>, and no address of another tag
 ```
 
-The command prints each address of that kind in the note, to be read: a count would also pass a note that names `v0.2.0-rc.1` for the release `v0.2.0`. A line such as "Source of this release: `https://github.com/Preckster/project-sisu/tree/<tag>`" is enough. The note is written when the release is created, so this is a step for before publishing as well.
+The command prints each address of that kind in the note, to be read: a count would also pass a note that names `v0.2.0-rc.1` for the release `v0.2.0`. A line such as "Source of this release: `https://github.com/preck-dev/project-sisu/tree/<tag>`" is enough. The note is written when the release is created, so this is a step for before publishing as well.
 
 ## The licence files of the Windows build
 
@@ -223,6 +224,23 @@ unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)'          
 ```
 
 The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if anything of GStreamer is in the zip or imported by the program (`etc/ci/collect-windows-build.ps1`, [checks.md](checks.md#the-windows-download)). A zip made before issue #269 (such as the one of `v0.2.0-rc.1`) has 91 DLLs and a `gstreamer-version:` line in its index, and does not pass this step.
+
+## The security policy
+
+### 15. `SECURITY.md` is right for this release
+
+**Rule.** [`SECURITY.md`](../SECURITY.md) says which version gets security fixes (the newest release, and no older one), its direct link for a private report opens the form of this repository, and it gives the goal of [security-releases.md](security-releases.md#the-goal) as a goal and not as a promise (issue #1087).
+
+**Shown by.** The page as GitHub shows it, which is the one on `dev`, the default branch. Run this before the tag and again after the release is published:
+
+```sh
+git fetch origin
+git show origin/dev:SECURITY.md | grep -c "https://github.com/$repo/security/advisories/new"   # must print: 1
+gh api "repos/$repo/private-vulnerability-reporting" --jq .enabled                             # must print: true
+git show origin/dev:SECURITY.md | sed -n '/^## Supported versions/,/^## Scope/p'             # to be read
+```
+
+The person who ticks reads what the last line prints: it is still true with this release among the releases, it names no version that this release has made old, and its goal is the one on the page of security releases. If something is not so, the page is changed on `dev` before the tick.
 
 ## The blocker's lists
 
@@ -292,7 +310,7 @@ As of 11 December 2026.
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1 to 5, 8, 9 and 14 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
+Steps 1 to 5, 8, 9, 14 and 15 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 

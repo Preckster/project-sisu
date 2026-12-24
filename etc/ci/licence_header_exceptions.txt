@@ -23,6 +23,7 @@
 *.gitignore | `.gitignore` files cannot hold the header
 *.json | JSON data
 *.csv | CSV data
+tests/wpt/mozilla/tests/*.headers | the HTTP headers that the test server sends with the file beside it, one per line; it has no comments, so a header would be sent too
 docs/design/*/results/* | result files: what a measurement or a test run printed, kept beside the document that reports it
 docs/measurements/*/results/* | result files: what a measurement printed, kept beside the report; figures.py reads them, so they carry no header
 docs/design/*/model/expected.txt | expected output that a model's own run is compared with
@@ -44,10 +45,15 @@ docs/design/process-split/wpt-multiprocess/suite-sandbox/*.tsv | results of #357
 docs/design/shaping-harfrust/measure/harfbuzz-side/Cargo.lock | lock file that Cargo writes
 
 # Files from other projects, which keep the licence they came with (docs/licences.md).
+tests/wpt/meta/webrtc/RTCConfiguration-iceServers.html.ini | Servo's expectations, which Servo has deleted since; kept because our GStreamer builds refuse WebRTC (issue #569)
+tests/wpt/meta/webrtc/RTCConfiguration-validation.html.ini | Servo's expectations, which Servo has deleted since; kept because our GStreamer builds refuse WebRTC (issue #569)
 components/fonts/tests/support/*/OFL.txt | licence text of the font project, unchanged
+preck/headless/tests/pages/variable-font-OFL.txt | licence text of the font project, unchanged
 docs/third-party-licences/windows-build/*-* | licence texts of the libraries that travel with the Windows download, taken from those projects; only index.txt is ours and has the header
 preck/shell/data/towns/towns.tsv | the list of towns: data from GeoNames under Creative Commons Attribution 4.0, changed by the script beside it; it carries no header of ours, and its first line is the credit that the licence asks for (preck/shell/data/towns/README.md, docs/licences.md)
 preck/shell/data/towns/GeoNames-readme.txt | GeoNames' own readme, as GeoNames publishes it, byte for byte (preck/shell/data/towns/README.md, docs/licences.md)
+preck/shell/icons/*.svg | icons from Lucide, byte for byte as Lucide publishes them (docs/licences.md)
+preck/shell/icons/LICENSE | Lucide's licence file, unchanged (docs/licences.md)
 
 # Pages that a program shows, written by a script. (resources/resource_protocol/license.html, the page of
 # servoshell, needs no line: Servo has that file, so it is not a file of ours.)
@@ -55,4 +61,10 @@ preck/*/LICENCES.html | the licence page of a program: etc/ci/licence_pages.py w
 
 # Made-up inputs of tests.
 preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test
+components/net/tests/certificates/* | certificates and a key in PEM form, made for the tests of rule XP14; certutil and the parsers read them as they are
 preck/shell/tests/pages/download-sample.bin | a file for the page test of downloads to take (issue #348); the Windows run counts its 56 bytes and compares them with what the window says of it, so a header would change the test
+
+# Results of a measurement.
+docs/measurements/boa-speed/*.tsv | the frozen list of scripts, the baseline and the runs of the steps of issue #561, written by bench.py beside them; tables of tab separated columns that the script reads back, so a header would be a row of them; the README there says how they are made
+docs/design/boa-swap/reftests-on-boa-differences.tsv | the 134 tests whose result differs between the two builds (issue #445), written by measure/reftest_compare.py and measure/reftest_causes.py from the raw logs; a table of tab separated columns that those scripts read back, so a header would be a row of it; the page reftests-on-boa.md says how it was made
+preck/shell/data/fonts/LICENSE.txt | the licence of the Inter typeface (SIL Open Font License 1.1), as its project publishes it, byte for byte (preck/shell/data/fonts/README.md, docs/licences.md)

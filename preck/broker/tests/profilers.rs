@@ -569,22 +569,107 @@ fn check_31_the_reporters_of_a_collected_process_are_all_unregistered() {
     // The names are free: another process may register them.
     let other = running(ScriptEventLoopId::new());
     assert!(mem_rule(&other, register(&worker)).is_some());
-    // And nothing more is registered for the collected process, which cannot answer.
+    // And nothing more is registered for the collected process, which cannot answer: a
+    // registration that was on its way is dropped, and not counted.
+    let late = unique_name("dedicated-worker-reporter-late");
+    assert!(mem_rule(&record, register(&late)).is_none());
+    assert!(!record.holds_reporter(&late));
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
     assert!(
-        mem_rule(
-            &record,
-            register(&unique_name("dedicated-worker-reporter-late"))
-        )
-        .is_none()
+        mem_rule(&other, register(&late)).is_some(),
+        "the name is free"
     );
+}
+
+/// The same, when the process is collected after the gate has read the message and before the
+/// rule has taken it.
+#[test]
+fn check_31_a_registration_that_meets_the_collection_in_the_rule_is_dropped_and_not_counted() {
+    let record = running(ScriptEventLoopId::new());
+    record.close();
+    let name = unique_name("dedicated-worker-reporter-meets");
+    assert!(mem_rule(&record, register(&name)).is_none());
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    assert!(mem_rule(&record, unregister(&name)).is_none());
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// The order of issue #738, through the process's own gate: the process registers, ends, and the
+/// constellation collects it before the gate has read the `UnregisterReporter` that the process
+/// sent as it ended. That message is honest: it is not counted, and it does not reach the
+/// profiler, where the name may be another process's by then.
+#[test]
+fn check_31_a_late_unregistration_of_a_collected_reporter_is_dropped_and_not_counted() {
+    let record = running(ScriptEventLoopId::new());
+    let other = running(ScriptEventLoopId::new());
+    let name = unique_name("dedicated-worker-reporter-late");
+    let (profiler, port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    let profiler = mem::ProfilerChan(profiler);
+    let gated = admit_memory_profiler(&record, &profiler);
+    let next = || port.try_recv_timeout(Duration::from_secs(10)).ok();
+
+    gated.send(register(&name));
+    assert!(matches!(
+        next(),
+        Some(mem::ProfilerMsg::RegisterReporter(..))
+    ));
+    preck_broker::profilers::unregister_reporters(&record, &profiler);
+    assert!(matches!(
+        next(),
+        Some(mem::ProfilerMsg::UnregisterReporter(_))
+    ));
+    assert!(mem_rule(&other, register(&name)).is_some());
+
+    gated.send(unregister(&name));
+    // The gate reads in order: once this is refused, the one before has been read.
+    gated.send(mem::ProfilerMsg::Exit);
+    let began = Instant::now();
+    while !record.refusals().iter().any(|r| r.message == "Exit") {
+        assert!(began.elapsed() < Duration::from_secs(10), "the gate reads");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     assert!(
-        record
-            .refusals()
-            .last()
-            .is_some_and(|refusal| refusal.reason.contains("collected")),
-        "{:?}",
-        record.refusals()
+        port.try_recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing reaches the profiler"
     );
+    // The name is still the other process's.
+    assert!(other.holds_reporter(&name));
+    let third = running(ScriptEventLoopId::new());
+    assert!(mem_rule(&third, register(&name)).is_none());
+}
+
+/// A collected process is excused only for what the collection took out, once for each name.
+#[test]
+fn check_31_a_collected_process_may_not_unregister_what_it_did_not_hold() {
+    let record = running(ScriptEventLoopId::new());
+    let other = running(ScriptEventLoopId::new());
+    let held = unique_name("dedicated-worker-reporter-held");
+    let given_up = unique_name("dedicated-worker-reporter-given-up");
+    let others = unique_name("dedicated-worker-reporter-others");
+    assert!(mem_rule(&record, register(&held)).is_some());
+    assert!(mem_rule(&record, register(&given_up)).is_some());
+    assert!(mem_rule(&record, unregister(&given_up)).is_some());
+    assert!(mem_rule(&other, register(&others)).is_some());
+
+    let (profiler, _port) = channel::<mem::ProfilerMsg>().expect("a channel");
+    preck_broker::profilers::unregister_reporters(&record, &mem::ProfilerChan(profiler));
+
+    for name in ["system-main", &others, &given_up] {
+        let before = record.refused();
+        assert!(check_memory(&record, &unregister(name)).is_err(), "{name}");
+        assert!(mem_rule(&record, unregister(name)).is_none(), "{name}");
+        assert_eq!(record.refused(), before + 1, "{name}");
+    }
+    assert!(other.holds_reporter(&others));
+
+    let before = record.refused();
+    assert!(check_memory(&record, &unregister(&held)).is_ok());
+    assert!(mem_rule(&record, unregister(&held)).is_none());
+    assert_eq!(record.refused(), before);
+    // The process sends one for each registration: a second one is not an honest one.
+    assert!(mem_rule(&record, unregister(&held)).is_none());
+    assert_eq!(record.refused(), before + 1);
 }
 
 /// `close` wakes a gate that waits for the number of the process: the process was never started,
@@ -902,7 +987,7 @@ fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
             .unwrap_or_else(|_| panic!("an answer"));
     }
     gated
-        .send(PipelineNamespaceRequest(reply.clone()))
+        .send(PipelineNamespaceRequest(reply))
         .expect("the gate takes it");
     assert!(
         answers

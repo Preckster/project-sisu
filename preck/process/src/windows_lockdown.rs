@@ -615,6 +615,14 @@ impl Lockdown for WindowsLockdown {
         }
         refuse_lower_levels(level)?;
         command.env(WindowsLockdown::VARIABLE, self.description());
+        // In an AppContainer that has a profile, Windows points this variable at the
+        // container's folder, and does not make the process if it is not in the block
+        // (error 203). No other child is given it (issue #570).
+        if self.has(Piece::Profile) &&
+            let Some(folder) = std::env::var_os("LOCALAPPDATA")
+        {
+            command.env("LOCALAPPDATA", folder);
+        }
         Ok(())
     }
 
@@ -639,6 +647,7 @@ impl Lockdown for WindowsLockdown {
         let creation = Creation {
             token: token.as_ref().map(AsHandle::as_handle),
             inherit: inherited.handles(),
+            output: inherited.output(),
             app_container: container.as_ref().map(|container| container.identifier),
             less_privileged: self.token == Token::LessPrivilegedAppContainer,
             mitigations: self.policies_at_creation(),
@@ -1521,7 +1530,33 @@ fn put_in_a_job(process: RawHandle, window_system: bool) -> io::Result<OwnedHand
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::WindowsLockdown;
+    use crate::{ChildKind, Lockdown};
+
+    #[test]
+    fn only_a_child_in_an_app_container_is_given_the_folder_for_local_data() {
+        for (description, given) in [
+            ("appcontainer,profile", true),
+            ("lpac,profile", true),
+            ("appcontainer", false),
+            ("lpac", false),
+            ("lockdown", false),
+            ("low", false),
+        ] {
+            let mut command = Command::new("never-started");
+            WindowsLockdown::from_description(description)
+                .unwrap()
+                .prepare(ChildKind::Content, &mut command)
+                .unwrap();
+            assert_eq!(
+                command.get_envs().any(|(name, _)| name == "LOCALAPPDATA"),
+                given,
+                "{description}"
+            );
+        }
+    }
 
     #[test]
     fn a_description_is_read_and_written_back() {

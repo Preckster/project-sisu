@@ -6,8 +6,11 @@
 
 //! Turning what a person types in the address bar into an address to load.
 //!
-//! There is no search yet, so text that is not an address is refused with a message, and the
-//! window stays where it was.
+//! Text typed in the address field is read by [`read_typed`] (rules S1 to S9 of
+//! `docs/design/ux/address-field.md`): an address, a search, or something that is refused.
+//! Nothing here uses the network: whether a word names a machine is never looked up.
+//! [`parse_address`] reads an address that did not come from the field (the command line, the
+//! tabs of last time) and never searches.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -29,6 +32,8 @@ pub enum AddressError {
     /// rule S5 of the address field and NM8 of the broken-site specification): the kind, in small
     /// letters. The window says so with the sentence of the line under the toolbar.
     CannotOpen(String),
+    /// A `javascript:` address, which the field never runs and never searches for (rule S3).
+    Script,
 }
 
 impl fmt::Display for AddressError {
@@ -37,6 +42,7 @@ impl fmt::Display for AddressError {
             AddressError::Empty => f.write_str(strings::NOTHING_TYPED),
             AddressError::NotAnAddress => f.write_str(strings::NOT_AN_ADDRESS),
             AddressError::CannotOpen(kind) => f.write_str(&line::scheme_sentence(kind)),
+            AddressError::Script => f.write_str(strings::NO_SCRIPTS),
         }
     }
 }
@@ -60,6 +66,207 @@ const SCHEMES: [&str; 5] = ["http", "https", "file", "about", "data"];
 /// * A host name, with or without a port and a path, gets `https://` in front, or `http://` for
 ///   `localhost` and for numeric addresses, which seldom have a certificate.
 pub fn parse_address(typed: &str) -> Result<Url, AddressError> {
+    read(typed).map(without_user)
+}
+
+/// The address without a user name and a password (rules D3 and S4 of the address field): they
+/// can be mistaken for the host, so they are neither loaded nor shown.
+fn without_user(mut url: Url) -> Url {
+    if !url.username().is_empty() || url.password().is_some() {
+        // Both fail only for an address with no host, which has no user name either.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
+    url
+}
+
+/// The address of a page as the field keeps it: the same text, unless it carries a user name or
+/// a password.
+pub fn shown_address(address: &str) -> String {
+    match Url::parse(address) {
+        Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+            without_user(url).into()
+        },
+        _ => address.to_owned(),
+    }
+}
+
+/// The search address of the engine, with the text in its parameter `q` (section 5.3). Nothing
+/// else is added: no code that names this browser or a partner (section 5.5). Qwant is the one
+/// engine there is so far, and the setting `search.engine` has no other value.
+const SEARCH_ADDRESS: &str = "https://www.qwant.com/";
+
+/// The name of that engine, as the Enter line says it.
+pub const ENGINE_NAME: &str = "Qwant";
+
+/// The endings of names that are on the person's own machine or network (rule S8c).
+const LOCAL_ENDINGS: [&str; 5] = ["localhost", "local", "internal", "test", "home.arpa"];
+
+/// What the text in the address field is (section 5 of the address field).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Typed {
+    /// Nothing to go to and nothing to search for.
+    Nothing,
+    Address {
+        url: Url,
+        /// Whether a user name or a password was taken out of it (rule S4).
+        dropped_user: bool,
+    },
+    Search(String),
+    Refused(AddressError),
+}
+
+/// The address that a search for `text` loads.
+pub fn search_address(text: &str) -> Url {
+    let mut url = Url::parse(SEARCH_ADDRESS).expect("the engine's address is one");
+    url.query_pairs_mut().append_pair("q", text);
+    url
+}
+
+fn address(url: Url) -> Typed {
+    Typed::Address {
+        url,
+        dropped_user: false,
+    }
+}
+
+/// Reads the text of the address field: rules S1 to S9, tried in order. None of them uses the
+/// network.
+pub fn read_typed(typed: &str) -> Typed {
+    // S1
+    let text: String = typed.chars().filter(|c| !c.is_control()).collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Typed::Nothing;
+    }
+    // S2
+    if let Some(rest) = text.strip_prefix('?') {
+        return match rest.trim() {
+            "" => Typed::Nothing,
+            rest => Typed::Search(rest.to_owned()),
+        };
+    }
+    let scheme = text
+        .split_once(':')
+        .map(|(scheme, rest)| (scheme.to_ascii_lowercase(), rest));
+    if let Some((scheme, rest)) = &scheme {
+        // S3
+        if scheme == "javascript" {
+            return Typed::Refused(AddressError::Script);
+        }
+        // S4: a full address. One that the parser refuses is left to the later rules.
+        let full = match scheme.as_str() {
+            "http" | "https" | "file" => rest.starts_with("//"),
+            "about" => {
+                !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+            },
+            "data" => true,
+            _ => false,
+        };
+        if full && let Ok(url) = Url::parse(text) {
+            let dropped_user = !url.username().is_empty() || url.password().is_some();
+            return Typed::Address {
+                url: without_user(url),
+                dropped_user,
+            };
+        }
+    }
+    // S5
+    if let Some(kind) = line::cannot_open(text) {
+        return Typed::Refused(AddressError::CannotOpen(kind));
+    }
+    let search = || Typed::Search(text.to_owned());
+    // S6
+    if let Some(url) = file_address(text) {
+        return address(url);
+    }
+    // S7
+    let before_path = text.split(['/', '?', '#']).next().unwrap_or_default();
+    if text.chars().any(char::is_whitespace) || before_path.contains('@') {
+        return search();
+    }
+    // S8
+    let Ok(url) = Url::parse(&format!("https://{text}")) else {
+        return search();
+    };
+    let plain = || match with_scheme("http", text) {
+        Ok(url) => address(url),
+        Err(_) => search(),
+    };
+    let typed_host = before_path
+        .rsplit_once(':')
+        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+        .map_or(before_path, |(host, _)| host);
+    let domain = match url.host() {
+        // S8a, and S8b: a number that was not written as four is not meant as an address.
+        Some(Host::Ipv6(_)) => return plain(),
+        Some(Host::Ipv4(_)) if is_four_numbers(typed_host) => return plain(),
+        Some(Host::Domain(domain)) => domain.trim_end_matches('.'),
+        _ => return search(),
+    };
+    // S8c
+    if LOCAL_ENDINGS.iter().any(|ending| {
+        domain
+            .strip_suffix(ending)
+            .is_some_and(|front| front.ends_with('.'))
+    }) || domain == "localhost"
+    {
+        return plain();
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    // S8d
+    if labels.len() >= 2 && labels.iter().all(|label| !label.is_empty()) && is_known_ending(domain)
+    {
+        return address(without_user(url));
+    }
+    // S8e
+    if labels.len() == 1 && (text.contains('/') || typed_host.len() < before_path.len()) {
+        return plain();
+    }
+    // S9
+    search()
+}
+
+/// Rule S6: the full path of a file, of either kind of system.
+fn file_address(text: &str) -> Option<Url> {
+    let mut letters = text.chars();
+    let first = letters.next()?;
+    let drive = first.is_ascii_alphabetic() &&
+        letters.next() == Some(':') &&
+        matches!(letters.next(), Some('/' | '\\'));
+    let rooted = first == '/' && !text.starts_with("//");
+    if !drive && !rooted {
+        return None;
+    }
+    // Built on a `file:` address, so that `?`, `#` and spaces in a name are coded, and so that
+    // a path reads the same on every system.
+    let mut url = Url::parse("file:///").ok()?;
+    if drive {
+        url.set_path(&text.replace('\\', "/"));
+    } else {
+        url.set_path(text);
+    }
+    Some(url)
+}
+
+fn is_four_numbers(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4 &&
+        parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
+/// Rule S8d: a top-level ending on the Public Suffix List, or one reserved for documents. The
+/// host is as the parser gives it. The list is asked about the whole of it: some countries are
+/// on it only as `*.np`, which says nothing of `np` alone.
+fn is_known_ending(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or_default();
+    matches!(last, "example" | "invalid") ||
+        psl::suffix(host.as_bytes()).is_some_and(|suffix| suffix.is_known())
+}
+
+fn read(typed: &str) -> Result<Url, AddressError> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Err(AddressError::Empty);
@@ -165,6 +372,131 @@ mod tests {
     #[test]
     fn absolute_paths_become_file_addresses() {
         assert_eq!(ok(r"C:\temp\page.html"), "file:///C:/temp/page.html");
+    }
+
+    #[test]
+    fn a_user_name_is_neither_loaded_nor_shown() {
+        assert_eq!(ok("https://example.com@evil.test/a"), "https://evil.test/a");
+        assert_eq!(
+            ok("https://ana:secret@example.org/"),
+            "https://example.org/"
+        );
+        assert_eq!(ok("example.com@evil.test"), "https://evil.test/");
+        assert_eq!(
+            shown_address("https://:secret@example.org/"),
+            "https://example.org/"
+        );
+        // Anything else is left exactly as it is.
+        for address in ["https://example.org", "about:blank", "not an address"] {
+            assert_eq!(shown_address(address), address);
+        }
+    }
+
+    fn loads(typed: &str) -> String {
+        match read_typed(typed) {
+            Typed::Address { url, .. } => url.to_string(),
+            other => panic!("{typed:?} should be an address, and is {other:?}"),
+        }
+    }
+
+    /// The table of section 5.2 of `docs/design/ux/address-field.md`, which the model of
+    /// `docs/design/ux/address-field/model` produced.
+    #[test]
+    fn the_examples_of_the_specification() {
+        for (typed, url) in [
+            ("example.org", "https://example.org/"),
+            ("EXAMPLE.org/Path", "https://example.org/Path"),
+            ("example.org:8443/x", "https://example.org:8443/x"),
+            ("bücher.example", "https://xn--bcher-kva.example/"),
+            ("social.example/@ana", "https://social.example/@ana"),
+            ("localhost:8000", "http://localhost:8000/"),
+            ("printer.local", "http://printer.local/"),
+            ("192.168.1.1:8080/admin", "http://192.168.1.1:8080/admin"),
+            ("[::1]:3000", "http://[::1]:3000/"),
+            ("readme.md", "https://readme.md/"),
+            ("rust.rs", "https://rust.rs/"),
+            ("intranet/", "http://intranet/"),
+            ("intranet:8080", "http://intranet:8080/"),
+            ("https://example.org/a b", "https://example.org/a%20b"),
+            ("about:settings", "about:settings"),
+            ("data:text/html,<p>hi</p>", "data:text/html,<p>hi</p>"),
+            ("/home/ana/page.html", "file:///home/ana/page.html"),
+            (r"C:\Users\ana\page.html", "file:///C:/Users/ana/page.html"),
+            ("www.example.gov.np", "https://www.example.gov.np/"),
+            ("example.com.bd", "https://example.com.bd/"),
+        ] {
+            assert_eq!(loads(typed), url, "{typed:?}");
+        }
+        for (typed, text) in [
+            ("rust programming", "rust programming"),
+            ("2026", "2026"),
+            ("1.5", "1.5"),
+            ("0x7f.1", "0x7f.1"),
+            ("3232235777", "3232235777"),
+            ("index.html", "index.html"),
+            ("node.js", "node.js"),
+            ("a.b", "a.b"),
+            ("intranet", "intranet"),
+            ("c++", "c++"),
+            ("define:rust", "define:rust"),
+            ("what is 2+2", "what is 2+2"),
+            ("user@example.org", "user@example.org"),
+            ("? example.org", "example.org"),
+            ("? rust.rs", "rust.rs"),
+            ("https://example.org is down", "https://example.org is down"),
+        ] {
+            assert_eq!(
+                read_typed(typed),
+                Typed::Search(text.to_owned()),
+                "{typed:?}"
+            );
+        }
+        for typed in ["javascript:alert(1)", "JaVaScRiPt:alert(1)"] {
+            assert_eq!(read_typed(typed), Typed::Refused(AddressError::Script));
+        }
+        for (typed, kind) in [
+            ("ftp://example.org/", "ftp"),
+            ("mailto:ana@example.org", "mailto"),
+        ] {
+            let refused = Typed::Refused(AddressError::CannotOpen(kind.to_owned()));
+            assert_eq!(read_typed(typed), refused, "{typed:?}");
+        }
+        for typed in ["", "   ", "?", "?  "] {
+            assert_eq!(read_typed(typed), Typed::Nothing, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn line_breaks_are_taken_out_and_a_user_name_is_said_to_be_dropped() {
+        // Two pasted lines (rule S1), which then have a space.
+        assert_eq!(
+            read_typed("example.org\n /second line\r\n"),
+            Typed::Search("example.org /second line".to_owned())
+        );
+        assert_eq!(loads("example\n.org"), "https://example.org/");
+        assert_eq!(
+            read_typed("https://***@evil.test/"),
+            Typed::Address {
+                url: Url::parse("https://evil.test/").expect("an address"),
+                dropped_user: true,
+            }
+        );
+        // Rule S8 takes the endings of the list from the list, also those in another script.
+        assert_eq!(loads("пример.рф"), "https://xn--e1afmkfd.xn--p1ai/");
+        // A `?`, a `#` and a space in the name of a file stay in the name.
+        assert_eq!(loads("/tmp/a b?#.html"), "file:///tmp/a%20b%3F%23.html");
+    }
+
+    #[test]
+    fn a_search_is_the_engines_address_with_the_text_and_nothing_else() {
+        assert_eq!(
+            search_address("rust programming").as_str(),
+            "https://www.qwant.com/?q=rust+programming"
+        );
+        assert_eq!(
+            search_address("a&b=c #d").as_str(),
+            "https://www.qwant.com/?q=a%26b%3Dc+%23d"
+        );
     }
 
     #[test]

@@ -90,6 +90,7 @@ if TYPE_CHECKING:
         IDLInterfaceMember,
         IDLMaplikeOrSetlikeOrIterableBase,
         IDLMethod,
+        IDLType,
     )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -259,15 +260,11 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         waits = unforgeable_issue(descriptor)
         if waits is not None:
             pieces.append(("unforgeable members", issue_name(waits)))
-    if descriptor.isMaybeCrossOriginObject():
+    if descriptor.isMaybeCrossOriginObject() and descriptor.name != "Window":
         pieces.append(("members that other origins reach", "6e"))
     if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
         # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
         pieces.append(("proxy handler", "6e"))
-    if descriptor.hasNamedPropertiesObject():
-        # The object between a global's prototype object and its parent's (`Window` has the names of its frames and
-        # of the named elements of its document), which is a host object like the global's own proxy (D11).
-        pieces.append(("named properties object", "6e"))
     return pieces
 
 
@@ -618,10 +615,13 @@ def unforgeable_issue(descriptor: Descriptor) -> int | None:
     (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
     properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
     them, which is where script's own properties go as well. The other places that the members would go are not
-    those issues': the global object, which has its own `Wrap` (issue 22), and what other origins can reach
-    (`Window`, `Location`, `DissimilarOriginWindow`: milestone 6e), which has no holder at all, as
-    `CGPrototypeJSClass` says."""
-    if descriptor.interface.hasCrossOriginMembers:
+    those issues': what other origins can reach (`Location`, `DissimilarOriginWindow`: milestone 6e), which has no
+    holder at all, as `CGPrototypeJSClass` says. The global object of a `Window` is the exception (issue 18 of
+    milestone 4): its own `Wrap` defines the members on it with `define_global_properties` and copies nothing from
+    a holder, so the `[LegacyUnforgeable]` members of `Window` that other origins cannot reach (`document`) are
+    written; the ones that are `[CrossOriginReadable]` (`window`, `location`, `top`) wait for 6e by
+    `attribute_issue`."""
+    if descriptor.interface.hasCrossOriginMembers and not descriptor.isGlobal():
         return LATER_THAN_ALL
     return None
 
@@ -639,6 +639,18 @@ def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember)
     return exposed is None or exposed == descriptor.interface.exposureSet
 
 
+def is_window_proxy(type: IDLType) -> bool:
+    """Whether a type is `WindowProxy` or `WindowProxy?`."""
+    return type.isGeckoInterface() and type.unroll().inner.identifier.name == "WindowProxy"
+
+
+def same_origin_member_is_written(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
+    """Whether a member that another origin may reach is written, for script of the same origin only: every one of
+    `Window` but `location` (milestone 5, decision D3). The window proxy refuses every other origin
+    (`js::dom::check_window_access`). What another origin is allowed to do, and `Location`, wait for 6e."""
+    return descriptor.name == "Window" and member.identifier.name != "location"
+
+
 def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     """The issue that writes the getter and the setter of an attribute, or `None` if step a does. Everything of
     issue 13 is written: a static attribute, `[PutForwards]`, `[Replaceable]`, `[LegacyLenientSetter]` and
@@ -646,10 +658,14 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     for SpiderMonkey's JIT to read, and the getter that the generator writes does not read it (only an observable
     array's getter does), so on Boa the attribute is an ordinary one."""
     provider = descriptor.config.getDescriptorProvider()
-    issues: list[int | None] = [type_issue(attr.type, provider)]
+    # A `WindowProxy` that is read is the DOM object's wrapper, the window proxy. One that script passes in (a
+    # setter) would have to be read from the proxy, which is 6e's.
+    returns_window_proxy = attr.readonly and is_window_proxy(attr.type)
+    issues: list[int | None] = [None if returns_window_proxy else type_issue(attr.type, provider)]
     if MemberIsLegacyUnforgeable(attr, descriptor):
         issues.append(unforgeable_issue(descriptor))
-    if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
+    cross_origin = attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable")
+    if cross_origin and not same_origin_member_is_written(descriptor, attr):
         issues.append(LATER_THAN_ALL)
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
@@ -665,7 +681,7 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
         issues.append(default_to_json_issue(descriptor))
     if MemberIsLegacyUnforgeable(method, descriptor):
         issues.append(unforgeable_issue(descriptor))
-    if method.getExtendedAttribute("CrossOriginCallable"):
+    if method.getExtendedAttribute("CrossOriginCallable") and not same_origin_member_is_written(descriptor, method):
         issues.append(LATER_THAN_ALL)
     # `[Throws]`, optional, default and variadic arguments, and overloads are written since issue 12.
     for result, arguments in method.signatures():
@@ -2341,6 +2357,18 @@ class CGBoaCreateInterfaceObjects(CGThing):
                     f"    {namespace}::GetConstructorObject::<D>(cx, global, parent_interface.handle_mut());\n"
                 )
                 parent_interface = "Some(parent_interface.handle())"
+        if descriptor.hasNamedPropertiesObject():
+            # WebIDL's named properties object stands between the prototype object and the parent's (`Window` has
+            # the names of its frames and of the named elements of its document); the embedder makes it.
+            body += (
+                "    rooted!(&in(cx) let mut named_properties = ptr::null_mut::<JSObject>());\n"
+                f"    D::{name}::create_named_properties_object(\n"
+                "        cx,\n"
+                "        parent_prototype.handle(),\n"
+                "        named_properties.handle_mut(),\n"
+                "    );\n"
+            )
+            parent_prototype = "Some(named_properties.handle())"
         base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
         if interface.isIteratorInterface():
             # The prototype object of an iterator interface inherits from the realm's `%IteratorPrototype%`
@@ -2510,6 +2538,11 @@ class CGBoaWrapGlobal(CGThing):
             "BindingTables::<D>::UNFORGEABLE_MEMBERS" if any(written_unforgeable_members(descriptor)) else "&[]"
         )
         globals = f"Globals::{camel_to_upper_snake(descriptor.name)}"
+        access_check = (
+            "    js::dom::set_window_access_check(crate::window_access::check::<D>);\n"
+            if descriptor.name == "Window"
+            else ""
+        )
         return (
             "#[allow(clippy::boxed_local)]\n"
             "#[cfg_attr(crown, allow(crown::unrooted_must_root))]\n"
@@ -2521,6 +2554,7 @@ class CGBoaWrapGlobal(CGThing):
             "    rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());\n"
             f"    let root = create_global_object(cx, object, {globals}, obj.handle_mut());\n"
             "    assert!(!obj.is_null());\n"
+            f"{access_check}"
             "\n"
             "    let mut cx = AutoRealm::new_from_handle(cx, obj.handle());\n"
             "    let cx = &mut cx;\n"

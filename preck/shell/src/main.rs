@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command};
-use preck_shell::licences;
+use preck_shell::{licences, limit};
 
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args().skip(1)) {
@@ -28,6 +28,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         },
     };
+
+    // A check of the window, and a run for a picture, ends by itself if it hangs, and says
+    // where it was (`limit.rs`). The limit starts before anything that can wait.
+    if options.has_time_limit() {
+        limit::start(limit::CHECK_LIMIT, "reading what was asked for");
+    }
 
     // `--check-location` starts the engine with no window and prints what each step showed.
     if options.check_location {
@@ -106,9 +112,11 @@ fn main() -> ExitCode {
         None
     };
 
+    limit::step("starting the window");
     if let Err(error) = preck_shell::app::run(options) {
         eprintln!("preck-shell: the window could not be opened: {error}");
         return ExitCode::from(2);
     }
+    limit::step("ending the program");
     ExitCode::from(preck_shell::app::exit_code() as u8)
 }

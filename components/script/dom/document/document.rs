@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    IFrameVisiblePart, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -98,6 +98,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::audio::baseaudiocontext::BaseAudioContext;
@@ -120,14 +121,13 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::NodeFilterBinding::NodeFilter;
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::PermissionName;
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
-    SetHTMLOptions, SetHTMLUnsafeOptions,
-};
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::codegen::Bindings::XPathEvaluatorBinding::XPathEvaluatorMethods;
 use crate::dom::bindings::codegen::Bindings::XPathNSResolverBinding::XPathNSResolver;
 use crate::dom::bindings::codegen::UnionTypes::{
-    BooleanOrImportNodeOptions, NodeOrString, StringOrElementCreationOptions, TrustedHTMLOrString,
+    BooleanOrImportNodeOptions, NodeOrString, ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
+    StringOrElementCreationOptions, TrustedHTMLOrString,
 };
 use crate::dom::bindings::domname::{
     self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
@@ -140,7 +140,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{
     Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout, ToLayoutOptional, UnrootedDom,
 };
-use crate::dom::bindings::str::{DOMString, USVString};
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString, USVString};
 use crate::dom::bindings::trace::{HashMapTracedValues, NoTrace};
 use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::bindings::xmlname::matches_name_production;
@@ -156,6 +156,7 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
 use crate::dom::document_embedder_controls::DocumentEmbedderControls;
@@ -193,7 +194,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, visible_part_of_iframe};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -218,6 +219,8 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::svg_file::SvgFileEntry;
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -233,7 +236,7 @@ use crate::dom::xpathexpression::XPathExpression;
 use crate::dom::{FlatTreeParent, RootedPromise, WeakRangeVec};
 use crate::event_loop::document_loader::{DocumentLoader, LoadType};
 use crate::event_loop::script_thread::{ScriptThread, SharedRwLocks};
-use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimers};
+use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimerHandle, OneshotTimers};
 use crate::fetch::fetch::DeferredFetchRecordInvokeState;
 use crate::fetch::network_listener::FetchResponseListener;
 use crate::mime::{APPLICATION, CHARSET};
@@ -419,6 +422,11 @@ bitflags! {
         /// one more rendering update possibility after this happens, so that any potential screenshot
         /// reflects the up-to-date contents.
         const FontReadyPromiseFulfilled = 1 << 2;
+        /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
+        const IntersectionObserverDelayEnded = 1 << 3;
+        /// The page that embeds this one, or one above it, said that another part of it can be
+        /// seen, which changes what `IntersectionObserver`s report here and in frames below.
+        const VisiblePartChanged = 1 << 4;
     }
 }
 
@@ -485,7 +493,7 @@ pub(crate) struct Document {
     name_map: TreeOrderedIndexMap,
     tag_map: DomRefCell<HashMapTracedValues<LocalName, Dom<HTMLCollection>, FxBuildHasher>>,
     tagns_map: DomRefCell<HashMapTracedValues<QualName, Dom<HTMLCollection>, FxBuildHasher>>,
-    classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>>>,
+    classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>, FxBuildHasher>>,
     images: MutNullableDom<HTMLCollection>,
     embeds: MutNullableDom<HTMLCollection>,
     links: MutNullableDom<HTMLCollection>,
@@ -627,6 +635,13 @@ pub(crate) struct Document {
     shadow_roots: DomRefCell<FxHashSet<Dom<ShadowRoot>>>,
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
+    /// The `<svg>` elements in this document that are drawn from a picture of their own.
+    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
+    /// The version of this document when `inline_svg_pictures` were last looked through.
+    inline_svg_pictures_version: Cell<u64>,
+    /// The other files that `<use>` elements in this document refer to, by address.
+    #[no_trace]
+    svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
     /// List of registered media controls.
     /// We need to keep this list to allow the media controls to
     /// access the "privileged" document.servoGetMediaControls(id) API,
@@ -645,6 +660,8 @@ pub(crate) struct Document {
     timeline: Dom<DocumentTimeline>,
     /// Animations for this Document
     animation_manager: AnimationManager,
+    /// The animations that script knows about.
+    script_animations: ScriptAnimations,
     /// The nearest inclusive ancestors to all the nodes that require a restyle.
     dirty_root: MutNullableDom<Element>,
     /// <https://html.spec.whatwg.org/multipage/#will-declaratively-refresh>
@@ -688,6 +705,10 @@ pub(crate) struct Document {
     /// The lifetime of an intersection observer is specified at
     /// <https://github.com/w3c/IntersectionObserver/issues/525>.
     intersection_observers: DomRefCell<Vec<Dom<IntersectionObserver>>>,
+    /// The timer that asks for a rendering update when the first target that a `delay` held
+    /// back is due, and that time.
+    #[no_trace]
+    intersection_observer_delay_timer: Cell<Option<(OneshotTimerHandle, CrossProcessInstant)>>,
     /// <https://html.spec.whatwg.org/multipage/#lazy-load-intersection-observer>
     lazy_load_intersection_observer: MutNullableDom<IntersectionObserver>,
     /// The node that is currently highlighted by the devtools
@@ -1209,7 +1230,6 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
-        let media = ServoMedia::get();
         let pipeline_id = self.window().pipeline_id();
         let client_context_id =
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
@@ -1218,7 +1238,10 @@ impl Document {
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
-            media.suspend(&client_context_id);
+
+            if let Some(media) = ServoMedia::try_get() {
+                media.suspend(&client_context_id);
+            }
             return;
         }
 
@@ -1230,7 +1253,14 @@ impl Document {
         self.notify_embedder_favicon();
         self.dirty_all_nodes(cx.no_gc());
         self.window().resume(cx);
-        media.resume(&client_context_id);
+        if let Some(media) = ServoMedia::try_get() {
+            media.resume(&client_context_id);
+        }
+
+        // Step 4.6.3 of "reactivate a document": update the visibility state to the system
+        // visibility state. This comes before the checks below: a frame is not told that
+        // its page is left, so it is still "showing", and it may not have finished loading.
+        self.system_visibility_state_changed(cx);
 
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
@@ -1252,8 +1282,6 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to "visible".
-                document.update_visibility_state(cx, DocumentVisibilityState::Visible);
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(
@@ -3868,8 +3896,85 @@ impl Document {
             .reflow_for_non_flushing_update_the_rendering_queries(cx);
 
         // Step 1-2
+        let mut held_back_until: Option<CrossProcessInstant> = None;
         for intersection_observer in &*self.intersection_observers.borrow() {
-            self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+            let due =
+                self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+            held_back_until = held_back_until.into_iter().chain(due).min();
+        }
+        self.plan_update_for_delayed_intersection_targets(held_back_until);
+    }
+
+    /// Have the rendering updated again at `due`, or not at all if no target that a `delay`
+    /// held back has something to tell. There is one timer for all targets of all observers.
+    fn plan_update_for_delayed_intersection_targets(&self, due: Option<CrossProcessInstant>) {
+        let planned = self.intersection_observer_delay_timer.get();
+        if planned.map(|(_, planned_due)| planned_due) == due {
+            return;
+        }
+
+        let global = self.window.as_global_scope();
+        if let Some((handle, _)) = planned {
+            global.unschedule_callback(handle);
+        }
+        self.intersection_observer_delay_timer.set(due.map(|due| {
+            let duration = (due - CrossProcessInstant::now())
+                .try_into()
+                .unwrap_or_default();
+            let handle = global.schedule_callback(
+                OneshotTimerCallback::IntersectionObserverDelayEnded,
+                duration,
+            );
+            (handle, due)
+        }));
+    }
+
+    /// The timer of [`Self::plan_update_for_delayed_intersection_targets`] has fired.
+    pub(crate) fn intersection_observer_delay_ended(&self) {
+        self.intersection_observer_delay_timer.set(None);
+        self.add_rendering_update_reason(RenderingUpdateReason::IntersectionObserverDelayEnded);
+    }
+
+    /// Tell the page in each `<iframe>` of this document that runs in another script thread
+    /// what part of it can be seen, if that is not what it was told last.
+    pub(crate) fn tell_remote_iframes_their_visible_part(&self, cx: &mut JSContext) {
+        let remote_iframes: Vec<_> = self
+            .iframes()
+            .iter()
+            .filter(|iframe| {
+                iframe
+                    .pipeline_id()
+                    .is_some_and(|id| ScriptThread::find_document(id).is_none())
+            })
+            .collect();
+        if remote_iframes.is_empty() {
+            return;
+        }
+        self.window()
+            .reflow_for_non_flushing_update_the_rendering_queries(cx);
+
+        let mut parts = Vec::new();
+        for iframe in remote_iframes {
+            let (Some(pipeline_id), Some(browsing_context_id)) =
+                (iframe.pipeline_id(), iframe.browsing_context_id())
+            else {
+                continue;
+            };
+            // The size is unknown until layout has said it once.
+            let Some(size) = self.iframes().viewport_details(browsing_context_id) else {
+                continue;
+            };
+            let visible_part = visible_part_of_iframe(cx, iframe.upcast(), size.size);
+            if iframe.note_told_visible_part(pipeline_id, visible_part) {
+                parts.push(IFrameVisiblePart {
+                    browsing_context_id,
+                    visible_part,
+                });
+            }
+        }
+        if !parts.is_empty() {
+            self.window()
+                .send_to_constellation(ScriptToConstellationMessage::IFrameVisibleParts(parts));
         }
     }
 
@@ -3879,7 +3984,7 @@ impl Document {
         cx: &mut JSContext,
         intersection_observer: &IntersectionObserver,
         time: CrossProcessInstant,
-    ) {
+    ) -> Option<CrossProcessInstant> {
         // Step 1
         // > Let rootBounds be observer’s root intersection rectangle.
         let root_bounds = intersection_observer.root_intersection_rectangle();
@@ -3887,7 +3992,7 @@ impl Document {
         // Step 2
         // > For each target in observer’s internal [[ObservationTargets]] slot,
         // > processed in the same order that observe() was called on each target:
-        intersection_observer.update_intersection_observations_steps(cx, self, time, root_bounds);
+        intersection_observer.update_intersection_observations_steps(cx, self, time, root_bounds)
     }
 
     /// <https://w3c.github.io/IntersectionObserver/#notify-intersection-observers-algo>
@@ -3942,6 +4047,11 @@ impl Document {
                 candidate,
             },
         );
+    }
+
+    /// How many candidates still wait for painting to report them. For tests.
+    pub(crate) fn lcp_candidate_count(&self) -> usize {
+        self.lcp_candidates.borrow().0.len()
     }
 
     pub(crate) fn store_container_timing_record(
@@ -4322,7 +4432,7 @@ impl<'dom> LayoutDom<'dom, Document> {
         (*self.unsafe_get()).flush_shadow_root_stylesheets_if_necessary_for_layout(stylist, guard)
     }
 
-    pub(crate) fn elements_with_id(self, id: &Atom) -> &[LayoutDom<'dom, Element>] {
+    pub(crate) fn elements_with_id(self, id: &Atom) -> &'dom [LayoutDom<'dom, Element>] {
         self.unsafe_get().id_map.get_all_for_layout(id)
     }
 
@@ -4492,7 +4602,7 @@ impl Document {
             activity: Cell::new(activity),
             tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
-            classes_map: DomRefCell::new(HashMapTracedValues::new()),
+            classes_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             images: Default::default(),
             embeds: Default::default(),
             links: Default::default(),
@@ -4553,12 +4663,16 @@ impl Document {
             delayed_tasks: Default::default(),
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
+            inline_svg_pictures: Default::default(),
+            inline_svg_pictures_version: Default::default(),
+            svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
             has_pending_animated_image_update: Cell::new(false),
             selection: MutNullableDom::new(None),
             timeline: Dom::from_ref(timeline),
             animation_manager: AnimationManager::new(),
+            script_animations: Default::default(),
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
@@ -4574,6 +4688,7 @@ impl Document {
             has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
             intersection_observer_task_queued: Cell::new(false),
             intersection_observers: Default::default(),
+            intersection_observer_delay_timer: Default::default(),
             lazy_load_intersection_observer: Default::default(),
             highlighted_dom_node: Default::default(),
             lcp_candidates: DomRefCell::new(Default::default()),
@@ -5202,6 +5317,50 @@ impl Document {
         shadow_roots.remove(&Dom::from_ref(shadow_root));
     }
 
+    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
+        self.inline_svg_pictures
+            .borrow_mut()
+            .insert(Dom::from_ref(svg));
+    }
+
+    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
+        self.inline_svg_pictures
+            .borrow_mut()
+            .remove(&Dom::from_ref(svg));
+    }
+
+    pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
+        &self.svg_files
+    }
+
+    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
+    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
+        for svg in self.inline_svg_pictures.borrow().iter() {
+            if svg.has_picture_with_file(url) {
+                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+            }
+        }
+    }
+
+    /// The `<svg>` elements whose picture was made from something that has changed since. The
+    /// inline SVGs that the last reflow has styled anew are in `restyled`.
+    pub(crate) fn take_outdated_inline_svg_pictures(
+        &self,
+        no_gc: &NoGC,
+        restyled: &FxHashSet<OpaqueNode>,
+    ) -> Vec<DomRoot<SVGSVGElement>> {
+        let version = self.upcast::<Node>().inclusive_descendants_version();
+        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
+            return Vec::new();
+        }
+        self.inline_svg_pictures
+            .borrow()
+            .iter()
+            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
+            .map(|svg| DomRoot::from_ref(&**svg))
+            .collect()
+    }
+
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
         self.shadow_roots_styles_changed.set(true);
     }
@@ -5454,6 +5613,7 @@ impl Document {
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        self.script_animations.update(cx, self);
 
         // > 3. Perform a microtask checkpoint.
         self.window().perform_a_microtask_checkpoint(cx);
@@ -5461,6 +5621,30 @@ impl Document {
         // Steps 4 through 7 occur inside `send_pending_events().`
         self.animation_manager()
             .send_pending_events(self.window(), cx);
+        self.script_animations.send_events(cx, self);
+    }
+
+    pub(crate) fn script_animations(&self) -> &ScriptAnimations {
+        &self.script_animations
+    }
+
+    pub(crate) fn timeline(&self) -> &DocumentTimeline {
+        &self.timeline
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    pub(crate) fn animations_in_tree(
+        &self,
+        cx: &mut JSContext,
+        root: &Node,
+    ) -> Vec<DomRoot<Animation>> {
+        let filter = |node: &Node, _: bool| {
+            node.inclusive_ancestors(ShadowIncluding::No)
+                .last()
+                .is_some_and(|top| &*top == root)
+        };
+        self.script_animations
+            .get_animations(cx, self, filter, vec![])
     }
 
     pub(crate) fn set_has_pending_animated_image_update(&self) {
@@ -5563,6 +5747,29 @@ impl Document {
     }
     pub(crate) fn set_declarative_refresh(&self, refresh: DeclarativeRefresh) {
         *self.declarative_refresh.borrow_mut() = Some(refresh);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn system_visibility_state(&self) -> DocumentVisibilityState {
+        if self.window.webview_hidden() {
+            DocumentVisibilityState::Hidden
+        } else {
+            DocumentVisibilityState::Visible
+        }
+    }
+
+    /// Takes over the system visibility state in a document that no script has seen yet, so
+    /// there is nobody to tell.
+    pub(crate) fn set_initial_visibility_state(&self) {
+        self.visibility_state.set(self.system_visibility_state());
+    }
+
+    /// Updates a fully active document after its `WebView` was hidden or shown. One that is in
+    /// the history stays as it is until it is reactivated.
+    pub(crate) fn system_visibility_state_changed(&self, cx: &mut JSContext) {
+        if self.is_fully_active() {
+            self.update_visibility_state(cx, self.system_visibility_state());
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>
@@ -5952,7 +6159,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         cx: &mut JSContext,
         window: &Window,
         s: TrustedHTMLOrString,
-        options: &SetHTMLUnsafeOptions,
+        options: ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> Fallible<DomRoot<Self>> {
         // Step 1. Let compliantHTML be the result of invoking the
         // Get Trusted Type compliant string algorithm with TrustedHTML, the current global object,
@@ -6002,10 +6209,13 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         // Step 5. Let sanitizer be the result of calling get a sanitizer instance from options with
         // options and false.
-        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, false)?;
+        let sanitizer =
+            Sanitizer::get_sanitizer_instance_from_options(cx, window, &options, false)?;
 
         // Step 6. Call sanitize on document with sanitizer and false.
-        sanitizer.sanitize(cx, document.upcast(), false)?;
+        if let Some(sanitizer) = sanitizer {
+            sanitizer.sanitize(cx, document.upcast(), false)?;
+        }
 
         // Step 7. Return document.
         document.update_the_current_document_readiness(cx, DocumentReadyState::Complete);
@@ -6057,7 +6267,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         // Step 4. Let sanitizer be the result of calling get a sanitizer instance from options with
         // options and true.
-        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, true)?;
+        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(cx, window, options, true)?
+            .expect("This always returns a sanitizer with the safe flag");
 
         // Step 5. Call sanitize on document with sanitizer and true.
         sanitizer.sanitize(cx, document.upcast(), true)?;
@@ -6091,6 +6302,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     /// <https://html.spec.whatwg.org/multipage/#dom-document-activeelement>
     fn GetActiveElement(&self) -> Option<DomRoot<Element>> {
         self.document_or_shadow_root.active_element(self.upcast())
+    }
+
+    fn GetAnimations(&self, cx: &mut JSContext) -> Vec<DomRoot<Animation>> {
+        self.animations_in_tree(cx, self.upcast())
     }
 
     /// <https://dom.spec.whatwg.org/#dom-documentorshadowroot-customelementregistry>
@@ -7030,7 +7245,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn QuerySelector(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<Option<DomRoot<Element>>> {
         self.upcast::<Node>().query_selector(cx.no_gc(), selectors)
     }
@@ -7039,7 +7254,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn QuerySelectorAll(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<DomRoot<NodeList>> {
         self.upcast::<Node>().query_selector_all(cx, selectors)
     }

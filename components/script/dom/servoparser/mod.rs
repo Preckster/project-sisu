@@ -1057,6 +1057,15 @@ impl ParserContext {
         self.parent_info
     }
 
+    /// Whether what is still to come of the response is thrown away. Only meaningful once the
+    /// document exists.
+    pub(crate) fn discards_body(&self) -> bool {
+        self.is_synthesized_document ||
+            self.parser
+                .as_ref()
+                .is_none_or(|parser| parser.root().aborted.get())
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#creating-a-policy-container-from-a-fetch-response>
     fn create_policy_container_from_fetch_response(metadata: &Metadata) -> PolicyContainer {
         // TODO Step 1. If response's URL's scheme is "blob", then return a clone of response's
@@ -1403,6 +1412,11 @@ impl ParserContext {
                 // Check variant without moving
                 match &error {
                     NetworkError::LoadCancelled => {
+                        script_thread.handle_page_load_cancelled(
+                            self.webview_id,
+                            self.pipeline_id,
+                            self.parent_info,
+                        );
                         return;
                     },
                     _ => {
@@ -1614,7 +1628,8 @@ impl ParserContext {
                 NetworkError::LocalDirectoryError |
                 NetworkError::PartialResponseToNonRangeRequestError |
                 NetworkError::ProtocolHandlerSubstitutionError |
-                NetworkError::DecompressionError => {
+                NetworkError::DecompressionError |
+                NetworkError::HandshakeCutOff => {
                     let page = resources::read_string(Resource::NetErrorHTML);
                     page.replace("${reason}", &format!("{:?}", error))
                 },
@@ -2456,7 +2471,7 @@ impl Document {
         // Step 5. Let ancestorOrigins be parentDoc's internal ancestor origin objects list.
         let window_proxy = self.window().window_proxy();
         let Some((parent_origin, ancestor_origins)) =
-            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list()
+            window_proxy.parent_origin_and_internal_ancestor_origin_objects_list(self.window())
         else {
             // Step 3. If parentDoc is null, then return output.
             return output;

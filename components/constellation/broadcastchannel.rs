@@ -16,9 +16,13 @@ pub(crate) struct BroadcastChannels {
     /// A map of broadcast routers to their Generic sender.
     routers: FxHashMap<BroadcastChannelRouterId, GenericCallback<BroadcastChannelMsg>>,
 
-    /// A map of origin to a map of channel name to a list of relevant routers.
-    channels: HashMap<ImmutableOrigin, HashMap<String, Vec<BroadcastChannelRouterId>>>,
+    /// A map of origin and kind of page to a map of channel name to a list of relevant routers.
+    channels: HashMap<ChannelsKey, HashMap<String, Vec<BroadcastChannelRouterId>>>,
 }
+
+/// An origin, and whether it is that of private pages. Private and ordinary pages of one origin
+/// do not hear each other.
+type ChannelsKey = (ImmutableOrigin, bool);
 
 impl BroadcastChannels {
     /// Add a new broadcast router.
@@ -31,6 +35,11 @@ impl BroadcastChannels {
         if self.routers.insert(router_id, broadcast_callback).is_some() {
             warn!("Multiple attempts to add BroadcastChannel router.");
         }
+    }
+
+    /// Forget the channel names of private pages.
+    pub fn forget_private(&mut self) {
+        self.channels.retain(|(_, is_private), _| !is_private);
     }
 
     /// Remove a broadcast router.
@@ -54,8 +63,9 @@ impl BroadcastChannels {
         router_id: BroadcastChannelRouterId,
         channel_name: String,
         origin: ImmutableOrigin,
+        is_private: bool,
     ) {
-        let channels = self.channels.entry(origin).or_default();
+        let channels = self.channels.entry((origin, is_private)).or_default();
         let routers = channels.entry(channel_name).or_default();
         routers.push(router_id);
     }
@@ -67,15 +77,17 @@ impl BroadcastChannels {
         router_id: BroadcastChannelRouterId,
         channel_name: String,
         origin: ImmutableOrigin,
+        is_private: bool,
     ) {
-        if let Some(channels) = self.channels.get_mut(&origin) {
+        let key = (origin, is_private);
+        if let Some(channels) = self.channels.get_mut(&key) {
             let is_empty = if let Some(routers) = channels.get_mut(&channel_name) {
                 routers.retain(|router| router != &router_id);
                 routers.is_empty()
             } else {
                 return warn!(
                     "Multiple attempts to remove name for BroadcastChannel {:?} at {:?}",
-                    channel_name, origin
+                    channel_name, key.0
                 );
             };
             if is_empty {
@@ -84,7 +96,7 @@ impl BroadcastChannels {
         } else {
             warn!(
                 "Attempt to remove a channel name for an origin without channels {:?}",
-                origin
+                key.0
             );
         }
     }
@@ -95,8 +107,9 @@ impl BroadcastChannels {
         &self,
         router_id: BroadcastChannelRouterId,
         message: BroadcastChannelMsg,
+        is_private: bool,
     ) {
-        if let Some(channels) = self.channels.get(&message.origin) {
+        if let Some(channels) = self.channels.get(&(message.origin.clone(), is_private)) {
             let routers = match channels.get(&message.channel_name) {
                 Some(routers) => routers,
                 None => return warn!("Broadcast to channel name without active routers."),

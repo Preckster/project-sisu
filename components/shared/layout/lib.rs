@@ -172,6 +172,32 @@ pub enum LayoutElementType {
     SVGSVGElement,
 }
 
+/// Whether nothing inside of an SVG element with this name is shown where it is written: the
+/// [never-rendered elements] and other definitions, and `<foreignObject>`, which the pictures that
+/// inline SVGs are drawn from leave out. Their computed `display` does not tell.
+///
+/// [never-rendered elements]: https://w3c.github.io/svgwg/svg2-draft/render.html#TermNeverRenderedElement
+pub fn svg_element_hides_its_content(local_name: &str) -> bool {
+    matches!(
+        local_name,
+        "clipPath" |
+            "defs" |
+            "desc" |
+            "filter" |
+            "foreignObject" |
+            "linearGradient" |
+            "marker" |
+            "mask" |
+            "metadata" |
+            "pattern" |
+            "radialGradient" |
+            "script" |
+            "style" |
+            "symbol" |
+            "title"
+    )
+}
+
 pub struct HTMLCanvasData {
     pub image_key: Option<ImageKey>,
     pub width: u32,
@@ -181,6 +207,8 @@ pub struct HTMLCanvasData {
 pub struct SVGElementData<'dom> {
     /// The SVG's XML source represented as a base64 encoded `data:` url.
     pub source: Option<Result<ServoUrl, ()>>,
+    /// The source before that one, to be shown until the picture of `source` is ready.
+    pub previous_source: Option<ServoUrl>,
     pub view_box_ratio: Option<f32>,
     pub width: Option<&'dom AttrValue>,
     pub height: Option<&'dom AttrValue>,
@@ -437,8 +465,17 @@ pub trait Layout {
     fn stylist_mut(&mut self) -> &mut Stylist;
 
     /// Set whether the accessibility tree should be constructed for this Layout.
-    /// This should be called by the embedder when accessibility is requested by the user.
-    fn set_accessibility_active(&self, enabled: bool, epoch: Epoch);
+    ///
+    /// If an embedder has called this via [`ScriptThreadMessage::SetAccessibilityActive`],
+    /// `embedder_epoch` will be set to allow coordinating between active and inactive pipelines;
+    /// see <https://book.servo.org/design-documentation/accessibility/webview-internals.html#handling-navigations-grafted-tree-epoch>
+    /// for more information.
+    ///
+    /// If this method is called from within the pipeline, such as when ensuring the accessibility
+    /// tree has been built before querying accessibility properties, the `embedder_epoch` should
+    /// be `None`. This allows the embedder epoch to be set in the accessibility tree if an embedder
+    /// activates accessibility at a later stage.
+    fn set_accessibility_active(&self, enabled: bool, embedder_epoch: Option<Epoch>);
 
     /// Returns whether accessibility is active for this Layout.
     fn accessibility_active(&self) -> bool;
@@ -672,7 +709,8 @@ pub struct ReflowResult {
     pub pending_images: Vec<PendingImage>,
     /// The list of vector images that were encountered that still need to be rasterized.
     pub pending_rasterization_images: Vec<PendingRasterizationImage>,
-    /// The list of `SVGSVGElement`s encountered in the DOM that need to be serialized.
+    /// The list of `SVGSVGElement`s encountered in the DOM that need to be serialized, or that
+    /// were restyled and may need to be serialized again.
     /// This is needed to support inline SVGs as the serialization needs to happen on
     /// the script thread.
     pub pending_svg_elements_for_serialization: Vec<UntrustedNodeAddress>,
@@ -690,6 +728,9 @@ pub struct ReflowResult {
     pub pending_accessibility_actions: Vec<AccessibilityActionRequest>,
     /// The containers whose painted area grew during this layout pass, if any.
     pub container_timing_records: Vec<ContainerTimingRecord>,
+    /// The nodes that have a scroll box in the display list built by this reflow. `None`
+    /// if this reflow built none.
+    pub scroll_box_nodes: Option<Vec<UntrustedNodeAddress>>,
 }
 
 bitflags! {

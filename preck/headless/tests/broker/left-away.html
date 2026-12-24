@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Away</title>
+<p>left page: away</p>
+<script>
+  // Back after the frames' answers, which the server holds back for up to a second and a half.
+  // The times are for the check of the scripts of frames (issue #736).
+  sessionStorage.setItem("away", Date.now());
+  const back = () => {
+    sessionStorage.setItem("back", Date.now());
+    history.back();
+    // With `?busy`, the thread is busy while the traversal is applied, so that the next part of a
+    // frame's response arrives before the script thread has seen that its page is shown again.
+    if (location.search === "?busy") {
+      const end = Date.now() + 1500;
+      while (Date.now() < end) {}
+    }
+  };
+  // With `?big`, Back when the server says that the engine has given up the large response, however
+  // long that takes.
+  if (location.search === "?big") {
+    fetch("/left-big-dropped")
+      .then((answer) => answer.text())
+      .then((dropped) => {
+        sessionStorage.setItem("dropped", dropped);
+        back();
+      });
+  } else {
+    setTimeout(back, 2000);
+  }
+</script>

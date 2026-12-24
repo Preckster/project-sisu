@@ -51,11 +51,18 @@ fn theme(page: &Page) -> String {
     page.value("appearance.theme")
 }
 
+#[test]
+fn about_of_the_menu_opens_the_category_about_with_the_keyboard_on_the_list() {
+    let p = page(fresh(), OpenAt::About);
+    assert_eq!(p.cat, Cat::About);
+    assert_eq!(p.focus, Stop::Categories);
+}
+
 /// The rows of the table of section 10.3, as runs of keys on the page.
 #[test]
 fn row_1_opened_from_the_menu_in_privacy_first() {
     let mut p = page(fresh().in_mode(Mode::PrivacyFirst), OpenAt::Menu);
-    keys(&mut p, &["Tab", "Tab", "Down", "Tab", "Tab"]);
+    keys(&mut p, &["Tab", "Tab", "Down", "Tab"]);
     assert_eq!(p.focus, Stop::Thing("protection.mode"));
     assert_eq!(p.on.as_deref(), Some("privacy-first"));
     assert_eq!(p.cat, Cat::Privacy);
@@ -112,7 +119,6 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
             "Tab",
             "Tab",
             "Tab",
-            "Tab",
             "Space",
             "Down",
             "Down",
@@ -125,7 +131,7 @@ fn rows_7_and_8_a_setting_is_changed_where_the_search_shows_it() {
     assert_eq!(p.mode(), Mode::UserFriendly);
     // Escape clears the search, and focus goes to the field (rule EF9).
     let mut p = page(fresh(), OpenAt::Menu);
-    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Tab", "Escape"]);
+    keys(&mut p, &["type:dark", "Tab", "Tab", "Tab", "Escape"]);
     assert_eq!(p.focus, Stop::Search);
     assert_eq!(p.text, "");
     assert_eq!(p.mode(), Mode::UserFriendly);
@@ -228,27 +234,10 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The first General setting that is a switch of this build's tree is the new tab page's:
-    // six stops after "Put all settings back" and "Undo" (default browser and downloads too).
+    // The new tab page's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
-        &[
-            "Enter",
-            "Tab",
-            "Enter",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Tab",
-            "Space",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-            "Shift+Tab",
-        ],
+        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
@@ -265,12 +254,12 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
             Stop::Thing("startup.open"),
             Stop::Thing("default browser"),
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::PutAllBack,
         ]
     );
 }
@@ -317,6 +306,18 @@ fn a_setting_that_differs_carries_the_mark_and_a_put_back_button_that_follows_it
 }
 
 #[test]
+fn a_downloads_folder_written_by_hand_is_put_back_by_its_button() {
+    let mut p = page(
+        fresh().with_own(&[("downloads.folder", "kept elsewhere")]),
+        OpenAt::Menu,
+    );
+    p.click(Stop::PutBack("downloads.folder"));
+    assert!(!p.profile.own.contains_key("downloads.folder"));
+    assert_eq!(p.focus, Stop::Thing("downloads.folder"));
+    assert!(!p.stops().contains(&Stop::PutBack("downloads.folder")));
+}
+
+#[test]
 fn a_fixed_setting_has_neither_the_mark_nor_put_back_and_stays_a_stop() {
     let mut profile = fresh().with_own(&[("blocking.update_lists", "on")]);
     apply(
@@ -352,13 +353,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_nineteen() {
+fn the_button_that_shows_what_can_send_something_shows_eighteen() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 19);
+    assert_eq!(p.shown().len(), 18);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 19);
+    assert_ne!(p.shown().len(), 18);
 }
 
 #[test]
@@ -527,12 +528,140 @@ fn a_build_that_does_not_show_a_thing_has_no_stop_for_it() {
             Stop::Search,
             Stop::Filter,
             Stop::Categories,
-            Stop::PutAllBack,
-            Stop::Thing("startup.open")
+            Stop::Thing("startup.open"),
+            Stop::PutAllBack
         ]
     );
     // And it is not found.
     let mut p = p;
     p.type_search("zoom");
     assert!(p.shown().is_empty());
+}
+
+/// `main-window.md`, section 7, "Words": the closed list is drawn with the design's shorter
+/// words, and the full phrase is what a screen reader is told and what the open list offers.
+#[test]
+fn a_closed_list_is_drawn_shorter_and_told_in_full() {
+    for (mode, name, drawn, told) in [
+        (
+            Mode::PrivacyFirst,
+            "Pages without encryption",
+            "Ask first",
+            "Tried with encryption first; opened without it only after you agree",
+        ),
+        (
+            Mode::UserFriendly,
+            "Cookies of a site shown inside another site",
+            "Kept apart per site",
+            "Kept apart for each site it is shown in",
+        ),
+    ] {
+        let mut p = page(fresh().in_mode(mode), OpenAt::Menu);
+        p.show_category(Cat::Privacy);
+        let items = crate::settings::describe::describe(&p);
+        let list = items.iter().find(|item| item.name == name).unwrap();
+        assert_eq!(list.label, drawn);
+        assert_eq!(list.value, told);
+    }
+}
+
+#[test]
+fn the_filter_button_is_described_by_its_long_sentence() {
+    let p = page(fresh(), OpenAt::Menu);
+    let items = crate::settings::describe::describe(&p);
+    let filter = items
+        .iter()
+        .find(|item| item.stop == Some(Stop::Filter))
+        .unwrap();
+    assert_eq!(filter.name, "Only settings that can send something");
+    assert_eq!(
+        filter.description,
+        ["Show the settings that can send something from this computer"]
+    );
+}
+
+#[test]
+fn put_all_settings_back_ends_general_and_nothing_else() {
+    let general = || page(fresh(), OpenAt::Menu);
+    assert!(general().stops().contains(&Stop::PutAllBack));
+    assert!(
+        !page(fresh(), OpenAt::ChangeMode)
+            .stops()
+            .contains(&Stop::PutAllBack)
+    );
+    let mut searching = general();
+    searching.text = "zoom".to_owned();
+    assert!(!searching.puts_all_back_here());
+    let mut filtered = general();
+    filtered.leaves = true;
+    assert!(!filtered.puts_all_back_here());
+}
+
+/// The Appearance page, with the keyboard on the palettes.
+fn on_the_palettes() -> Page {
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.show_category(Cat::Appearance);
+    p.focus_stop(Stop::Thing("appearance.palette"));
+    p
+}
+
+fn said_on_the_page(p: &Page, line: &str) -> bool {
+    crate::settings::describe::describe(p)
+        .iter()
+        .any(|item| item.name == line)
+}
+
+#[test]
+fn an_arrow_moves_among_the_palettes_and_space_chooses() {
+    let mut p = on_the_palettes();
+    p.press(Key::Up);
+    assert_eq!(
+        p.value("appearance.palette"),
+        "fjord",
+        "looking changes nothing"
+    );
+    assert_eq!(p.on.as_deref(), Some("kaamos"), "round the end");
+    p.press(Key::Down);
+    p.press(Key::Down);
+    p.press(Key::AltDown);
+    assert!(!p.open, "there is no list to open");
+    p.press(Key::Space);
+    assert_eq!(p.value("appearance.palette"), "birch");
+    assert_eq!(p.on.as_deref(), Some("birch"));
+}
+
+#[test]
+fn light_or_dark_is_greyed_while_kaamos_is_chosen_and_the_page_says_why() {
+    let mut p = on_the_palettes();
+    p.choose("appearance.theme", "light");
+    assert!(!p.is_greyed("appearance.theme"));
+    assert!(!said_on_the_page(&p, words::THEME_KAAMOS));
+    p.choose("appearance.palette", "kaamos");
+    assert!(said_on_the_page(&p, words::THEME_KAAMOS));
+    let greyed: Vec<bool> = crate::settings::describe::describe(&p)
+        .iter()
+        .filter(|item| item.name == words::THEME_NAME)
+        .map(|item| item.disabled)
+        .collect();
+    assert_eq!(greyed, [true]);
+    // Neither a click, nor a key, nor a choice from outside does anything.
+    p.click(Stop::Thing("appearance.theme"));
+    assert!(!p.open);
+    p.press(Key::AltDown);
+    assert!(!p.open);
+    p.press(Key::Enter);
+    assert!(!p.open);
+    p.choose("appearance.theme", "dark");
+    assert_eq!(p.value("appearance.theme"), "light", "the choice is kept");
+    p.choose("appearance.palette", "fjord");
+    p.click(Stop::Thing("appearance.theme"));
+    assert!(p.open);
+}
+
+#[test]
+fn a_contrast_theme_is_said_on_the_appearance_page() {
+    let mut p = on_the_palettes();
+    assert!(!said_on_the_page(&p, words::CONTRAST_THEME));
+    p.facts.contrast_theme = true;
+    assert!(said_on_the_page(&p, words::CONTRAST_THEME));
 }

@@ -9,15 +9,23 @@ use std::default::Default;
 use std::ffi::CString;
 use std::mem;
 use std::ops::{Deref, DerefMut};
+#[cfg(feature = "boa")]
+use std::ptr;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
 use deny_public_fields::DenyPublicFields;
 use dom_struct::dom_struct;
 use js::context::JSContext;
+#[cfg(feature = "boa")]
+use js::jsapi::JSObject;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{JS_GetFunctionObject, SupportUnscopables};
 use js::jsval::JSVal;
+#[cfg(feature = "boa")]
+use js::jsval::UndefinedValue;
+#[cfg(feature = "boa")]
+use js::realm::CurrentRealm;
 use js::rust::HandleObject;
 #[cfg(feature = "spidermonkey")]
 use js::rust::wrappers2::CompileFunction;
@@ -30,9 +38,7 @@ use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, 
 use script_bindings::cell::DomRefCell;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::cformat;
-#[cfg(feature = "spidermonkey")]
-use script_bindings::reflector::DomObject;
-use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
+use script_bindings::reflector::{DomObject, Reflector, reflect_dom_object_with_proto};
 use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
@@ -56,15 +62,14 @@ use crate::dom::bindings::codegen::Bindings::EventTargetBinding::{
 use crate::dom::bindings::codegen::Bindings::NodeBinding::GetRootNodeOptions;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRoot_Binding::ShadowRootMethods;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::GenericBindings::DocumentBinding::Document_Binding::DocumentMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
     AddEventListenerOptionsOrBoolean, EventListenerOptionsOrBoolean, EventOrString,
 };
-#[cfg(feature = "spidermonkey")]
-use crate::dom::bindings::error::report_pending_exception;
-use crate::dom::bindings::error::{Error, Fallible};
+#[cfg(feature = "boa")]
+use crate::dom::bindings::error::ErrorInfo;
+use crate::dom::bindings::error::{Error, Fallible, report_pending_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
@@ -76,7 +81,6 @@ use crate::dom::element::Element;
 use crate::dom::errorevent::ErrorEvent;
 use crate::dom::event::{Event, EventBubbles, EventCancelable, EventComposed};
 use crate::dom::globalscope::GlobalScope;
-#[cfg(feature = "spidermonkey")]
 use crate::dom::html::htmlformelement::FormControlElementHelpers;
 use crate::dom::indexeddb::idbdatabase::IDBDatabase;
 use crate::dom::indexeddb::idbrequest::IDBRequest;
@@ -87,7 +91,6 @@ use crate::dom::pointerevent::PointerEvent;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::window::Window;
 use crate::dom::workerglobalscope::WorkerGlobalScope;
-#[cfg(feature = "spidermonkey")]
 use crate::realms::enter_auto_realm;
 #[cfg(feature = "spidermonkey")]
 use crate::runtime::script_runtime::IntroductionType;
@@ -125,6 +128,25 @@ impl CommonEventHandler {
     }
 }
 
+/// Reports the error of an event handler attribute that did not compile, which is the pending exception. The place
+/// of a parse error is told beside it: Boa's `SyntaxError` does not carry it.
+#[cfg(feature = "boa")]
+fn report_compile_error(cx: &mut CurrentRealm, parse_error: Option<js::rust::ErrorInfo>) {
+    let Some(parse_error) = parse_error else {
+        return report_pending_exception(cx);
+    };
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    if js::rust::error_info_from_exception_stack(cx, value.handle_mut()).is_some() {
+        let error_info = ErrorInfo {
+            message: parse_error.message,
+            filename: parse_error.filename,
+            lineno: parse_error.line,
+            column: parse_error.col,
+        };
+        GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
+    }
+}
+
 #[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf, PartialEq)]
 pub(crate) enum ListenerPhase {
     Capturing,
@@ -154,16 +176,21 @@ impl js::gc::Rootable for InlineEventListener {}
 /// Get a compiled representation of this event handler, compiling it from its
 /// raw source if necessary.
 /// <https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler>
+///
+/// Compiling reports the error of an attribute that is no function body, which runs the page's `onerror`, and that
+/// may set, change or remove this very handler. So neither the listener map nor the entry is borrowed while it runs.
 fn get_compiled_handler(
     cx: &mut JSContext,
-    inline_listener: &RefCell<InlineEventListener>,
+    entry: &RefCell<EventListenerEntry>,
     owner: &EventTarget,
     ty: &Atom,
 ) -> Option<CommonEventHandler> {
-    rooted!(&in(cx) let listener = mem::replace(
-        &mut *inline_listener.borrow_mut(),
-        InlineEventListener::Null,
-    ));
+    rooted!(&in(cx) let listener = match entry.borrow().listener {
+        EventListenerType::Inline(ref inline) => {
+            mem::replace(&mut *inline.borrow_mut(), InlineEventListener::Null)
+        },
+        EventListenerType::Additive(_) => return None,
+    });
     rooted!(&in(cx) let mut compiled = match &*listener {
         InlineEventListener::Null => None,
         InlineEventListener::Uncompiled(handler) => {
@@ -171,8 +198,11 @@ fn get_compiled_handler(
         },
         InlineEventListener::Compiled(handler) => Some(handler.clone()),
     });
-    if let Some(ref compiled) = *compiled {
-        *inline_listener.borrow_mut() = InlineEventListener::Compiled(compiled.clone());
+    // After a failure nothing is written back: what `onerror` has set in the meantime stays.
+    if let Some(ref compiled) = *compiled &&
+        let EventListenerType::Inline(ref inline) = entry.borrow().listener
+    {
+        *inline.borrow_mut() = InlineEventListener::Compiled(compiled.clone());
     }
     compiled.take()
 }
@@ -187,22 +217,6 @@ enum EventListenerType {
 impl js::gc::Rootable for EventListenerType {}
 
 impl EventListenerType {
-    fn get_compiled_listener(
-        &self,
-        cx: &mut JSContext,
-        owner: &EventTarget,
-        ty: &Atom,
-    ) -> Option<CompiledEventListener> {
-        match *self {
-            EventListenerType::Inline(ref inline) => {
-                get_compiled_handler(cx, inline, owner, ty).map(CompiledEventListener::Handler)
-            },
-            EventListenerType::Additive(ref listener) => {
-                Some(CompiledEventListener::Listener(listener.clone()))
-            },
-        }
-    }
-
     fn matches_additive(&self, callback: &EventListener) -> bool {
         matches!(self, Self::Additive(listener) if &**listener == callback)
     }
@@ -223,7 +237,7 @@ impl CompiledEventListener {
     #[expect(unsafe_code)]
     pub(crate) fn associated_global(&self) -> DomRoot<GlobalScope> {
         let obj = match self {
-            CompiledEventListener::Listener(listener) => listener.callback(),
+            CompiledEventListener::Listener(listener) => listener.callback_holder().realm_object(),
             CompiledEventListener::Handler(CommonEventHandler::EventHandler(handler)) => {
                 handler.callback()
             },
@@ -383,12 +397,15 @@ impl EventListenerEntry {
 
     /// <https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler>
     pub(crate) fn get_compiled_listener(
-        &self,
         cx: &mut JSContext,
+        entry: &RefCell<Self>,
         owner: &EventTarget,
         ty: &Atom,
     ) -> Option<CompiledEventListener> {
-        self.listener.get_compiled_listener(cx, owner, ty)
+        if let EventListenerType::Additive(ref listener) = entry.borrow().listener {
+            return Some(CompiledEventListener::Listener(listener.clone()));
+        }
+        get_compiled_handler(cx, entry, owner, ty).map(CompiledEventListener::Handler)
     }
 
     fn matches_additive(&self, phase: ListenerPhase, callback: &EventListener) -> bool {
@@ -432,15 +449,12 @@ impl EventListeners {
         owner: &EventTarget,
         ty: &Atom,
     ) -> Option<CommonEventHandler> {
-        for entry in &self.0 {
-            if let EventListenerType::Inline(ref inline) = entry.borrow().listener {
-                // Step 1.1-1.8 and Step 2
-                return get_compiled_handler(cx, inline, owner, ty);
-            }
-        }
-
-        // Step 2
-        None
+        let entry = self
+            .0
+            .iter()
+            .find(|entry| matches!(entry.borrow().listener, EventListenerType::Inline(_)))?;
+        // Step 1.1-1.8 and Step 2
+        get_compiled_handler(cx, entry, owner, ty)
     }
 
     fn has_listeners(&self) -> bool {
@@ -647,11 +661,9 @@ impl EventTarget {
         cx: &mut JSContext,
         ty: &Atom,
     ) -> Option<CommonEventHandler> {
-        let handlers = self.handlers.borrow();
-        handlers
-            .as_ref()?
-            .get(ty)
-            .and_then(|entry| entry.get_inline_listener(cx, self, ty))
+        // A copy of the list, so that `handlers` is not borrowed while the handler is compiled.
+        rooted!(&in(cx) let listeners = self.get_listeners_for(ty));
+        listeners.get_inline_listener(cx, self, ty)
     }
 
     /// Store the raw uncompiled event handler for on-demand compilation later.
@@ -694,17 +706,89 @@ impl EventTarget {
 
     // https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler
     // step 3
-    //
-    // On Boa compiling an event handler attribute is a stub: it is milestone 5's, and a page whose elements have no
-    // event handler attribute never gets here.
-    #[cfg(not(feature = "spidermonkey"))]
+    #[cfg(feature = "boa")]
+    #[expect(unsafe_code)]
     fn get_compiled_event_handler(
         &self,
-        _cx: &mut JSContext,
-        _handler: &InternalRawUncompiledHandler,
-        _ty: &Atom,
+        cx: &mut JSContext,
+        handler: &InternalRawUncompiledHandler,
+        ty: &Atom,
     ) -> Option<CommonEventHandler> {
-        js::boa_stub!("compiling an event handler attribute", "5")
+        // Step 3.1
+        let element = self.downcast::<Element>();
+        let document = match element {
+            Some(element) => element.owner_document(),
+            None => self.downcast::<Window>().unwrap().Document(),
+        };
+
+        // Step 3.2
+        if !document.scripting_enabled() {
+            return None;
+        }
+
+        // Step 3.5
+        let form_owner = element
+            .and_then(|e| e.as_maybe_form_control())
+            .and_then(|f| f.form_owner());
+
+        // Step 3.8 TODO: settings objects not implemented
+        let mut realm = enter_auto_realm(cx, document.window());
+        let cx = &mut realm.current_realm();
+
+        // Step 3.9, subsection ParameterList
+        let is_error = ty == &atom!("error") && self.is::<Window>();
+        let params: &[&str] = if is_error {
+            &["event", "source", "lineno", "colno", "error"]
+        } else {
+            &["event"]
+        };
+
+        // Step 3.9, subsection Scope steps 1-6, the outermost first
+        let mut scopes = Vec::new();
+        if let Some(element) = element {
+            scopes.push(document.reflector().get_jsobject());
+            if let Some(ref form_owner) = form_owner {
+                scopes.push(form_owner.reflector().get_jsobject());
+            }
+            scopes.push(element.reflector().get_jsobject());
+        }
+
+        // Steps 3.7, 3.9 and 3.12. The body is parsed alone before it is compiled.
+        rooted!(&in(cx) let mut funobj = ptr::null_mut::<JSObject>());
+        // SAFETY: the document, the form and the element are alive, and so are their reflectors.
+        let compiled = unsafe {
+            js::rust::compile_event_handler(
+                cx,
+                &format!("on{}", &**ty),
+                params,
+                &handler.source.str(),
+                &scopes,
+                handler.url.as_str(),
+                handler.line as u32,
+                funobj.handle_mut(),
+            )
+        };
+        if let Err(parse_error) = compiled {
+            let mut realm = enter_auto_realm(cx, self);
+            report_compile_error(&mut realm.current_realm(), parse_error);
+            return None;
+        }
+
+        // Step 1.14
+        let funobj = funobj.get();
+        if is_error {
+            Some(CommonEventHandler::ErrorEventHandler(unsafe {
+                OnErrorEventHandlerNonNull::new(cx, funobj).to_traced()
+            }))
+        } else if ty == &atom!("beforeunload") {
+            Some(CommonEventHandler::BeforeUnloadEventHandler(unsafe {
+                OnBeforeUnloadEventHandlerNonNull::new(cx, funobj).to_traced()
+            }))
+        } else {
+            Some(CommonEventHandler::EventHandler(unsafe {
+                EventHandlerNonNull::new(cx, funobj).to_traced()
+            }))
+        }
     }
 
     // https://html.spec.whatwg.org/multipage/#getting-the-current-value-of-the-event-handler
@@ -773,12 +857,13 @@ impl EventTarget {
         // Step 3.9, subsection Scope steps 1-6
         let scopechain = js::rust::EnvironmentChain::new(cx, SupportUnscopables::Yes);
 
+        // `CompileFunction` takes the chain with the innermost scope first: the element, its form, the document.
         if let Some(element) = element {
-            scopechain.append(document.reflector().get_jsobject().get());
+            scopechain.append(element.reflector().get_jsobject().get());
             if let Some(form_owner) = form_owner {
                 scopechain.append(form_owner.reflector().get_jsobject().get());
             }
-            scopechain.append(element.reflector().get_jsobject().get());
+            scopechain.append(document.reflector().get_jsobject().get());
         }
 
         rooted!(&in(cx) let mut handler = unsafe {

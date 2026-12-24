@@ -7,7 +7,7 @@
 # 0003: How Boa and Wasmtime enter the tree
 
 - **Status:** proposed; it becomes the decision when its pull request is merged
-- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516))
+- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516)); section 11 added on 23 December 2026 (issue [#708](https://github.com/preck-dev/project-sisu/issues/708))
 - **Issue:** [#34](https://github.com/Preckster/project-sisu/issues/34)
 - **Builds on:** [the plan for replacing SpiderMonkey with Boa](../design/boa-swap.md), section 3, and [0001](0001-servo-fork-layout.md)
 - **Used by:** #36 (the two engines behind the `boa` feature), #37 (baselines), #38 (Test262), #39 (the first slice of the stand-in), #40 (the no-new-machine-code test), #42 (the first monthly merge)
@@ -495,6 +495,55 @@ The tests are in `preck/js-check/tests/intl.rs`, **one source for both engines**
 
 Where it differs from SpiderMonkey, as measured with `preck-js-measure` on both: `Intl.NumberFormat` with `style: 'currency'` throws `TypeError: unimplemented`; with `style: 'percent'` it formats `0.256` as `0` (the style is not applied); `formatToParts` is not defined on `NumberFormat` and `DateTimeFormat`; a date with only numeric fields is formatted with ICU4X's short pattern, so `new Intl.DateTimeFormat('en-US').format(d)` is `1/15/20` where SpiderMonkey gives `1/15/2020` (and `de-DE` `15.01.20` for `15.1.2020`); `Intl.RelativeTimeFormat`, `DisplayNames` and `DurationFormat` do not exist. None of these is on the six scripts' path; each will show where a site uses it, and the gate of milestone 10 counts it. A follow-up ticket lists them.
 
+**Since issue [#523](https://github.com/Preckster/project-sisu/issues/523) (21 December 2026) most of that list is done**, first in five topics of the fork (Preckster/boa#22 to #26, merged into `preck-0.22`; a sixth topic, `intl-data-21` of issue #525 below, is Preckster/boa#27, merged as `a15823b0cb586748bb4b6c2ddf7de6658af05286`; issue [#518](https://github.com/Preckster/project-sisu/issues/518) moved the pin of this repository to `85c04cbba7f4ec5852ca2b909f0f356e2508e291`, which added the topic `sloppy-caller`, Preckster/boa#28: `caller` and `arguments` of a function that is not strict read as `null` instead of throwing). The last two parts, `Intl.DisplayNames` and `Intl.DurationFormat` (Preckster/boa#31 and #32), came with the pin `2f6a217ede2b624edf2a38099ebee1c59fce5c37`, which also holds the four speed topics of issue [#561](https://github.com/Preckster/project-sisu/issues/561) (Preckster/boa#33 to #36). The order was set by use: the scripts of 155 of the 200 target sites (the front pages that could be read; counted by name, `docs/measurements/boa-vs-spidermonkey/intl_use.py`) name `Intl.DateTimeFormat` on 83, `toLocaleString(` on 58, `Intl.NumberFormat` on 52, `formatToParts(` on 44, `style: 'currency'` on 38, `toLocaleDateString(` on 34, `style: 'percent'` on 21, `Intl.ListFormat` on 19, `Intl.RelativeTimeFormat` on 17, `Intl.DisplayNames` on 15, `formatRange` on 9, `style: 'unit'` on 6 and `Intl.DurationFormat` on 1. Done:
+
+| Topic (fork) | What Boa now does as SpiderMonkey does |
+| --- | --- |
+| `intl-numeric-date` | A date with numeric fields only has the full year and the CLDR skeleton's pattern: `1/15/2020` (`en-US`), `15.1.2020` (`de-DE`); so `toLocaleDateString()` and the default of `toLocaleString()`. `staging/sm/String/internalUsage` passes |
+| `intl-number-style` | `NumberFormat` `style: 'currency'` (symbol, code, narrow symbol; the currency's own digits), `'percent'`, `'unit'`, and `formatToParts` |
+| `intl-date-time-parts` | `DateTimeFormat` `formatToParts`, `formatRange`, `formatRangeToParts` (a range is written out in full: no ICU shortening of the shared parts) |
+| `intl-relative-time-format` | `Intl.RelativeTimeFormat` (`format`, `formatToParts`, `numeric: 'auto'`, three styles, `resolvedOptions`, `supportedLocalesOf`): 4,320 texts of 18 locales equal Node 22's. `staging/sm/extensions/quote-string-for-nul-character` and `Proxy/revoked-get-function-realm-typeerror` pass |
+| `array-locale-separator` | `Array.prototype.toLocaleString` and the typed arrays' join with `,` as SpiderMonkey and V8 do (it was ICU's list separator, `a, b`) |
+| `intl-display-names` | `Intl.DisplayNames` (all types and styles): 55,311 texts of 100 locales are the same as SpiderMonkey's |
+| `intl-duration-format` | `Intl.DurationFormat`, built on `NumberFormat` and `ListFormat`, with no data of its own |
+
+The three topics add three data files to the fork's `core/icu_provider/data/`: `icu_experimental_dimension.postcard` (287,185 bytes) and `icu_experimental_units.postcard` (817,693) for `style: 'currency'` and `'unit'`, and `icu_experimental_relativetime.postcard` (231,800) for `Intl.RelativeTimeFormat`: 1,336,678 bytes, 1.34 MB, on top of the 14.08 MB above (sizes from `git ls-tree` of `preck-0.22`; the binary was not measured again).
+
+Test262 with `ours-intl` at `d86b2294`: **44,585** passed (it was 44,434), none lost (`test262.md`, section 8). **Not done**, each a line for a later ticket:
+
+- `NumberFormat`: `currencyDisplay: 'name'` and `currencySign: 'accounting'`.
+- **The place of the minus sign of a negative currency price.** Boa writes it in front of the symbol (`-€ 1.234,57`); `nl` has `€ -1.234,57`, `de-CH` `EUR-1'234.57` (a letter symbol), `es-CL` `EUR-1.234,57`, `he` and the `ar` locales put it after the mark. A first try with a table from CLDR was taken out again: it broke the positive `de-CH` price, the Arabic-digit locales and compact notation. Still so after issue #526 (below).
+- `formatRange` does not shorten the range as ICU does: Boa writes both ends in full (`1/10/2020 – 1/15/2020`, pinned by the fork's test `dtf_parts_and_range`), where Node drops what the two ends share (`Jan 15 – 20, 2020` for two days of one month).
+- Numbering systems that the bundled data lacks (`numberingSystem` and `-u-nu-` give Latin digits).
+- Found on the way, in the base and not in these topics: `NumberFormat.format(NaN)` and `format(Infinity)` threw; `hour12: false` was ignored; `th-TH` and `fa-IR` used the Gregorian calendar; the era was dropped when the fields were numeric. All are done since issue #526 (below). (Every format with a time in `zh-TW`, `zh-HK` and `zh-Hant` threw `RangeError` too; that is fixed, below.)
+
+**`DisplayNames` and `DurationFormat` (22 December 2026).** They were measured again before they were built, in the scripts of the 200 target sites, recorded on that day. **33 sites name `Intl.DisplayNames`.** Without it, by reading the call sites: 6 construct it with no guard, so it was an exception (livejasmin, chaturbate, hulu, disneyplus, costco, chegg; on chaturbate at the top of a module, which stopped the whole module); 16 catch the error or test for it and show the code or the raw value; 9 reach it only through a formatting library; 1 loads a polyfill and 1 only lists it in a table of browser features. **`DurationFormat` is formatted with on one site** (sofascore), which tests for it and formats by hand without it; other sites only carry a library wrapper or a feature probe. The naming sites' scripts were also run on both engines in `preck-js-measure`: none reached either constructor without a real page, so these outcomes come from the source and not from a run.
+
+The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-display-names.py` of the fork (`display_names/names.bin`, 2.4 MB): ICU4X 2.1's data was not enough (the fork's `PRECK.md` says why). The stripped release `boa` program of the fork grows from 28,766,304 to 31,275,104 bytes (+2.5 MB) with both topics. Where `DurationFormat` differs from SpiderMonkey: `en-u-nu-arab` comes out in Western digits, a duration string such as `"PT1H"` is a `RangeError` (its parser belongs to `Temporal`, which is off), an Arabic "-1 hour" differs in the minus sign, and the prototype's properties are in another order. Test262 with `ours-intl` passes **44,746**, none lost (it was 44,588 with `85c04cbb`; `test262.md`, section 8.2).
+
+**Issue [#525](https://github.com/Preckster/project-sisu/issues/525): the data files are made with the tool of the line that reads them.** The 12 data files had been made with the tool of ICU4X 2.3 and are read by 2.1, on the belief that the serde form of ICU4X's data does not change inside 2.x. It does: 4,277 entries of `icu_datetime.postcard` could not be deserialized by 2.1 (15 time patterns, among them `h` and `j` of `zh-Hant`, `zh-HK`, `zh-MO` and `zh-Hant-MY` and `h` of `de` and its regional forms, which is why every format with a time threw `RangeError` for Traditional Chinese; 42 date patterns of the same four locales; 4,220 month names with the attribute `1`). The fork's topic `intl-data-21` made all the files again with `gen-icu4x-data` of 2.1 (CLDR 48.2.1, time zones 2026c, as before) and has a test that reads every entry of every marker of every file (`core/icu_provider/tests/walk_markers.rs`). The tool also rewrites patterns where 2.1 gives another text than SpiderMonkey or cannot format them: the flexible day period `B` that CLDR 48 puts in the Traditional Chinese hour patterns and in the patterns of a weekday with a time (`星期日B3:23` for `{ weekday, hour, minute }` is `星期日上午3:23`); the hour-only pattern of a weekday and an hour, which had `h` and `a` in every locale and made the formatter stop on day-period names it had not loaded (a panic of a debug build for `{ weekday: 'short', hour: 'numeric' }` in `en-GB`, `de`, `fr`, `es`, `ru`, `ja`, `th`, `zh` and the Traditional Chinese locales, found by the reviewer) and is now a 24 hour pattern where the locale writes 24 hours; and the minute of the long weekday-and-time pattern (`Sunday 3:05 PM`, not `3:5`). Four locales that the 2.1 tool's list lacks (`sr-Cyrl-ME`, `yue-Hant-CN`, `zh-Hans-HK`, `zh-Hans-MO`) are listed by the tool, so the data keeps them. The data is 12.6 MB, 2.8 MB less than the 15.4 MB of the files it replaces (sizes from `git ls-tree`; the binary was not measured again). Test262 with `ours-intl`: 44,585 passed before and after, no test changes. Still different from SpiderMonkey for these locales: `timeStyle: 'short'` says `上午3:23` where SpiderMonkey says `凌晨3:23` and the text of a weekday with an hour and no minute where the locale writes 24 hours (`Sun 03` for `en-GB`, SpiderMonkey `Sun, 03`).
+
+**Issue [#526](https://github.com/Preckster/project-sisu/issues/526): the smaller differences (22 December 2026).** Two topics of the fork (Preckster/boa#29 and #30). `NumberFormat` formats `NaN`, `Infinity` and `-Infinity`, so a script that formats a missing value goes on. `hour12` and `hourCycle` take effect. The default calendar is `buddhist` in Thailand and `persian` in Iran and Afghanistan, and the `calendar` option takes effect. An era that is asked for is written with the year, and `{ year: '2-digit' }` alone is `20` in English and German. Test262 with `ours-intl` passes **44,779** with this pin, none lost (it was 44,746 with `2f6a217e`; `test262.md`, section 8.3).
+
+**Not done**, compared with Node 22 or SpiderMonkey:
+
+- Padded hours in `es-ES` and `es-MX` (also `de-DE` and `en-GB` with a minute): the padding is in the time patterns that ICU4X 2.1's tool generates, and needs other data.
+- The place of the minus sign in a negative currency amount (above): it needs a comparison locale by locale.
+- `era: 'long'` and `'narrow'` write the abbreviation; an era without a year field is not added; `ja-JP` with an era pads the month and the day.
+- A two-digit year stays in full in `fr-FR`, `ja-JP`, `zh-TW`, `ar-EG` and `th-TH`, and in every locale with a long month, with `month: 'short'` and a day (`Jan 15, 2020` in `en-US`) or with an era; in `th` and `fa` also in the date of numbers only.
+- `ja-JP` with `hour12: true` writes noon as 12 where Node writes 0 (`h11`).
+- A weekday with a time whose hour cycle is not the one of the locale takes another pattern (`Wednesday at 21:04`, Node `Wednesday 21:04`). So does an explicit `hourCycle: 'h11'` with a weekday in a 12-hour locale (`en-US` `Wednesday at 9:04 PM`, Node `Wednesday 9:04 PM`).
+- `resolvedOptions().locale` drops `-u-hc-` when `hour12` is given.
+- `de-DE` `{ hour: 'numeric', hour12: true }` is `9 Uhr PM` (Node `9 PM`).
+- Where `hour12: true` moves a 24-hour locale to 12, the hour is not padded (`en-GB` `timeStyle`: `9:04:05 pm`, Node `09:04:05 pm`).
+- A short weekday with an hour alone, asked for 24 hours in a locale that has them, is written as without the option (`Wed 21`, Node `Wed, 21`).
+
+**The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also holds:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` now accepts a lone surrogate, has no limit of 128 levels and gives `Infinity` for a number that is too large, as the specification says.
+
+**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
+
+**The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` adds for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.
@@ -515,7 +564,45 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 - **Issue #516** is closed by this pull request, which also sets the six rows of `Intl` in `gaps-495.md` to "ok" (the rows of 169/034 and 169/035 were to be looked at again after `Intl`; the scripts are deleted, so that is not part of this change).
 - **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
 - **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
-- **The gaps of `Intl`** above, as a ticket.
+- **The gaps of `Intl`** above were a ticket: [#523](https://github.com/Preckster/project-sisu/issues/523) did the first five topics; the lines under "Not done" are left for later tickets.
+
+## 11. A large regular expression, and a slow one (issue [#708](https://github.com/preck-dev/project-sisu/issues/708), 23 December 2026)
+
+Boa leaves regular expressions to the crate `regress`. Two faults came from there: `new RegExp('a|'.repeat(100000))` ended the process, and `/(?:a|b)*c/` on a text of 200,000 characters ran for minutes.
+
+**Decision: the change for the first fault is in front of `regress`, in our fork of Boa. `regress` is not forked.** It is the topic `regexp-stack` ([Preckster/boa#63](https://github.com/Preckster/boa/pull/63), merged into `preck-0.22` as `6722b91b13c29c03f3a172b026cc47da34189e48`). The browser has it once its pin is at that commit or a later one.
+
+### Why the process ended, and what was done
+
+`regress` makes N alternatives into a chain of nodes N deep, and walks and drops that chain by recursion. Groups add to the depth. Its `main` branch still did so on 23 December 2026 (`a0dceab168`).
+
+- A pattern with more than 128 `|` and `(` is compiled, and parsed where Boa only checks it, on a thread whose stack is sized to it: 4 MiB and 1 KiB for each of them. A level was measured at 820 to 950 bytes with `opt-level = 0` and at most about 180 in a release build. On wasm there is no thread, as before.
+- A pattern with more than 262,144 of them is a `SyntaxError`.
+- The optimiser of `regress` takes time with the square of the length of a list: in a release build `'a|'` repeated 16,384 times took 0.69 s, 100,000 times 38 s and 262,144 times 285 s. A pattern where the number of `|` and `(` times its length is over 2^26 is therefore compiled without the optimiser. The same three then take 0.009, 0.053 and 0.136 s. Matching can be slower without it: 0.28 s in place of 0.18 s for `a*c` after 4,096 alternatives, on 5,000 characters.
+
+**Why not a fork of `regress`.** A fork is a cost for years. The check in front needs no new source in `deny.toml` and no second project whose releases we follow. It does not take the recursion away: it gives it room. A change to `regress` that walks the chain without recursion would.
+
+### Why the match is slow
+
+A pattern that is not anchored is tried at each of the n start positions, and each try of this one runs to the end of the text and back: the time grows with the square of n. The engine of today does the same. Seconds, on a text with no match:
+
+| characters | 12,500 | 25,000 | 50,000 | 200,000 |
+| --- | ---: | ---: | ---: | ---: |
+| `regress` 0.12.0, release | 5.2 | 16 | 71 | over 200 |
+| SpiderMonkey, JIT | 0.7 | 2.6 | 11.4 | 166 |
+| SpiderMonkey, no JIT | 3.9 | 16.8 | 69 | 206 |
+
+The time was not cut.
+
+### Stopping such a match
+
+The criterion of #708 that a page in such a match can still be stopped is **not met**. Boa cannot stop any running script yet (milestone 7, the topic `interrupt`). `regress` matches in a loop of its own, so a stop that only the interpreter looks at would not reach it: it has to reach into the match too. This is issue [#855](https://github.com/preck-dev/project-sisu/issues/855), which also decides how (a hook in `regress`, a limit on steps, or a fork of it).
+
+### What was checked
+
+- Test262, before and after the topic, the same results in the regular expression, string and Annex B parts that were run: none lost. This was on a head before the optimiser was switched off for large patterns, and it was not run again.
+- The recorded sites were not timed. Of 9,039 compiles of regular expression literals in their scripts, 5 have more than 128 `|` and `(` (the largest has 424). Those now take a thread, about 40 µs each, and none is large enough to lose the optimiser. Patterns given to `new RegExp` were not counted.
+- Not checked: the content process inside its sandbox or under a memory limit of a control group, and Windows.
 
 ## Rejected options
 

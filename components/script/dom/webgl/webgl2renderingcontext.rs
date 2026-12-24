@@ -23,7 +23,7 @@ use servo_canvas_traits::webgl::WebGLError::*;
 use servo_canvas_traits::webgl::{
     AlphaTreatment, GLContextAttributes, InternalFormatParameter, TexComponentType, TexDataType,
     TexFormat, WebGLCommand, WebGLContextId, WebGLResult, WebGLVersion, YAxisTreatment,
-    webgl_channel,
+    bytes_per_pixel, webgl_channel,
 };
 use servo_config::pref;
 use url::Host;
@@ -69,8 +69,8 @@ use crate::dom::webgl::webglprogram::WebGLProgram;
 use crate::dom::webgl::webglquery::WebGLQuery;
 use crate::dom::webgl::webglrenderbuffer::{WebGLRenderbuffer, renderbuffer_format};
 use crate::dom::webgl::webglrenderingcontext::{
-    Operation, TexPixels, TexSource, VertexAttrib, WebGLRenderingContext, bytes_per_pixel,
-    uniform_get, uniform_typed,
+    Operation, TexPixels, TexSource, VertexAttrib, WebGLRenderingContext, uniform_get,
+    uniform_typed,
 };
 use crate::dom::webgl::webglsampler::{WebGLSampler, WebGLSamplerValue};
 use crate::dom::webgl::webglshader::WebGLShader;
@@ -1676,17 +1676,15 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             return self.base.webgl_error(InvalidValue);
         }
 
-        let (sender, receiver) = generic_channel::channel().unwrap();
-        self.base.send_command(WebGLCommand::BufferSubData(
-            target,
-            dst_byte_offset as isize,
-            receiver,
-        ));
         let src_end = src_byte_offset + copy_bytes;
         let data = src_data.as_slice_safe(cx.no_gc()).unwrap_or(&[]);
         let data = &data[src_byte_offset..src_end];
         let buffer = GenericSharedMemory::from_bytes(data);
-        sender.send(buffer).unwrap();
+        self.base.send_command(WebGLCommand::BufferSubData(
+            target,
+            dst_byte_offset as isize,
+            buffer.into(),
+        ));
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.3>
@@ -3390,9 +3388,6 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         };
 
         let unpacking_alignment = self.base.texture_unpacking_alignment();
-        let element_size = data_type.element_size();
-        let components_per_element = data_type.components_per_element();
-        let components = format.components();
         // NOTE: width, height and depth are positive or zero due to validate()
         let expected_byte_len = if height == 0 {
             0
@@ -3401,32 +3396,31 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             // alignment at the end of the image, otherwise (for
             // example) passing a single byte for uploading a 1x1x1
             // GL_ALPHA/GL_UNSIGNED_BYTE texture would throw an error.
-            let cpp = element_size * components / components_per_element;
-            let mut padding_bytes = (cpp * width) % unpacking_alignment;
+            let row_bytes = bytes_per_pixel(format, data_type) * width;
+            let mut padding_bytes = row_bytes % unpacking_alignment;
             if padding_bytes > 0 {
                 padding_bytes = unpacking_alignment - padding_bytes;
             }
-            let bytes_per_row = cpp * width + padding_bytes;
-            let bytes_last_row = cpp * width;
+            let bytes_per_row = row_bytes + padding_bytes;
             let bytes_per_image = bytes_per_row * height;
-            let bytes_last_image = bytes_per_row * (height - 1) + bytes_last_row;
+            let bytes_last_image = bytes_per_row * (height - 1) + row_bytes;
             bytes_per_image * (depth - 1) + bytes_last_image
         };
 
         // If srcData is null, a buffer of sufficient size initialized to 0 is passed.
         let buff = match *src_data {
             Some(ref data) => {
-                let block = match self.base.unpack_block(
+                match self.base.unpack_block(
                     data.as_slice_safe(no_gc).unwrap_or(&[]),
                     width,
                     height,
                     Some(depth),
                     bytes_per_pixel(format, data_type),
                 ) {
-                    Ok(block) => block,
+                    Ok(Cow::Borrowed(block)) => GenericSharedMemory::from_bytes(block),
+                    Ok(Cow::Owned(block)) => GenericSharedMemory::from_vec(block),
                     Err(()) => return Ok(()),
-                };
-                GenericSharedMemory::from_bytes(&block)
+                }
             },
             None => GenericSharedMemory::from_byte(0, expected_byte_len as usize),
         };
@@ -3756,17 +3750,17 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         }
 
         let src_data_slice = src_data.as_slice_safe(no_gc).unwrap_or(&[]);
-        let block = match self.base.unpack_block(
+        let buff = match self.base.unpack_block(
             &src_data_slice[src_byte_offset..],
             width,
             height,
             None,
             bytes_per_pixel(format, data_type),
         ) {
-            Ok(block) => block,
+            Ok(Cow::Borrowed(block)) => GenericSharedMemory::from_bytes(block),
+            Ok(Cow::Owned(block)) => GenericSharedMemory::from_vec(block),
             Err(()) => return Ok(()),
         };
-        let buff = GenericSharedMemory::from_bytes(&block);
 
         let expected_byte_length = match self.base.validate_tex_image_2d_data(
             width,

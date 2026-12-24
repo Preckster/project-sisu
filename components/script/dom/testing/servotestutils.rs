@@ -10,12 +10,13 @@ use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
-use servo_base::Epoch;
 use time::Duration;
+use webrender_api::ExternalScrollId;
 
 use crate::dom::bindings::codegen::Bindings::ServoTestUtilsBinding::ServoTestUtilsMethods;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
+use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
 
 pub(crate) struct ServoTestUtils;
@@ -72,11 +73,26 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         panic!("explicit panic from script")
     }
 
+    fn ScrollIdOf(_: &GlobalScope, node: &Node) -> u64 {
+        node.to_opaque().0 as u64
+    }
+
+    fn ReportScroll(global: &GlobalScope, scroll_id: u64) {
+        let window = global.as_window();
+        let scroll_id = ExternalScrollId(scroll_id, window.pipeline_id().into());
+        window
+            .Document()
+            .event_handler()
+            .handle_embedder_scroll_event(scroll_id);
+    }
+
+    fn LcpCandidateCount(global: &GlobalScope) -> u32 {
+        global.as_window().Document().lcp_candidate_count() as u32
+    }
+
     fn EnsureAccessibilityActive(global: &GlobalScope) {
         let window = global.as_window();
-        window
-            .layout()
-            .set_accessibility_active(true, Epoch::default());
+        window.layout().set_accessibility_active(true, None);
     }
 
     fn ForceAccessibilityUpdate(

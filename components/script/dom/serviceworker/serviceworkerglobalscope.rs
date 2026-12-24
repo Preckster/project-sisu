@@ -30,7 +30,10 @@ use net_traits::request::{
 use rand::random;
 use script_bindings::interfaces::HasOrigin;
 use servo_base::generic_channel::{GenericReceiver, GenericSend, GenericSender, RoutedReceiver};
-use servo_base::id::{PipelineId, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId};
+use servo_base::id::{
+    BrowsingContextId, PipelineId, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId,
+    WebViewId,
+};
 use servo_config::pref;
 use servo_constellation_traits::{
     ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
@@ -66,13 +69,17 @@ use crate::dom::serviceworker::serviceworkerregistration::ServiceWorkerRegistrat
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::TrustedWorkerAddress;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::workerglobalscope::add_interrupt_callback;
 use crate::dom::workerglobalscope::{
     WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
 };
 use crate::fetch::fetch::{CspViolationsProcessor, load_whole_resource};
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
@@ -187,6 +194,14 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
 
+    /// The browsing context id of the page that registered this service worker
+    #[no_trace]
+    browsing_context_id: BrowsingContextId,
+
+    /// The webview id of the page that registered the service worker
+    #[no_trace]
+    webview_id: WebViewId,
+
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
     #[no_trace]
@@ -251,6 +266,8 @@ impl ServiceWorkerGlobalScope {
     fn new_inherited(
         init: WorkerGlobalScopeInit,
         registration_id: ServiceWorkerRegistrationId,
+        browsing_context_id: BrowsingContextId,
+        webview_id: WebViewId,
         worker_url: ServoUrl,
         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         runtime: Runtime,
@@ -273,6 +290,8 @@ impl ServiceWorkerGlobalScope {
                 worker_url,
                 runtime,
                 from_devtools_receiver,
+                closing.clone(),
+                // Only the drop of its registration sets the flag from outside.
                 closing,
                 #[cfg(feature = "webgpu")]
                 Arc::new(IdentityHub::default()),
@@ -280,9 +299,12 @@ impl ServiceWorkerGlobalScope {
                 InsecureRequestsPolicy::DoNotUpgrade,
                 font_context,
                 Some(ScriptEventLoopSender::ServiceWorker(own_sender.clone())),
+                image_cache.codec(),
             ),
             task_queue: TaskQueue::new(receiver),
             own_sender,
+            browsing_context_id,
+            webview_id,
             time_out_port,
             swmanager_sender,
             scope_url,
@@ -298,6 +320,8 @@ impl ServiceWorkerGlobalScope {
     pub(crate) fn new(
         init: WorkerGlobalScopeInit,
         registration_id: ServiceWorkerRegistrationId,
+        browsing_context_id: BrowsingContextId,
+        webview_id: WebViewId,
         worker_url: ServoUrl,
         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         runtime: Runtime,
@@ -317,6 +341,8 @@ impl ServiceWorkerGlobalScope {
         let scope = Box::new(ServiceWorkerGlobalScope::new_inherited(
             init,
             registration_id,
+            browsing_context_id,
+            webview_id,
             worker_url,
             from_devtools_receiver,
             runtime,
@@ -366,6 +392,8 @@ impl ServiceWorkerGlobalScope {
             script_url,
             init,
             worker_load_origin,
+            browsing_context_id,
+            webview_id,
             ..
         } = scope_things;
 
@@ -373,6 +401,7 @@ impl ServiceWorkerGlobalScope {
         let origin = scope_url.origin();
         thread::Builder::new()
             .name(format!("SW:{}", script_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 // There is no parent event loop to inherit from:
@@ -433,6 +462,8 @@ impl ServiceWorkerGlobalScope {
                 let service_worker_global_scope = ServiceWorkerGlobalScope::new(
                     init,
                     registration_id,
+                    browsing_context_id,
+                    webview_id,
                     script_url.clone(),
                     devtools_mpsc_port,
                     runtime,
@@ -643,6 +674,14 @@ impl ServiceWorkerGlobalScope {
     pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
         self.image_cache.clone()
     }
+
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
+    }
+
+    pub(crate) fn webview_id(&self) -> WebViewId {
+        self.webview_id
+    }
 }
 
 /// Asks the engine to call [`interrupt_callback`] when script of this service worker is interrupted.
@@ -654,15 +693,6 @@ fn add_interrupt_callback(cx: &mut JSContext) {
     unsafe {
         JS_AddInterruptCallback(cx.raw_cx(), Some(interrupt_callback));
     }
-}
-
-/// Boa's counterpart (`interrupt`, a change to Boa that is not made before milestone 7, section 5 of
-/// `docs/design/boa-swap/milestone-4.md`).
-///
-/// **A stub marked `7`.** No script runs in a service worker on Boa before then.
-#[cfg(not(feature = "spidermonkey"))]
-fn add_interrupt_callback(_cx: &mut JSContext) {
-    js::boa_stub!("interrupting the script of a service worker", "7")
 }
 
 #[cfg(feature = "spidermonkey")]

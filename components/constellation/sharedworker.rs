@@ -17,20 +17,26 @@ use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::{prefs, prefs::Preferences};
 use servo_constellation_traits::{
-    ServiceWorkerManagerFactory, SharedWorkerManagerMessage, SharedWorkerManagerSenders,
+    ServiceWorkerManagerFactory, SharedWorkerLifeline, SharedWorkerManagerMessage,
+    SharedWorkerManagerSenders,
 };
 use servo_url::ImmutableOrigin;
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
-use crate::process_manager::Process;
-#[cfg(feature = "multiprocess")]
 use crate::sandboxing::{UnprivilegedContent, spawn_multiprocess};
+
+/// What the first process knows of a shared worker manager's process.
+#[cfg(feature = "multiprocess")]
+pub(crate) type SharedWorkerRecord = std::sync::Arc<preck_broker::ProcessRecord>;
+#[cfg(not(feature = "multiprocess"))]
+pub(crate) type SharedWorkerRecord = std::convert::Infallible;
 
 pub(crate) enum SharedWorkerManagerHost {
     Thread(JoinHandle<()>),
+    /// The thread of its lifeline owns the process.
     #[cfg(feature = "multiprocess")]
-    Process(Process),
+    Process,
 }
 
 struct ManagerExit {
@@ -62,7 +68,7 @@ impl SharedWorkerUnprivilegedContent {
         resource_threads: ResourceThreads,
         id: ScriptEventLoopId,
         exit_sender: Sender<ScriptEventLoopId>,
-        admit: impl FnOnce(&mut SharedWorkerManagerSenders),
+        admit: impl FnOnce(&mut SharedWorkerManagerSenders) -> Option<SharedWorkerRecord>,
     ) -> Result<
         (
             GenericSender<SharedWorkerManagerMessage>,
@@ -71,18 +77,31 @@ impl SharedWorkerUnprivilegedContent {
         SendError,
     > {
         let (sender, receiver) = generic_channel::channel().ok_or(SendError::Disconnected)?;
-        let exit = ManagerExit {
-            id,
-            sender: exit_sender,
+        #[cfg(feature = "multiprocess")]
+        let multiprocess = opts::get().multiprocess;
+        #[cfg(not(feature = "multiprocess"))]
+        let multiprocess = false;
+        let (lifeline, lifeline_receiver) = if multiprocess {
+            let (lifeline, receiver) = generic_channel::channel().ok_or(SendError::Disconnected)?;
+            (SharedWorkerLifeline::Process(lifeline), Some(receiver))
+        } else {
+            let exit = ManagerExit {
+                id,
+                sender: exit_sender.clone(),
+            };
+            let callback = GenericCallback::new(move |_| {
+                let _keep_alive = &exit;
+            })?;
+            (SharedWorkerLifeline::Thread(callback), None)
         };
-        let lifeline = GenericCallback::new(move |_| {
-            let _keep_alive = &exit;
-        })?;
+        // In a statement of its own, so that the lock of the preferences is let go at once.
+        #[cfg(feature = "multiprocess")]
+        let prefs = Box::new(prefs::get().for_content_process());
         let content = Self {
             #[cfg(feature = "multiprocess")]
             opts: opts::get().for_content_process(),
             #[cfg(feature = "multiprocess")]
-            prefs: Box::new(prefs::get().for_content_process()),
+            prefs,
             senders: SharedWorkerManagerSenders {
                 resource_threads,
                 paint_api: constellation.paint_proxy.cross_process_paint_api.clone(),
@@ -96,12 +115,25 @@ impl SharedWorkerUnprivilegedContent {
         let mut content = content;
         // The first process's own channels become the manager's own gates, when the manager is a
         // process (docs/design/process-broker.md, check 37).
-        admit(&mut content.senders);
+        let record = admit(&mut content.senders);
         #[cfg(feature = "multiprocess")]
-        if opts::get().multiprocess {
+        if let Some(lifeline_receiver) = lifeline_receiver {
             let process = spawn_multiprocess(UnprivilegedContent::SharedWorker(content))?;
-            return Ok((sender, SharedWorkerManagerHost::Process(process)));
+            preck_broker::watch_lifeline(
+                process,
+                lifeline_receiver,
+                record,
+                preck_broker::LifelineTimes::default(),
+                // Nothing is kept under the number of a manager's process.
+                || {},
+                move || {
+                    let _ = exit_sender.send(id);
+                },
+            );
+            return Ok((sender, SharedWorkerManagerHost::Process));
         }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (record, lifeline_receiver, exit_sender);
         let thread = content.start::<STF>(constellation.image_cache_factory.clone());
         Ok((sender, SharedWorkerManagerHost::Thread(thread)))
     }

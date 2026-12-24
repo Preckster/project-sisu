@@ -22,7 +22,9 @@
 //!    [`connection::ToClient::Connected`].
 //!
 //! Once established, requests go directly to the client storage thread.
-//! See [`crate::connection`] for how connections work in general.
+//! When the client is torn down, it closes the connection, and the client
+//! storage thread releases what it keeps for it. See [`crate::connection`]
+//! for how connections work in general.
 
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
@@ -205,6 +207,9 @@ pub struct StorageProxyMap {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ClientStorageThreadMessage {
+    /// Drop every database that private pages made; their session has ended. Only the
+    /// constellation sends this, and only to the thread of private pages.
+    EndPrivateSession,
     ObtainBottleMap {
         storage_type: StorageType,
         webview: Option<WebViewId>,

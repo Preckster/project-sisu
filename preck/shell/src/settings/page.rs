@@ -22,6 +22,12 @@ use crate::strings::settings as words;
 #[cfg(test)]
 mod tests;
 
+/// Whether the values of a setting are all on the page, with a circle each, and not in a list
+/// that opens.
+fn is_radio(id: &str) -> bool {
+    matches!(id, "protection.mode" | "appearance.palette")
+}
+
 /// A place where Tab stops (rule EO2).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Stop {
@@ -30,7 +36,7 @@ pub enum Stop {
     Filter,
     /// The list of categories: one stop (rule EO3).
     Categories,
-    /// "Put all settings back", under the list of categories.
+    /// "Put all settings back", at the end of General.
     PutAllBack,
     /// "Undo", after a putting back (rule ER8).
     Undo,
@@ -75,6 +81,8 @@ pub enum OpenAt {
     /// The place, as the button beside the site button opens it (rule LQ3 of
     /// `docs/design/location.md`): Privacy and protection, with the keyboard on the place.
     Place,
+    /// "About" of the menu: the category About, with the keyboard on the list of categories.
+    About,
 }
 
 /// What a button of a list is (rule EO3).
@@ -111,6 +119,8 @@ pub struct Facts {
     pub file_lines: Vec<String>,
     /// Lines at the top of the page that this build adds (follow-up 18 of the specification).
     pub notices: Vec<String>,
+    /// The window is drawn in the colours of a contrast theme of the system.
+    pub contrast_theme: bool,
 }
 
 /// A question that holds the keyboard until it is answered (rule EO6).
@@ -225,6 +235,20 @@ impl Page {
         self.focus == Stop::Thing(place::ID)
     }
 
+    /// Everything that says where on the page the keyboard is: the stop, and what the arrow keys
+    /// move while the stop stays (the category, the value of a list or of the modes and whether
+    /// the list is open, the button of a list, the town). What is typed is not in it.
+    pub fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.cat,
+            self.on.clone(),
+            self.open,
+            self.inside,
+            self.placing.as_ref().and_then(|field| field.chosen),
+        )
+    }
+
     /// Opens the page (rule EL3, EL7).
     pub fn open(
         context: Context,
@@ -238,6 +262,7 @@ impl Page {
             OpenAt::ChangeMode => (Cat::Privacy, Stop::Thing("protection.mode")),
             OpenAt::OpenSettings => (Cat::Privacy, Stop::Thing("blocking.enabled")),
             OpenAt::Place => (Cat::Privacy, Stop::Thing(place::ID)),
+            OpenAt::About => (Cat::About, Stop::Categories),
         };
         let mut page = Page {
             context,
@@ -355,6 +380,9 @@ impl Page {
         if self.is_fixed(thing.id) {
             lines.push(words::FIXED_LINE.to_owned());
         }
+        if self.is_greyed(thing.id) {
+            lines.push(words::THEME_KAAMOS.to_owned());
+        }
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&
                 self.profile.fixed.get(thing.id).map(String::as_str) == Some("off");
@@ -388,6 +416,12 @@ impl Page {
             }
         }
         lines
+    }
+
+    /// Whether a setting is greyed because another one leaves it nothing to do: light or dark,
+    /// while the palette is the one that is dark only.
+    pub fn is_greyed(&self, id: &str) -> bool {
+        id == "appearance.theme" && self.value("appearance.palette") == "kaamos"
     }
 
     /// The rows of a list of sites or of answers, as they are written (rule EP5). While a search
@@ -495,15 +529,7 @@ impl Page {
             stops.push(Stop::Done);
             return stops;
         }
-        stops.extend([
-            Stop::Search,
-            Stop::Filter,
-            Stop::Categories,
-            Stop::PutAllBack,
-        ]);
-        if self.undo.is_some() {
-            stops.push(Stop::Undo);
-        }
+        stops.extend([Stop::Search, Stop::Filter, Stop::Categories]);
         for thing in self.shown() {
             stops.push(Stop::Thing(thing.id));
             if thing.is_setting() && self.is_changed(thing) {
@@ -513,7 +539,19 @@ impl Page {
         if !self.text.trim().is_empty() && self.found().button {
             stops.push(Stop::FoundButton);
         }
+        if self.puts_all_back_here() {
+            stops.push(Stop::PutAllBack);
+        }
+        if self.undo.is_some() {
+            stops.push(Stop::Undo);
+        }
         stops
+    }
+
+    /// Whether "Put all settings back" stands at the end of what is shown: the General category
+    /// (rule ER2).
+    pub fn puts_all_back_here(&self) -> bool {
+        self.cat == Cat::General && self.text.trim().is_empty() && !self.leaves
     }
 
     /// Whether this thing's keyboard stop is a list that opens.
@@ -638,7 +676,8 @@ impl Page {
             Key::AltDown => {
                 if let Stop::Thing(id) = self.focus &&
                     self.question.is_none() &&
-                    id != "protection.mode" &&
+                    !is_radio(id) &&
+                    !self.is_greyed(id) &&
                     self.is_choice(id)
                 {
                     self.open = true;
@@ -685,22 +724,12 @@ impl Page {
                     .unwrap_or(self.profile.mode);
                 self.on = Some(now.other().id().to_owned());
             },
+            Stop::Thing("appearance.palette") => self.move_on("appearance.palette", down),
             Stop::Thing(id) if self.is_choice(id) => {
                 if !self.open {
                     return;
                 }
-                let values = self.context.values_of(thing(id));
-                let at = values
-                    .iter()
-                    .position(|(stored, _)| Some(stored) == self.on.as_ref())
-                    .unwrap_or(0);
-                let count = values.len();
-                let next = if down {
-                    (at + 1) % count
-                } else {
-                    (at + count - 1) % count
-                };
-                self.on = values.get(next).map(|(stored, _)| stored.clone());
+                self.move_on(id, down);
             },
             Stop::Thing(id) if self.is_list(id) => {
                 let count = self.buttons_of(id).len();
@@ -728,6 +757,22 @@ impl Page {
             },
             _ => {},
         }
+    }
+
+    /// Moves to the value after or before the one the keyboard is on, round the end.
+    fn move_on(&mut self, id: &str, down: bool) {
+        let values = self.context.values_of(thing(id));
+        let at = values
+            .iter()
+            .position(|(stored, _)| Some(stored) == self.on.as_ref())
+            .unwrap_or(0);
+        let count = values.len();
+        let next = if down {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        self.on = values.get(next).map(|(stored, _)| stored.clone());
     }
 
     fn escape(&mut self) -> bool {
@@ -778,7 +823,11 @@ impl Page {
                 if let Some(before) = self.undo.take() {
                     self.profile = before;
                     self.revision += 1;
-                    self.set_focus(Stop::PutAllBack);
+                    self.set_focus(if self.puts_all_back_here() {
+                        Stop::PutAllBack
+                    } else {
+                        Stop::Search
+                    });
                     self.reset_line = None;
                     self.said = vec![words::RESET_UNDONE.to_owned()];
                 }
@@ -797,11 +846,11 @@ impl Page {
 
     fn activate_thing(&mut self, id: &'static str) {
         let target = thing(id);
-        if id == "protection.mode" {
-            let to = self
-                .on
-                .clone()
-                .unwrap_or_else(|| self.profile.mode.id().to_owned());
+        if self.is_greyed(id) {
+            return;
+        }
+        if is_radio(id) {
+            let to = self.on.clone().unwrap_or_else(|| self.value(id));
             self.change_setting(id, &to, Stop::Thing(id));
             return;
         }
@@ -1346,7 +1395,9 @@ impl Page {
         }
         self.said.clear();
         self.set_focus(Stop::Thing(id));
-        self.change_setting(id, value, Stop::Thing(id));
+        if !self.is_greyed(id) {
+            self.change_setting(id, value, Stop::Thing(id));
+        }
     }
 
     /// A click on a button inside a list.

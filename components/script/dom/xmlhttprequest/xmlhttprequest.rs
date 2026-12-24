@@ -83,7 +83,7 @@ use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimerHandle};
 use crate::fetch::body::{
     BodySource, Extractable, ExtractedBody, decode_to_utf16_with_bom_removal,
 };
-use crate::fetch::fetch::RequestWithGlobalScope;
+use crate::fetch::fetch::{CLOSING_CHECK_INTERVAL, RequestWithGlobalScope};
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::mime::{APPLICATION, CHARSET, HTML, MimeExt, TEXT, XML};
 use crate::tasks::task_source::{SendableTaskSource, TaskSourceName};
@@ -1403,7 +1403,7 @@ impl XMLHttpRequest {
         let mime = normalize_type_string(&self.final_mime_type().to_string());
 
         // Step 3, 4
-        let bytes = self.response.borrow().to_vec();
+        let bytes = self.response.borrow().clone().freeze();
         let blob = Blob::new(cx, &self.global(), BlobImpl::new_from_bytes(bytes, mime));
         self.response_blob.set(Some(&blob));
         blob
@@ -1684,10 +1684,23 @@ impl XMLHttpRequest {
             // loop, so the timeout of a synchronous request has to be enforced here instead.
             let timeout = self.timeout.get();
             let deadline = (!timeout.is_zero()).then(|| self.fetch_time.get() + timeout);
+            let worker = global.downcast::<WorkerGlobalScope>();
             loop {
-                let message = match deadline {
+                // Whoever ends a worker joins its thread, so the wait must not depend on the server.
+                // The request is cancelled when the worker's global is torn down.
+                if worker.is_some_and(WorkerGlobalScope::is_told_to_end) {
+                    return Err(Error::Abort(Some("The worker is closing".into())));
+                }
+                // A worker wakes now and then to look whether it is closing.
+                let wake = worker.map(|_| Instant::now() + CLOSING_CHECK_INTERVAL);
+                let message = match deadline.into_iter().chain(wake).min() {
                     None => script_port.recv().unwrap(),
-                    Some(deadline) => match script_port.recv_deadline(deadline) {
+                    Some(until) => match script_port.recv_deadline(until) {
+                        Err(RecvTimeoutError::Timeout)
+                            if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
+                        {
+                            continue;
+                        },
                         Err(RecvTimeoutError::Timeout) => {
                             // <https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send>
                             // Step 12.6. If processedResponse is false, then set this’s timed out

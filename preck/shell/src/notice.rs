@@ -150,6 +150,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
     let scheme = url.as_ref().map_or("", Url::scheme);
     match failure.kind {
         LoadFailureKind::Error => {
+            let kind = kind_from_words(&failure.reason, scheme);
             let asked = typed_bare &&
                 scheme == "https" &&
                 !host.is_empty() &&
@@ -159,11 +160,16 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 // NH2, NH6: a name typed with no scheme, tried with encryption first, that no
                 // one answered. The ten seconds of NH2 are not here (the engine's own time-out
                 // stands in for them).
-                let page = warning::ask_page(&host, Why::Typed, Met::NoAnswer, WINDOW);
+                let met = if kind == Kind::Handshake {
+                    Met::CutOff
+                } else {
+                    Met::NoAnswer
+                };
+                let page = warning::ask_page(&host, Why::Typed, met, WINDOW);
                 return from_warning(Which::Ask, &page, &page, false);
             }
             let page = failure::page(
-                kind_from_words(&failure.reason, scheme),
+                kind,
                 &Facts {
                     host,
                     port: port_of(&failure.address),
@@ -184,11 +190,7 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
                 which: Which::Failure(page.kind),
                 heading: page.heading.clone(),
                 sentences: vec![page.happened.clone(), page.to_try.clone()],
-                under: if open {
-                    page.details.clone()
-                } else {
-                    Vec::new()
-                },
+                under: if open { page.details } else { Vec::new() },
                 // "Details" is there only where the engine said something, and it is then the
                 // only button that opens anything.
                 open: open && buttons.contains(&Action::Details),
@@ -613,7 +615,7 @@ mod tests {
             &Memory::default(),
             false,
         );
-        let mut empty = screen.clone();
+        let mut empty = screen;
         empty.buttons.clear();
         assert_eq!(empty.first_stop(), None);
     }
@@ -746,6 +748,36 @@ mod tests {
         // Typed with a scheme, it is the page for a load that failed.
         let not_bare = screen_for(&failure, false, &Memory::default(), false);
         assert_eq!(not_bare.which, Which::Failure(Kind::Unknown));
+    }
+
+    #[test]
+    fn a_connection_cut_off_during_the_handshake_is_named_and_offers_no_more() {
+        let cut = error(
+            "https://nothing.example/",
+            "Connection cut off while encryption was being set up",
+        );
+        let asked = screen_for(&cut, true, &Memory::default(), false);
+        assert_eq!(asked.which, Which::Ask);
+        assert_eq!(
+            asked.sentences[0],
+            "This browser asked for https://nothing.example, and the connection was cut off \
+             while encryption was being set up. Someone on the network may be blocking it."
+        );
+        // The buttons are those of a host that did not answer (NH7), and no others.
+        let silent = screen_for(
+            &error("https://nothing.example/", CONNECT),
+            true,
+            &Memory::default(),
+            false,
+        );
+        assert_eq!(asked.buttons, silent.buttons);
+        // Typed with a scheme, nothing without encryption is offered (NH1).
+        let typed = screen_for(&cut, false, &Memory::default(), false);
+        assert_eq!(typed.which, Which::Failure(Kind::Handshake));
+        assert_eq!(
+            words_of(&typed),
+            ["Try again", "Report this site", "Details"]
+        );
     }
 
     #[test]

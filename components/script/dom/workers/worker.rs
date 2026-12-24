@@ -42,9 +42,7 @@ use crate::dom::dedicatedworkerglobalscope::{
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::messageevent::MessageEvent;
-use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
 use crate::dom::trustedtypes::trustedscripturl::TrustedScriptURL;
-use crate::dom::window::Window;
 use crate::dom::workerglobalscope::{WorkerGlobalScope, prepare_workerscope_init};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
@@ -62,6 +60,9 @@ pub(crate) struct Worker {
     sender: Sender<DedicatedWorkerScriptMsg>,
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Set by those who end the worker, see `WorkerGlobalScope::is_told_to_end`.
+    #[conditional_malloc_size_of]
+    told_to_end: Arc<AtomicBool>,
     terminated: Cell<bool>,
     #[ignore_malloc_size_of = "mozjs"]
     #[no_trace]
@@ -69,11 +70,16 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    fn new_inherited(sender: Sender<DedicatedWorkerScriptMsg>, closing: Arc<AtomicBool>) -> Worker {
+    fn new_inherited(
+        sender: Sender<DedicatedWorkerScriptMsg>,
+        closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
+    ) -> Worker {
         Worker {
             eventtarget: EventTarget::new_inherited(),
             sender,
             closing,
+            told_to_end,
             terminated: Cell::new(false),
             context_for_interrupt: Default::default(),
         }
@@ -85,13 +91,20 @@ impl Worker {
         proto: Option<HandleObject>,
         sender: Sender<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
     ) -> DomRoot<Worker> {
         reflect_dom_object_with_proto(
             cx,
-            Box::new(Worker::new_inherited(sender, closing)),
+            Box::new(Worker::new_inherited(sender, closing, told_to_end)),
             global,
             proto,
         )
+    }
+
+    fn interrupt_script(&self) {
+        if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
+            cx.request_interrupt_callback()
+        }
     }
 
     pub(crate) fn is_terminated(&self) -> bool {
@@ -192,10 +205,20 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             // Step 4. If workerURL is failure, then throw a "SyntaxError" DOMException.
             return Err(Error::Syntax(None));
         };
+        #[cfg(feature = "boa")]
+        crate::dom::workerglobalscope::check_that_workers_start()?;
 
         let (sender, receiver) = unbounded();
         let closing = Arc::new(AtomicBool::new(false));
-        let worker = Worker::new(cx, global, proto, sender.clone(), closing.clone());
+        let told_to_end = Arc::new(AtomicBool::new(false));
+        let worker = Worker::new(
+            cx,
+            global,
+            proto,
+            sender.clone(),
+            closing.clone(),
+            told_to_end.clone(),
+        );
         let worker_ref = Trusted::new(&*worker);
 
         let worker_load_origin = WorkerScriptLoadOrigin {
@@ -211,19 +234,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         let webview_id = global
             .webview_id()
             .expect("Global object must have a WebViewId");
-        let browsing_context = global
-            .downcast::<Window>()
-            .map(|w| w.window_proxy().browsing_context_id())
-            .or_else(|| {
-                global
-                    .downcast::<DedicatedWorkerGlobalScope>()
-                    .and_then(|w| w.browsing_context())
-                    .or_else(|| {
-                        global
-                            .downcast::<SharedWorkerGlobalScope>()
-                            .and_then(|w| w.browsing_context())
-                    })
-            });
+        let browsing_context = global.browsing_context_id();
 
         #[cfg(feature = "devtools")]
         let (devtools_sender, devtools_receiver) = generic_channel::channel().unwrap();
@@ -235,19 +246,17 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         let devtools_sender = if let Some(chan) = global.devtools_chan() {
             let pipeline_id = global.pipeline_id();
             let title = format!("Worker for {}", worker_url.url());
-            if let Some(browsing_context) = browsing_context {
-                let page_info = DevtoolsPageInfo {
-                    title,
-                    url: worker_url.url(),
-                    is_top_level_global: false,
-                    is_service_worker: false,
-                };
-                let _ = chan.send(ScriptToDevtoolsControlMsg::NewGlobal(
-                    (browsing_context, pipeline_id, Some(worker_id), webview_id),
-                    devtools_sender.clone(),
-                    page_info,
-                ));
-            }
+            let page_info = DevtoolsPageInfo {
+                title,
+                url: worker_url.url(),
+                is_top_level_global: false,
+                is_service_worker: false,
+            };
+            let _ = chan.send(ScriptToDevtoolsControlMsg::NewGlobal(
+                (browsing_context, pipeline_id, Some(worker_id), webview_id),
+                devtools_sender.clone(),
+                page_info,
+            ));
             Some(devtools_sender)
         } else {
             None
@@ -289,6 +298,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             worker_load_origin,
             worker_options,
             closing.clone(),
+            told_to_end.clone(),
             animation_frame_provider_supported.clone(),
             global.image_cache(),
             browsing_context,
@@ -299,6 +309,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             global.insecure_requests_policy(),
             global.policy_container(),
             Arc::new(global.font_context().new_for_worker()),
+            global.image_cache().codec(),
         );
 
         let context = context_receiver
@@ -308,6 +319,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         worker.set_context_for_interrupt(context.clone());
         global.track_worker(
             closing,
+            told_to_end,
             animation_frame_provider_supported,
             join_handle,
             control_sender,
@@ -345,8 +357,14 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
 
     /// <https://html.spec.whatwg.org/multipage/#terminate-a-worker>
     fn Terminate(&self) {
+        // A worker that called `close()` itself has set the closing flag already, and still has to
+        // be told: it may be waiting for the network.
+        self.told_to_end.store(true, Ordering::SeqCst);
+
         // Step 1
         if self.closing.swap(true, Ordering::SeqCst) {
+            // Its script is aborted all the same: it may catch the failed load and ask again.
+            self.interrupt_script();
             return;
         }
         if let Some(control) = self
@@ -360,10 +378,12 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         // Step 2
         self.terminated.set(true);
 
+        // An idle worker waits for a message and would not see the flag. It has to end for the
+        // workers that it started to be told to end.
+        let _ = self.sender.send(DedicatedWorkerScriptMsg::WakeUp);
+
         // Step 3
-        if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
-            cx.request_interrupt_callback()
-        }
+        self.interrupt_script();
     }
 
     // https://html.spec.whatwg.org/multipage/#handler-worker-onmessage

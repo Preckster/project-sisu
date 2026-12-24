@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Role, TreeId, TreeUpdate};
 use accesskit_consumer::TreeChangeHandler;
@@ -165,6 +166,68 @@ fn test_accessibility_after_navigate_and_back() {
 }
 
 // TODO(accessibility): write test for resend a11y tree when clicking back or forward
+
+/// How often the engine has logged that it ignored an action for a tree that is gone.
+static IGNORED_ACTIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct CountIgnoredActions;
+
+impl log::Log for CountIgnoredActions {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record
+            .args()
+            .to_string()
+            .contains("for a tree that is gone")
+        {
+            IGNORED_ACTIONS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[test]
+fn test_accessibility_action_for_a_page_that_was_left_is_ignored() {
+    log::set_logger(&CountIgnoredActions).expect("No other test here sets a logger");
+    log::set_max_level(log::LevelFilter::Warn);
+
+    let servo_test = build_test();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let url_1 = Url::parse(
+        "data:text/html,<!DOCTYPE html><button id=b onclick='window.clicked++'>b</button>\
+         <script>window.clicked = 0;</script>",
+    )
+    .unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url_1.clone())
+        .build();
+    webview.set_accessibility_active(true);
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
+    let click = action_request(&updates, "b", Action::Click);
+
+    let url_2 = Url::parse("data:text/html,<!DOCTYPE html> page 2").unwrap();
+    webview.load(url_2.clone());
+    servo_test.spin(|| webview.url() != Some(url_2.clone()));
+    wait_for_min_updates(&servo_test, delegate.clone(), 3);
+
+    servo_test.servo().forward_accessibility_action(click);
+    servo_test.spin(|| IGNORED_ACTIONS.load(Ordering::SeqCst) == 0);
+
+    // The page that was left is still alive, and the click did not wait for its return.
+    webview.go_back(1);
+    servo_test.spin(|| webview.url() != Some(url_1.clone()));
+    wait_for_min_updates(&servo_test, delegate.clone(), 3);
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "window.clicked"),
+        Ok(servo::JSValue::Number(0.))
+    );
+}
 
 #[test]
 fn test_accessibility_basic_mapping() {
@@ -836,6 +899,36 @@ fn test_accessibility_text_run_bounds() {
     );
 }
 
+/// The lines that `-webkit-line-clamp` hides are still in the accessibility tree.
+#[test]
+fn test_accessibility_lines_hidden_by_line_clamp() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <h1 style='position:absolute;left:0;top:0;margin:0;width:300px;\
+               font-size:16px;line-height:20px;display:-webkit-box;\
+               -webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden'>\
+               first<br>second<br>third<div>fourth</div></h1>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+
+    let body = assert_tree_structure_and_get_body_node(&tree);
+    let heading = body
+        .children()
+        .next()
+        .expect("Body node should have at least one child.");
+    // Two lines of four are shown, so the clamp applies.
+    assert_rect_eq(
+        heading.raw_bounds().expect("heading should have bounds"),
+        Rect::new(0.0, 0.0, 300.0, 40.0),
+    );
+    for hidden_text in ["third", "fourth"] {
+        assert!(
+            find_first_matching_node(heading, |node| node.role() == Role::TextRun &&
+                node.value().as_deref() == Some(hidden_text))
+            .is_some(),
+            "the hidden text {hidden_text:?} should be in the accessibility tree"
+        );
+    }
+}
+
 #[test]
 fn test_accessibility_bounds_omitted_for_display_contents() {
     let url = "data:text/html,<!DOCTYPE html>\
@@ -892,6 +985,22 @@ fn test_accessibility_bounds_omitted_for_display_none() {
             node.raw_bounds()
         );
     }
+}
+
+#[test]
+fn test_accessibility_content_of_inline_svg_is_hidden() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <svg width='20' height='20'><g><rect width='20' height='20'/></g></svg>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let is_hidden = |tag| {
+        find_first_matching_node(root, |node| node.data().html_tag() == Some(tag))
+            .unwrap_or_else(|| panic!("Should have a <{tag}>"))
+            .is_hidden()
+    };
+    assert!(!is_hidden("svg"));
+    assert!(is_hidden("g"));
 }
 
 #[test]
@@ -2570,4 +2679,146 @@ fn press_tab_key(webview: &servo::WebView) {
         KeyState::Up,
         Key::Named(NamedKey::Tab),
     )));
+}
+
+/// Two actions can reach the page in one batch, and what the first does can remove the node
+/// that the second names, and collect garbage.
+#[test]
+fn test_accessibility_actions_after_an_earlier_one_removed_their_target() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        builder.preferences(Preferences {
+            accessibility_enabled: true,
+            dom_testbinding_enabled: true,
+            dom_servo_helpers_enabled: true,
+            ..Preferences::default()
+        })
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    // Removed nodes are kept until the next accessibility update, so the first action
+    // forces one before it collects garbage.
+    // Many targets: any one of them may survive a collection by chance.
+    let url = "data:text/html,<!DOCTYPE html>\
+        <button id=b0>0</button>\
+        <script>\
+          window.clicked = 0;\
+          for (let i = 1; i <= 20; i++) {\
+            const button = document.createElement('button');\
+            button.id = 'b' + i;\
+            button.textContent = i;\
+            button.style.overflow = 'auto';\
+            button.onclick = () => clicked++;\
+            document.body.append(button);\
+          }\
+          document.getElementById('b0').onclick = () => {\
+            clicked++;\
+            for (let i = 1; i <= 20; i++) document.getElementById('b' + i).remove();\
+            ServoTestUtils.forceAccessibilityUpdate();\
+            new TestBinding().getDictionaryWithTypedArray({data: new Uint8Array(1)});\
+          };\
+        </script>";
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(url).unwrap())
+        .build();
+    webview.set_accessibility_active(true);
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
+
+    let requests = (0..=20)
+        .map(|index| action_request(&updates, &format!("b{index}"), Action::Click))
+        .collect();
+    forward_in_one_batch(&servo_test, &webview, requests);
+
+    let clicked = || {
+        evaluate_javascript(&servo_test, webview.clone(), "clicked").expect("The script should run")
+    };
+    servo_test.spin(|| clicked() == servo::JSValue::Number(0.));
+    // The actions on the removed buttons are dropped.
+    assert_eq!(clicked(), servo::JSValue::Number(1.));
+}
+
+/// The same, when the first action moves the nodes that the later ones name into another document.
+#[test]
+fn test_accessibility_focus_after_an_earlier_action_moved_its_target() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        builder.preferences(Preferences {
+            accessibility_enabled: true,
+            ..Preferences::default()
+        })
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let url = "data:text/html,<!DOCTYPE html>\
+        <button id=b0>0</button>\
+        <input id=i>\
+        <button id=b1>1</button>\
+        <iframe></iframe>\
+        <script>\
+          window.moved = false;\
+          window.reached = 0;\
+          window.input = document.getElementById('i');\
+          window.button = document.getElementById('b1');\
+          input.onfocus = button.onclick = () => reached++;\
+          window.frame = document.querySelector('iframe');\
+          document.getElementById('b0').onclick = () => {\
+            frame.contentDocument.body.append(input, button);\
+            moved = true;\
+          };\
+        </script>";
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(url).unwrap())
+        .build();
+    webview.set_accessibility_active(true);
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
+
+    let requests = vec![
+        action_request(&updates, "b0", Action::Click),
+        action_request(&updates, "i", Action::Focus),
+        action_request(&updates, "b1", Action::Click),
+    ];
+    forward_in_one_batch(&servo_test, &webview, requests);
+
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("The script should run")
+    };
+    servo_test.spin(|| run("moved") == servo::JSValue::Boolean(false));
+    // Neither the focus nor the click reaches a node that has moved. The parent's
+    // `activeElement` cannot show the focus: it never names another document's node.
+    assert_eq!(run("reached"), servo::JSValue::Number(0.));
+    assert_eq!(
+        run("document.activeElement !== input && frame.contentDocument.activeElement !== input"),
+        servo::JSValue::Boolean(true)
+    );
+}
+
+fn action_request(updates: &[TreeUpdate], html_id: &str, action: Action) -> ActionRequest {
+    updates
+        .iter()
+        .find_map(|update| {
+            let (node_id, _) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.html_id() == Some(html_id))?;
+            Some(ActionRequest {
+                action,
+                target_tree: update.tree_id,
+                target_node: *node_id,
+                data: None,
+            })
+        })
+        .expect("The element should be in the accessibility tree")
+}
+
+/// Send `requests` while the script thread is busy, so that they reach the page in one batch.
+fn forward_in_one_batch(servo_test: &ServoTest, webview: &WebView, requests: Vec<ActionRequest>) {
+    // The new colour makes the reflow that brings the actions build a display list too.
+    webview.evaluate_javascript(
+        "document.body.style.background = 'silver'; \
+         const end = performance.now() + 1000; while (performance.now() < end) {}",
+        |_| {},
+    );
+    for request in requests {
+        servo_test.servo.forward_accessibility_action(request);
+    }
 }

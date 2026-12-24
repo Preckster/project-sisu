@@ -30,6 +30,7 @@ use net_traits::ResourceThreads;
 use paint::{InitialPaintState, Paint};
 pub use paint_api::rendering_context::RenderingContext;
 use paint_api::{CrossProcessPaintApi, PaintMessage, PaintProxy};
+use pixels::{DefaultImageCodec, ImageCodec};
 use profile::{mem as profile_mem, time as profile_time};
 use profile_traits::mem::MemoryReportResult;
 #[cfg(feature = "multiprocess")]
@@ -57,6 +58,7 @@ use servo_config::{opts, pref, prefs};
 use servo_constellation::UnprivilegedContent;
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
+    NewPrivateSessionThreads, PrivateSessionThreads,
 };
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
@@ -69,10 +71,12 @@ use servo_geometry::{
 use servo_media::ServoMedia;
 use servo_media::player::context::GlContext;
 use servo_wakelock::DefaultWakeLockDelegate;
-use storage::{DataDirectory, new_storage_threads};
+use storage::{DataDirectory, new_private_storage_threads, new_storage_threads};
 use storage_traits::StorageThreads;
 #[cfg(feature = "multiprocess")]
 use style::global_style_data::StyleThreadPool;
+use vedro_sql::Provider;
+use vedro_sqlite::SqliteProvider;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
 
@@ -82,7 +86,7 @@ use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectReq
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
 use crate::javascript_evaluator::JavaScriptEvaluator;
 use crate::network_manager::NetworkManager;
-use crate::proxies::ConstellationProxy;
+use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
@@ -241,13 +245,12 @@ struct ServoInner {
     site_data_manager: SiteDataManager,
     /// The [`DataDirectory`] that tracks the target of persistent storage. This serves to keep
     /// temporary directories alive in the case that storage is not meant to persist.
-    _storage_directory: DataDirectory,
+    storage_directory: DataDirectory,
+    /// The SQL implementation used for storage.
+    sql_provider: Arc<dyn Provider>,
     /// The [`DataDirectory`] that tracks the target caches. This serves to keep temporary
     /// directories alive in the case that caches are not meant to persist.
     _cache_directory: DataDirectory,
-    /// The [`DataDirectory`] that refers to a temporary directory to use for private data, when
-    /// it is *impossible* to avoid writing that data to disk.
-    _private_storage_directory: DataDirectory,
     /// A struct that tracks ongoing JavaScript evaluations and is responsible for
     /// calling the callback when the evaluation is complete.
     javascript_evaluator: Rc<RefCell<JavaScriptEvaluator>>,
@@ -379,6 +382,11 @@ impl ServoInner {
         }
 
         self.paint.borrow_mut().perform_updates();
+        if self.paint.borrow().take_drawing_stopped() {
+            self.delegate
+                .borrow()
+                .notify_error(ServoError::DrawingStopped);
+        }
         self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
@@ -1081,6 +1089,11 @@ impl Servo {
         let js_engine_setup = if !opts.multiprocess {
             Some(script::init())
         } else {
+            // The first process answers into channels for every content process, and each costs
+            // it descriptors: the 1,024 that it inherits are too few (#511). Content processes
+            // raise their own limit in `script::init`.
+            #[cfg(feature = "multiprocess")]
+            preck_process::raise_own_limit();
             None
         };
 
@@ -1111,27 +1124,39 @@ impl Servo {
             Some(cache_directory) => DataDirectory::from_path(cache_directory.clone()),
             None => DataDirectory::temporary_with_fallback(None),
         };
-        let private_storage_directory =
-            DataDirectory::temporary_with_fallback(opts.cache_directory.as_deref());
-
-        let (public_resource_threads, private_resource_threads, async_runtime) =
-            new_resource_threads(
-                devtools_sender.clone(),
-                time_profiler_chan.clone(),
-                mem_profiler_chan.clone(),
-                net_embedder_proxy,
-                storage_directory.path(),
-                cache_directory.path(),
-                opts.certificate_path.clone(),
-                opts.ignore_certificate_errors,
-                protocols.clone(),
-            );
-
-        let (private_storage_threads, public_storage_threads) = new_storage_threads(
+        let (
+            public_resource_threads,
+            private_resource_threads,
+            mut private_resource_thread_factory,
+            async_runtime,
+        ) = new_resource_threads(
+            devtools_sender.clone(),
+            time_profiler_chan.clone(),
             mem_profiler_chan.clone(),
-            &storage_directory,
-            &private_storage_directory,
+            net_embedder_proxy,
+            storage_directory.path(),
+            cache_directory.path(),
+            opts.certificate_path.clone(),
+            opts.ignore_certificate_errors,
+            protocols.clone(),
         );
+
+        let (private_storage_threads, public_storage_threads) =
+            new_storage_threads(mem_profiler_chan.clone(), &storage_directory);
+
+        let private_session_threads = PrivateSessionThreads::new(
+            private_resource_threads.clone(),
+            private_storage_threads.clone(),
+        );
+        let new_private_session_threads: NewPrivateSessionThreads = {
+            let mem_profiler_chan = mem_profiler_chan.clone();
+            Box::new(move |session| {
+                (
+                    private_resource_thread_factory.spawn(),
+                    new_private_storage_threads(mem_profiler_chan.clone(), session),
+                )
+            })
+        };
 
         create_constellation(
             embedder_to_constellation_receiver,
@@ -1145,13 +1170,18 @@ impl Servo {
             devtools_sender,
             protocols,
             public_resource_threads.clone(),
-            private_resource_threads.clone(),
+            private_resource_threads,
             async_runtime,
             public_storage_threads.clone(),
-            private_storage_threads.clone(),
+            private_storage_threads,
+            private_session_threads.clone(),
+            new_private_session_threads,
+            builder.image_decoder,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
+
+        prefs::add_observer(Box::new(ProxyPreferences(constellation_proxy.clone())));
 
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
@@ -1163,18 +1193,20 @@ impl Servo {
             paint,
             network_manager: Rc::new(RefCell::new(NetworkManager::new(
                 public_resource_threads.clone(),
-                private_resource_threads.clone(),
+                private_session_threads.clone(),
                 constellation_proxy.clone(),
             ))),
             site_data_manager: SiteDataManager::new(
                 public_resource_threads,
-                private_resource_threads,
                 public_storage_threads,
-                private_storage_threads,
+                private_session_threads,
             ),
-            _storage_directory: storage_directory,
+            storage_directory,
+            // TODO: Let embedders choose the SQL implementation used for storage,
+            // for example OpenHarmony's RDB, with a `ServoBuilder::sql_provider`
+            // method. SQLite is the default.
+            sql_provider: Arc::new(SqliteProvider),
             _cache_directory: cache_directory,
-            _private_storage_directory: private_storage_directory,
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
                 constellation_proxy.clone(),
             ))),
@@ -1214,6 +1246,25 @@ impl Servo {
     ///   - Maybe update the rendered `Paint` output, but *without* swapping buffers.
     pub fn spin_event_loop(&self) {
         self.0.spin_event_loop();
+    }
+
+    /// Ends the drawing thread that draws `webview`, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_thread_for_testing(&self, webview: &WebView) {
+        self.0
+            .paint
+            .borrow()
+            .break_drawing_thread_for_testing(webview.id());
+    }
+
+    /// Runs the conformance checks of the SQL implementation used for storage on a
+    /// separate thread and logs the results. Call it once logging is set up (for
+    /// example after [`Servo::setup_logging`]), otherwise the results are lost.
+    pub fn check_storage_sql_conformance(&self) {
+        storage::check_sql_conformance(
+            self.0.storage_directory.path(),
+            self.0.sql_provider.clone(),
+        );
     }
 
     pub fn setup_logging(&self) {
@@ -1382,6 +1433,9 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    private_session_threads: PrivateSessionThreads,
+    new_private_session_threads: NewPrivateSessionThreads,
+    image_codec: Arc<dyn ImageCodec>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1410,6 +1464,8 @@ fn create_constellation(
         private_resource_threads,
         public_storage_threads,
         private_storage_threads,
+        private_session_threads,
+        new_private_session_threads,
         time_profiler_chan,
         mem_profiler_chan,
         #[cfg(feature = "webxr")]
@@ -1423,7 +1479,9 @@ fn create_constellation(
         wgpu_image_map: paint.webgpu_image_map(),
         async_runtime,
         privileged_urls,
+        connection_is_direct: net::door::configured_as_direct(),
         wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        image_codec,
     };
 
     let layout_factory = Arc::new(LayoutFactoryImpl());
@@ -1494,13 +1552,28 @@ fn init_media_in_content_process() {
     }
 }
 
+/// Parameters used to initialize a new content process in multiprocess mode.
+#[cfg(feature = "multiprocess")]
+pub struct ContentProcessParameters {
+    pub image_decoder: Arc<dyn ImageCodec>,
+}
+
+#[cfg(feature = "multiprocess")]
+impl Default for ContentProcessParameters {
+    fn default() -> Self {
+        Self {
+            image_decoder: Arc::new(DefaultImageCodec),
+        }
+    }
+}
+
 /// Content process entry point.
 ///
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
 /// this one, enters the lockdown if there is one, and only then receives the options, the
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
-pub fn run_content_process(token: String) {
+pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
     let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
         .expect("Failed to start this process as a content process.");
     opts::initialize_options(bootstrap.payload().opts());
@@ -1539,6 +1612,7 @@ pub fn run_content_process(token: String) {
                 new_event_loop_info.initial_script_state,
                 layout_factory,
                 Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     new_event_loop_info.broken_image_icon_data,
                 )),
                 background_hang_monitor_register,
@@ -1560,6 +1634,7 @@ pub fn run_content_process(token: String) {
             // Without the join, this process would end as soon as the manager's thread started.
             content
                 .start::<ServiceWorkerManager>(Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     resources::read_bytes(resources::Resource::BrokenImageIcon),
                 )))
                 .join()
@@ -1570,6 +1645,7 @@ pub fn run_content_process(token: String) {
             init_media_in_content_process();
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
+                    parameters.image_decoder,
                     resources::read_bytes(resources::Resource::BrokenImageIcon),
                 )))
                 .join()
@@ -1595,6 +1671,7 @@ pub struct ServoBuilder {
     preferences: Option<Box<Preferences>>,
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
+    image_decoder: Arc<dyn ImageCodec>,
 }
 
 impl Default for ServoBuilder {
@@ -1604,6 +1681,7 @@ impl Default for ServoBuilder {
             preferences: Default::default(),
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
+            image_decoder: Arc::new(DefaultImageCodec),
         }
     }
 }
@@ -1630,6 +1708,13 @@ impl ServoBuilder {
 
     pub fn protocol_registry(mut self, protocol_registry: ProtocolRegistry) -> Self {
         self.protocol_registry = protocol_registry;
+        self
+    }
+
+    /// Override the default image encoder and decoder used in Servo. Note that in multiprocess
+    /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
+    pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
+        self.image_decoder = image_decoder;
         self
     }
 }

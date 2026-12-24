@@ -29,14 +29,16 @@ mod admit;
 mod gate;
 mod gpu;
 mod ids;
+mod images;
+mod lifeline;
 mod record;
 
+pub mod answers;
 pub mod canvas;
 pub mod constellation;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
-pub mod glplayer;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
@@ -54,16 +56,23 @@ pub use crate::admit::{
     admit_storage_threads, admit_time_profiler, admit_with, admit_worker,
     admit_worker_script_to_constellation, may_start_worker, worker_origin,
 };
-pub use crate::gate::{gate, gate_direct, gate_direct_notify, gate_direct_then};
-pub use crate::glplayer::admit as admit_gl_players;
+pub use crate::answers::{
+    AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_UNSENT_BYTES, ProcessSender,
+};
+pub use crate::gate::{
+    TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,
+};
 pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
-    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_PLAYERS, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
-    MOST_WEBGL_PIXELS,
+    MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
+};
+pub use crate::lifeline::{
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
+    watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
-    MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
+    MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
     MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
     MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
     RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,

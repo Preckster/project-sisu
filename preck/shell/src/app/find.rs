@@ -21,8 +21,8 @@ pub(super) const FIELD_ID: &str = "find-field";
 /// The id of the row, for the place the tree reports.
 const BAR_ID: &str = "find-bar";
 /// How wide the field and the count are drawn.
-const FIELD_WIDTH: f32 = 320.0;
-const COUNT_WIDTH: f32 = 96.0;
+const FIELD_WIDTH: f32 = look::FIND_FIELD_WIDTH;
+const COUNT_WIDTH: f32 = look::FIND_COUNT_WIDTH;
 
 /// What the window keeps of the find bar.
 #[derive(Default)]
@@ -44,7 +44,7 @@ fn without_fragment(address: &Option<String>) -> Option<String> {
 impl App {
     /// Whether the page that is shown is one the engine can search: a page of the web, and not
     /// one of the window's own pages, which Iced draws and the engine knows nothing of.
-    fn page_can_be_searched(&self) -> bool {
+    pub(super) fn page_can_be_searched(&self) -> bool {
         self.engine.is_some() && self.tabs.active().content == Content::Web && self.ours().is_none()
     }
 
@@ -192,7 +192,7 @@ impl App {
     pub(super) fn find_row<'a>(&'a self, state: &access::State) -> Option<Element<'a, Message>> {
         let facts = state.find.as_ref()?;
         let paint = self.paint;
-        let field = ring(
+        let field = field_ring(
             paint,
             text_input(strings::find::PLACEHOLDER, &facts.query)
                 .id(widget::Id::new(FIELD_ID))

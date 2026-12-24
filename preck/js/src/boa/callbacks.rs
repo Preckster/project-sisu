@@ -16,10 +16,9 @@
 //! | `JS_WrapObject` | `rust::wrappers2` | nothing: Boa has no compartments, an object is the same in every realm |
 //! | `HideScriptedCaller`, `UnhideScriptedCaller` | `jsapi` | nothing: Boa has no scripted caller to hide |
 //!
-//! What is different, and why it does not matter to a callback, is in `script-bindings-callbacks.md`. The one
-//! thing that matters is [`EnterRealm`] on a function that script made: Boa cannot say which realm that is
-//! (`realm_of`), so the current realm is entered, which is a no-op. The test that decides whether the fork
-//! needs a topic for it is `preck/js-check/tests/callback_names.rs`.
+//! What is different, and why it does not matter to a callback, is in `script-bindings-callbacks.md`.
+//! [`EnterRealm`] on a function that script made enters the realm that the function was made in (`realm_of`;
+//! the fork's topic `function-realm`).
 
 pub mod jsapi {
     use super::super::context::RawJSContext;
@@ -93,7 +92,7 @@ pub mod wrappers2 {
     use super::super::context::{JSContext, with_thread_context};
     use super::super::gc::{HandleValue, MutableHandleObject, MutableHandleValue};
     use super::super::jsapi::{JSObject, Realm};
-    use super::super::object::{object_from_raw, realm_of};
+    use super::super::object::{object_from_raw, realm_to_enter};
     use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
     use super::jsapi::HandleValueArray;
 
@@ -144,8 +143,7 @@ pub mod wrappers2 {
     }
 
     /// Enters the realm of `target`, and gives what `LeaveRealm` takes to go back. The realm is the one that
-    /// `AutoRealm::new` enters (`realm_of`): for a function that script made, which Boa cannot say the realm
-    /// of, it is the current one.
+    /// `AutoRealm::new` enters (`realm_of`): for a function, the one that it was made in.
     ///
     /// # Safety
     /// `target` must point to a live object. The result must be given to `LeaveRealm`, in the order that the
@@ -160,7 +158,7 @@ pub mod wrappers2 {
         // script.
         let old = unsafe {
             with_thread_context(|ctx| {
-                let realm = realm_of(ctx, &object);
+                let realm = realm_to_enter(ctx, &object);
                 ctx.enter_realm(realm)
             })
         };

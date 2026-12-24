@@ -8,7 +8,7 @@
 name = "preck-process"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "The one crate through which the engine starts its child processes, and where a lockdown is applied to them."
 license.workspace = true
 edition.workspace = true
@@ -37,6 +37,13 @@ test = false
 [[bin]]
 name = "preck-process-lockdown-child"
 path = "test-support/lockdown_child.rs"
+test = false
+
+# The child of the media process's lockdown tests (issue #460). On systems with no such lockdown it
+# is an empty program.
+[[bin]]
+name = "preck-process-media-child"
+path = "test-support/media_child.rs"
 test = false
 
 # The child of the Windows test token's tests (issue #91): it says at which integrity level it

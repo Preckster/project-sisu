@@ -22,8 +22,9 @@ use net_traits::request::{
     RequestBuilder, RequestId, RequestMode, ServiceWorkersMode,
 };
 use net_traits::{
-    CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchChannels, FetchMetadata,
-    FetchResponseMsg, FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
+    CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg,
+    FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
+    send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;
@@ -31,7 +32,7 @@ use script_bindings::cformat;
 use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::root::Dom;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericCallback;
+use servo_base::generic_channel::TryReceiveError;
 use servo_base::id::WebViewId;
 use servo_url::ServoUrl;
 use timers::TimerEventRequest;
@@ -250,13 +251,14 @@ impl FetchGroup {
         deferred_fetch
             .invoke_state
             .set(DeferredFetchRecordInvokeState::Sent);
-        // Step 3. Fetch deferredRecord’s request.
         let fetch_later_listener = FetchLaterListener {
             url: deferred_fetch.request.url(),
         };
         let task_source = global.task_manager().networking_task_source().to_sendable();
+        // Step 3. Fetch deferredRecord’s request.
         self.fetch(
-            request_init_from_request(deferred_fetch.request.clone(), global),
+            request_init_from_request(deferred_fetch.request.clone())
+                .client(global.request_client(None)),
             NetworkListener::new(fetch_later_listener, task_source),
             None, /* state */
         );
@@ -268,7 +270,9 @@ impl FetchGroup {
     }
 }
 
-fn request_init_from_request(request: NetTraitsRequest, global: &GlobalScope) -> RequestBuilder {
+/// <https://fetch.spec.whatwg.org/#concept-request>
+pub(crate) fn request_init_from_request(request: NetTraitsRequest) -> RequestBuilder {
+    // Keep Request::for_cache() in sync with the fields copied here.
     let mut builder = RequestBuilder::new(
         request.target_webview_id,
         request.url_with_blob_claim(),
@@ -292,7 +296,6 @@ fn request_init_from_request(request: NetTraitsRequest, global: &GlobalScope) ->
     .cryptographic_nonce_metadata(request.cryptographic_nonce_metadata)
     .parser_metadata(request.parser_metadata)
     .initiator(request.initiator)
-    .client(global.request_client(None))
     .response_tainting(request.response_tainting);
     builder.id = request.id;
     builder.reload_navigation = request.reload_navigation;
@@ -386,7 +389,8 @@ pub(crate) fn Fetch(
 
     // Step 5. Let globalObject be request’s client’s global object.
     // NOTE:   We already get the global object as an argument
-    let mut request_builder = request_init_from_request(request, global);
+    let mut request_builder =
+        request_init_from_request(request).client(global.request_client(None));
 
     // Step 6. If globalObject is a ServiceWorkerGlobalScope object, then set request’s
     //         service-workers mode to "none".
@@ -862,7 +866,16 @@ pub(crate) trait CspViolationsProcessor {
     fn process_csp_violations(&self, cx: &mut JSContext, violations: Vec<Violation>);
 }
 
+/// How often a worker that waits for the network looks whether it has been told to end.
+pub(crate) const CLOSING_CHECK_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Convenience function for synchronously loading a whole resource.
+///
+/// A worker that is told to end while it waits here cancels the request and gets a network error.
+/// Whoever ends a worker joins its thread, so the wait must not depend on the server.
+///
+/// The network can end while a worker waits here, because a worker's thread is still running when
+/// the engine shuts down. That is a network error, not a panic.
 pub(crate) fn load_whole_resource(
     request: RequestBuilder,
     core_resource_thread: &CoreResourceThread,
@@ -870,20 +883,25 @@ pub(crate) fn load_whole_resource(
     csp_violations_processor: &dyn CspViolationsProcessor,
     cx: &mut JSContext,
 ) -> Result<(Metadata, Vec<u8>, bool), NetworkError> {
-    let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
     let url = request.url.url();
-    core_resource_thread
-        .send(CoreResourceMsg::Fetch(
-            request,
-            FetchChannels::ResponseMsg(action_sender),
-        ))
-        .unwrap();
+    let request_id = request.id;
+    let action_receiver = send_blocking_fetch(core_resource_thread, request)?;
 
     let mut buf = vec![];
     let mut metadata = None;
     let mut muted_errors = false;
     loop {
-        match action_receiver.recv().unwrap() {
+        if global.must_stop_loading() {
+            // Not through `cancel_async_fetch`: the fetch thread may never have started.
+            let _ = core_resource_thread.send(CoreResourceMsg::Cancel(vec![request_id]));
+            return Err(NetworkError::LoadCancelled);
+        }
+        let response = match action_receiver.try_recv_timeout(CLOSING_CHECK_INTERVAL) {
+            Ok(response) => response,
+            Err(TryReceiveError::Empty) => continue,
+            Err(TryReceiveError::ReceiveError(_)) => return Err(NetworkError::ConnectionFailure),
+        };
+        match response {
             FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessResponse(_, Ok(m)) => {
                 muted_errors = m.cors_status() == CorsStatus::Unsafe;

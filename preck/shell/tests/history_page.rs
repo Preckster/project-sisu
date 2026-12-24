@@ -87,7 +87,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
     assert_eq!(page.history.len(), 3);
     drop(page);
 
-    // The second start: all three are kept, the one visited last first, each saying how long ago.
+    // The second start: all three are kept, the one visited last first, each with its time.
     let (store, mut page) = start(folder.path());
     let items = describe(&page);
     let rows: Vec<&str> = items
@@ -103,9 +103,10 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
             "The Rust Book, https://doc.rust-lang.org/book/",
         ]
     );
-    assert!(names(&items).contains(&"1 minute ago"));
-    assert!(names(&items).contains(&"10 minutes ago"));
-    assert!(names(&items).contains(&"2 hours ago"));
+    // The times are those of the zone of the page, here UTC.
+    for entry in page.rows() {
+        assert!(names(&items).contains(&page.time_of(entry).as_str()));
+    }
 
     // They are found on the page by search: every word must be in the title or the address.
     type_into(&mut page, "rust BOOK");
@@ -116,7 +117,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
     assert_eq!(found, ["Rust book reviews"]);
 
     // And through the address field, with the words "History" at the end of the row.
-    let rows = suggest(&Bookmarks::default(), &page.history, "rust", NOW);
+    let rows = suggest(&[], &Bookmarks::default(), &page.history, "rust", NOW);
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
     assert_eq!(titles.len(), 2);
     assert!(titles.contains(&"The Rust Book") && titles.contains(&"Rust book reviews"));
@@ -126,7 +127,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
             .any(|row| row.name() == "The Rust Book, doc.rust-lang.org/book, history")
     );
     // Nothing typed, nothing suggested (rule G3).
-    assert!(suggest(&Bookmarks::default(), &page.history, "", NOW).is_empty());
+    assert!(suggest(&[], &Bookmarks::default(), &page.history, "", NOW).is_empty());
 
     // One page is deleted with the keys a person uses: Tab to its "Delete", Enter. The line says
     // so, and "Undo" is there.
@@ -134,6 +135,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
     page.press(Key::Down);
     page.press(Key::Down);
     assert_eq!(page.focus, Stop::Open(REVIEWS.to_owned()));
+    page.press(Key::Tab);
     page.press(Key::Tab);
     assert_eq!(page.focus, Stop::Delete(REVIEWS.to_owned()));
     page.press(Key::Enter);
@@ -164,6 +166,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
         NOW - 20,
     );
     assert_eq!(page.history.get(GUIDE).unwrap().visits.len(), 2);
+    page.click(Stop::More(GUIDE.to_owned()));
     page.click(Stop::DeleteSite(GUIDE.to_owned()));
     assert_eq!(page.line.as_deref(), Some("Deleted 2 pages of example.org"));
     assert_eq!(page.history.len(), 1);
@@ -201,7 +204,7 @@ fn a_page_that_is_a_bookmark_is_offered_once_and_as_the_bookmark() {
         NOW - 60,
     );
     visit(&store, &mut page, REVIEWS, "Example reviews", NOW - 30);
-    let rows = suggest(&bookmarks, &page.history, "example", NOW);
+    let rows = suggest(&[], &bookmarks, &page.history, "example", NOW);
     let kinds: Vec<(Kind, &str)> = rows
         .iter()
         .map(|row| (row.kind, row.url.as_str()))
@@ -366,7 +369,7 @@ fn the_last_hour_is_cleared_with_the_keys_of_the_form_and_the_rest_is_kept_acros
     assert!(page.history.is_empty());
 }
 
-/// The button "Clear data" of Settings, Privacy and protection is pressed with the keys, and the
+/// The button "Clear browsing data" of Settings, Privacy and protection is pressed with the keys, and the
 /// window is told which button it was (it opens the form on the history page).
 #[test]
 fn the_button_of_settings_asks_the_window_for_the_form() {

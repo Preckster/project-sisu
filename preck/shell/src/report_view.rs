@@ -15,22 +15,18 @@
 //! `start_view.rs` does. The page is longer than a window, so it scrolls.
 
 use iced::advanced::widget;
-use iced::font::Weight;
 use iced::widget::{
-    button, checkbox, column, container, radio, row, scrollable, text, text_editor, text_input,
+    button, column, container, radio, row, scrollable, text, text_editor, text_input,
 };
-use iced::{Element, Fill, Font};
+use iced::{Element, Fill};
 
 use crate::access::{Part, State};
-use crate::look;
+use crate::check_box::check_box;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look};
 
 const REPORT_ID: &str = "report";
 /// The field that the person writes in. It is Iced's own: the keyboard is given to it with
@@ -90,10 +86,28 @@ fn stop<'a, M: 'a>(
     body: impl Into<Element<'a, M>>,
     focus: Option<usize>,
 ) -> Element<'a, M> {
-    container(container(body).id(stop_id(index)))
-        .padding(look::RING_WIDTH + look::RING_GAP)
+    stop_box(index, body)
         .style(paint.ring(focus == Some(index)))
         .into()
+}
+
+/// A stop that is a text field: its ring is there after a click too.
+fn field_stop<'a, M: 'a>(
+    paint: Paint,
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+    focus: Option<usize>,
+) -> Element<'a, M> {
+    stop_box(index, body)
+        .style(paint.field_ring(focus == Some(index)))
+        .into()
+}
+
+fn stop_box<'a, M: 'a>(
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+) -> iced::widget::Container<'a, M> {
+    container(container(body).id(stop_id(index))).padding(look::RING_WIDTH + look::RING_GAP)
 }
 
 /// The page: the heading, the sentences, then the parts in the order of doing (NK4): what goes
@@ -106,6 +120,7 @@ pub fn page<'a, M: Clone + 'a>(
     focus: Option<usize>,
     report: &'a text_editor::Content,
     handlers: Handlers<M>,
+    scale: f32,
 ) -> Element<'a, M> {
     let Handlers {
         choose,
@@ -115,8 +130,8 @@ pub fn page<'a, M: Clone + 'a>(
         press,
     } = handlers;
     let small = |line: &'static str| text(line).size(look::SMALL_TEXT);
-    let mut body =
-        column![text(screen.heading).size(look::HEADING).font(BOLD)].spacing(look::GAP * 2.0);
+    let mut body = column![text(screen.heading).size(look::HEADING).font(fonts::BOLD)]
+        .spacing(look::GAP * 2.0);
     let mut sentences = column![].spacing(look::GAP);
     for sentence in &screen.sentences {
         sentences = sentences.push(text(sentence.clone()).size(look::TEXT));
@@ -135,14 +150,14 @@ pub fn page<'a, M: Clone + 'a>(
                 for (problem, _) in &screen.problems {
                     choices = choices.push(
                         radio(problem.words(), *problem, chosen, choose)
-                            .size(look::TARGET - 8.0)
+                            .size(look::SMALL_TARGET)
                             .text_size(look::TEXT)
                             .style(paint.radio()),
                     );
                 }
                 body = body.push(
                     column![
-                        text(words::REP_PROBLEM).size(look::TEXT).font(BOLD),
+                        text(words::REP_PROBLEM).size(look::TEXT).font(fonts::BOLD),
                         stop(paint, index, choices, focus),
                     ]
                     .spacing(look::GAP),
@@ -151,8 +166,8 @@ pub fn page<'a, M: Clone + 'a>(
             Stop::Describe => {
                 body = body.push(
                     column![
-                        text(words::REP_DESCRIBE).size(look::TEXT).font(BOLD),
-                        stop(
+                        text(words::REP_DESCRIBE).size(look::TEXT).font(fonts::BOLD),
+                        field_stop(
                             paint,
                             index,
                             text_input("", &screen.description)
@@ -180,17 +195,12 @@ pub fn page<'a, M: Clone + 'a>(
                     Some(index);
                 let mut part = column![].spacing(look::GAP);
                 if first {
-                    part = part.push(text(words::REP_ADD).size(look::TEXT).font(BOLD));
+                    part = part.push(text(words::REP_ADD).size(look::TEXT).font(fonts::BOLD));
                 }
                 part = part.push(stop(
                     paint,
                     index,
-                    checkbox(ticked)
-                        .label(which.words())
-                        .size(look::TARGET - 8.0)
-                        .text_size(look::TEXT)
-                        .style(paint.checkbox())
-                        .on_toggle(move |_| tick(which)),
+                    check_box(paint, scale, ticked, which.words(), move |_| tick(which)),
                     focus,
                 ));
                 body = body.push(part);
@@ -198,8 +208,8 @@ pub fn page<'a, M: Clone + 'a>(
             Stop::Text => {
                 body = body.push(
                     column![
-                        text(words::REP_TEXT).size(look::TEXT).font(BOLD),
-                        stop(
+                        text(words::REP_TEXT).size(look::TEXT).font(fonts::BOLD),
+                        field_stop(
                             paint,
                             index,
                             text_editor(report)
@@ -223,6 +233,7 @@ pub fn page<'a, M: Clone + 'a>(
                     index,
                     button(text(label).size(look::TEXT))
                         .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                         .style(paint.button())
                         .on_press(press(index)),
                     focus,
@@ -242,17 +253,18 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
 
-    scrollable(
-        container(
-            container(body)
-                .max_width(look::PAGE_COLUMN)
-                .id(widget::Id::new(REPORT_ID)),
+    repainted(
+        scrollable(
+            container(
+                container(body)
+                    .max_width(look::PAGE_COLUMN)
+                    .id(widget::Id::new(REPORT_ID)),
+            )
+            .padding(look::PAGE_PADDING)
+            .width(Fill),
         )
-        .padding(look::PAGE_PADDING)
-        .width(Fill),
+        .id(scroll_id())
+        .width(Fill)
+        .height(Fill),
     )
-    .id(scroll_id())
-    .width(Fill)
-    .height(Fill)
-    .into()
 }

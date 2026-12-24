@@ -560,10 +560,10 @@ fn a_global_is_a_realm_that_is_a_world_and_its_global_object_is_the_wrapper() {
         let root = new_window(cx);
         run_in(cx, &*root, 0, |page| {
             assert_eq!(page.world_number(), Some(0));
-            // `globalThis` is the global, and the DOM object is what it wraps. The top level's `this` of a window is
-            // its proxy since issue 6 of milestone 4 (a plain object that points at the global: `window_proxy.rs`),
-            // and not the global; the global of a worker is its own `this` (`window_proxy.rs` tests it).
-            page.check("return globalThis !== this && typeof this === 'object';");
+            // `globalThis` and the top level's `this` of a window are its proxy (decision D3 of milestone 5), which
+            // forwards to the global object (`window_proxy.rs` tests it); the DOM object is what the global wraps. The
+            // global of a worker is its own `this` as well.
+            page.check("return globalThis === this && typeof this === 'object';");
             page.check("return Object.getPrototypeOf(globalThis) === Window.prototype;");
             page.check("return globalThis instanceof Window;");
             page.check("return Object.prototype.toString.call(globalThis) === '[object Window]';");
@@ -596,7 +596,7 @@ fn a_globals_members_are_its_own_properties_and_not_its_prototypes() {
             page.check(
                 "const answer = Object.getOwnPropertyDescriptor(globalThis, 'ANSWER');
                  return answer.value === 42 && answer.writable === false && answer.enumerable === true
-                     && answer.configurable === false && Window.ANSWER === 42 && Window.prototype.ANSWER === 42;",
+                     && answer.configurable === true && Window.ANSWER === 42 && Window.prototype.ANSWER === 42;",
             );
             page.check(
                 "return !Window.prototype.hasOwnProperty('name') && !Window.prototype.hasOwnProperty('note')
@@ -629,8 +629,10 @@ fn an_unforgeable_member_of_a_global_cannot_be_deleted_or_redefined() {
             page.check(
                 "const window = Object.getOwnPropertyDescriptor(globalThis, 'window');
                  return typeof window.get === 'function' && window.set === undefined
-                     && window.enumerable === true && window.configurable === false;",
+                     && window.enumerable === true && window.configurable === true;",
             );
+            // The proxy reports every property as configurable (a known difference of D3); what script tries
+            // below is refused all the same, by the global object.
             // The getter gives the global itself, which is the same object that script has.
             page.check("return window === globalThis && globalThis.window.window === globalThis;");
             assert!(page.throws(

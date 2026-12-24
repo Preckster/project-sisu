@@ -14,6 +14,7 @@ use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTiming};
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::door::Refusal;
 use crate::fetch::methods::{DoneChannel, FetchContext};
 use crate::filemanager_thread::FILE_CHUNK_SIZE;
 use crate::local_directory_listing;
@@ -36,6 +37,13 @@ impl ProtocolHandler for FileProtocolHander {
         if request.method != Method::GET {
             return Box::pin(ready(Response::network_error(NetworkError::InvalidMethod)));
         }
+        // Windows connects to the computer that such an address names (rule XP16 of
+        // `docs/design/proxy.md`), so it is refused before the path is looked at.
+        if url.host().is_some() && !context.state.road().proxy.is_direct() {
+            let why = Refusal::FileOfAnotherComputer.to_string();
+            return Box::pin(ready(Response::network_error(NetworkError::HttpError(why))));
+        }
+
         let response = if let Ok(file_path) = url.to_file_path() {
             if file_path.is_dir() {
                 return Box::pin(async move {

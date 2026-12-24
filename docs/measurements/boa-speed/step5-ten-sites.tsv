@@ -1,0 +1,461 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+time	1	base	first	053	3565.037	2698.414	3564.741		1
+time	1	base	later	053	3369.325	2365.814	3368.001		1
+time	1	env	first	053	3340.261	2422.640	3339.244		1
+time	1	env	later	053	3563.350	2457.462	3560.283		1
+time	1	names	first	053	3173.233	2310.842	3172.936		1
+time	1	names	later	053	3293.263	2386.459	3291.195		1
+time	1	all	first	053	3514.076	2592.425	3512.859		1
+time	1	all	later	053	3540.095	2605.041	3536.255		1
+time	1	base	first	119	4009.482	2805.093	3991.201		1
+time	1	base	later	119	4563.167	3183.264	4444.877		1
+time	1	env	first	119	4718.077	3282.735	4711.887		1
+time	1	env	later	119	4602.862	3256.485	4540.872		1
+time	1	names	first	119	4162.251	2965.365	4140.193		1
+time	1	names	later	119	4622.290	3238.555	4563.908		1
+time	1	all	first	119	4271.839	3031.376	4264.442		1
+time	1	all	later	119	4623.378	3268.173	4545.358		1
+time	1	base	first	129	4261.690	2877.068	4211.858		1
+time	1	base	later	129	3982.765	2681.268	3952.544		1
+time	1	env	first	129	3949.635	2662.046	3890.534		1
+time	1	env	later	129	4152.345	2781.183	4140.676		1
+time	1	names	first	129	4130.766	2772.205	4084.779		1
+time	1	names	later	129	4020.842	2658.100	3951.071		1
+time	1	all	first	129	4059.259	2698.290	4028.072		1
+time	1	all	later	129	4217.463	2794.496	4153.347		1
+time	1	base	first	135	12524.422	2103.068	11993.982		1
+time	1	base	later	135	12258.179	2119.741	11835.708		1
+time	1	env	first	135	9466.658	2162.072	9083.758		1
+time	1	env	later	135	9850.905	2303.143	9287.339		1
+time	1	names	first	135	9176.847	2124.430	8733.240		1
+time	1	names	later	135	8969.256	2157.861	8645.792		1
+time	1	all	first	135	9088.164	2104.725	8644.088		1
+time	1	all	later	135	9090.380	2171.214	8652.196		1
+time	1	base	first	171	4594.429	2225.377	4425.489		1
+time	1	base	later	171	4045.666	1844.185	3873.267		1
+time	1	env	first	171	4559.836	2249.414	4447.973		1
+time	1	env	later	171	4812.266	2228.006	4394.494		1
+time	1	names	first	171	4479.623	2181.260	4334.788		1
+time	1	names	later	171	3799.874	1811.975	3780.169		1
+time	1	all	first	171	4099.593	2073.612	4032.046		1
+time	1	all	later	171	4861.223	2435.495	4259.885		1
+time	1	base	first	173	1218.802	338.384	1213.850		1
+time	1	base	later	173	1457.024	437.317	1434.423		1
+time	1	env	first	173	1396.529	365.800	1337.875		1
+time	1	env	later	173	1389.668	362.183	1379.875		1
+time	1	names	first	173	1134.542	362.321	1132.206		1
+time	1	names	later	173	1403.470	414.691	1359.974		1
+time	1	all	first	173	1226.765	373.253	1218.248		1
+time	1	all	later	173	1348.467	405.272	1327.321		1
+time	1	base	first	175	13699.473	2517.942	13390.293		1
+time	1	base	later	175	13870.969	2658.865	13386.934		1
+time	1	env	first	175	7322.289	2462.609	7143.184		1
+time	1	env	later	175	7355.597	2584.957	7337.852		1
+time	1	names	first	175	6986.192	2592.296	6891.474		1
+time	1	names	later	175	7149.280	2649.414	7119.096		1
+time	1	all	first	175	6858.756	2533.254	6698.299		1
+time	1	all	later	175	6288.713	2253.109	6262.928		1
+time	1	base	first	184	6125.088	3320.213	5925.796		1
+time	1	base	later	184	7245.848	3924.053	6336.709		1
+time	1	env	first	184	5993.845	3171.011	5763.833		1
+time	1	env	later	184	7851.190	4126.026	6412.374		1
+time	1	names	first	184	6330.969	3366.172	5910.886		1
+time	1	names	later	184	7309.147	3988.454	6387.084		1
+time	1	all	first	184	6758.810	3649.151	6150.277		1
+time	1	all	later	184	7466.712	4276.266	6267.018		1
+time	1	base	kernels	fib(27)	120	0			1
+time	1	base	kernels	sieve(2e6)	1154	0			1
+time	1	base	kernels	objects(3e5)	1300	0			1
+time	1	base	kernels	arrays(2e5)	615	0			1
+time	1	base	kernels	strings(4e4)	205	0			1
+time	1	base	kernels	json(2e4 x5)	871	0			1
+time	1	base	kernels	total	4265	0	4249.380		1
+time	1	env	kernels	fib(27)	203	0			1
+time	1	env	kernels	sieve(2e6)	1570	0			1
+time	1	env	kernels	objects(3e5)	1539	0			1
+time	1	env	kernels	arrays(2e5)	629	0			1
+time	1	env	kernels	strings(4e4)	221	0			1
+time	1	env	kernels	json(2e4 x5)	761	0			1
+time	1	env	kernels	total	4923	0	4877.809		1
+time	1	names	kernels	fib(27)	151	0			1
+time	1	names	kernels	sieve(2e6)	1442	0			1
+time	1	names	kernels	objects(3e5)	1652	0			1
+time	1	names	kernels	arrays(2e5)	614	0			1
+time	1	names	kernels	strings(4e4)	242	0			1
+time	1	names	kernels	json(2e4 x5)	747	0			1
+time	1	names	kernels	total	4848	0	4742.406		1
+time	1	all	kernels	fib(27)	114	0			1
+time	1	all	kernels	sieve(2e6)	1303	0			1
+time	1	all	kernels	objects(3e5)	1404	0			1
+time	1	all	kernels	arrays(2e5)	689	0			1
+time	1	all	kernels	strings(4e4)	233	0			1
+time	1	all	kernels	json(2e4 x5)	750	0			1
+time	1	all	kernels	total	4493	0	4492.257		1
+time	2	base	first	053	4073.950	2969.094	4071.834		1
+time	2	base	later	053	3167.994	2305.844	3167.696		1
+time	2	env	first	053	3254.003	2363.998	3253.261		1
+time	2	env	later	053	3134.715	2283.309	3134.388		1
+time	2	names	first	053	3306.039	2401.162	3305.802		1
+time	2	names	later	053	3238.006	2350.474	3237.435		1
+time	2	all	first	053	3197.028	2345.033	3196.764		1
+time	2	all	later	053	3176.988	2331.202	3176.851		1
+time	2	base	first	119	3916.386	2797.650	3913.905		1
+time	2	base	later	119	4582.749	3213.801	4582.791		1
+time	2	env	first	119	3859.341	2720.482	3855.508		1
+time	2	env	later	119	3568.490	2481.752	3566.140		1
+time	2	names	first	119	4092.961	2876.212	4090.762		1
+time	2	names	later	119	3572.398	2506.271	3572.039		1
+time	2	all	first	119	4493.767	3173.155	4491.615		1
+time	2	all	later	119	4670.735	3308.777	4670.803		1
+time	2	base	first	129	3155.775	2115.730	3156.212		1
+time	2	base	later	129	3211.407	2169.675	3212.033		1
+time	2	env	first	129	4468.209	2991.939	4464.476		1
+time	2	env	later	129	4350.340	2919.837	4350.987		1
+time	2	names	first	129	3218.709	2108.905	3219.113		1
+time	2	names	later	129	4263.993	2860.025	4264.322		1
+time	2	all	first	129	3251.262	2167.595	3248.142		1
+time	2	all	later	129	3760.239	2548.369	3760.156		1
+time	2	base	first	135	9124.378	1608.073	9099.952		1
+time	2	base	later	135	10422.927	1939.850	10420.057		1
+time	2	env	first	135	8706.949	1874.884	8696.882		1
+time	2	env	later	135	9114.482	2118.973	9114.351		1
+time	2	names	first	135	8328.927	1989.217	8327.710		1
+time	2	names	later	135	6143.543	1535.578	6143.232		1
+time	2	all	first	135	7484.559	1746.295	7475.786		1
+time	2	all	later	135	8937.105	2159.425	8936.590		1
+time	2	base	first	171	4299.721	2153.132	4299.599		1
+time	2	base	later	171	3014.841	1548.324	3014.820		1
+time	2	env	first	171	3178.527	1561.807	3178.462		1
+time	2	env	later	171	3035.002	1553.187	3034.942		1
+time	2	names	first	171	4404.638	2191.234	4404.538		1
+time	2	names	later	171	4320.852	2203.739	4320.795		1
+time	2	all	first	171	4293.005	2178.998	4292.782		1
+time	2	all	later	171	2978.693	1551.653	2978.661		1
+time	2	base	first	173	1034.436	308.801	1034.408		1
+time	2	base	later	173	1303.526	398.584	1303.505		1
+time	2	env	first	173	909.613	296.993	909.616		1
+time	2	env	later	173	904.293	287.850	904.278		1
+time	2	names	first	173	1074.001	281.065	1074.010		1
+time	2	names	later	173	900.252	299.225	900.231		1
+time	2	all	first	173	1283.857	407.241	1283.866		1
+time	2	all	later	173	862.448	301.185	862.465		1
+time	2	base	first	175	13021.060	2280.321	13020.592		1
+time	2	base	later	175	9192.840	1805.678	9192.500		1
+time	2	env	first	175	8215.346	2869.061	8215.128		1
+time	2	env	later	175	6071.721	2375.974	6071.651		1
+time	2	names	first	175	4826.893	1833.116	4826.965		1
+time	2	names	later	175	5313.521	2020.161	5313.560		1
+time	2	all	first	175	4862.883	1860.372	4862.947		1
+time	2	all	later	175	5441.371	2282.411	5441.343		1
+time	2	base	first	184	4072.968	2272.316	4073.000		1
+time	2	base	later	184	3967.522	2171.440	3967.538		1
+time	2	env	first	184	4211.409	2333.944	4211.243		1
+time	2	env	later	184	3952.922	2158.270	3952.856		1
+time	2	names	first	184	4060.726	2255.224	4060.713		1
+time	2	names	later	184	3904.166	2139.909	3904.052		1
+time	2	all	first	184	3818.688	2143.063	3818.582		1
+time	2	all	later	184	4919.190	2870.552	4901.711		1
+time	2	base	kernels	fib(27)	115	0			1
+time	2	base	kernels	sieve(2e6)	1136	0			1
+time	2	base	kernels	objects(3e5)	1212	0			1
+time	2	base	kernels	arrays(2e5)	596	0			1
+time	2	base	kernels	strings(4e4)	226	0			1
+time	2	base	kernels	json(2e4 x5)	736	0			1
+time	2	base	kernels	total	4021	0	4021.295		1
+time	2	env	kernels	fib(27)	123	0			1
+time	2	env	kernels	sieve(2e6)	1137	0			1
+time	2	env	kernels	objects(3e5)	1246	0			1
+time	2	env	kernels	arrays(2e5)	562	0			1
+time	2	env	kernels	strings(4e4)	208	0			1
+time	2	env	kernels	json(2e4 x5)	684	0			1
+time	2	env	kernels	total	3960	0	3959.708		1
+time	2	names	kernels	fib(27)	208	0			1
+time	2	names	kernels	sieve(2e6)	1952	0			1
+time	2	names	kernels	objects(3e5)	2213	0			1
+time	2	names	kernels	arrays(2e5)	1072	0			1
+time	2	names	kernels	strings(4e4)	360	0			1
+time	2	names	kernels	json(2e4 x5)	1246	0			1
+time	2	names	kernels	total	7051	0	6922.721		1
+time	2	all	kernels	fib(27)	179	0			1
+time	2	all	kernels	sieve(2e6)	2043	0			1
+time	2	all	kernels	objects(3e5)	1932	0			1
+time	2	all	kernels	arrays(2e5)	921	0			1
+time	2	all	kernels	strings(4e4)	372	0			1
+time	2	all	kernels	json(2e4 x5)	1501	0			1
+time	2	all	kernels	total	6948	0	6312.011		1
+time	3	base	first	053	4776.733	3446.855	4287.119		1
+time	3	base	later	053	5892.799	4142.286	4391.318		1
+time	3	env	first	053	4821.314	3558.602	4291.550		1
+time	3	env	later	053	5286.182	3744.180	4336.861		1
+time	3	names	first	053	5035.206	3721.425	4312.286		1
+time	3	names	later	053	6088.634	4342.968	4436.872		1
+time	3	all	first	053	4877.270	3405.349	4301.582		1
+time	3	all	later	053	6382.409	4406.033	4469.941		1
+time	3	base	first	119	6070.594	4187.471	4833.779		1
+time	3	base	later	119	6505.426	4402.780	4804.954		1
+time	3	env	first	119	6166.211	4394.199	4791.706		1
+time	3	env	later	119	6843.563	4933.076	4777.969		1
+time	3	names	first	119	6033.990	4254.366	4806.785		1
+time	3	names	later	119	6390.364	4599.426	4786.624		1
+time	3	all	first	119	5960.865	4229.678	4829.162		1
+time	3	all	later	119	6245.118	4493.939	4786.912		1
+time	3	base	first	129	4173.796	2810.226	4077.986		1
+time	3	base	later	129	4237.929	2881.288	4205.445		1
+time	3	env	first	129	4201.569	2797.608	4085.023		1
+time	3	env	later	129	3647.123	2430.196	3621.366		1
+time	3	names	first	129	4230.048	2795.650	4098.505		1
+time	3	names	later	129	4025.626	2688.463	3995.139		1
+time	3	all	first	129	4190.836	2812.165	4129.946		1
+time	3	all	later	129	4201.524	2811.544	4190.170		1
+time	3	base	first	135	9771.646	2092.224	9746.478		1
+time	3	base	later	135	12371.360	2019.430	11928.253		1
+time	3	env	first	135	9122.071	2077.199	9105.403		1
+time	3	env	later	135	9413.266	2130.337	9366.274		1
+time	3	names	first	135	8543.111	1872.515	8526.177		1
+time	3	names	later	135	8724.643	1932.638	8679.813		1
+time	3	all	first	135	8769.138	2098.263	8763.877		1
+time	3	all	later	135	9019.332	2094.641	8887.665		1
+time	3	base	first	171	4781.854	2316.803	4411.659		1
+time	3	base	later	171	4441.679	2191.251	4276.659		1
+time	3	env	first	171	4714.648	2349.984	4389.037		1
+time	3	env	later	171	4453.640	2107.525	4274.854		1
+time	3	names	first	171	4443.973	2122.172	4293.594		1
+time	3	names	later	171	4383.352	2138.121	4285.757		1
+time	3	all	first	171	4487.183	2290.025	4261.567		1
+time	3	all	later	171	4279.961	2115.575	4068.758		1
+time	3	base	first	173	1547.892	415.111	1465.061		1
+time	3	base	later	173	1586.289	430.579	1555.788		1
+time	3	env	first	173	1593.890	425.751	1429.256		1
+time	3	env	later	173	1503.039	422.228	1476.397		1
+time	3	names	first	173	1439.997	444.661	1379.761		1
+time	3	names	later	173	1429.252	424.087	1421.568		1
+time	3	all	first	173	1397.996	449.439	1298.650		1
+time	3	all	later	173	1321.985	454.083	1250.569		1
+time	3	base	first	175	13282.020	2489.029	13187.730		1
+time	3	base	later	175	13066.653	2748.989	12713.051		1
+time	3	env	first	175	7634.956	2490.171	7611.387		1
+time	3	env	later	175	6178.611	2337.480	6129.083		1
+time	3	names	first	175	7779.364	2647.612	7763.951		1
+time	3	names	later	175	7005.521	2345.273	6794.770		1
+time	3	all	first	175	7807.574	2734.077	7753.350		1
+time	3	all	later	175	7614.061	2581.508	7545.217		1
+time	3	base	first	184	5006.811	2638.402	4926.343		1
+time	3	base	later	184	7030.669	3825.270	6022.342		1
+time	3	env	first	184	6250.906	3223.349	5985.673		1
+time	3	env	later	184	7996.574	4322.206	6285.617		1
+time	3	names	first	184	6907.857	3735.616	6242.605		1
+time	3	names	later	184	7680.677	4434.160	6308.019		1
+time	3	all	first	184	7190.081	4038.707	6051.986		1
+time	3	all	later	184	6824.014	3765.450	6027.473		1
+time	3	base	kernels	fib(27)	202	0			1
+time	3	base	kernels	sieve(2e6)	1487	0			1
+time	3	base	kernels	objects(3e5)	1738	0			1
+time	3	base	kernels	arrays(2e5)	836	0			1
+time	3	base	kernels	strings(4e4)	288	0			1
+time	3	base	kernels	json(2e4 x5)	1208	0			1
+time	3	base	kernels	total	5759	0	5736.734		1
+time	3	env	kernels	fib(27)	214	0			1
+time	3	env	kernels	sieve(2e6)	1682	0			1
+time	3	env	kernels	objects(3e5)	2029	0			1
+time	3	env	kernels	arrays(2e5)	1047	0			1
+time	3	env	kernels	strings(4e4)	352	0			1
+time	3	env	kernels	json(2e4 x5)	1181	0			1
+time	3	env	kernels	total	6505	0	6469.548		1
+time	3	names	kernels	fib(27)	122	0			1
+time	3	names	kernels	sieve(2e6)	1096	0			1
+time	3	names	kernels	objects(3e5)	1377	0			1
+time	3	names	kernels	arrays(2e5)	1085	0			1
+time	3	names	kernels	strings(4e4)	393	0			1
+time	3	names	kernels	json(2e4 x5)	1048	0			1
+time	3	names	kernels	total	5121	0	5118.013		1
+time	3	all	kernels	fib(27)	169	0			1
+time	3	all	kernels	sieve(2e6)	1320	0			1
+time	3	all	kernels	objects(3e5)	1477	0			1
+time	3	all	kernels	arrays(2e5)	599	0			1
+time	3	all	kernels	strings(4e4)	219	0			1
+time	3	all	kernels	json(2e4 x5)	741	0			1
+time	3	all	kernels	total	4525	0	4525.571		1
+time	4	base	first	053	4406.119	3247.447	4405.641		1
+time	4	base	later	053	4062.064	3019.766	3984.226		1
+time	4	env	first	053	4428.256	3220.319	4428.190		1
+time	4	env	later	053	4334.355	3169.931	4333.686		1
+time	4	names	first	053	4449.857	3267.681	4449.074		1
+time	4	names	later	053	4226.267	3104.030	4224.924		1
+time	4	all	first	053	3632.224	2793.239	3630.514		1
+time	4	all	later	053	3649.320	2734.683	3615.479		1
+time	4	base	first	119	4404.956	3102.212	4373.566		1
+time	4	base	later	119	4780.127	3379.639	4686.250		1
+time	4	env	first	119	4653.357	3297.569	4648.035		1
+time	4	env	later	119	4420.016	3080.085	4361.196		1
+time	4	names	first	119	3817.629	2719.009	3817.765		1
+time	4	names	later	119	4870.736	3411.325	4683.179		1
+time	4	all	first	119	4033.745	2863.850	4033.679		1
+time	4	all	later	119	5045.227	3564.378	4729.765		1
+time	4	base	first	129	4666.973	3152.831	4151.695		1
+time	4	base	later	129	4891.754	3284.043	4321.777		1
+time	4	env	first	129	4836.067	3220.438	4339.883		1
+time	4	env	later	129	4801.011	3214.560	4323.626		1
+time	4	names	first	129	4904.264	3262.301	4286.886		1
+time	4	names	later	129	4683.385	3109.208	4334.401		1
+time	4	all	first	129	4815.538	3226.059	4231.424		1
+time	4	all	later	129	4864.922	3201.012	4250.261		1
+time	4	base	first	135	13661.141	2217.366	12438.558		1
+time	4	base	later	135	12999.338	2237.330	12369.680		1
+time	4	env	first	135	9975.483	2408.825	9253.188		1
+time	4	env	later	135	9777.670	2412.112	9258.597		1
+time	4	names	first	135	9800.404	2305.703	8877.121		1
+time	4	names	later	135	9348.636	2242.312	8902.229		1
+time	4	all	first	135	9268.852	2190.601	8588.522		1
+time	4	all	later	135	9727.421	2373.176	8944.935		1
+time	4	base	first	171	4516.692	2092.472	4326.567		1
+time	4	base	later	171	4149.577	1962.293	4148.986		1
+time	4	env	first	171	4446.638	2220.114	4332.214		1
+time	4	env	later	171	4386.776	2124.984	4386.724		1
+time	4	names	first	171	4496.246	2287.385	4316.062		1
+time	4	names	later	171	3736.495	1890.361	3735.082		1
+time	4	all	first	171	4096.210	1958.172	4047.564		1
+time	4	all	later	171	3569.932	1719.117	3569.539		1
+time	4	base	first	173	1637.461	433.512	1476.539		1
+time	4	base	later	173	1654.127	546.370	1464.594		1
+time	4	env	first	173	906.567	289.878	906.560		1
+time	4	env	later	173	1666.946	468.597	1475.917		1
+time	4	names	first	173	1655.184	419.365	1391.740		1
+time	4	names	later	173	1537.114	457.269	1366.558		1
+time	4	all	first	173	2376.565	958.991	1358.009		1
+time	4	all	later	173	1351.811	443.155	1268.282		1
+time	4	base	first	175	17004.978	3091.990	14685.904		1
+time	4	base	later	175	16136.008	2885.556	14944.344		1
+time	4	env	first	175	9729.180	3229.326	8478.948		1
+time	4	env	later	175	8687.918	2847.765	8198.430		1
+time	4	names	first	175	8715.985	3050.339	7926.908		1
+time	4	names	later	175	8132.079	2826.519	7720.975		1
+time	4	all	first	175	8407.933	3053.774	7652.187		1
+time	4	all	later	175	8315.880	3003.555	7602.721		1
+time	4	base	first	184	6625.314	3595.070	6214.706		1
+time	4	base	later	184	6125.092	3258.487	6103.436		1
+time	4	env	first	184	6776.950	3590.009	6181.295		1
+time	4	env	later	184	6303.038	3327.276	6182.676		1
+time	4	names	first	184	6652.190	3656.504	6267.487		1
+time	4	names	later	184	6343.433	3494.748	6231.646		1
+time	4	all	first	184	5876.306	3298.540	5840.186		1
+time	4	all	later	184	6183.745	3459.172	6051.380		1
+time	4	base	kernels	fib(27)	252	0			1
+time	4	base	kernels	sieve(2e6)	1907	0			1
+time	4	base	kernels	objects(3e5)	2099	0			1
+time	4	base	kernels	arrays(2e5)	942	0			1
+time	4	base	kernels	strings(4e4)	366	0			1
+time	4	base	kernels	json(2e4 x5)	1176	0			1
+time	4	base	kernels	total	6742	0	6347.465		1
+time	4	env	kernels	fib(27)	209	0			1
+time	4	env	kernels	sieve(2e6)	1936	0			1
+time	4	env	kernels	objects(3e5)	2162	0			1
+time	4	env	kernels	arrays(2e5)	1096	0			1
+time	4	env	kernels	strings(4e4)	391	0			1
+time	4	env	kernels	json(2e4 x5)	1095	0			1
+time	4	env	kernels	total	6889	0	6607.556		1
+time	4	names	kernels	fib(27)	197	0			1
+time	4	names	kernels	sieve(2e6)	1919	0			1
+time	4	names	kernels	objects(3e5)	2107	0			1
+time	4	names	kernels	arrays(2e5)	1016	0			1
+time	4	names	kernels	strings(4e4)	415	0			1
+time	4	names	kernels	json(2e4 x5)	1250	0			1
+time	4	names	kernels	total	6904	0	6613.808		1
+time	4	all	kernels	fib(27)	159	0			1
+time	4	all	kernels	sieve(2e6)	1757	0			1
+time	4	all	kernels	objects(3e5)	1412	0			1
+time	4	all	kernels	arrays(2e5)	705	0			1
+time	4	all	kernels	strings(4e4)	316	0			1
+time	4	all	kernels	json(2e4 x5)	782	0			1
+time	4	all	kernels	total	5131	0	5100.216		1
+time	5	base	first	053	4416.089	3284.530	3879.352		1
+time	5	base	later	053	7535.946	5298.886	4364.191		1
+time	5	env	first	053	5031.563	3846.330	4311.182		1
+time	5	env	later	053	7461.392	5186.720	4406.309		1
+time	5	names	first	053	4620.990	3433.041	3863.810		1
+time	5	names	later	053	7102.733	4849.986	4354.212		1
+time	5	all	first	053	4714.999	3509.188	4380.391		1
+time	5	all	later	053	7340.396	5260.763	4117.524		1
+time	5	base	first	119	7720.542	5304.320	4747.463		1
+time	5	base	later	119	4912.688	3438.324	4812.794		1
+time	5	env	first	119	7932.268	5456.259	4776.968		1
+time	5	env	later	119	4774.624	3321.728	4587.482		1
+time	5	names	first	119	7134.977	4929.425	4707.576		1
+time	5	names	later	119	4405.608	3184.511	4101.765		1
+time	5	all	first	119	7012.707	4917.891	4856.504		1
+time	5	all	later	119	4855.668	3626.870	4113.268		1
+time	5	base	first	129	3810.884	2557.508	3576.158		1
+time	5	base	later	129	4009.475	2643.919	4010.022		1
+time	5	env	first	129	4032.872	2683.734	3953.159		1
+time	5	env	later	129	4042.830	2711.327	4042.592		1
+time	5	names	first	129	3819.264	2413.474	3646.218		1
+time	5	names	later	129	3125.013	2019.468	3125.259		1
+time	5	all	first	129	4070.776	2740.704	4068.923		1
+time	5	all	later	129	3944.401	2662.360	3944.644		1
+time	5	base	first	135	13443.652	2304.802	12087.708		1
+time	5	base	later	135	13992.045	2320.323	12287.817		1
+time	5	env	first	135	8136.578	1657.689	7741.390		1
+time	5	env	later	135	11196.457	2677.721	9227.524		1
+time	5	names	first	135	9380.302	2170.321	8549.473		1
+time	5	names	later	135	10131.493	2307.656	8768.923		1
+time	5	all	first	135	9864.646	2551.898	8830.671		1
+time	5	all	later	135	10024.117	2384.199	8862.499		1
+time	5	base	first	171	4802.881	2434.653	4342.238		1
+time	5	base	later	171	4543.452	2260.154	4387.126		1
+time	5	env	first	171	4761.981	2293.611	4443.965		1
+time	5	env	later	171	4530.608	2102.031	4338.732		1
+time	5	names	first	171	5051.517	2585.138	4479.076		1
+time	5	names	later	171	5457.035	2395.463	4247.687		1
+time	5	all	first	171	5153.606	2536.445	4285.537		1
+time	5	all	later	171	5952.116	3170.214	4379.678		1
+time	5	base	first	173	2314.181	598.999	1523.866		1
+time	5	base	later	173	1765.953	560.123	1532.010		1
+time	5	env	first	173	2172.037	701.587	1495.904		1
+time	5	env	later	173	1668.963	674.499	1371.591		1
+time	5	names	first	173	1530.276	479.177	1447.923		1
+time	5	names	later	173	1523.260	413.723	1457.068		1
+time	5	all	first	173	1468.632	459.943	1330.141		1
+time	5	all	later	173	1722.584	641.701	1318.567		1
+time	5	base	first	175	14934.555	3169.343	13741.202		1
+time	5	base	later	175	11517.002	2255.133	11515.874		1
+time	5	env	first	175	9194.872	3073.832	8083.437		1
+time	5	env	later	175	6599.119	2282.622	6596.353		1
+time	5	names	first	175	8067.523	2927.539	7675.932		1
+time	5	names	later	175	6159.015	2198.259	6158.969		1
+time	5	all	first	175	7400.688	2657.311	7370.901		1
+time	5	all	later	175	7532.860	2593.781	7531.482		1
+time	5	base	first	184	4443.764	2488.809	4443.207		1
+time	5	base	later	184	5527.293	2854.411	5496.186		1
+time	5	env	first	184	5384.415	2964.226	5379.629		1
+time	5	env	later	184	6525.546	3471.397	5944.432		1
+time	5	names	first	184	4761.944	2679.599	4664.321		1
+time	5	names	later	184	6486.630	3625.815	6112.872		1
+time	5	all	first	184	4893.946	2499.718	4879.060		1
+time	5	all	later	184	5631.562	3056.966	5400.348		1
+time	5	base	kernels	fib(27)	139	0			1
+time	5	base	kernels	sieve(2e6)	1701	0			1
+time	5	base	kernels	objects(3e5)	2139	0			1
+time	5	base	kernels	arrays(2e5)	1036	0			1
+time	5	base	kernels	strings(4e4)	356	0			1
+time	5	base	kernels	json(2e4 x5)	1247	0			1
+time	5	base	kernels	total	6618	0	6601.589		1
+time	5	env	kernels	fib(27)	180	0			1
+time	5	env	kernels	sieve(2e6)	1830	0			1
+time	5	env	kernels	objects(3e5)	2039	0			1
+time	5	env	kernels	arrays(2e5)	1044	0			1
+time	5	env	kernels	strings(4e4)	376	0			1
+time	5	env	kernels	json(2e4 x5)	1213	0			1
+time	5	env	kernels	total	6682	0	6598.332		1
+time	5	names	kernels	fib(27)	196	0			1
+time	5	names	kernels	sieve(2e6)	1866	0			1
+time	5	names	kernels	objects(3e5)	1802	0			1
+time	5	names	kernels	arrays(2e5)	762	0			1
+time	5	names	kernels	strings(4e4)	246	0			1
+time	5	names	kernels	json(2e4 x5)	737	0			1
+time	5	names	kernels	total	5609	0	5596.729		1
+time	5	all	kernels	fib(27)	124	0			1
+time	5	all	kernels	sieve(2e6)	1117	0			1
+time	5	all	kernels	objects(3e5)	1181	0			1
+time	5	all	kernels	arrays(2e5)	553	0			1
+time	5	all	kernels	strings(4e4)	202	0			1
+time	5	all	kernels	json(2e4 x5)	707	0			1
+time	5	all	kernels	total	3884	0	3883.994		1

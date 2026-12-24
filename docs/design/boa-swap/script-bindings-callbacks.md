@@ -107,38 +107,16 @@ The hand copy differs from the generated text in two places: `D` is not written 
 `call_setup` is `in_callback_realm` with a report that writes the exception down. The settings stack is not entered
 (`run_a_script` asks for the `DomHelpers` of a `D`).
 
-## `function-realm`: the answer is that Boa enters and reports in the wrong realm
+## `function-realm`: a callback is entered and reported in the function's realm
 
 The test that decides the topic (milestone-3.md, section 5): a function that script made in a second realm (world 1)
 is called as a callback from the first (world 0), and throws. Two things are asked: **in which realm the call runs**
 (what `EnterRealm` entered) and **to which world's global the exception is reported**.
 
-Result: **world 0 for both, the caller's, and not world 1, the function's.** `AutoRealm::new` on the function enters the
-current realm, because `realm_of` (`preck/js/src/boa/object.rs`) finds the realm of a wrapper, of an object made by
-`JS_NewObject`, or of a global, and for any other object (a function that script made) the current realm; Boa keeps
-`JsObject::get_function_realm` `pub(crate)`, so there is no better answer (`stand-in-slice-1.md`, row 7).
-`AutoRealm::new` made no difference to the answer; it is the reason for it.
-
-What it costs: the callee runs in its own realm either way (Boa runs a function in the realm that made it), and it throws
-its own `Error`. What is wrong is the rest of `call_setup`: native code that the callee calls and that reads the current
-realm sees world 0, and an exception that `Report` is meant to give to the callback's global is given to the caller's.
-The browser has one realm per page today, so this shows only when a second realm exists (an `<iframe>`, a worker's
-global, milestone 9's second worlds).
-
-**The request for the fork (`Preckster/boa`), for the orchestrator to decide:** a topic `function-realm`, one change,
-in `core/engine/src/object/operations.rs`:
-
-```rust
-// before
-pub(crate) fn get_function_realm(&self, context: &mut Context) -> JsResult<Realm> {
-// after
-pub fn get_function_realm(&self, context: &mut Context) -> JsResult<Realm> {
-```
-
-(the body is unchanged: it already follows bound functions and proxies, as the specification's `GetFunctionRealm`
-does). Then `realm_of` in the stand-in uses it in place of `ctx.realm().clone()` for an object that is a function.
-`a_callback_made_in_a_second_realm_is_called_in_that_realm_and_reported_to_its_global` (`#[ignore]`, run with
-`--ignored`) asserts the right answer, `(Some(1), Some(1))`, and fails today with `(Some(0), Some(0))`;
-`…_is_entered_and_reported_in_the_current_realm_until_the_fork_says_better` asserts the answer of today and fails when
-the pin has the topic, which is the signal to turn the one into the other. Not tested against a patched fork: the
-request is the reading of the code, and the test is what proves it.
+Boa 0.22 keeps `JsObject::get_function_realm` to itself, so the answer was world 0 for both, the caller's, and
+`call_setup` reported to the wrong global. The fork's topic `function-realm` (issue #616) makes it public, and
+`realm_of` (`preck/js/src/boa/object.rs`) asks it for every object that can be called (except the objects made by
+`JS_NewObject` and the wrappers, which record their realm). The answer is now world 1 for both, as the standard says
+(`a_callback_made_in_a_second_realm_is_called_in_that_realm_and_reported_to_its_global`). Bound functions and proxies
+are followed; for a revoked proxy, which has no realm, the current one is entered
+(`the_realm_of_a_function_is_the_one_that_made_it` in `preck/js/tests/evaluate_script.rs`).

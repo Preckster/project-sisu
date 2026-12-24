@@ -9,7 +9,7 @@
 
 use std::process::{Command, Output};
 
-const SOURCE: &str = "https://github.com/Preckster/project-sisu";
+const SOURCE: &str = "https://github.com/preck-dev/project-sisu";
 
 /// What the page says about the engine: this program starts it, and does not contain it.
 const STARTS_SERVO: &str =

@@ -1,0 +1,121 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# How large an SVG picture may be
+
+A small SVG file can need very much memory. Its document type can hold a long entity that the file then uses thousands of times, and the parser writes it out each time. Drawing programs write short entities, so a file cannot be refused for having some. This page says what limits there are for the SVG pictures of `<img>`, of CSS and of an inline `<svg>` (issue #804), and why they have these sizes.
+
+## The limits
+
+Both are asked before the picture is parsed (`svg_source` in `components/net/image_cache.rs`). A picture beyond one of them is broken like a file that cannot be read: `<img>` fires `error`. The page's console says why. A third limit is on [what a picture grows to](#what-a-picture-grows-to) by using its own parts.
+
+| Limit | Size | What counts |
+| --- | --- | --- |
+| Entities | 16 MB | What the entities of one file could add to it. The same function as for the files of `<use>` ([`inline-svg-css.md`](inline-svg-css.md)), in `components/pixels/svg_entities.rs`. |
+| Whole source | 32 MB | The file, unpacked if it is compressed, with what its entities could add, and with every SVG in a `data:` address inside of it. |
+
+**Why two.** The parser unpacks a compressed SVG by itself, without a limit, and it parses an SVG in a `data:` address inside of the picture again for each `<use>` of it. Either would go round a limit on the entities of the file alone. So each such source goes through the same check, and all of them share the 32 MB. If one inside is refused, the whole picture is broken. A file that is compressed twice is refused too, because the parser would unpack it a second time.
+
+**Why 16 MB.** An old drawing with 50,000 shapes that each take their style from an entity of 300 bytes stays below it. The file of Adobe Illustrator 16 in the tests has eight entities that are far shorter.
+
+**Why 32 MB.** It leaves room for the 16 MB of the entities and as much again. The largest drawing in our tests has 2.4 MB. The memory follows the size of the source, so a larger limit would cost more than it is worth: 32 MB of the smallest elements take 643 MB until they are refused, 64 MB take 1.2 GB.
+
+## An ordinary `<img>`, before and after
+
+A page with one `<img>` in a debug build of `servoshell`, headless, in a control group that may use 2 GB and no swap, 23 December 2026. The figure is the highest memory use of the group.
+
+| File | With its entities | Before | After |
+| --- | --- | --- | --- |
+| 80 bytes, used 50 times | 4 kB more | 243 MB, shown | 245 MB, shown |
+| 80 kB, used 5,000 times (160 kB) | 400 MB | 717 MB | 247 MB, broken |
+| 200 kB, used 12,000 times (392 kB) | 2.4 GB | over 2 GB: **the browser is killed** | 248 MB, broken |
+
+## Elements and path data
+
+The highest memory use of a process that only parses one file with `usvg` 0.50, release build. The process holds the source itself too.
+
+| File | Source | Memory | Time |
+| --- | --- | --- | --- |
+| Entity of 80 kB, used 200 times | 83 kB | 18 MB | under 0.1 s |
+| Entity of 80 kB, used 5,000 times | 160 kB | 385 MB | 1.1 s |
+| Entity of 200 kB, used 12,000 times | 392 kB | 2.3 GB | 6.8 s |
+| 250,000 `<g/>` | 1.0 MB | 63 MB | 0.1 s |
+| 900,000 `<g/>` | 3.6 MB | 221 MB | 0.4 s |
+| 900,000 `<rect>` | 25 MB | 448 MB | 1.2 s |
+| 1,200,000 `<rect>` | 34 MB | 382 MB, refused by the parser | 0.4 s |
+| 8,000,000 `<g/>` | 32 MB | 643 MB, refused by the parser | 0.7 s |
+| 16,000,000 `<g/>` | 64 MB | 1.2 GB, refused by the parser | 1.5 s |
+| Path with 2,000,000 lines | 4.0 MB | 32 MB | 0.1 s |
+| Path with 8,000,000 lines | 16 MB | 113 MB | 0.4 s |
+| Path with 16,000,000 lines | 32 MB | 189 MB | 0.7 s |
+| Path with 32,000,000 lines | 64 MB | 339 MB | 1.5 s |
+| Path with 40,000 lines, used 5,000 times | 190 kB | **1.8 GB** | 9.3 s |
+
+- **Elements** need no limit of their own. `usvg` refuses a drawing with more than a million, but only after the whole file has been read, so the memory until then follows the source. The 32 MB bound that at about 650 MB.
+- **Path data** needs none either: 189 MB for the longest path that the limit allows.
+- **A long path that many `<use>` repeat is not bounded by this.** The parser makes a copy of the path for each of them. It needs no entities and the source is small, so neither limit sees it. The next section is about the limit for this.
+
+## What a picture grows to
+
+A small file can use a part of itself thousands of times, and `usvg` writes the part out each time. So the work that a picture is for the parser is counted before `usvg` gets it (issue #897, `components/net/svg_work.rs`). The count goes through the picture in the order in which `usvg` does, without making anything, and stops as soon as it is beyond the limit.
+
+**The limit is 96 × 1024 × 1024 units**, about 101 million. One unit is about one byte of path data: some 20 ns, and at most about 8 bytes of memory. A picture just below the limit takes one to four seconds, the count included. The largest memory use that was measured below it is 615 MB. A picture beyond it is broken like a file that cannot be read, and the page's console says why.
+
+| Part | What is counted |
+| --- | --- |
+| `<use>` | Its content each time, also inside of another `<use>`. |
+| Clip paths, masks, patterns, filters | Once, if `usvg` can share them: their coordinates are those of the picture, and something in them is surely drawn. Otherwise for each shape that has them. |
+| Visits | At its end `usvg` goes through the whole picture several times, and through a shared resource again for each element that has it, with all the resources inside of it. Each element counts 4 units for each such visit. |
+| Markers | For each corner of each line. |
+| Gradients | The stops for each shape. |
+| Text | Each character, again for each style in the same piece of text, and the square of its length. Spaces count one by one if `xml:space` keeps them. |
+| Paint of a text | Once for each path that the text becomes: one for each character with an `x` or `y` of its own, one more for each emoji, and as many again for each line of `text-decoration`, with the paint of the element that asks for the line. `usvg` keeps a text in three forms, so a pattern or a gradient that cannot be shared counts three times for each path. Only one of the three is looked for in the lists at the end. |
+| Style sheets | The matching of each selector, the copies of the declarations for a list of selectors, and the search for the line at the end of each value. |
+| SVG pictures inside | All their own work, each time they are used. |
+| Depth | 500 levels of elements, together with the SVG pictures inside. A mask, pattern, marker, filter or clip path inside of another one counts for ten more, and an SVG picture inside for twenty more. A shared resource counts as deep as each place where it is used. |
+
+Where the count cannot know what `usvg` does, it takes the larger number. So it can refuse a picture that the parser would manage.
+
+Before the XML is read, a file with more than 500 attributes on one element, or more than 500 names of namespaces, is refused: `roxmltree` compares each with all the others.
+
+**This bounds reading a picture, not drawing it.** Drawing is issue #978.
+
+### Beyond the limit
+
+A process that only reads one file, `usvg` 0.50, release build, on shared build machines, 23 and 24 December 2026. The times are of the clock, so they are rough: on a busy machine some were twice as long, and the slowest picture below the limit (200,000 `<rect>` and 500 classes) took 7 s, the count included. "Count" is the time until the picture is refused.
+
+| File | Source | Units | Parser: memory | Parser: time | Count |
+| --- | --- | --- | --- | --- | --- |
+| Path with 40,000 lines, used 5,000 times | 234 kB | 801 M | 1.8 GB | 11.0 s | 0.1 s |
+| Clip paths in clip paths, twice each, 17 levels | 2 kB | 1,792 M | 381 MB | 12.9 s | 0.1 s |
+| Masks in masks, twice each, 17 levels | 2 kB | 1,792 M | 381 MB | 13.3 s | 0.1 s |
+| Shared clip paths that use each other, 24 levels | 3 kB | 290 M | 4 MB | 2.1 s | under 0.1 s |
+| The same, 40 levels | 6 kB | - | - | over 40 s | under 0.1 s |
+| Clip path of 20,000 shapes that 5,000 shapes share | 781 kB | 404 M | 17 MB | 3.0 s | under 0.1 s |
+| Masks in masks, 5,000 levels | 344 kB | too deep | **uses up the stack; the process ends** | - | under 0.1 s |
+| 10,000 gradients, each with the stops of the next | 866 kB | 3,206 M | 14 MB | 36.8 s | 0.2 s |
+| Text of 120,000 characters | 117 kB | 731 M | 141 MB | 12.8 s | under 0.1 s |
+| Text of 5,000 letters, each with its place, painted with a pattern of 1,000 shapes | 42 kB | 1,395 M | 2.8 GB | 3.3 s | under 0.1 s |
+| 5,000 selectors with 5,000 declarations | 29 kB | 132 M | 962 MB | 0.8 s | under 0.1 s |
+| Selector with 12 ancestors, for a shape 60 levels deep | under 1 kB | - | - | over 40 s | 2.5 s |
+| Element with 50,000 attributes | 477 kB | - | 10 MB | 3.5 s | under 0.1 s |
+
+### Below the limit
+
+| File | Of the limit | Memory | Count | Parser |
+| --- | --- | --- | --- | --- |
+| 900,000 `<rect>` | 0.8 | 451 MB | 0.4 s | 2.0 s |
+| 500 shapes with a mask of 40,000 lines that cannot be shared | 0.8 | 180 MB | 0.1 s | 1.3 s |
+| Marker with 40,000 lines at 500 corners | 0.8 | 181 MB | under 0.1 s | 1.5 s |
+| 200,000 `<rect>` and 500 classes | 0.9 | 133 MB | 1.7 s | 1.9 s |
+| 4,000 selectors with 4,000 declarations | 0.8 | 615 MB | 0.4 s | 0.4 s |
+| Clip path of 20,000 shapes that 1,000 shapes share | 0.8 | 13 MB | under 0.1 s | 0.6 s |
+| 5,000 labels of ten letters, each letter with its place, painted with a gradient | 0.9 | 158 MB | under 0.1 s | 0.9 s |
+| Text of 300 letters, each with its place, painted with a pattern of 1,000 shapes | 0.8 | 171 MB | under 0.1 s | 0.2 s |
+
+### Real files
+
+The count went over 1,962 SVG files of this repository. (`France.svg` is not among them: it is not UTF-8, so `usvg` cannot read it.) The largest is `SierpinskiCarpet.svg`, symbols that use symbols: 77 million units, 0.8 of the limit. The map `MtSaintHelens.svg` has 2.8 million, the map `WorldIso.svg` (2.4 MB) 2.4 million, and the icons of Font Awesome 0.8 million. `Worldcup.svg` of Illustrator holds whole fonts in its style sheet. The content of such `data:` addresses is left out of the count of values, or that file would be refused. The tests load files of drawing programs, maps and an icon sheet.

@@ -32,8 +32,8 @@ use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
-    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericSend, GenericSender,
-    SendResult,
+    self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
+    GenericSender, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -818,6 +818,15 @@ pub enum FetchChannels {
 pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
+    /// The page is gone: forget the answers that are kept for its preloads and that no request
+    /// has used. Only the constellation sends this.
+    ForgetPreloadsOfPage(PipelineId),
+    /// The last private page is closed: cancel every request of private pages and drop all
+    /// that is kept for them. Only the constellation sends this.
+    EndPrivateSession,
+    /// No page of an ended private session is left: its thread may end. Only the constellation
+    /// sends this.
+    RetirePrivateSession,
     /// Set the minimum number of bytes to be sent before response reading is suspended.
     /// This has no effect outside HTTP or if backpressure was never requested to begin with.
     /// See [`crate::request::BackpressureMode`] for more details.
@@ -1029,10 +1038,10 @@ impl FetchThread {
                     };
 
                     if core_resource_thread.send(message).is_err() {
-                        // In this case the connection with the resource threads has been
-                        // broken, so just assume that we are shutting down as any further
-                        // messaging is likely to be unreliable.
-                        break;
+                        // The network thread of this request has ended: that of a private
+                        // session ends while the browser runs. Only this request fails.
+                        Self::fail(request_builder_id, callback);
+                        continue;
                     }
 
                     let preexisting_fetch =
@@ -1079,6 +1088,20 @@ impl FetchThread {
                 Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
             }
         }
+    }
+
+    /// Answer a request that no network thread took.
+    fn fail(request_id: RequestId, mut callback: BoxedFetchCallback) {
+        let error = NetworkError::ConnectionFailure;
+        callback(FetchResponseMsg::ProcessResponse(
+            request_id,
+            Err(error.clone()),
+        ));
+        callback(FetchResponseMsg::ProcessResponseEOF(
+            request_id,
+            Err(error),
+            ResourceFetchTiming::new(ResourceTimingType::Error),
+        ));
     }
 
     fn fetch_async(
@@ -1140,6 +1163,25 @@ pub fn fetch_async(
     callback: BoxedFetchCallback,
 ) {
     FetchThread::fetch_async(core_resource_thread, request, response_init, callback);
+}
+
+/// Ask the resource thread for `request`, for a thread that then waits for the answer on the
+/// channel that is given back.
+///
+/// The resource thread ends while the engine shuts down, and a worker's thread may still be running
+/// then. A request that cannot be sent is a network error.
+pub fn send_blocking_fetch(
+    core_resource_thread: &CoreResourceThread,
+    request: RequestBuilder,
+) -> Result<GenericReceiver<FetchResponseMsg>, NetworkError> {
+    let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
+    core_resource_thread
+        .send(CoreResourceMsg::Fetch(
+            request,
+            FetchChannels::ResponseMsg(action_sender),
+        ))
+        .map_err(|_| NetworkError::ConnectionFailure)?;
+    Ok(action_receiver)
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the
@@ -1350,6 +1392,8 @@ pub enum NetworkError {
     BlobURLStoreError(String),
     HttpError(String),
     DecompressionError,
+    /// The connection was reset or closed during the TLS handshake, on two tries.
+    HandshakeCutOff,
 }
 
 impl fmt::Debug for NetworkError {
@@ -1398,6 +1442,9 @@ impl fmt::Debug for NetworkError {
             },
             NetworkError::HttpError(s) => write!(f, "HTTP failure: {}", s),
             NetworkError::DecompressionError => write!(f, "Decompression error"),
+            NetworkError::HandshakeCutOff => {
+                write!(f, "Connection cut off while encryption was being set up")
+            },
         }
     }
 }

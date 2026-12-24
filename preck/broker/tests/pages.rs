@@ -15,24 +15,31 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
-use paint_api::PaintMessage;
+use euclid::{Point2D, Rect, Size2D};
+use net_traits::request::{BodySource, RequestBody, UnreadableReport};
+use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{ProcessRecord, paint};
+use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
-use servo_base::generic_channel::channel;
+use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
     PipelineNamespaceId, WebViewId,
 };
 use servo_constellation_traits::{
-    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, KeyboardScroll, LoadData,
-    LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage as M,
-    SessionHistoryTraversalRequest, TraversalDirection,
+    HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
+    ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
-use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
+use webrender_api::{
+    ExternalImageData, ExternalImageId, ExternalImageType, FontInstanceKey, FontInstanceOptions,
+    FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace, ImageBufferKind,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, NativeFontHandle,
+    PipelineId as WebRenderPipelineId,
+};
 
 /// The namespace of the numbers that the content process makes for itself.
 const OWN_NAMESPACE: u32 = 9;
@@ -117,7 +124,6 @@ fn iframe_load(
             browsing_context_id: new_context,
             webview_id: webview,
             new_pipeline_id: new_pipeline,
-            is_private: false,
             inherited_secure_context: None,
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),
@@ -153,6 +159,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("SetFinalUrl", M::SetFinalUrl(own())),
             ("ActivateDocument", M::ActivateDocument),
             ("DiscardDocument", M::DiscardDocument),
+            ("DiscardLeftPage", M::DiscardLeftPage),
             ("PipelineExited", M::PipelineExited),
             ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         ]
@@ -452,6 +459,49 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     }
 }
 
+/// Checks 2 and 3 of the client-storage channel are not on a connection that the constellation
+/// hands to that thread (`NewClientStorageConnection`), so `constellation::check` refuses it: for
+/// another site and for the process's own. It names no other page.
+#[test]
+fn check_15_a_connection_to_storage_that_goes_round_the_gate_is_refused() {
+    let world = world();
+    for of in [own(), other()] {
+        // The end of the process: it learns that the connection is closed when the first
+        // process drops what it holds of it.
+        struct Dropped(std::sync::mpsc::Sender<()>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (sender, dropped) = std::sync::mpsc::channel();
+        let guard = Dropped(sender);
+        let client = GenericCallback::new(move |_| {
+            let _ = &guard;
+        })
+        .expect("a callback");
+        let message = M::NewClientStorageConnection(origin(&of), client);
+        assert!(constellation::named(&message).is_empty());
+        let before = world.record.refused();
+        let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+        assert!(passed.is_none(), "a connection for {of}");
+        assert_eq!(world.record.refused(), before + 1);
+        let refusals = world.record.refusals();
+        let refusal = refusals.last().expect("a refusal");
+        assert_eq!(refusal.message, "NewClientStorageConnection");
+        assert!(
+            refusal.reason.contains("does not go through its gate"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(
+            dropped.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(()),
+            "the process's end is closed"
+        );
+    }
+}
+
 /// The origin that a load names as its initiator is of a site that the sender holds
 /// (`constellation::load_data`, issue #408). The constellation passes it on to the process that
 /// runs the new page, which makes the navigation's request for it (check 7); the sender must not
@@ -697,7 +747,7 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
     let (message, _received) = a_navigation_of(&world, world.page, own());
     let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
     the_network_answers(&world, passed, world.page, &elsewhere, None);
-    assert_eq!(says(&world, M::SetFinalUrl(elsewhere.clone())), Ok(()));
+    assert_eq!(says(&world, M::SetFinalUrl(elsewhere)), Ok(()));
 
     // The same page's navigation again (the name is used up): refused. The process cannot make
     // the network answer it again, so a bank's address is not one that it can have noted.
@@ -823,6 +873,52 @@ impl Pages for Stranger {
 }
 
 #[test]
+fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
+    // The `IFrameVisibleParts` arm of `constellation::check`, and `constellation::named`.
+    let world = world();
+    let frame = context(1, 10);
+    let message = |visible_part| {
+        (
+            world.webview,
+            world.page,
+            M::IFrameVisibleParts(vec![IFrameVisiblePart {
+                browsing_context_id: frame,
+                visible_part,
+            }]),
+        )
+    };
+    let rect =
+        |x, y, width, height| Some(Rect::new(Point2D::new(x, y), Size2D::new(width, height)));
+
+    assert!(constellation::check(&world.record, &message(None)).is_ok());
+    // Edge to edge is in view, as `IntersectionObserver` counts it.
+    assert!(constellation::check(&world.record, &message(rect(0., 0., 0., 0.))).is_ok());
+    assert!(constellation::check(&world.record, &message(rect(0., 300., 300., 100.))).is_ok());
+    for bad in [
+        rect(f32::NAN, 0., 1., 1.),
+        rect(0., f32::INFINITY, 1., 1.),
+        rect(0., 0., f32::NAN, 1.),
+        rect(0., 0., 1., f32::INFINITY),
+        rect(0., 0., -1., 1.),
+        rect(0., 0., 1., -1.),
+    ] {
+        assert!(
+            constellation::check(&world.record, &message(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+
+    let known = |frames: &[BrowsingContextId]| Known {
+        pipelines_in_group: HashSet::new(),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: frames.iter().copied().collect(),
+        top_level: true,
+    };
+    assert!(constellation::check_named(&known(&[frame]), &message(None)).is_ok());
+    assert!(constellation::check_named(&known(&[]), &message(None)).is_err());
+}
+
+#[test]
 fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsing_context_group() {
     // `constellation::named` and `constellation::check_named`.
     let world = world();
@@ -854,7 +950,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "IsCurrentlyFullyActive",
             M::IsCurrentlyFullyActive(in_group_page, active_sender.clone()),
-            M::IsCurrentlyFullyActive(outside_page, active_sender.clone()),
+            M::IsCurrentlyFullyActive(outside_page, active_sender),
         ),
         (
             "ForwardKeyboardScroll",
@@ -877,12 +973,12 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "GetTopForBrowsingContext",
             M::GetTopForBrowsingContext(in_group_context, top_sender.clone()),
-            M::GetTopForBrowsingContext(outside_context, top_sender.clone()),
+            M::GetTopForBrowsingContext(outside_context, top_sender),
         ),
         (
             "GetChildBrowsingContextCount",
             M::GetChildBrowsingContextCount(in_group_context, count_sender.clone()),
-            M::GetChildBrowsingContextCount(outside_context, count_sender.clone()),
+            M::GetChildBrowsingContextCount(outside_context, count_sender),
         ),
         (
             "PostMessage",
@@ -1019,6 +1115,290 @@ fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() 
 fn painting(world: &World, message: PaintMessage) -> Result<(), String> {
     paint::check(&world.record, &message)
         .map_err(|refused| format!("{}: {}", refused.message, refused.reason))
+}
+
+#[test]
+fn check_18_a_font_instance_names_few_variations() {
+    // `paint::check`: the instance of a web font does not pass the font service, so its
+    // variations are counted here.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    assert!(paint::rule(&world.record, add_font(painter, font_of(painter, 1))).is_some());
+    let instance = |count: usize| {
+        PaintMessage::AddFontInstance(
+            painter,
+            instance_of(painter, 1),
+            font_of(painter, 1),
+            16.0,
+            FontInstanceOptions::default(),
+            FontInstancePlatformOptions::default(),
+            vec![FontVariation { tag: 0, value: 1.0 }; count],
+        )
+    };
+    assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
+    assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
+}
+
+fn font_of(painter: PainterId, number: u32) -> FontKey {
+    FontKey(painter.into(), number)
+}
+
+fn instance_of(painter: PainterId, number: u32) -> FontInstanceKey {
+    FontInstanceKey(painter.into(), number)
+}
+
+fn add_font(painter: PainterId, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFont(
+        painter,
+        font,
+        Arc::new(GenericSharedMemory::from_bytes(b"a font")),
+        0,
+    )
+}
+
+fn add_instance(painter: PainterId, instance: FontInstanceKey, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFontInstance(
+        painter,
+        instance,
+        font,
+        16.0,
+        FontInstanceOptions::default(),
+        FontInstancePlatformOptions::default(),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted() {
+    // `paint::check` and `paint::rule` (#968): WebRender `assert!`s that it knows the font.
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let font = font_of(painter, 1);
+    let instance = instance_of(painter, 2);
+    let passes = |message| paint::rule(record, message).is_some();
+
+    assert!(!passes(add_instance(painter, instance, font)));
+    assert!(passes(add_font(painter, font)));
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // Another process of the same window has not added it.
+    let another = ProcessRecord::quiet("test");
+    another.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    another.hold_url(&own());
+    another.hold_pipeline(world.page, world.webview, &own());
+    assert!(paint::rule(&another, add_instance(painter, instance, font)).is_none());
+    assert_eq!(another.refused(), 1);
+    // And cannot delete it, or its instance: painting does not hear of them.
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        &another,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("what is left of the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+    assert_eq!(another.refused(), 2);
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // What a process added, it deletes, and only that of what it names.
+    let refused = record.refused();
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(
+            painter,
+            vec![font, font_of(painter, 3)],
+            vec![instance, instance_of(painter, 4)],
+        ),
+    ) else {
+        panic!("the message passes");
+    };
+    assert_eq!((fonts, instances), (vec![font], vec![instance]));
+    assert_eq!(record.refused(), refused + 1);
+    // Deleted.
+    assert!(!passes(add_instance(painter, instance, font)));
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+}
+
+#[test]
+fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let elsewhere = PainterId::from(world.foreign_webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    assert!(!passes(add_font(painter, font_of(elsewhere, 1))));
+    assert!(passes(add_font(painter, font_of(painter, 1))));
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+    // A font of this window in a message for another is not that window's.
+    record.hold_pipeline(PipelineId::new(), world.foreign_webview, &own());
+    assert!(!passes(add_instance(
+        elsewhere,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+}
+
+#[test]
+fn check_18_a_process_adds_a_bounded_number_of_fonts_and_instances() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    let most = MOST_FONT_KEYS as u32;
+    for number in 0..most {
+        assert!(passes(add_font(painter, font_of(painter, number))));
+    }
+    assert!(!passes(add_font(painter, font_of(painter, most))));
+    // One that it has already is not one more.
+    assert!(passes(add_font(painter, font_of(painter, 0))));
+    let font = font_of(painter, 0);
+    for number in 0..most {
+        assert!(passes(add_instance(
+            painter,
+            instance_of(painter, number),
+            font
+        )));
+    }
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(painter, most),
+        font
+    )));
+    assert!(passes(add_instance(painter, instance_of(painter, 0), font)));
+}
+
+#[test]
+fn check_18_a_system_font_is_added_by_the_first_process_only() {
+    // The handle names a file, which painting opens.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::AddSystemFont(
+        painter,
+        font_of(painter, 1),
+        NativeFontHandle {
+            path: "a-file-of-the-first-process".into(),
+            index: 0,
+        },
+    );
+    assert!(painting(&world, message).is_err());
+}
+
+/// An `UpdateImages` of the process's own window.
+fn update_images(world: &World, updates: Vec<ImageUpdate>) -> Result<(), String> {
+    painting(
+        world,
+        PaintMessage::UpdateImages(PainterId::from(world.webview), updates.into()),
+    )
+}
+
+/// 4 by 3 pixels of 4 bytes: 48 bytes.
+fn small_image() -> ImageDescriptor {
+    ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
+}
+
+/// The key of an image that [`world_with_images`] has added.
+const ADDED: ImageKey = ImageKey(IdNamespace(3), 9);
+
+/// A process that has the keys 1 and 2 of its window, and an image in painting, [`ADDED`].
+fn world_with_images() -> World {
+    let world = world();
+    let new = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    world.record.hold_image_keys(new);
+    world.record.hold_image_keys([ADDED]);
+    let data = SerializableImageData::Raw(GenericSharedMemory::from_byte(0, 48));
+    let add = ImageUpdate::AddImage(ADDED, small_image(), data, false);
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::UpdateImages(painter, vec![add].into());
+    assert!(paint::rule(&world.record, message).is_some());
+    world
+}
+
+/// Each update that carries the data of an image, with `data` made for each, as a process of
+/// [`world_with_images`] may name it.
+fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, ImageUpdate); 2] {
+    let new = ImageKey::new(IdNamespace(3), 1);
+    [
+        (
+            "AddImage",
+            ImageUpdate::AddImage(new, small_image(), data(), false),
+        ),
+        (
+            "UpdateImage",
+            ImageUpdate::UpdateImage(ADDED, small_image(), data(), None),
+        ),
+    ]
+}
+
+#[test]
+fn check_18_an_external_image_is_the_first_processs_own() {
+    // `paint::image`.
+    let world = world_with_images();
+    for image_type in [
+        ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
+        ExternalImageType::Buffer,
+    ] {
+        let external = || {
+            SerializableImageData::External(ExternalImageData {
+                id: ExternalImageId(1),
+                channel_index: 0,
+                image_type,
+                normalized_uvs: false,
+            })
+        };
+        for (name, update) in updates_with(external) {
+            // After an update that may be sent: each one is looked at.
+            let delete = ImageUpdate::DeleteImage(ADDED);
+            let refused = update_images(&world, vec![delete, update]).expect_err(name);
+            assert!(refused.contains("external image"), "{name}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn check_18_an_image_lies_within_its_data() {
+    // `paint::image_of`. What it asks of a descriptor is `check_image_descriptor`, which has tests
+    // of its own beside it.
+    let world = world_with_images();
+    let pixels =
+        |length| move || SerializableImageData::Raw(GenericSharedMemory::from_byte(0, length));
+    for (name, update) in updates_with(pixels(48)) {
+        assert_eq!(update_images(&world, vec![update]), Ok(()), "{name}");
+    }
+    for (name, update) in updates_with(pixels(47)) {
+        assert!(update_images(&world, vec![update]).is_err(), "{name}");
+    }
+
+    // A bundle: each of its images.
+    let bundle = |lengths: [usize; 2]| {
+        let images = lengths.iter().zip(1..).map(|(length, key)| {
+            (
+                ImageKey::new(IdNamespace(3), key),
+                small_image(),
+                vec![0; *length],
+            )
+        });
+        vec![ImageUpdate::AddImages(ImageBundle::new(images.collect()))]
+    };
+    assert_eq!(update_images(&world, bundle([48, 48])), Ok(()));
+    assert!(update_images(&world, bundle([47, 48])).is_err());
+    assert!(update_images(&world, bundle([48, 47])).is_err());
+
+    // What carries no data. The painter looks at where the frame of an animation is.
+    let without_data = vec![
+        ImageUpdate::UpdateImageForAnimation(ADDED, small_image()),
+        ImageUpdate::DeleteImage(ADDED),
+    ];
+    assert_eq!(update_images(&world, without_data), Ok(()));
 }
 
 #[test]
@@ -1195,6 +1575,7 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
             ("TitleChanged", M::TitleChanged(made, "a".into())),
             ("PipelineExited", M::PipelineExited),
             ("DiscardDocument", M::DiscardDocument),
+            ("DiscardLeftPage", M::DiscardLeftPage),
             (
                 "ReplaceHistoryState",
                 M::ReplaceHistoryState(HistoryStateId::new(), own()),
@@ -1397,8 +1778,8 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
 
     for (name, address) in [
         ("the bank's", bank.clone()),
-        ("another origin of its own site", login.clone()),
-        ("another scheme of its own origin", other_scheme.clone()),
+        ("another origin of its own site", login),
+        ("another scheme of its own origin", other_scheme),
     ] {
         for message in [
             M::PushHistoryState(state, address.clone()),
@@ -1416,10 +1797,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         says(&world, M::PushHistoryState(state, later.clone())),
         Ok(())
     );
-    assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, later.clone())),
-        Ok(())
-    );
+    assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
@@ -1443,7 +1821,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         (
             world.webview,
             world.page,
-            M::PushHistoryState(state, pushed.clone()),
+            M::PushHistoryState(state, pushed),
         ),
     );
     assert!(passed.is_some());
@@ -1473,11 +1851,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (
-                world.webview,
-                second,
-                M::PushHistoryState(state, at_second.clone())
-            )
+            (world.webview, second, M::PushHistoryState(state, at_second))
         )
         .is_some()
     );
@@ -1506,7 +1880,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .record
         .hold_answer_for_pipeline(world.page, &redirected);
     assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, redirected.clone())),
+        says(&world, M::ReplaceHistoryState(state, redirected)),
         Ok(())
     );
     // A page at `about:blank` (an iframe's first page) or `data:`, which have no origin to compare,
@@ -1543,7 +1917,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, bank.clone())
+            M::PushHistoryState(state, bank)
         )
         .is_err()
     );
@@ -1557,4 +1931,100 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         )
         .is_err()
     );
+}
+
+/// A body as a content process puts it into a load, saying that `report` is told of it.
+fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
+    let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(report);
+    Some(body)
+}
+
+/// The report of the body that is in `message` once the gate has passed it on.
+fn passed_report(world: &World, message: M) -> UnreadableReport {
+    let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+    let load = match passed {
+        Some((_, _, M::LoadUrl(load, ..))) => load,
+        Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => load.load_data,
+        Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
+        _ => panic!("the load was refused: {:?}", world.record.refusals()),
+    };
+    load.data.expect("a body").unreadable_report()
+}
+
+/// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
+/// carries a load.
+#[test]
+fn a_process_cannot_say_whom_is_told_of_its_body() {
+    let world = world();
+    let victim = ProcessRecord::quiet("victim");
+    let forged = victim.unreadable_report();
+    let (sender, _receiver) = channel().expect("a channel");
+
+    let mut load = load_of(own(), Some(world.page));
+    load.data = body_saying(forged);
+    let url_load = M::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default());
+
+    let mut iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        BrowsingContextId::new(),
+        url("about:blank"),
+    );
+    iframe.load_data.data = body_saying(forged);
+
+    let mut opened = load_of(own(), Some(world.page));
+    opened.data = body_saying(forged);
+    let auxiliary = M::CreateAuxiliaryWebView(
+        servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+            load_data: opened,
+            opener_webview_id: world.webview,
+            opener_pipeline_id: world.page,
+            response_sender: sender,
+        },
+    );
+
+    let messages = [url_load, M::ScriptNewIFrame(iframe), auxiliary];
+    for (counted, message) in messages.into_iter().enumerate() {
+        passed_report(&world, message).tell("not a message");
+        assert_eq!(world.record.refused(), counted + 1);
+        assert_eq!(victim.refused(), 0);
+    }
+}
+
+/// Issue #835: a form that targets an iframe. The body goes from the page that wrote it to the
+/// constellation, from there to the page that embeds the iframe, and back. It stays its writer's.
+#[test]
+fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
+    let parent = world();
+    let writer = ProcessRecord::quiet("writer");
+    let victim = ProcessRecord::quiet("victim");
+    let frame = context(OWN_NAMESPACE, 9);
+    let mut load = load_of(own(), Some(parent.page));
+    load.data = body_saying(writer.unreadable_report());
+    parent.record.carry_body(frame, &load);
+
+    let back = || {
+        let mut loaded = iframe_load(
+            parent.page,
+            parent.webview,
+            pipeline(OWN_NAMESPACE, 9),
+            frame,
+            own(),
+        );
+        // What the parent writes in the report is not used.
+        loaded.load_data.data = body_saying(victim.unreadable_report());
+        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+    };
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 0);
+
+    // It was carried once: the next body is the parent's own.
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 1);
+    assert_eq!(victim.refused(), 0);
 }

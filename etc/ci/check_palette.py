@@ -10,13 +10,22 @@ Usage: python3 etc/ci/check_palette.py [--self-test] [root of the checkout]
 
 The colours and the sizes are in one file, `preck/shell/palette.toml`. The window is built from
 that file (`preck/shell/build.rs` writes it out as Rust), and this script reads the same file, so
-what is checked is what is drawn (issue #82, docs/design/ux/palette.md). For each of the three
-variants (light, dark, high-contrast) it measures:
+what is checked is what is drawn (issues #82 and #544, docs/design/ux/palette.md). The variants
+are those of the four palettes (fjord, birch and aurora light and dark, kaamos dark) and high
+contrast. For each it measures:
 
 * every pair of text and background listed in `[text-pairs]`: at least 4.5 to 1 (WCAG 2.2,
   success criterion 1.4.3);
-* every pair of a line or a ring and what is next to it, in `[edge-pairs]`: at least 3 to 1 (1.4.11);
-* the sizes: a control at least 24 logical pixels high (2.5.8), and a ring at least 2 wide.
+* every pair of `[edge-pairs]`, what is recognised only by its outline or shape and what is next
+  to it: at least 3 to 1 (1.4.11);
+* the pairs of `[line-pairs]`, the border of the design: listed as exempt in the palettes, at
+  least 3 to 1 in high contrast. A border is used only where the thing inside it is recognised by
+  its own words or icon, so only the role `edge` may stand in such a pair.
+
+In each palette it also measures the promise that the design makes of its twelve colours (each
+text colour 4.5 to 1 on both background and surface, on accent 4.5 to 1 on accent), and in the two
+tables of tab-group colours each name on its band (4.5 to 1). The sizes: a control at least 24
+logical pixels high (2.5.8), and a ring at least 2 wide.
 
 It also fails when the file itself is wrong: a colour that is not "#RRGGBB" or "#RRGGBBAA", a
 variant that lacks a name the others have, a pair that names nothing, or a colour that no pair
@@ -37,7 +46,37 @@ from pathlib import Path
 from typing import Any
 
 FILE = "preck/shell/palette.toml"
-VARIANTS = ["light", "dark", "high-contrast"]
+PALETTES = ["fjord-light", "fjord-dark", "birch-light", "birch-dark", "aurora-light", "aurora-dark", "kaamos-dark"]
+HIGH = "high-contrast"
+VARIANTS = [*PALETTES, HIGH]
+# The twelve colours that every palette has.
+COLOURS = [
+    "background",
+    "surface",
+    "raised",
+    "border",
+    "text",
+    "muted_text",
+    "accent",
+    "on_accent",
+    "success",
+    "warning",
+    "danger",
+    "info",
+]
+# The four that say how something went: text on background and surface only.
+STATUS = ["success", "warning", "danger", "info"]
+STATUS_GROUND = ["background", "surface"]
+# What the design says of a palette, as (colour, what it is on).
+PROMISES = [
+    *((text, ground) for text in ["text", "muted_text", *STATUS] for ground in ["background", "surface"]),
+    ("on_accent", "accent"),
+]
+# The roles that the rules of the design tie to one of the twelve colours.
+TIED = {"edge": "border", "outline": "muted_text", "ring": "accent"}
+GROUPS = ["groups-light", "groups-dark"]
+# The colours that nothing is read against, and so nothing measures.
+FIXED = ["page_blank", "shadow"]
 TEXT_RATIO = 4.5
 EDGE_RATIO = 3.0
 # WCAG 2.2, success criterion 2.5.8 (target size, minimum).
@@ -122,33 +161,77 @@ def read(root: Path) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
+def parse_role(text: Any) -> tuple[str, int] | None:
+    """Reads "name" or "name@percent" of [roles]: one of the twelve colours, and how much of it."""
+    if not isinstance(text, str):
+        return None
+    found = re.fullmatch(r"([a-z_]+)(?:@(\d{1,3}))?", text)
+    if not found or found.group(1) not in COLOURS:
+        return None
+    percent = int(found.group(2)) if found.group(2) else 100
+    return (found.group(1), percent) if percent <= 100 else None
+
+
+def read_colours(table: str, values: dict[str, Any], problems: list[str]) -> dict[str, Rgba]:
+    colours: dict[str, Rgba] = {}
+    for name, text in values.items():
+        colour = parse_colour(text)
+        if colour is None:
+            problems.append(f'[{table}] {name} = {text!r} is not a colour ("#RRGGBB" or "#RRGGBBAA")')
+        else:
+            colours[name] = colour
+    return colours
+
+
+def same_names(table: str, have: dict[str, Any], wanted: list[str], of: str, problems: list[str]) -> None:
+    for name in wanted:
+        if name not in have:
+            problems.append(f"[{table}] has no {name}, which {of} has")
+    for name in have:
+        if name not in wanted:
+            problems.append(f"[{table}] has {name}, which {of} does not have")
+
+
 def structure(data: dict[str, Any]) -> tuple[list[str], dict[str, dict[str, Rgba]]]:
-    """Looks at the shape of the file. Returns what is wrong, and the colours of each variant."""
+    """Looks at the shape of the file. Returns what is wrong, and the colours of each variant's roles."""
     problems: list[str] = []
     colours: dict[str, dict[str, Rgba]] = {}
-    for table in ["sizes", "system-colours", "text-pairs", "edge-pairs", *VARIANTS]:
+    tables = ["sizes", "fixed", "roles", "system-colours", "text-pairs", "edge-pairs", "line-pairs", *VARIANTS, *GROUPS]
+    for table in tables:
         if not isinstance(data.get(table), dict) or not data[table]:
             problems.append(f"[{table}] is missing or empty")
     if problems:
         return problems, colours
 
-    roles = list(data["light"].keys())
-    for variant in VARIANTS:
-        colours[variant] = {}
-        for name, text in data[variant].items():
-            colour = parse_colour(text)
-            if colour is None:
-                problems.append(f'[{variant}] {name} = {text!r} is not a colour ("#RRGGBB" or "#RRGGBBAA")')
-            else:
-                colours[variant][name] = colour
-        for name in roles:
-            if name not in data[variant]:
-                problems.append(f"[{variant}] has no {name}, which [light] has")
-        for name in data[variant]:
-            if name not in roles:
-                problems.append(f"[{variant}] has {name}, which [light] does not have")
+    read_colours("fixed", data["fixed"], problems)
+    same_names("fixed", data["fixed"], FIXED, "this check's list", problems)
 
-    for table in ["text-pairs", "edge-pairs"]:
+    roles = list(data["roles"].keys())
+    taken: dict[str, tuple[str, int]] = {}
+    for role, text in data["roles"].items():
+        parsed = parse_role(text)
+        if parsed is None:
+            problems.append(f"[roles] {role} = {text!r} is not one of the twelve colours (or one with @percent)")
+        else:
+            taken[role] = parsed
+    for role, colour in TIED.items():
+        if data["roles"].get(role) != colour:
+            problems.append(f"[roles] {role} must be {colour}: the design's rule for borders, outlines and the ring")
+
+    for palette in PALETTES:
+        twelve = read_colours(palette, data[palette], problems)
+        same_names(palette, data[palette], COLOURS, "the twelve", problems)
+        colours[palette] = {}
+        for role, (name, percent) in taken.items():
+            if name in twelve:
+                red, green, blue, alpha = twelve[name]
+                colours[palette][role] = (red, green, blue, (alpha * percent + 50) // 100)
+
+    colours[HIGH] = read_colours(HIGH, data[HIGH], problems)
+    same_names(HIGH, data[HIGH], roles, "[roles]", problems)
+
+    measured: set[str] = set()
+    for table in ["text-pairs", "edge-pairs", "line-pairs"]:
         for key, names in data[table].items():
             if not (isinstance(names, list) and len(names) in (2, 3) and all(isinstance(n, str) for n in names)):
                 problems.append(f"[{table}] {key} must be a list of two or three names")
@@ -156,26 +239,48 @@ def structure(data: dict[str, Any]) -> tuple[list[str], dict[str, dict[str, Rgba
             for name in names:
                 if name not in roles:
                     problems.append(f"[{table}] {key} names {name}, which is not a colour")
-
-    measured = {name for table in ["text-pairs", "edge-pairs"] for names in data[table].values() for name in names[:2]}
-    # A third name is only what lies under the second, so it is not measured by being there.
+            # A third name is only what lies under the second, so it is not measured by being there.
+            measured.update(names[:2])
+            if table == "line-pairs" and names[0] != "edge":
+                problems.append(f"[line-pairs] {key}: only the border (edge) is exempt, and this is {names[0]}")
+            on = taken.get(names[1], ("", 0))[0]
+            if table == "text-pairs" and taken.get(names[0], ("", 0))[0] in STATUS and on not in STATUS_GROUND:
+                problems.append(f"[text-pairs] {key}: {names[0]} is text on background and surface only")
     for name in roles:
         if name not in measured:
-            problems.append(f"{name} is in no pair of [text-pairs] or [edge-pairs], so nothing checks it")
+            problems.append(f"{name} is in no pair of [text-pairs], [edge-pairs] or [line-pairs], so nothing checks it")
+
+    names = list(data[GROUPS[0]].keys())
+    for table in GROUPS:
+        same_names(table, data[table], names, f"[{GROUPS[0]}]", problems)
+        for name, pair in data[table].items():
+            if not (isinstance(pair, list) and len(pair) == 2 and all(parse_colour(c) for c in pair)):
+                problems.append(f"[{table}] {name} must be two colours, the name's and the band's")
     return problems, colours
+
+
+def verdict_line(where: str, key: str, what: str, found: float, needed: float) -> str:
+    verdict = "ok  " if found >= needed else "FAIL"
+    return f"{verdict} {where:<13} {key:<34} {what}: {found:.2f} to 1 (needs {needed})"
 
 
 def measure(data: dict[str, Any], colours: dict[str, dict[str, Rgba]]) -> tuple[list[str], list[str]]:
     """Measures every pair in every variant. Returns the lines that say what was found, and the failures."""
     lines: list[str] = []
     failures: list[str] = []
-    for table, needed in [("text-pairs", TEXT_RATIO), ("edge-pairs", EDGE_RATIO)]:
+    for table, needed in [("text-pairs", TEXT_RATIO), ("edge-pairs", EDGE_RATIO), ("line-pairs", EDGE_RATIO)]:
         for variant in VARIANTS:
             palette = colours[variant]
             for key, names in data[table].items():
                 if any(name not in palette for name in names):
                     continue  # `structure` has said so
                 first, second = names[0], names[1]
+                if table == "line-pairs" and variant != HIGH:
+                    lines.append(
+                        f"exempt {variant:<11} {key:<34} {first} on {second}: "
+                        f"{ratio(palette[first][:3], palette[second][:3]):.2f} to 1, a border (not measured)"
+                    )
+                    continue
                 under = names[2] if len(names) == 3 else None
                 background = palette[second]
                 if background[3] != 255:
@@ -193,16 +298,51 @@ def measure(data: dict[str, Any], colours: dict[str, dict[str, Rgba]]) -> tuple[
                     background_rgb = background[:3]  # type: ignore[assignment]
                 foreground = opaque(palette[first], background_rgb)
                 found = ratio(foreground, background_rgb)
-                verdict = "ok  " if found >= needed else "FAIL"
-                lines.append(
-                    f"{verdict} {variant:<13} {key:<34} {first} {hex_of(foreground)} on "
-                    f"{second} {hex_of(background_rgb)}: {found:.2f} to 1 (needs {needed})"
-                )
+                what = f"{first} {hex_of(foreground)} on {second} {hex_of(background_rgb)}"
+                lines.append(verdict_line(variant, key, what, found, needed))
                 if found < needed:
-                    failures.append(
-                        f"{variant}: {key}: {first} {hex_of(foreground)} on {second} {hex_of(background_rgb)} "
-                        f"is {found:.2f} to 1, and {needed} is needed"
-                    )
+                    failures.append(f"{variant}: {key}: {what} is {found:.2f} to 1, and {needed} is needed")
+    return lines, failures
+
+
+def measure_colours(data: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The design's promise of the twelve colours of each palette, and the tab-group colours."""
+    lines: list[str] = []
+    failures: list[str] = []
+    pairs: list[tuple[str, str, Any, Any]] = []
+    for palette in PALETTES:
+        for text, ground in PROMISES:
+            pairs.append((palette, f"{text}_on_{ground}", data[palette][text], data[palette][ground]))
+    for table in GROUPS:
+        for name, (text, band) in data[table].items():
+            pairs.append((table, name, text, band))
+    # The words of a tab in a group are read on the group's band.
+    for palette in PALETTES:
+        table = "groups-light" if palette.endswith("-light") else "groups-dark"
+        for name, (_, band) in data[table].items():
+            pairs.append((palette, f"text_on_{name}_band", data[palette]["text"], band))
+    for where, key, first, second in pairs:
+        ground = parse_colour(second)
+        text = parse_colour(first)
+        assert ground and text  # `structure` has said so
+        found = ratio(opaque(text, ground[:3]), ground[:3])
+        lines.append(verdict_line(where, key, f"{first} on {second}", found, TEXT_RATIO))
+        if found < TEXT_RATIO:
+            failures.append(f"{where}: {key}: {first} on {second} is {found:.2f} to 1, and {TEXT_RATIO} is needed")
+    # The ring of the keyboard, which is the accent, between two things on a band.
+    for palette in PALETTES:
+        table = "groups-light" if palette.endswith("-light") else "groups-dark"
+        for name, (_, band) in data[table].items():
+            ring = data[palette]["accent"]
+            ground = parse_colour(band)
+            colour = parse_colour(ring)
+            assert ground and colour  # `structure` has said so
+            found = ratio(opaque(colour, ground[:3]), ground[:3])
+            lines.append(verdict_line(palette, f"ring_on_{name}_band", f"{ring} on {band}", found, EDGE_RATIO))
+            if found < EDGE_RATIO:
+                failures.append(
+                    f"{palette}: ring_on_{name}_band: {ring} on {band} is {found:.2f} to 1, and {EDGE_RATIO} is needed"
+                )
     return lines, failures
 
 
@@ -222,7 +362,7 @@ def system(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     lines: list[str] = []
     failures: list[str] = []
     mapping: dict[str, tuple[str, int]] = {}
-    roles = list(data["high-contrast"].keys())
+    roles = list(data["roles"].keys())
     for name, text in data["system-colours"].items():
         parsed = parse_system(text)
         if parsed is None:
@@ -230,7 +370,7 @@ def system(data: dict[str, Any]) -> tuple[list[str], list[str]]:
                 f"[system-colours] {name} = {text!r} is not one of {', '.join(SYSTEM_NAMES)} (or one with @percent)"
             )
         elif name not in roles:
-            failures.append(f"[system-colours] {name} is not a colour of [high-contrast]")
+            failures.append(f"[system-colours] {name} is not a role")
         else:
             mapping[name] = parsed
     for name in roles:
@@ -239,7 +379,7 @@ def system(data: dict[str, Any]) -> tuple[list[str], list[str]]:
                 f"[system-colours] has no {name}: with a contrast theme on, it would stay at its colour in [high-contrast]"
             )
 
-    for table in ["text-pairs", "edge-pairs"]:
+    for table in ["text-pairs", "edge-pairs", "line-pairs"]:
         for key, names in data[table].items():
             first, second = names[0], names[1]
             if first not in mapping or second not in mapping:
@@ -280,6 +420,8 @@ def sizes(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     table = data["sizes"]
     for name, floor, why in [
         ("target", MIN_TARGET, "WCAG 2.2, success criterion 2.5.8"),
+        ("small_target", MIN_TARGET, "WCAG 2.2, success criterion 2.5.8"),
+        ("tab_height", MIN_TARGET, "WCAG 2.2, success criterion 2.5.8"),
         ("ring_width", MIN_RING, "the UX direction and WCAG 2.2, 2.4.13"),
     ]:
         value = table.get(name)
@@ -300,6 +442,8 @@ def check(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     if problems:
         return [], problems
     lines, failures = measure(data, colours)
+    colour_lines, colour_failures = measure_colours(data)
+    lines, failures = lines + colour_lines, failures + colour_failures
     more_lines, more_failures = system(data)
     size_lines, size_failures = sizes(data)
     return lines + more_lines + size_lines, failures + more_failures + size_failures
@@ -319,38 +463,74 @@ def self_test() -> int:
         change(copy_of)
         return copy_of
 
-    def set_colour(variant: str, name: str, value: str) -> Any:
-        return lambda d: d[variant].__setitem__(name, value)
+    def put(table: str, name: str, value: Any) -> Any:
+        return lambda d: d[table].__setitem__(name, value)
+
+    def ring_gone(palette: str) -> Any:
+        # The mark on the accent keeps its contrast, so only the ring is lost.
+        def change(d: dict[str, Any]) -> None:
+            d[palette]["accent"] = d[palette]["background"]
+            d[palette]["on_accent"] = d[palette]["text"]
+
+        return change
+
+    def status_on_raised(d: dict[str, Any]) -> None:
+        # Raised made like the window, so that only the rule can refuse the pair.
+        for palette in PALETTES:
+            d[palette]["raised"] = d[palette]["background"]
+        d["text-pairs"]["odd"] = ["danger", "strip"]
+
+    def everywhere(name: str) -> Any:
+        def change(d: dict[str, Any]) -> None:
+            d["roles"][name] = "text"
+            d["high-contrast"][name] = "#FFFFFF"
+            d["system-colours"][name] = "WindowText"
+
+        return change
 
     cases: list[tuple[str, dict[str, Any]]] = [
-        ("light text made grey", changed(set_colour("light", "text", "#999999"))),
-        ("dark placeholder made dim", changed(set_colour("dark", "placeholder", "#555555"))),
-        ("high-contrast disabled text made dim", changed(set_colour("high-contrast", "disabled_text", "#303030"))),
-        ("light edge made faint", changed(set_colour("light", "edge", "#D0D0D0"))),
-        ("dark ring made as dark as the window", changed(set_colour("dark", "ring", "#2A2A2A"))),
-        ("a selection that hides the text", changed(set_colour("light", "selection", "#000000FF"))),
-        ("a colour that is not a colour", changed(set_colour("light", "text", "black"))),
-        ("a colour missing from a variant", changed(lambda d: d["dark"].pop("ring"))),
-        (
-            "a colour that no pair measures",
-            changed(
-                lambda d: [
-                    v.__setitem__("spare", "#123456")
-                    for v in (d["light"], d["dark"], d["high-contrast"], d["system-colours"])
-                ]
-            ),
+        *(
+            (f"{palette}: text made like the window", changed(put(palette, "text", data[palette]["background"])))
+            for palette in PALETTES
         ),
-        ("a pair that names nothing", changed(lambda d: d["text-pairs"].__setitem__("odd", ["text", "nothing"]))),
-        ("a control too small to press", changed(lambda d: d["sizes"].__setitem__("target", 20.0))),
-        ("a ring too thin", changed(lambda d: d["sizes"].__setitem__("ring_width", 1.0))),
+        *((f"{palette}: the ring made like the window", changed(ring_gone(palette))) for palette in PALETTES),
+        ("muted text made faint", changed(put("birch-light", "muted_text", "#AAA79F"))),
+        ("a warning that does not show on the surface", changed(put("aurora-light", "warning", "#D08A20"))),
+        ("text on the accent made faint", changed(put("fjord-light", "on_accent", "#8FB0FF"))),
+        ("a palette that lacks a colour", changed(lambda d: d["kaamos-dark"].pop("info"))),
+        ("a palette with a thirteenth colour", changed(put("fjord-dark", "extra", "#123456"))),
+        ("a palette that is missing", changed(lambda d: d.pop("aurora-dark"))),
+        ("a group's name faint on its band", changed(put("groups-light", "teal", ["#7fd0c8", "#d3efec"]))),
+        ("a dark group's name faint on its band", changed(put("groups-dark", "pink", ["#8a4a66", "#47202f"]))),
+        ("a group that the dark table lacks", changed(lambda d: d["groups-dark"].pop("blue"))),
+        ("a group with one colour", changed(put("groups-light", "blue", ["#1d4ed8"]))),
+        # The name is read on both of these bands, so only the other measures can refuse them.
+        ("a band too dark for the words of a tab", changed(put("groups-light", "teal", ["#ffffff", "#000000"]))),
+        ("a band on which the ring is lost", changed(put("groups-light", "teal", ["#000000", "#9a9a9a"]))),
+        ("high-contrast text made like the window", changed(put("high-contrast", "text", "#000000"))),
+        ("high-contrast disabled text made dim", changed(put("high-contrast", "disabled_text", "#303030"))),
+        ("high-contrast border made faint", changed(put("high-contrast", "edge", "#303030"))),
+        ("an outline drawn as a border", changed(put("roles", "outline", "border"))),
+        ("a border that is not the border", changed(put("roles", "edge", "text"))),
+        ("a ring that is not the accent", changed(put("roles", "ring", "text"))),
+        ("a role of a colour that no palette has", changed(put("roles", "panel", "shadow"))),
+        ("a selection that hides the text", changed(put("roles", "selection", "text"))),
+        ("an outline exempted as a border", changed(put("line-pairs", "odd", ["outline", "background"]))),
+        ("a status colour as text on raised", changed(status_on_raised)),
+        ("a colour that is not a colour", changed(put("fjord-light", "text", "black"))),
+        ("a high-contrast colour missing", changed(lambda d: d["high-contrast"].pop("ring"))),
+        ("a colour that no pair measures", changed(everywhere("spare"))),
+        ("a third colour that nothing measures", changed(put("fixed", "spare", "#123456"))),
+        ("a pair that names nothing", changed(put("text-pairs", "odd", ["text", "nothing"]))),
+        ("a control too small to press", changed(put("sizes", "target", 20.0))),
+        ("a small control too small to press", changed(put("sizes", "small_target", 20.0))),
+        ("a tab too low to press", changed(put("sizes", "tab_height", 20.0))),
+        ("a ring too thin", changed(put("sizes", "ring_width", 1.0))),
         (
             "text on a hovered button in a colour that is not its pair",
-            changed(lambda d: d["system-colours"].__setitem__("button_active_text", "WindowText")),
+            changed(put("system-colours", "button_active_text", "WindowText")),
         ),
-        (
-            "a Windows colour that Microsoft keeps for links",
-            changed(lambda d: d["system-colours"].__setitem__("ring", "Hotlight")),
-        ),
+        ("a Windows colour that Microsoft keeps for links", changed(put("system-colours", "ring", "Hotlight"))),
         ("a role with no Windows colour", changed(lambda d: d["system-colours"].pop("edge"))),
     ]
     wrong = 0
@@ -389,7 +569,8 @@ def main(arguments: list[str]) -> int:
         print("Colours and sizes are in that file only. docs/design/ux/palette.md says what each is for.")
         return 1
     print(
-        f"check_palette.py: every pair of text and background reaches {TEXT_RATIO} to 1, every edge {EDGE_RATIO} to 1."
+        f"check_palette.py: every pair of text and background reaches {TEXT_RATIO} to 1, every outline and ring "
+        f"{EDGE_RATIO} to 1; the borders of the palettes are exempt."
     )
     return 0
 

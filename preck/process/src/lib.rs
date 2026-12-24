@@ -13,7 +13,8 @@
 //!   sends the child what it is to run, its first channels, only when the lockdown is on it.
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
-//!   `docs/design/process-lockdown-linux.md`). Windows has the pieces of its lockdown,
+//!   `docs/design/process-lockdown-linux.md`), and for the media process an allow list,
+//!   `MediaLockdown` (issue #460, `docs/design/process-broker.md`, section 8). Windows has the pieces of its lockdown,
 //!   `WindowsLockdown` (issue #96, `docs/design/process-lockdown-windows.md`), of which
 //!   `--sandbox` uses those that today's engine runs under (issue #270), and a test token,
 //!   `WindowsTestToken` (issue #91, `docs/decisions/0004-windows-transport.md`), which was what
@@ -30,6 +31,13 @@
 //!   the launcher serves the requests from the moment the child exists, on the control pipe
 //!   that the child inherits.
 //!
+//! A child is given no handle to the standard streams of the process that starts it. What it
+//! writes comes through a pipe of its own, and is passed on line by line, marked with the
+//! process (issue #936, the module `output`).
+//!
+//! A child's environment holds the variables on a written list and nothing else (issue #570,
+//! [`set_child_environment`]).
+//!
 //! The order is the point of the crate, so it is part of the protocol and not a matter of timing:
 //!
 //! 1. the launcher calls [`Lockdown::prepare`], starts the child with [`Lockdown::start`], then
@@ -43,9 +51,19 @@
 //! A child that is not to be locked down skips the hooks and the reply of step 3; the rest is the
 //! same.
 
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod call_names;
 mod child;
 #[cfg(any(windows, test))]
 mod command_line;
+#[cfg(target_os = "linux")]
+mod descriptors;
+mod environment;
 mod error;
 mod first_channel;
 mod kind;
@@ -57,6 +75,19 @@ mod lifetime;
 ))]
 mod linux;
 mod lockdown;
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod lockdown_log;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod media_lockdown;
+mod output;
 mod process;
 mod protocol;
 #[cfg(windows)]
@@ -69,20 +100,60 @@ mod windows_lockdown;
 use serde::{Deserialize, Serialize};
 
 pub use crate::child::{Bootstrap, enter, enter_with};
+#[cfg(target_os = "linux")]
+pub use crate::descriptors::{
+    CHILD_DESCRIPTORS_VARIABLE, FIRST_PROCESS_DESCRIPTORS, MOST_CHILD_DESCRIPTORS, child_limit,
+    raise_own_limit, soft_limit,
+};
+pub use crate::environment::set_child_environment;
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use crate::lifetime::close_descriptors_one_by_one;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::linux::LinuxLockdown;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use crate::lockdown_log::LogCalls;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
+pub use crate::output::drain_child_output;
 pub use crate::process::ChildProcess;
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]
 pub use crate::windows_lockdown::WindowsLockdown;
+
+/// Not Linux: no descriptor limit is raised here.
+#[cfg(not(target_os = "linux"))]
+pub fn raise_own_limit() -> Option<u64> {
+    None
+}
+
+/// Not Linux: no descriptor limit is read here.
+#[cfg(not(target_os = "linux"))]
+pub fn soft_limit() -> Option<u64> {
+    None
+}
+
+/// What the first process raises its limit on descriptors to on Linux, where the bounds of what it
+/// holds for a content process are worked out from it; the number that the bounds assume where
+/// the limit is not read.
+#[cfg(not(target_os = "linux"))]
+pub const FIRST_PROCESS_DESCRIPTORS: u64 = 8192;
 
 /// What a child is sent to run: everything it needs that the launcher knows (its channels, the
 /// options and preferences), as one value. It crosses the process boundary, so it is serialised

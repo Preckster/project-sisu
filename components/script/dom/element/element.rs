@@ -39,7 +39,6 @@ use rustc_hash::FxBuildHasher;
 use script_bindings::callback::RootedCallback;
 use script_bindings::cell::{DomRefCell, Ref, RefMut};
 use script_bindings::codegen::GenericBindings::AnimationBinding::AnimationMethods;
-use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::KeyframeEffectMethods;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::DomObject;
@@ -89,6 +88,7 @@ use crate::dom::animation::Animation;
 use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
@@ -99,9 +99,7 @@ use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNo
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
 use crate::dom::bindings::codegen::Bindings::HTMLTemplateElementBinding::HTMLTemplateElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
-    SetHTMLOptions, SetHTMLUnsafeOptions,
-};
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMethods, ShadowRootMode, SlotAssignmentMode,
 };
@@ -109,8 +107,8 @@ use crate::dom::bindings::codegen::Bindings::WindowBinding::{
     ScrollBehavior, ScrollToOptions, WindowMethods,
 };
 use crate::dom::bindings::codegen::UnionTypes::{
-    BooleanOrScrollIntoViewOptions, NodeOrString, TrustedHTMLOrNullIsEmptyString,
-    TrustedHTMLOrString,
+    BooleanOrScrollIntoViewOptions, NodeOrString, SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
+    TrustedHTMLOrNullIsEmptyString, TrustedHTMLOrString,
     TrustedHTMLOrTrustedScriptOrTrustedScriptURLOrString as TrustedTypeOrString,
     UnrestrictedDoubleOrKeyframeAnimationOptions, UnrestrictedDoubleOrKeyframeEffectOptions,
 };
@@ -126,7 +124,7 @@ use crate::dom::bindings::inheritance::{
 use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout};
-use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::str::{BorrowedDOMString, DOMString};
 use crate::dom::bindings::weakref::WeakRef;
 use crate::dom::csp::{CspReporting, InlineCheckType, SourcePosition};
 use crate::dom::customelementregistry::{
@@ -345,8 +343,38 @@ impl Element {
         prefix: Option<Prefix>,
         document: &Document,
     ) -> Element {
+        Element::new_with_node(
+            Node::new_inherited(document),
+            state,
+            local_name,
+            namespace,
+            prefix,
+        )
+    }
+
+    /// An element with no document, no attributes and no prefix, for
+    /// `docs/design/boa-swap/measure/dom_nodes_real.rs` (see `Node::new_without_document`).
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    pub(crate) fn new_without_document(local_name: LocalName, namespace: Namespace) -> Element {
+        Element::new_with_node(
+            Node::new_without_document(),
+            ElementState::empty(),
+            local_name,
+            namespace,
+            None,
+        )
+    }
+
+    #[cfg_attr(crown, allow(crown::unrooted_must_root))]
+    fn new_with_node(
+        node: Node,
+        state: ElementState,
+        local_name: LocalName,
+        namespace: Namespace,
+        prefix: Option<Prefix>,
+    ) -> Element {
         Element {
-            node: Node::new_inherited(document),
+            node,
             local_name,
             namespace,
             prefix: DomRefCell::new(prefix),
@@ -1698,6 +1726,20 @@ impl<'dom> LayoutDom<'dom, Element> {
         unsafe { (self.unsafe_get()).style_attribute.borrow_for_layout() }
     }
 
+    #[expect(unsafe_code)]
+    pub(crate) fn script_animation_values(
+        self,
+    ) -> Option<&'dom ServoArc<Locked<PropertyDeclarationBlock>>> {
+        unsafe {
+            (self.unsafe_get())
+                .rare_data
+                .borrow_for_layout()
+                .as_ref()?
+                .script_animation_values
+                .as_ref()
+        }
+    }
+
     pub(crate) fn local_name(self) -> &'dom LocalName {
         &(self.unsafe_get()).local_name
     }
@@ -1863,11 +1905,6 @@ impl Element {
         if !self.owner_document().scripting_enabled() {
             return false;
         }
-        // TODO: Remove after intersection observers can see a top-level document in another
-        // script thread; until then a lazy element there would never load.
-        if self.owner_window().top_level_document_if_local().is_none() {
-            return false;
-        }
         // Step 2. If element's lazy loading attribute is in the Lazy state, then return true.
         if let Some(loading) = self.get_attribute_string_ref(&local_name!("loading")) &&
             loading.eq_ignore_ascii_case("lazy")
@@ -2025,6 +2062,40 @@ impl Element {
         &self,
     ) -> &DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>> {
         &self.style_attribute
+    }
+
+    /// Hold an animation that the document has let go of.
+    pub(crate) fn park_animation(&self, animation: &Animation) {
+        self.rare_data_mut()
+            .get_or_insert_with(Default::default)
+            .parked_animations
+            .push(Dom::from_ref(animation));
+    }
+
+    pub(crate) fn unpark_animation(&self, animation: &Animation) {
+        if let Some(data) = self.rare_data_mut().as_mut() {
+            data.parked_animations.retain(|other| **other != *animation);
+        }
+    }
+
+    pub(crate) fn parked_animations(&self) -> Vec<DomRoot<Animation>> {
+        self.rare_data().as_ref().map_or_else(Vec::new, |data| {
+            data.parked_animations
+                .iter()
+                .map(|animation| DomRoot::from_ref(&**animation))
+                .collect()
+        })
+    }
+
+    pub(crate) fn set_script_animation_values(
+        &self,
+        no_gc: &NoGC,
+        values: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+    ) {
+        if values.is_none() && self.rare_data().is_none() {
+            return;
+        }
+        self.ensure_rare_data(no_gc).script_animation_values = values;
     }
 
     #[cfg(feature = "devtools")]
@@ -2341,19 +2412,16 @@ impl Element {
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-attributes-change>
-    pub(crate) fn change_attribute(&self, cx: &mut JSContext, attr: &Attr, mut value: AttrValue) {
+    pub(crate) fn change_attribute(&self, cx: &mut JSContext, attr: &Attr, value: AttrValue) {
         // Step 1. Let oldValue be attribute’s value.
-        //
-        // Clone to avoid double borrow
-        let old_value = &attr.value().clone();
         // Step 2. Set attribute’s value to value.
         self.will_mutate_attr(cx, AttrRef::Dom(attr));
-        attr.swap_value(&mut value);
+        let old_value = attr.replace_value(value);
         // Step 3. Handle attribute changes for attribute with attribute’s element, oldValue, and value.
         //
         // Clone: attribute change steps can mutates this attribute again in beforetoggle handler.
         let new_value = attr.value().clone();
-        self.handle_attribute_changes(cx, AttrRef::Dom(attr), Some(old_value), Some(&new_value));
+        self.handle_attribute_changes(cx, AttrRef::Dom(attr), Some(&old_value), Some(&new_value));
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-attributes-append>
@@ -2724,9 +2792,7 @@ impl Element {
         // This ensures that the attribute is of the expected kind for this
         // specific element. This is inefficient and should probably be done
         // differently.
-        attr.swap_value(
-            &mut vtable.parse_plain_attribute(attr.local_name(), verified_value.clone()),
-        );
+        attr.replace_value(vtable.parse_plain_attribute(attr.local_name(), verified_value.clone()));
 
         // Step 3. Let oldAttr be the result of getting an attribute given attr’s namespace, attr’s local name, and element.
         let position = self.attrs.borrow().iter().position(|old_attr| {
@@ -3082,11 +3148,7 @@ impl Element {
     }
 
     pub(crate) fn explicitly_set_tab_index(&self) -> Option<i32> {
-        if self.has_attribute(&local_name!("tabindex")) {
-            Some(self.get_int_attribute(&local_name!("tabindex"), 0))
-        } else {
-            None
-        }
+        self.get_optional_int_attribute(&local_name!("tabindex"))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tabindex>
@@ -4076,7 +4138,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         &self,
         cx: &mut JSContext,
         html: TrustedHTMLOrString,
-        options: &SetHTMLUnsafeOptions,
+        options: SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> ErrorResult {
         // Step 1. Let compliantHTML be the result of invoking the
         // Get Trusted Type compliant string algorithm with TrustedHTML,
@@ -4095,7 +4157,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         };
 
         // Step 3. Set and filter HTML given target, this, compliantHTML, options, and false.
-        Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, options, false)?;
+        Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, &options, false)?;
 
         Ok(())
     }
@@ -4332,7 +4394,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn QuerySelector(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<Option<DomRoot<Element>>> {
         let root = self.upcast::<Node>();
         root.query_selector(cx.no_gc(), selectors)
@@ -4342,7 +4404,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn QuerySelectorAll(
         &self,
         cx: &mut JSContext,
-        selectors: DOMString,
+        selectors: BorrowedDOMString<'_>,
     ) -> Fallible<DomRoot<NodeList>> {
         let root = self.upcast::<Node>();
         root.query_selector_all(cx, selectors)
@@ -4370,10 +4432,11 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://dom.spec.whatwg.org/#dom-element-matches>
     #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-    fn Matches(&self, selectors: DOMString) -> Fallible<bool> {
+    fn Matches(&self, no_gc: &NoGC, selectors: BorrowedDOMString<'_>) -> Fallible<bool> {
         let document = self.owner_document();
         let url = document.url();
-        let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
+        let Some(selectors) =
+            parse_a_selector(selectors.as_str(no_gc), &UrlExtraData(url.get_arc()))
         else {
             return Err(Error::Syntax(
                 format!("'{selectors}' is not a valid selector").into(),
@@ -4395,16 +4458,25 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-webkitmatchesselector>
-    fn WebkitMatchesSelector(&self, selectors: DOMString) -> Fallible<bool> {
-        self.Matches(selectors)
+    fn WebkitMatchesSelector(
+        &self,
+        cx: &mut JSContext,
+        selectors: BorrowedDOMString<'_>,
+    ) -> Fallible<bool> {
+        self.Matches(cx, selectors)
     }
 
     /// <https://dom.spec.whatwg.org/#dom-element-closest>
     #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-    fn Closest(&self, selectors: DOMString) -> Fallible<Option<DomRoot<Element>>> {
+    fn Closest(
+        &self,
+        cx: &mut JSContext,
+        selectors: BorrowedDOMString<'_>,
+    ) -> Fallible<Option<DomRoot<Element>>> {
         let document = self.owner_document();
         let url = document.url();
-        let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
+        let Some(selectors) =
+            parse_a_selector(selectors.as_str(cx.no_gc()), &UrlExtraData(url.get_arc()))
         else {
             return Err(Error::Syntax(Some("Invalid selector".into())));
         };
@@ -5215,7 +5287,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         keyframes: *mut JSObject,
         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
-    ) -> DomRoot<Animation> {
+    ) -> Fallible<DomRoot<Animation>> {
         let window = self.owner_window();
 
         // Step 1. Let target be the object on which this method was called.
@@ -5224,16 +5296,18 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 3. If options is a KeyframeAnimationOptions object, let timeline be the timeline member of
         // options or, if timeline member of options is missing, the default document timeline of the node document
         // of the element on which this method was called.
-        let timeline = match &options {
-            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => opts
-                .timeline
-                .as_ref()
-                .and_then(|inner| inner.as_ref().map(Dom::as_rooted)),
-            _ => None,
+        let (timeline, id) = match &options {
+            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => (
+                opts.timeline
+                    .as_ref()
+                    .map(|inner| inner.as_ref().map(Dom::as_rooted)),
+                Some(opts.id.clone()),
+            ),
+            _ => (None, None),
         };
         let timeline = timeline.unwrap_or_else(|| {
             let document = self.owner_document();
-            DomRoot::upcast(document.Timeline())
+            Some(DomRoot::upcast(document.Timeline()))
         });
 
         // Step 2. Construct a new KeyframeEffect object effect in the relevant Realm
@@ -5254,7 +5328,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             },
         };
         let effect =
-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
+            KeyframeEffect::create(cx, &window, None, Some(target), keyframes, parent_options)?;
 
         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
@@ -5264,16 +5338,58 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             &window,
             None,
             Some(effect.upcast()),
-            Some(Some(&timeline)),
+            Some(timeline.as_deref()),
         );
 
-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
         // to animation’s id attribute.
+        if let Some(id) = id {
+            animation.set_id(id);
+        }
 
-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        animation.play_animation(cx)?;
 
         // Step 7. Return animation.
-        animation
+        Ok(animation)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>
+    fn GetAnimations(
+        &self,
+        cx: &mut JSContext,
+        options: &GetAnimationsOptions,
+    ) -> Vec<DomRoot<Animation>> {
+        // Pseudo-elements are not told apart: none of their animations is listed.
+        if options.pseudoElement.is_some() {
+            return vec![];
+        }
+        let document = self.owner_document();
+        let this = self.upcast::<Node>();
+        // Outside the document, elements hold their animations themselves.
+        let mut parked = vec![];
+        if !this.is_connected() {
+            if options.subtree {
+                for node in this.traverse_preorder(ShadowIncluding::No) {
+                    if let Some(element) = node.downcast::<Element>() {
+                        parked.extend(element.parked_animations());
+                    }
+                }
+            } else {
+                parked = self.parked_animations();
+            }
+        }
+        let filter = |node: &Node, on_pseudo_element: bool| {
+            if options.subtree {
+                node.inclusive_ancestors(ShadowIncluding::No)
+                    .any(|ancestor| &*ancestor == this)
+            } else {
+                !on_pseudo_element && node == this
+            }
+        };
+        document
+            .script_animations()
+            .get_animations(cx, &document, filter, parked)
     }
 }
 
@@ -5509,6 +5625,16 @@ impl VirtualMethods for Element {
     fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
         if let Some(s) = self.super_type() {
             s.bind_to_tree(cx, context);
+        }
+
+        // Animations that the element held while it was outside the document run again.
+        if context.tree_connected {
+            for animation in self.parked_animations() {
+                let document = animation.document();
+                document
+                    .script_animations()
+                    .take_back(&document, &animation);
+            }
         }
 
         if let Some(f) = self.as_maybe_form_control() {

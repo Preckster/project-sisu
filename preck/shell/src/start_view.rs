@@ -13,18 +13,13 @@
 //! (`docs/shell.md`), so the window keeps the focus itself (`app.rs`), and these functions only
 //! draw a ring round the stop that has it.
 
-use iced::font::Weight;
-use iced::widget::{Space, button, checkbox, column, container, text};
-use iced::{Element, Fill, Font};
+use iced::widget::{Space, button, column, container, text};
+use iced::{Element, Fill};
 
+use crate::check_box::check_box;
 use crate::paint::Paint;
 use crate::start_page::{Choice, Choices, PinnedSite, blocking_sentence};
-use crate::{look, strings};
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+use crate::{fonts, look, strings};
 
 /// The page: a column of at most 640 pixels, at the left, with room round it. No sidebar.
 fn page<'a, M: 'a>(body: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -36,7 +31,7 @@ fn page<'a, M: 'a>(body: impl Into<Element<'a, M>>) -> Element<'a, M> {
 }
 
 fn heading<'a, M: 'a>(words: &'static str) -> Element<'a, M> {
-    text(words).size(look::HEADING).font(BOLD).into()
+    text(words).size(look::HEADING).font(fonts::BOLD).into()
 }
 
 /// A stop of the keyboard. It is drawn as the controls of the window are (`app/view.rs`, `ring`): a
@@ -70,6 +65,7 @@ pub fn new_tab<'a, M: Clone + 'a>(
             paint,
             button(text(site.title.clone()).size(look::TEXT))
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(open(index)),
             focus == Some(index),
@@ -88,17 +84,15 @@ pub fn welcome<'a, M: Clone + 'a>(
     focus: Option<usize>,
     toggle: fn(Choice) -> M,
     proceed: M,
+    scale: f32,
 ) -> Element<'a, M> {
     let sentence = |words: &'static str| text(words).size(look::TEXT);
     let choice = |choice: Choice, label: &'static str, index: usize| {
         stop(
             paint,
-            checkbox(choices.is_chosen(choice))
-                .label(label)
-                .size(look::TARGET - 8.0)
-                .text_size(look::TEXT)
-                .style(paint.checkbox())
-                .on_toggle(move |_| toggle(choice)),
+            check_box(paint, scale, choices.is_chosen(choice), label, move |_| {
+                toggle(choice)
+            }),
             focus == Some(index),
         )
     };
@@ -121,6 +115,7 @@ pub fn welcome<'a, M: Clone + 'a>(
             paint,
             button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(proceed),
             focus == Some(2),

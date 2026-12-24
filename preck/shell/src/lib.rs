@@ -30,8 +30,12 @@
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
+//! * [`limit`] is the time limit of a check of the window, and the printing of its steps.
 //! * [`licences`] is the page of third-party licences, and the address of the source.
+//! * [`icons`] is the icons of the window's controls, and the one place where they are drawn.
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
+//! * [`menu`] is the one menu as data: its entries, the line about an update and the dot, and
+//!   where the keys go in it.
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
 //!   failed, the two warnings and the line under the toolbar, as data and rules.
 //! * [`notice_view`] draws them (built with the window).
@@ -39,7 +43,6 @@
 //! * [`panel`] is what the panel of the site button holds, as data.
 //! * [`settings`] is the settings page: its tree, its search, putting back, the file beside the
 //!   program, the settings in the profile, and the page as a machine that takes keys.
-//! * [`shapes`] draws the four shapes of the site button.
 //! * [`site`] is the site of a page and the kind of connection that brought it.
 //! * [`site_button`] is what the site button shows and says.
 //! * [`site_state`] is what the window knows of the button and its panel: the count, the choices
@@ -50,9 +53,12 @@
 //! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
 //! * [`tab`] is a tab, and the list of them: opening, closing, moving, and the closed tabs that can be
 //!   opened again.
-//! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
-//!   scroll, and what dragging one does.
-//! * [`toolbar`] is the width of the window as the toolbar counts it, and when it has two rows.
+//! * [`tab_row`] is what dragging a tab of the row does, and which tab has its close button.
+//! * [`group_row`] is where the labels, tabs and bands of the row are: how wide, which is under
+//!   the pointer, how far to scroll.
+//! * [`resting`] is the address at rest: which part of it is strong, and what is cut.
+//! * [`toolbar`] is the width of the window, also after the text size was changed, and whether
+//!   the downloads button still has its words.
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
@@ -64,15 +70,18 @@
 //! * [`engine`] is the only code that touches the embedding API.
 //! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
 //!   engine's key from Iced's.
+//! * [`resting_view`] draws the address at rest over the address field.
 //! * [`tab_view`] draws the row of tabs.
+//! * [`group_view`] draws the labels and bands of the groups of tabs.
+//! * [`menu_view`] draws the menu button and the menu.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
 //!   that part did with it.
 //! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
-//! * [`bookmarks_view`] draws the bookmarks page, the star in the address field and the
-//!   suggestions under it.
+//! * [`bookmarks_view`] draws the bookmarks page and the star in the address field.
+//! * [`suggest_view`] draws the panel under the address field.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
 //!   Automation, through AccessKit's adapter).
 
@@ -85,20 +94,29 @@ pub mod check;
 pub mod check_downloads;
 pub mod check_place;
 pub mod check_tabs;
+pub mod check_typing;
 pub mod cli;
+pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
 pub mod download;
 pub mod download_list;
 pub mod download_page;
 pub mod download_transfer;
+pub mod ellipsis;
 pub mod field;
 pub mod find;
 pub mod focus;
+#[cfg(all(test, feature = "window"))]
+mod focus_ring_tests;
+pub mod group_row;
 pub mod history;
+pub mod icons;
 pub mod licences;
+pub mod limit;
 pub mod loading;
 pub mod look;
+pub mod menu;
 pub mod notice;
 pub mod notification;
 pub mod page;
@@ -106,19 +124,24 @@ pub mod page_tree;
 pub mod panel;
 pub mod permission;
 pub mod report_page;
+pub mod resting;
 pub mod scroll;
 pub mod settings;
-pub mod shapes;
+pub mod sidebar;
 pub mod site;
 pub mod site_button;
+pub mod site_icon;
 pub mod site_state;
 pub mod start_page;
 pub mod stats;
 pub mod strings;
 pub mod suggest;
+#[cfg(feature = "window")]
+pub mod suggest_view;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
+pub mod title_bar;
 pub mod toolbar;
 pub mod zoom;
 
@@ -128,6 +151,8 @@ pub mod app;
 pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
+#[cfg(feature = "window")]
+pub mod check_box;
 #[cfg(feature = "window")]
 pub mod check_location;
 #[cfg(feature = "window")]
@@ -139,9 +164,19 @@ pub mod download_view;
 #[cfg(feature = "window")]
 pub mod engine;
 #[cfg(feature = "window")]
+pub mod fonts;
+#[cfg(feature = "window")]
+pub mod frame;
+#[cfg(feature = "window")]
+pub mod group_view;
+#[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
+#[cfg(feature = "window")]
+pub mod list_view;
+#[cfg(feature = "window")]
+pub mod menu_view;
 #[cfg(feature = "window")]
 pub mod notice_view;
 #[cfg(feature = "window")]
@@ -151,18 +186,32 @@ pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
 #[cfg(feature = "window")]
+pub mod popup;
+#[cfg(feature = "window")]
 pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
 #[cfg(feature = "window")]
+pub mod repaint;
+#[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]
+pub mod resting_view;
+#[cfg(all(test, feature = "window"))]
+mod ring_tests;
+#[cfg(feature = "window")]
 pub mod settings_view;
+#[cfg(feature = "window")]
+pub mod sidebar_view;
 #[cfg(feature = "window")]
 pub mod site_view;
 #[cfg(feature = "window")]
 pub mod start_view;
 #[cfg(feature = "window")]
 pub mod tab_view;
+#[cfg(feature = "window")]
+pub mod tap;
+#[cfg(feature = "window")]
+pub mod title_bar_view;
 #[cfg(feature = "window")]
 pub mod watch;

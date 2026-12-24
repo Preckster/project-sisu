@@ -29,6 +29,9 @@ pub(crate) struct ConstellationWebView {
     /// The [`WebViewId`] of this [`ConstellationWebView`].
     webview_id: WebViewId,
 
+    /// Whether this is a private web view. The last one to close ends the private session.
+    pub is_private: bool,
+
     /// The [`PipelineId`] of the currently active pipeline at the top level of this WebView.
     pub active_top_level_pipeline_id: Option<PipelineId>,
 
@@ -111,9 +114,11 @@ impl ConstellationWebView {
         browsing_context_group: Rc<RefCell<BrowsingContextGroup>>,
         focused_browsing_context_id: BrowsingContextId,
         user_content_manager_id: Option<UserContentManagerId>,
+        is_private: bool,
     ) -> Self {
         Self {
             webview_id,
+            is_private,
             user_content_manager_id,
             active_top_level_pipeline_id: None,
             active_top_level_pipeline_epoch: Epoch::default(),
@@ -312,6 +317,31 @@ impl ConstellationWebView {
         )
     }
 
+    /// Whether an ongoing history traversal waits for the page of the tab itself.
+    pub(crate) fn top_level_traversal_is_pending(&self) -> bool {
+        let top_level = BrowsingContextId::from(self.webview_id);
+        self.ongoing_history_traversal_request
+            .as_ref()
+            .is_some_and(|ongoing| {
+                self.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == top_level &&
+                        ongoing
+                            .pipelines_awaiting_activation
+                            .contains(&change.new_pipeline_id)
+                })
+            })
+    }
+
+    /// Whether the history has an entry `delta` away from the one it is on.
+    pub(crate) fn history_reaches(&self, delta: isize) -> bool {
+        let entries = if delta > 0 {
+            &self.session_history.future
+        } else {
+            &self.session_history.past
+        };
+        delta.unsigned_abs() <= entries.len()
+    }
+
     pub(crate) fn has_pending_change(&self) -> bool {
         !self.pending_changes.is_empty()
     }
@@ -334,6 +364,15 @@ impl ConstellationWebView {
         self.pending_changes
             .iter()
             .any(|pending_change| pending_change.new_pipeline_id == pipeline_id)
+    }
+
+    pub(crate) fn pending_change_for_pipeline(
+        &self,
+        pipeline_id: PipelineId,
+    ) -> Option<&SessionHistoryChange> {
+        self.pending_changes
+            .iter()
+            .find(|change| change.new_pipeline_id == pipeline_id)
     }
 
     pub(crate) fn add_pending_change(&mut self, change: SessionHistoryChange) {

@@ -28,6 +28,7 @@ fn page(url: &str, title: &str, loaded: bool, loads: u64, changes: u64) -> PageS
         crashed: None,
         failure: None,
         reading_failure: false,
+        icon: None,
     }
 }
 
@@ -72,6 +73,53 @@ fn to_the_tour(script: &mut Script) -> u64 {
     7
 }
 
+/// Goes through the check of the ring of the keyboard, as a window that does it right would.
+fn through_the_ring(script: &mut Script, page: &PageState, redraws: u64) -> (PageState, Focus) {
+    let mut page = page.clone();
+    let mut focus = Focus::Address;
+    script.see_rings(true);
+    for (index, (action, expect, drawn)) in ring_steps().into_iter().enumerate() {
+        // The first poll after the tour only notices that the tour is over.
+        let mut asked = script.poll(&page, 1, redraws, focus);
+        if asked.is_none() {
+            asked = script.poll(&page, 1, redraws, focus);
+        }
+        assert_eq!(asked, Some(action.clone()), "ring step {index}");
+        focus = expect;
+        script.see_rings(drawn);
+        if action == Action::Reload {
+            // The step is not done before the page has loaded again.
+            assert_eq!(script.poll(&page, 1, redraws + 1, focus), None);
+            page.loads += 1;
+        }
+        assert_eq!(
+            script.poll(&page, 1, redraws + 2, focus),
+            None,
+            "ring step {index}"
+        );
+    }
+    (page, focus)
+}
+
+#[test]
+fn a_ring_that_stays_after_a_click_or_does_not_come_back_with_a_key_fails() {
+    for (index, (_, expect, drawn)) in ring_steps().into_iter().enumerate() {
+        let mut script = script();
+        script.stage = Stage::Ring { index, asked: None };
+        let both = page(TWO, "Page two 0.7", true, 7, 20);
+        assert!(script.poll(&both, 1, 0, expect).is_some());
+        let loaded = page(TWO, "Page two 0.8", true, 8, 24);
+        script.see_rings(!drawn);
+        assert_eq!(script.poll(&loaded, 1, 299, expect), None, "step {index}");
+        match script.poll(&loaded, 1, 300, expect) {
+            Some(Action::Finish(Err(message))) => {
+                assert!(message.contains("ring"), "{message}")
+            },
+            other => panic!("step {index}: expected a failure, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_whole_run_passes() {
     let mut script = script();
@@ -112,6 +160,8 @@ fn a_whole_run_passes() {
 
     // The tour is over: an assistive tool works on the address field, and then the keyboard
     // goes to the field and the panel is shown.
+    assert_eq!(focus, Focus::Address);
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let focus = through_the_edits(&mut script, &both, redraws, focus);
     assert_eq!(focus, Focus::Address);
 
@@ -136,10 +186,10 @@ fn a_whole_run_passes() {
         script.screenshot_taken(Ok("saved".to_string())),
         Some(Action::Finish(Ok(())))
     );
-    // Seven steps of the pages loading and going back and forth, twenty moves of the keyboard
-    // (thirteen of them with a picture), seven edits of the address field, four of the page's
-    // tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 20 + 13 + 7 + 4 + 1);
+    // Seven steps of the pages loading and going back and forth, twenty-four moves of the
+    // keyboard (fifteen of them with a picture), seven looks at the ring, seven edits of the
+    // address field, four of the page's tree, and the last picture.
+    assert_eq!(script.report().len(), 7 + 24 + 15 + 7 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
@@ -420,6 +470,7 @@ fn an_edit_that_never_shows_in_the_field_fails_and_says_what_was_found() {
             script.poll(&both, 1, redraws, focus);
         }
     }
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let first = edits(TWO).remove(0);
     let mut asked = script.poll(&both, 1, redraws, focus);
     if asked.is_none() {
@@ -490,15 +541,17 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
         [
             "tab",
             "new-tab",
+            "minimize",
+            "maximize",
+            "close-window",
             "back",
             "forward",
             "reload",
             "site",
             "address",
             "star",
-            "bookmarks",
-            "history",
-            "settings",
+            "menu-button",
+            "menu",
             "page",
             "panel"
         ]
@@ -506,10 +559,13 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
     // Every control that Tab stops at is in it once, before the keyboard comes round.
     let stops: Vec<Focus> = steps
         .iter()
-        .filter(|step| step.shot.is_some() && step.expect != Focus::Heading)
+        .filter(|step| {
+            step.shot.is_some() && !matches!(step.expect, Focus::Heading | Focus::Menu(_))
+        })
         .map(|step| step.expect)
         .collect();
     let state = crate::access::State {
+        window_buttons: Some(false),
         tabs: vec!["Page".to_owned()],
         can_go_back: true,
         can_go_forward: true,
@@ -565,7 +621,9 @@ fn without_a_screenshot_the_tour_still_checks_the_keys() {
         assert_eq!(script.poll(&both, 1, redraws, focus), None);
         redraws += 1;
     }
-    // The tour is over; the first thing an assistive tool does to the address field is next.
+    // The tour is over; the ring is looked at, and then the first thing an assistive tool does
+    // to the address field is next.
+    let (both, focus) = through_the_ring(&mut script, &both, redraws);
     let mut next = script.poll(&both, 1, redraws, focus);
     if next.is_none() {
         next = script.poll(&both, 1, redraws, focus);
@@ -706,13 +764,10 @@ fn the_start_page_check_passes_when_the_engine_is_asked_for_nothing() {
     // Tab, three times, each time to the next stop; the last of them is Continue.
     let tab = Some(Action::Key(press(Key::Tab)));
     observe(&mut script, &asked, StartPage::Welcome);
-    assert_eq!(
-        script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page),
-        tab.clone()
-    );
+    assert_eq!(script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page), tab);
     // The key has not moved the keyboard yet: the script waits.
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Page), None);
-    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab.clone());
+    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), None);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(1)), tab);
     observe(&mut script, &asked, StartPage::Welcome);
@@ -908,6 +963,37 @@ fn the_screenshot_waits_for_the_window_to_read_the_engines_page_for_a_failed_loa
         ask(&mut script, &failed, 1, 110),
         Some(Action::Screenshot(PathBuf::from("a.png")))
     );
+}
+
+#[test]
+fn each_step_of_the_check_has_a_name_of_its_own_and_the_end_has_none() {
+    let mut script = script();
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for the first page to load")
+    );
+    let redraws = to_the_tour(&mut script);
+    let first = "waiting for the keyboard to move through the controls (number 1)";
+    assert_eq!(script.step().as_deref(), Some(first));
+    // The first key of the tour is pressed, the keyboard moves, and its picture is taken.
+    let both = page(TWO, "Page two 0.7", true, 7, 20);
+    assert!(ask(&mut script, &both, 1, redraws).is_some());
+    let expect = tour()[0].expect;
+    assert!(matches!(
+        script.poll(&both, 1, redraws + SETTLE_REDRAWS, expect),
+        Some(Action::Screenshot(_))
+    ));
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for a screenshot (number 1)")
+    );
+    assert_eq!(script.screenshot_taken(Ok("taken".to_owned())), None);
+    assert_eq!(
+        script.step().as_deref(),
+        Some("waiting for the keyboard to move through the controls (number 2)")
+    );
+    script.fail("stop");
+    assert_eq!(script.step(), None);
 }
 
 #[test]

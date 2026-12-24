@@ -3,40 +3,38 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::collections::hash_map::HashMap;
 use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
-use std::{fmt, io};
+use std::{fmt, io, iter};
 
+use futures::Future;
 use futures::task::{Context, Poll};
-use futures::{Future, TryFutureExt};
-use http::uri::{Authority, Uri as Destination};
+use http::uri::Uri as Destination;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Bytes;
 use hyper::rt::Executor;
 use hyper_rustls::{HttpsConnector as HyperRustlsHttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::proxy::Tunnel;
-use hyper_util::client::legacy::connect::{
-    Connected, Connection, HttpConnector as HyperHttpConnector,
-};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::client::legacy::connect::{Connected, Connection};
+use hyper_util::rt::TokioTimer;
 use log::warn;
 use parking_lot::Mutex;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::{ClientConnection, EchStatus};
 use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
-use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use servo_config::pref;
-use tokio::net::TcpStream;
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::hosts::replace_host;
+use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -44,62 +42,6 @@ pub const BUF_SIZE: usize = 32768;
 pub const ALPN_H2: &str = "h2";
 
 const HTTP2_MAX_HEADER_LIST_SIZE: u32 = 64 * 1024;
-
-#[derive(Clone)]
-pub struct ServoHttpConnector {
-    inner: HyperHttpConnector,
-}
-
-impl ServoHttpConnector {
-    fn new() -> ServoHttpConnector {
-        let mut inner = HyperHttpConnector::new();
-        inner.enforce_http(false);
-        inner.set_happy_eyeballs_timeout(None);
-        inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-        ServoHttpConnector { inner }
-    }
-}
-
-impl Service<Destination> for ServoHttpConnector {
-    type Response = TokioIo<TcpStream>;
-    type Error = ConnectionError;
-    type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
-
-    fn call(&mut self, dest: Destination) -> Self::Future {
-        // Perform host replacement when making the actual TCP connection.
-        let mut new_dest = dest.clone();
-        let mut parts = dest.into_parts();
-
-        if let Some(auth) = parts.authority {
-            let host = auth.host();
-            let host = replace_host(host);
-
-            let authority = if let Some(port) = auth.port() {
-                format!("{}:{}", host, port.as_str())
-            } else {
-                (*host).to_string()
-            };
-
-            if let Ok(authority) = Authority::from_maybe_shared(authority) {
-                parts.authority = Some(authority);
-                if let Ok(dest) = Destination::from_parts(parts) {
-                    new_dest = dest
-                }
-            }
-        }
-
-        Box::pin(
-            self.inner
-                .call(new_dest)
-                .map_err(|error| ConnectionError::HttpError(BoxError::from(error))),
-        )
-    }
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Ok(()).into()
-    }
-}
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -279,6 +221,7 @@ where
     T::Response: Connection + hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
     T::Future: Send + 'static,
     T::Error: Into<BoxError>,
+    T: Clone + Send + 'static,
 {
     type Response = InstrumentedStream<T::Response>;
     type Error = BoxError;
@@ -291,15 +234,66 @@ where
     }
 
     fn call(&mut self, dst: Destination) -> Self::Future {
-        let future = self.inner.call(dst);
+        let mut again = self.inner.clone();
+        let future = self.inner.call(dst.clone());
         Box::pin(async move {
-            let stream = future.await.map_err(|error| -> BoxError { error })?;
+            let stream = match future.await {
+                // One more try, on a new connection, when the first one was cut off during the
+                // TLS handshake. No byte of any request has been sent yet, so this is safe for
+                // every method. It is the same connector with the same configuration.
+                Err(error) if is_cut_off_in_handshake(&error) => {
+                    std::future::poll_fn(|cx| again.poll_ready(cx)).await?;
+                    again.call(dst).await.map_err(|error| -> BoxError {
+                        if is_cut_off_in_handshake(&error) {
+                            Box::new(HandshakeCutOff(error))
+                        } else {
+                            error
+                        }
+                    })
+                },
+                result => result,
+            }?;
             Ok(InstrumentedStream::from_maybe_https_stream(stream))
         })
     }
 }
 
-pub type Connector = InstrumentedConnector<ServoHttpConnector>;
+/// The other end reset or closed the connection while TLS was being set up, on both tries.
+#[derive(Debug)]
+pub(crate) struct HandshakeCutOff(BoxError);
+
+impl fmt::Display for HandshakeCutOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "connection cut off during the TLS handshake: {}", self.0)
+    }
+}
+
+impl Error for HandshakeCutOff {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
+/// Whether a connection was reset or closed during the TLS handshake. `hyper_rustls` gives a
+/// failed handshake as an [`io::Error`] around the one of `tokio_rustls`; a failed TCP
+/// connection or proxy tunnel is a [`ConnectionError`], and a certificate or protocol error is
+/// [`io::ErrorKind::InvalidData`]. None of those counts.
+fn is_cut_off_in_handshake(error: &BoxError) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::get_ref)
+        .and_then(|inner| inner.downcast_ref::<io::Error>())
+        .is_some_and(|inner| {
+            matches!(
+                inner.kind(),
+                io::ErrorKind::ConnectionReset |
+                    io::ErrorKind::ConnectionAborted |
+                    io::ErrorKind::BrokenPipe |
+                    io::ErrorKind::UnexpectedEof
+            )
+        })
+}
+
 pub type TlsConfig = ClientConfig;
 
 #[derive(Clone, Debug, Default)]
@@ -358,6 +352,517 @@ pub enum CACertificates<'de> {
     Override(Vec<CertificateDer<'de>>),
 }
 
+/// What a server's certificate is checked with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerifierChoice {
+    /// The system's own check. On Windows and macOS it may fetch revocation lists and missing
+    /// certificates by itself, outside the door.
+    Platform,
+    /// The engine's own verifier with the built-in roots. It fetches nothing.
+    BuiltInRoots,
+    /// The same, with the roots that the system holds locally as well (XP14).
+    BuiltInAndLocalRoots,
+}
+
+/// Rule XP14 of `docs/design/proxy.md`. `system_may_fetch` says whether the system's own check
+/// can use the network, `built_in_only` whether only the built-in roots are wanted.
+pub fn choose_verifier(
+    direct: bool,
+    system_may_fetch: bool,
+    built_in_only: bool,
+) -> VerifierChoice {
+    if !direct && system_may_fetch {
+        VerifierChoice::BuiltInAndLocalRoots
+    } else if built_in_only {
+        VerifierChoice::BuiltInRoots
+    } else {
+        VerifierChoice::Platform
+    }
+}
+
+/// [`choose_verifier`] for this system, these preferences and this proxy configuration.
+pub fn verifier_for(proxy: &ProxyConfig) -> VerifierChoice {
+    choose_verifier(
+        proxy.is_direct(),
+        cfg!(any(windows, target_os = "macos")),
+        // Android's verifier needs a setup that we cannot count on embedders to do (see
+        // `CertificateVerificationOverrideVerifier::new`).
+        cfg!(target_os = "android") || pref!(network_use_webpki_roots),
+    )
+}
+
+/// The roots that this system holds, read from its stores without using the network. On Windows
+/// this is the `ROOT` store of the user, which includes those of the machine and of its
+/// administrator, so a root that a workplace installed is among them. The store is read here and
+/// not through `rustls-native-certs`, which would read the file that `SSL_CERT_FILE` names
+/// instead of it.
+#[cfg(windows)]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    use schannel::cert_context::ValidUses;
+    use schannel::cert_store::CertStore;
+
+    const SERVER_AUTHENTICATION: &str = "1.3.6.1.5.5.7.3.1";
+    let store = match CertStore::open_current_user("ROOT") {
+        Ok(store) => store,
+        Err(error) => {
+            warn!("Could not read the system's root certificates: {error}");
+            return Vec::new();
+        },
+    };
+    let roots = store
+        .certs()
+        .filter(|certificate| {
+            certificate.is_time_valid().unwrap_or(false) &&
+                match certificate.valid_uses() {
+                    Ok(ValidUses::All) => true,
+                    Ok(ValidUses::Oids(uses)) => {
+                        uses.iter().any(|oid| oid == SERVER_AUTHENTICATION)
+                    },
+                    Err(_) => false,
+                }
+        })
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect();
+    roots
+}
+
+/// The roots that this system holds, read from its trust settings without using the network.
+#[cfg(target_os = "macos")]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    let result = rustls_native_certs::load_native_certs();
+    for error in &result.errors {
+        warn!("Could not read some of the system's root certificates: {error}");
+    }
+    result.certs
+}
+
+/// Elsewhere the system's own check fetches nothing, and it is the one that is used.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn local_roots() -> Vec<CertificateDer<'static>> {
+    Vec::new()
+}
+
+/// What a system distrusts.
+#[derive(Debug, Default)]
+pub struct Distrusted {
+    /// Certificates (DER).
+    pub certificates: Vec<CertificateDer<'static>>,
+    /// Keys, each named by the MD5 hash of the content of `subjectPublicKey`. Only Windows has
+    /// such a list: elsewhere there is no way to compare them, and a certificate that would have
+    /// to be compared with one counts as listed.
+    pub keys: HashSet<[u8; 16]>,
+    /// Single certificates, each named by the SHA-1 or SHA-2 hash of its signed part. Only the
+    /// list of Windows names any. A built-in root, held without a certificate, cannot be matched.
+    pub signed_parts: HashSet<Vec<u8>>,
+}
+
+/// What this system distrusts, read locally without using the network. On Windows this is the
+/// `Disallowed` store of the user, which includes those of the machine and of its administrator,
+/// and the list of hashes that Windows has downloaded from Microsoft (see
+/// [`crate::distrust_list`]).
+/// An expired certificate, or one that is not for servers, counts too. `None` if either is there
+/// and cannot be read: no certificate is accepted then.
+#[cfg(windows)]
+pub fn local_distrusted() -> Option<Distrusted> {
+    use schannel::cert_store::CertStore;
+
+    use crate::distrust_list::{Signer, downloaded_list};
+
+    let store = match CertStore::open_current_user("Disallowed") {
+        Ok(store) => store,
+        Err(error) => {
+            warn!("Could not read the system's distrusted certificates: {error}");
+            return None;
+        },
+    };
+    let certificates = store
+        .certs()
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect();
+    let listed = downloaded_hashes(downloaded_list(), Signer::Microsoft)?;
+    Some(Distrusted {
+        certificates,
+        keys: listed.keys,
+        signed_parts: listed.signed_parts,
+    })
+}
+
+/// The hashes of the downloaded list, from what reading it gave. A system that has not downloaded
+/// one yet distrusts nothing by it; a list that cannot be read or checked gives `None`.
+#[cfg(windows)]
+pub fn downloaded_hashes(
+    list: io::Result<Option<Vec<u8>>>,
+    signer: crate::distrust_list::Signer,
+) -> Option<crate::distrust_list::Listed> {
+    let problem = match list {
+        Ok(None) => return Some(Default::default()),
+        Ok(Some(list)) => match crate::distrust_list::listed_hashes(&list, signer) {
+            Ok(listed) => return Some(listed),
+            Err(problem) => problem.to_owned(),
+        },
+        Err(error) => error.to_string(),
+    };
+    warn!("Could not use the system's downloaded list of distrusted certificates: {problem}");
+    None
+}
+
+/// Elsewhere none are read (see XP14 for macOS).
+#[cfg(not(windows))]
+pub fn local_distrusted() -> Option<Distrusted> {
+    Some(Distrusted::default())
+}
+
+/// The first DER element of `der`, and its content. Certificates have one-byte tags and definite
+/// lengths.
+fn der_element(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let first = *der.get(1)?;
+    let (header, length) = match first {
+        0..=0x7f => (2, usize::from(first)),
+        0x81..=0x84 => {
+            let bytes = der.get(2..2 + usize::from(first & 0x7f))?;
+            let length = bytes
+                .iter()
+                .fold(0, |length, &byte| length << 8 | usize::from(byte));
+            (2 + bytes.len(), length)
+        },
+        _ => return None,
+    };
+    let element = der.get(..header.checked_add(length)?)?;
+    Some((element, &element[header..]))
+}
+
+/// The signed part of a certificate (TBSCertificate), or all of it if it cannot be taken apart.
+fn signed_part(certificate: &[u8]) -> &[u8] {
+    der_element(certificate)
+        .and_then(|(_, content)| der_element(content))
+        .map_or(certificate, |(signed, _)| signed)
+}
+
+/// Whether `certificate` is one of the `distrusted` ones, or its signed part has a listed hash.
+/// Only the signed parts are compared: the rest can be changed without a key (an ECDSA signature
+/// has a second valid form), and the certificate stays as good as before.
+fn is_distrusted(certificate: &[u8], distrusted: &Distrusted) -> bool {
+    let signed = signed_part(certificate);
+    let hashes = &distrusted.signed_parts;
+    distrusted
+        .certificates
+        .iter()
+        .any(|other| signed_part(other) == signed) ||
+        (!hashes.is_empty() &&
+            (hashes.contains(&Sha1::digest(signed)[..]) ||
+                hashes.contains(&Sha256::digest(signed)[..]) ||
+                hashes.contains(&Sha384::digest(signed)[..]) ||
+                hashes.contains(&Sha512::digest(signed)[..])))
+}
+
+/// The MD5 hash, by which the list of Windows names a key.
+#[cfg(windows)]
+fn key_hash(key: &[u8]) -> Option<[u8; 16]> {
+    crate::distrust_list::md5(key)
+}
+
+#[cfg(not(windows))]
+fn key_hash(_key: &[u8]) -> Option<[u8; 16]> {
+    None
+}
+
+/// Whether the key in `spki`, the content of a `SubjectPublicKeyInfo`, is one of the `keys`.
+fn is_listed_key(spki: &[u8], keys: &HashSet<[u8; 16]>) -> bool {
+    // After the algorithm comes a BIT STRING; its first byte counts the unused bits.
+    der_element(spki)
+        .and_then(|(algorithm, _)| der_element(&spki[algorithm.len()..]))
+        .and_then(|(_, bits)| bits.get(1..))
+        .is_some_and(|key| {
+            !keys.is_empty() && key_hash(key).is_none_or(|hash| keys.contains(&hash))
+        })
+}
+
+/// Whether the key of `certificate`, one that a server sent, is one of the `keys`. What cannot be
+/// taken apart here cannot be part of a path either.
+fn has_listed_key(certificate: &CertificateDer<'_>, keys: &HashSet<[u8; 16]>) -> bool {
+    webpki::EndEntityCert::try_from(certificate).is_ok_and(|parsed| {
+        der_element(&parsed.subject_public_key_info())
+            .is_some_and(|(_, content)| is_listed_key(content, keys))
+    })
+}
+
+/// The names and keys of the `distrusted` certificates that name themselves as their issuer. Such
+/// a certificate distrusts its key, wherever it is met. One that another authority issued (a
+/// cross-certificate) distrusts only that path.
+fn distrusted_keys(distrusted: &[CertificateDer<'static>]) -> rustls::RootCertStore {
+    let mut keys = rustls::RootCertStore::empty();
+    keys.add_parsable_certificates(
+        distrusted
+            .iter()
+            .filter(|certificate| {
+                webpki::EndEntityCert::try_from(*certificate)
+                    .is_ok_and(|parsed| parsed.issuer() == parsed.subject())
+            })
+            .cloned(),
+    );
+    keys
+}
+
+/// Whether `anchor` has the name and key of one of the `keys`.
+fn has_name_and_key(anchor: &TrustAnchor<'_>, keys: &rustls::RootCertStore) -> bool {
+    keys.roots.iter().any(|distrusted| {
+        distrusted.subject == anchor.subject &&
+            distrusted.subject_public_key_info == anchor.subject_public_key_info
+    })
+}
+
+/// The roots of the engine's own verifier: the built-in ones, the `local` ones of the system and
+/// those `added` by the person, without the `distrusted` ones.
+pub fn trusted_roots(
+    local: Vec<CertificateDer<'static>>,
+    added: Vec<CertificateDer<'static>>,
+    distrusted: &Distrusted,
+) -> rustls::RootCertStore {
+    let listed = &distrusted.keys;
+    let mut root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // A system's store may hold certificates that cannot be a root here; they are left out.
+    root_store.add_parsable_certificates(
+        local
+            .into_iter()
+            .filter(|certificate| !is_distrusted(certificate, distrusted)),
+    );
+    for certificate in added {
+        if !is_distrusted(&certificate, distrusted) && root_store.add(certificate).is_err() {
+            log::error!("Could not add an override certificate.");
+        }
+    }
+    // A built-in root is held as a name and a key, not as a certificate, so it is matched by
+    // those.
+    let keys = distrusted_keys(&distrusted.certificates);
+    // A listed key is distrusted wherever it is met.
+    root_store.roots.retain(|root| {
+        !has_name_and_key(root, &keys) && !is_listed_key(&root.subject_public_key_info, listed)
+    });
+    root_store
+}
+
+/// Why [`roots_verifier`] refuses a certificate on account of the system's distrust. No
+/// exception of the person lets such a certificate through, and the error page offers none. The
+/// text is what that page says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Distrust {
+    /// The certificate, or one that it is under, is distrusted.
+    Listed,
+    /// What is distrusted cannot be read, so nothing is accepted.
+    Unreadable,
+}
+
+impl fmt::Display for Distrust {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Listed => "Windows distrusts this certificate, so the page was not loaded.",
+            Self::Unreadable => {
+                "Windows' list of distrusted certificates could not be used, so nothing is \
+                 accepted while a proxy is set, and the page was not loaded."
+            },
+        })
+    }
+}
+
+impl Error for Distrust {}
+
+impl From<Distrust> for rustls::Error {
+    fn from(why: Distrust) -> Self {
+        rustls::CertificateError::Other(rustls::OtherError(Arc::new(why))).into()
+    }
+}
+
+impl Distrust {
+    /// The reason in `error`, if the system's distrust is why the certificate was refused.
+    fn of_tls_error(error: &rustls::Error) -> Option<Self> {
+        match error {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+                other.0.downcast_ref().copied()
+            },
+            _ => None,
+        }
+    }
+
+    /// The same for a `cause` of a failed request. The TLS error is inside I/O errors, whose
+    /// `source()` skips it.
+    pub(crate) fn of_cause(mut cause: &(dyn Error + 'static)) -> Option<Self> {
+        while let Some(error) = cause.downcast_ref::<io::Error>() {
+            cause = error.get_ref()?;
+        }
+        cause.downcast_ref().and_then(Self::of_tls_error)
+    }
+}
+
+/// The engine's own verifier. A chain that holds a distrusted certificate is not accepted.
+#[derive(Debug)]
+struct RootsVerifier {
+    webpki: Arc<rustls::client::WebPkiServerVerifier>,
+    /// `None` if it could not be read.
+    distrusted: Option<Distrusted>,
+    /// The names of the roots that are left out because they are distrusted.
+    removed_roots: Vec<Vec<u8>>,
+}
+
+impl RootsVerifier {
+    /// Whether `certificate` says that one of the roots that were left out issued it.
+    fn is_under_a_removed_root(&self, certificate: &CertificateDer<'_>) -> bool {
+        webpki::EndEntityCert::try_from(certificate).is_ok_and(|parsed| {
+            self.removed_roots
+                .iter()
+                .any(|name| name == parsed.issuer())
+        })
+    }
+}
+
+impl ServerCertVerifier for RootsVerifier {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.webpki.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.webpki.supported_verify_schemes()
+    }
+
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // What cannot be read is refused (XP3).
+        let Some(distrusted) = &self.distrusted else {
+            return Err(Distrust::Unreadable.into());
+        };
+        let listed = &distrusted.keys;
+        if is_distrusted(end_entity, distrusted) || has_listed_key(end_entity, listed) {
+            return Err(Distrust::Listed.into());
+        }
+        // Without the distrusted ones, no path that is found can hold one. A distrusted key
+        // that another authority has certified as well is left out too.
+        let keys = distrusted_keys(&distrusted.certificates);
+        let kept: Vec<_> = intermediates
+            .iter()
+            .filter(|certificate| {
+                !is_distrusted(certificate, distrusted) &&
+                    !has_listed_key(certificate, listed) &&
+                    !webpki::anchor_from_trusted_cert(certificate)
+                        .is_ok_and(|anchor| has_name_and_key(&anchor, &keys))
+            })
+            .cloned()
+            .collect();
+        self.webpki
+            .verify_server_cert(end_entity, &kept, server_name, ocsp_response, now)
+            .map_err(|error| {
+                // Without what was left out it might have passed: then that is why it fails.
+                if kept.len() < intermediates.len() ||
+                    iter::once(end_entity)
+                        .chain(intermediates)
+                        .any(|certificate| self.is_under_a_removed_root(certificate))
+                {
+                    Distrust::Listed.into()
+                } else {
+                    error
+                }
+            })
+    }
+}
+
+/// The engine's own verifier with the [`trusted_roots`]. It fetches nothing: no revocation
+/// request, and no certificate that the server left out. With `distrusted` as `None`, the list
+/// could not be read, and it accepts nothing.
+pub fn roots_verifier(
+    local: Vec<CertificateDer<'static>>,
+    added: Vec<CertificateDer<'static>>,
+    distrusted: Option<Distrusted>,
+) -> Arc<dyn ServerCertVerifier> {
+    let nothing = Distrusted::default();
+    let all = trusted_roots(local.clone(), added.clone(), &nothing);
+    let roots = trusted_roots(local, added, distrusted.as_ref().unwrap_or(&nothing));
+    let removed_roots = all
+        .roots
+        .iter()
+        .filter(|root| {
+            !roots.roots.iter().any(|other| {
+                other.subject == root.subject &&
+                    other.subject_public_key_info == root.subject_public_key_info
+            })
+        })
+        .map(|root| root.subject.to_vec())
+        .collect();
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        roots.into(),
+        CRYPTO_PROVIDER_CACHE.clone(),
+    )
+    .build()
+    .expect("Could not initialize the certificate verifier.");
+    Arc::new(RootsVerifier {
+        webpki,
+        distrusted,
+        removed_roots,
+    })
+}
+
+/// Reading the system's stores is not free, and a configuration is made for every WebSocket.
+static LOCAL_ROOTS_VERIFIER_CACHE: LazyLock<Arc<dyn ServerCertVerifier>> =
+    LazyLock::new(|| roots_verifier(local_roots(), Vec::new(), local_distrusted()));
+
+/// The verifier of a [`VerifierChoice`].
+pub fn verifier_of(
+    choice: VerifierChoice,
+    ca_certificates: CACertificates<'static>,
+) -> Arc<dyn ServerCertVerifier> {
+    match choice {
+        VerifierChoice::Platform => match ca_certificates {
+            CACertificates::Default => RUSTLS_PLATFORM_VERIFIER_CACHE.clone(),
+            // Android doesn't support `Verifier::new_with_extra_roots`, but currently Android
+            // never uses the platform verifier at all.
+            CACertificates::Override(_certificates) => {
+                #[cfg(target_os = "android")]
+                unreachable!("Android should always use the WebPKI verifier.");
+                #[cfg(not(target_os = "android"))]
+                {
+                    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
+                        _certificates,
+                        CRYPTO_PROVIDER_CACHE.clone(),
+                    )
+                    .expect("Could not initialize platform certificate verifier");
+                    Arc::new(verifier)
+                }
+            },
+        },
+        VerifierChoice::BuiltInRoots => {
+            let added = match ca_certificates {
+                CACertificates::Default => Vec::new(),
+                CACertificates::Override(added) => added,
+            };
+            roots_verifier(Vec::new(), added, Some(Distrusted::default()))
+        },
+        VerifierChoice::BuiltInAndLocalRoots => match ca_certificates {
+            CACertificates::Default => LOCAL_ROOTS_VERIFIER_CACHE.clone(),
+            CACertificates::Override(added) => {
+                roots_verifier(local_roots(), added, local_distrusted())
+            },
+        },
+    }
+}
+
 /// Create a [TlsConfig] to use for managing a HTTP connection. This currently creates
 /// a rustls [ClientConfig].
 ///
@@ -369,17 +874,57 @@ pub fn create_tls_config(
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
     override_manager: CertificateErrorOverrideManager,
+    proxy: &ProxyConfig,
 ) -> TlsConfig {
-    let verifier = CertificateVerificationOverrideVerifier::new(
+    tls_config_with(
+        verifier_for(proxy),
         ca_certificates,
         ignore_certificate_errors,
         override_manager,
-    );
+    )
+}
+
+/// [`create_tls_config`] with a verifier that is already chosen.
+pub(crate) fn tls_config_with(
+    choice: VerifierChoice,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    override_manager: CertificateErrorOverrideManager,
+) -> TlsConfig {
+    // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
+    // > Some manual setup is required, outside of cargo, to use this crate on
+    // > Android. In order to use Android's certificate verifier, the crate needs to
+    // > call into the JVM. A small Kotlin component must be included in your app's
+    // > build to support rustls-platform-verifier.
+    //
+    // Since we cannot count on embedders to do this setup, just stick with webpki roots
+    // on Android.
+    tls_config_checked_by(with_exceptions(
+        verifier_of(choice, ca_certificates),
+        ignore_certificate_errors,
+        override_manager,
+    ))
+}
+
+/// `main_verifier` with the exceptions that the person has made, which `override_manager` holds.
+pub fn with_exceptions(
+    main_verifier: Arc<dyn ServerCertVerifier>,
+    ignore_certificate_errors: bool,
+    override_manager: CertificateErrorOverrideManager,
+) -> Arc<dyn ServerCertVerifier> {
+    Arc::new(CertificateVerificationOverrideVerifier {
+        main_verifier,
+        ignore_certificate_errors,
+        override_manager,
+    })
+}
+
+fn tls_config_checked_by(verifier: Arc<dyn ServerCertVerifier>) -> TlsConfig {
     // TODO: After <https://github.com/rustls/rustls-platform-verifier/pull/204> is merged,
     // `dangerous` can be removed.
     rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth()
 }
 
@@ -463,68 +1008,6 @@ struct CertificateVerificationOverrideVerifier {
     override_manager: CertificateErrorOverrideManager,
 }
 
-impl CertificateVerificationOverrideVerifier {
-    fn new(
-        ca_certficates: CACertificates<'static>,
-        ignore_certificate_errors: bool,
-        override_manager: CertificateErrorOverrideManager,
-    ) -> Self {
-        // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
-        // > Some manual setup is required, outside of cargo, to use this crate on
-        // > Android. In order to use Android's certificate verifier, the crate needs to
-        // > call into the JVM. A small Kotlin component must be included in your app's
-        // > build to support rustls-platform-verifier.
-        //
-        // Since we cannot count on embedders to do this setup, just stick with webpki roots
-        // on Android.
-        let use_webpki_roots = cfg!(target_os = "android") || pref!(network_use_webpki_roots);
-        let main_verifier = if !use_webpki_roots {
-            let verifier = match ca_certficates {
-                CACertificates::Default => RUSTLS_PLATFORM_VERIFIER_CACHE.clone(),
-                // Android doesn't support `Verifier::new_with_extra_roots`, but currently Android
-                // never uses the platform verifier at all.
-                CACertificates::Override(_certificates) => {
-                    #[cfg(target_os = "android")]
-                    unreachable!("Android should always use the WebPKI verifier.");
-                    #[cfg(not(target_os = "android"))]
-                    {
-                        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
-                            _certificates,
-                            CRYPTO_PROVIDER_CACHE.clone(),
-                        )
-                        .expect("Could not initialize platform certificate verifier");
-                        Arc::new(verifier)
-                    }
-                },
-            };
-            verifier as Arc<dyn ServerCertVerifier>
-        } else {
-            let mut root_store =
-                rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            match ca_certficates {
-                CACertificates::Default => {},
-                CACertificates::Override(certificates) => {
-                    for certificate in certificates {
-                        if root_store.add(certificate).is_err() {
-                            log::error!("Could not add an override certificate.");
-                        }
-                    }
-                },
-            }
-            rustls::client::WebPkiServerVerifier::builder(root_store.into())
-                .build()
-                .expect("Could not initialize platform certificate verifier.")
-                as Arc<dyn ServerCertVerifier>
-        };
-
-        Self {
-            main_verifier,
-            ignore_certificate_errors,
-            override_manager,
-        }
-    }
-}
-
 impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverrideVerifier {
     fn verify_tls12_signature(
         &self,
@@ -574,6 +1057,11 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
         }
 
+        // What the system distrusts is not let through, and not offered for an exception.
+        if Distrust::of_tls_error(&error).is_some() {
+            return Err(error);
+        }
+
         // If there's an override for this certificate, just accept it.
         for cert_with_exception in &*self.override_manager.0.lock().overrides {
             if *end_entity == *cert_with_exception {
@@ -592,7 +1080,7 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
 pub type BoxedBody = BoxBody<Bytes, hyper::Error>;
 
 #[derive(Debug)]
-/// The error type for the MaybeProxyConnector
+/// The error type of the door (`door.rs`).
 pub enum ConnectionError {
     HttpError(BoxError),
     // It looks like currently the type is not exported.
@@ -614,73 +1102,71 @@ impl std::error::Error for ConnectionError {
     }
 }
 
-#[derive(Clone)]
-/// A proxy connector. This will automatically open a proxy connection if the uri matches the proxy uri.
-/// Also respects 'no_proxy'.
-pub struct ProxyConnector {
-    /// A client without proxy for `no_proxy` matches.
-    client: ServoHttpConnector,
-    /// Matcher to see if we should forward to the proxy or not.
-    matcher: std::sync::Arc<hyper_util::client::proxy::matcher::Matcher>,
+pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
+
+/// What connects under one proxy configuration: the configuration, the HTTP client that was made
+/// for it and the connections that were opened with it. A change of the configuration closes all
+/// of it and makes a new one (XP10), so that nothing of the old one is used again: not an idle
+/// connection, and not the certificate verifier, which depends on the configuration (XP14).
+pub struct Road {
+    pub proxy: Arc<ProxyConfig>,
+    /// What the certificates of `client`, and of WebSockets, are checked with.
+    pub verifier: VerifierChoice,
+    pub(crate) client: ServoClient,
+    pub(crate) gate: Gate,
 }
 
-impl ProxyConnector {
-    fn new() -> Self {
-        let matcher_builder = hyper_util::client::proxy::matcher::Matcher::builder()
-            .http(servo_config::pref!(network_http_proxy_uri))
-            .https(servo_config::pref!(network_https_proxy_uri))
-            .no(servo_config::pref!(network_http_no_proxy));
-        ProxyConnector {
-            client: ServoHttpConnector::new(),
-            matcher: std::sync::Arc::new(matcher_builder.build()),
+impl Road {
+    pub fn new(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+    ) -> Self {
+        let tls_config = tls_config_with(
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+        );
+        Self::with_tls_config(proxy, verifier, tls_config)
+    }
+
+    /// A road whose client checks certificates with `main_verifier`, for tests that need one that
+    /// this system would not give.
+    pub fn checked_by(
+        proxy: Arc<ProxyConfig>,
+        main_verifier: Arc<dyn ServerCertVerifier>,
+        override_manager: CertificateErrorOverrideManager,
+    ) -> Self {
+        let verifier = verifier_for(&proxy);
+        let checked = with_exceptions(main_verifier, false, override_manager);
+        Self::with_tls_config(proxy, verifier, tls_config_checked_by(checked))
+    }
+
+    fn with_tls_config(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        tls_config: TlsConfig,
+    ) -> Self {
+        let gate = Gate::default();
+        Self {
+            client: create_http_client(tls_config, proxy.clone(), gate.clone()),
+            proxy,
+            verifier,
+            gate,
         }
     }
 }
 
-// Just forward everything to the inner type except that we modify the errors returned.
-impl Service<Destination> for ProxyConnector {
-    type Response = TokioIo<TcpStream>;
-    type Error = ConnectionError;
-    type Future =
-        std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.client
-            .poll_ready(cx)
-            .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)))
-    }
-
-    fn call(&mut self, req: Destination) -> Self::Future {
-        match self.matcher.intercept(&req) {
-            Some(intercept) => {
-                let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
-                let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-                    tunnel.with_auth(auth.clone())
-                } else {
-                    tunnel
-                }
-                .call(req)
-                .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)));
-                Box::pin(final_tunnel)
-            },
-            None => Box::pin(
-                self.client
-                    .call(req)
-                    .map_err(|error| ConnectionError::ProxyError(BoxError::from(error))),
-            ),
-        }
-    }
-}
-
-pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
-
-pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
+fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>, gate: Gate) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(ProxyConnector::new());
+        .wrap_connector(Door::new(proxy, gate));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

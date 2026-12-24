@@ -130,6 +130,9 @@ pub struct Paint {
     /// See [`PendingCallbacks`].
     pub(crate) pending_callbacks: PendingCallbacks,
 
+    /// Set when a painter's drawing has ended and the embedder has not been told.
+    drawing_stopped: Cell<bool>,
+
     /// A [`PaintProxy`] which can be used to allow other parts of Servo to communicate
     /// with this [`Paint`].
     pub(crate) paint_proxy: PaintProxy,
@@ -242,6 +245,7 @@ impl Paint {
         Rc::new(RefCell::new(Paint {
             painters: Default::default(),
             pending_callbacks: Default::default(),
+            drawing_stopped: Default::default(),
             paint_proxy: state.paint_proxy,
             event_loop_waker: state.event_loop_waker,
             shutdown_state: state.shutdown_state,
@@ -510,6 +514,21 @@ impl Paint {
                         display_list_descriptor,
                         display_list_info_receiver,
                         display_list_data_receiver,
+                    );
+                }
+            },
+            PaintMessage::DisplayListReceived {
+                webview_id,
+                display_list_descriptor,
+                display_list_info,
+                display_list_data,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.install_display_list(
+                        webview_id,
+                        display_list_descriptor,
+                        *display_list_info,
+                        display_list_data,
                     );
                 }
             },
@@ -822,10 +841,25 @@ impl Paint {
         self.webxr_main_thread.borrow_mut().run_one_frame();
 
         for painter in &self.painters {
-            painter.borrow_mut().perform_updates();
+            let mut painter = painter.borrow_mut();
+            if painter.notice_end_of_drawing() {
+                self.drawing_stopped.set(true);
+            }
+            painter.perform_updates();
         }
 
         self.shutdown_state() != ShutdownState::FinishedShuttingDown
+    }
+
+    /// Whether drawing has ended since this was asked the last time.
+    pub fn take_drawing_stopped(&self) -> bool {
+        self.drawing_stopped.take()
+    }
+
+    /// For the test of what follows when WebRender's drawing thread ends (#968).
+    pub fn break_drawing_thread_for_testing(&self, webview_id: WebViewId) {
+        self.painter_mut(webview_id.into())
+            .break_drawing_thread_for_testing();
     }
 
     pub fn toggle_webrender_debug(&self, option: WebRenderDebugOption) {
@@ -855,9 +889,12 @@ impl Paint {
         };
 
         log::info!("Saving WebRender capture to {capture_path:?}");
-        self.painter(webview_id.into())
-            .webrender_api
-            .save_capture(capture_path, CaptureBits::all());
+        let painter = self.painter(webview_id.into());
+        painter.drawing.guard(|| {
+            painter
+                .webrender_api
+                .save_capture(capture_path, CaptureBits::all())
+        });
     }
 
     /// Returning `false` means this is not going to reach the Constellation,

@@ -145,3 +145,40 @@ Our Boa has `Intl` since issue [#516](https://github.com/Preckster/project-sisu/
 `ours` is the same before and after the topic, test by test (`boa_tester compare` finds no difference). Between `ours` and `ours-intl`, 677 tests start to pass and 3 stop: `intl402` goes from 26 to 699 of 3,357 (342 ignored); four tests outside it start to pass (`built-ins/Array/prototype/toLocaleString/invoke-element-tolocalestring`, `built-ins/String/prototype/localeCompare/15.5.4.9_CE`, and `staging/sm/Array/toLocaleString-nointl` and `staging/sm/TypedArray/toLocaleString-nointl`); and three of `staging/sm` stop, the three that section 5.1 found failing in Boa's published run, because they run only where `Intl` exists and then use what Boa's `Intl` lacks (`staging/sm/String/internalUsage`: the numeric date with the full year; `staging/sm/extensions/quote-string-for-nul-character`: `Intl.RelativeTimeFormat`; `staging/sm/Proxy/revoked-get-function-realm-typeerror`). **The baseline for a change to our Boa with `Intl` is 44,434.** Without `Intl`, as before, 43,760.
 
 The figures of section 3 are those of the pin before the fork had topics; the 43,759 of the row `ours` became 43,760 with the topic `recursion-range-error` of issue #495.
+
+### 8.1 After issue #523
+
+Five topics of the fork on top of the one above (`intl-numeric-date`, `intl-number-style`, `intl-date-time-parts`, `intl-relative-time-format`, `array-locale-separator`; decision record 0003, section 10), run with `ours-intl` at Test262 `d86b2294`, Rust 1.99.1, in the build container; the pin is `preck-0.22` at `9ea8ad9e73af573d251cc3f30d1354106cabb596`.
+
+| Run | Passed |
+| --- | ---: |
+| `preck-0.22` at `fd00d5bd`, `ours-intl` (above) | 44,434 |
+| after the numeric date | 44,435 |
+| after the number styles | 44,463 |
+| after the parts of `DateTimeFormat` | 44,504 |
+| after `RelativeTimeFormat` (the stack of four) | 44,584 |
+| the whole, with `array-locale-separator` (the pin) | **44,585** |
+
+No test that passed before fails after, in any of the runs. `staging/sm`: `String/internalUsage`, `extensions/quote-string-for-nul-character`, `Proxy/revoked-get-function-realm-typeerror` (the three of section 8) and `Array/toLocaleString-01` pass. The gain is 151 tests: `RelativeTimeFormat` 76, `DateTimeFormat` 41, `NumberFormat` 26, `BigInt` 3, and the four of `staging/sm`. **The baseline for a change to our Boa with `Intl` is now 44,585.**
+
+### 8.2 After `DisplayNames`, `DurationFormat` and the speed topics
+
+The pin moved from `preck-0.22` at `85c04cbba7f4ec5852ca2b909f0f356e2508e291` to `2f6a217ede2b624edf2a38099ebee1c59fce5c37`: `intl-display-names` and `intl-duration-format` of issue [#523](https://github.com/Preckster/project-sisu/issues/523) and the four parser and compiler topics of issue [#561](https://github.com/Preckster/project-sisu/issues/561). Both commits were run with `ours-intl` at Test262 `d86b2294`, Rust 1.99.1, on 22 December 2026, on the team's build machine.
+
+| Run | Passed | Failed | Ignored | Panics |
+| --- | ---: | ---: | ---: | ---: |
+| `85c04cbb` (the pin before) | 44,588 | 7,287 | 1,703 | 0 |
+| `2f6a217e` (the pin) | **44,746** | 7,286 | 1,546 | 0 |
+
+`boa_tester compare` lists 158 tests that start to pass (`intl402/DisplayNames` 56, `intl402/DurationFormat` 102) and none that stops. 147 of them were ignored before and 11 failed; 10 more that were ignored now run and fail. **The baseline for a change to our Boa with `Intl` is now 44,746.** (The 44,588 is 3 above section 8.1, which was run before the topic `sloppy-caller`.)
+
+### 8.3 After the Intl differences of issue #526
+
+The pin moved from `preck-0.22` at `2f6a217ede2b624edf2a38099ebee1c59fce5c37` to `662a199d0f467f98f81c35cc7cf1573154f179c3`. Both commits were run with `ours-intl`, Rust 1.99.1, on 22 December 2026, on the team's build machine.
+
+| Run | Passed | Failed | Ignored | Panics |
+| --- | ---: | ---: | ---: | ---: |
+| `2f6a217e` (the pin before) | 44,746 | 7,286 | 1,546 | 0 |
+| `662a199d` (the pin) | **44,779** | 7,253 | 1,546 | 0 |
+
+`boa_tester compare` lists 33 tests of `intl402` that start to pass (`NumberFormat` 29, `DateTimeFormat` 3, `Number/prototype/toLocaleString` 1) and none that stops. **The baseline for a change to our Boa with `Intl` is now 44,779.**

@@ -30,22 +30,27 @@ use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent, LoadStatus,
-    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
-    Notification, PermissionFeature, PermissionRequest, PrefValue, RenderingContext, Servo,
-    ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
+    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
+use crate::limit;
 use crate::notification::Incoming;
-use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
+use crate::switch::WindowKind;
 
 mod clear;
 mod find;
@@ -171,6 +176,8 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
+    /// The site's icon, and the site that it was given for.
+    icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Vec<PermissionAsk>>,
@@ -360,6 +367,92 @@ impl Shared {
 /// goes to the blocker, if there is one (issue #248, BQ1).
 struct Delegate(Rc<Shared>, Option<Hook>);
 
+/// The requests that no open tab is there for: a page whose tab has been closed can still have a
+/// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
+/// too (issue #787). There is no page on screen for which a stop would be counted. The page of
+/// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
+/// not know it.
+struct NoTab(
+    Option<Hook>,
+    Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Set when the engine says that it draws no more.
+    Rc<Cell<bool>>,
+);
+
+impl ServoDelegate for NoTab {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.2.set(true);
+        }
+    }
+
+    fn load_web_resource(&self, load: WebResourceLoad) {
+        if let Some(hook) = &self.0 {
+            let tab = load.request().webview_id.and_then(|id| {
+                self.1
+                    .borrow_mut()
+                    .page_of(&id, Instant::now())
+                    .map(str::to_owned)
+            });
+            hook.intercept(load, tab.as_deref());
+        }
+    }
+}
+
+/// What says which site an address is of, for its icon: the scheme, the host and the port.
+type Site = (String, Option<String>, Option<u16>);
+
+fn site_of(url: &Url) -> Option<Site> {
+    Some((
+        url.scheme().to_owned(),
+        url.host_str().map(str::to_owned),
+        url.port_or_known_default(),
+    ))
+}
+
+/// The kept icon, if the page is still on the site that it was given for.
+fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of);
+    kept.filter(|(_, of)| site.as_ref() == Some(of))
+        .map(|(icon, _)| icon.clone())
+}
+
+/// The engine's picture as the window keeps it.
+fn site_icon(image: &Image) -> Option<SiteIcon> {
+    let rgba: Vec<u8> = match image.format {
+        PixelFormat::RGBA8 => image.unmultiply_data(),
+        PixelFormat::BGRA8 => {
+            let mut pixels = image.unmultiply_data();
+            pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|pixel| pixel.swap(0, 2));
+            pixels
+        },
+        PixelFormat::RGB8 => image
+            .data()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        PixelFormat::K8 => image
+            .data()
+            .iter()
+            .flat_map(|&grey| [grey, grey, grey, 255])
+            .collect(),
+        PixelFormat::KA8 => image
+            .data()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .collect(),
+    };
+    SiteIcon::new(image.width, image.height, &rgba)
+}
+
 impl WebViewDelegate for Delegate {
     fn notify_accessibility_tree_update(&self, _webview: WebView, update: TreeUpdate) {
         self.0.tree_updates.borrow_mut().push(update);
@@ -377,6 +470,15 @@ impl WebViewDelegate for Delegate {
         *self.0.title.borrow_mut() = title;
         self.0.changed();
         read_failure(&self.0, &webview);
+    }
+
+    /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
+    /// site for it, with or without this window.
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let icon = webview.favicon().and_then(|image| site_icon(&image));
+        let site = self.0.url.borrow().as_ref().and_then(site_of);
+        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0.changed();
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
@@ -522,6 +624,11 @@ const ERROR_TITLE: &str = "Error loading page";
 /// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
 const CERTIFICATE_TITLE: &str = "Certificate error";
 
+/// Set in the environment, the window says on standard error why a page could not be loaded. It
+/// is for the checks of the window (docs/checks.md, issue #833) and is off otherwise, because the
+/// engine's reason may name what the person tried to open.
+const PRINT_LOAD_ERRORS: &str = "PRECK_PRINT_LOAD_ERRORS";
+
 /// Reads the engine's own page for a load that failed, as `preck-headless` does
 /// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
 /// reports that the load completed. Nothing is run unless the load is complete and the title is
@@ -558,6 +665,10 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if let Ok(JSValue::String(text)) = result &&
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
+            let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
+            if let Some(line) = load_error_line(&failure, wanted) {
+                eprintln!("{line}");
+            }
             *shared.failure.borrow_mut() = Some(failure);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
@@ -714,7 +825,17 @@ impl View {
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
+            icon: self.icon(),
         }
+    }
+
+    /// The icon, while the tab is on the site that it was given for: a move through the
+    /// history can change the site without a new document being announced.
+    fn icon(&self) -> Option<SiteIcon> {
+        icon_on(
+            self.shared.icon.borrow().as_ref(),
+            self.shared.url.borrow().as_ref(),
+        )
     }
 
     /// Whether the page that finished loading has the title of one of the engine's pages for a
@@ -752,6 +873,10 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The pages of the tabs that have been closed, for the blocker.
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Whether the engine draws no more: the window says that it has to be started again.
+    drawing_stopped: Rc<Cell<bool>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -797,6 +922,7 @@ impl Engine {
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+        limit::step("making the rendering context");
         let context = SoftwareRenderingContext::new(size)
             .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
         let context = Rc::new(context);
@@ -804,11 +930,19 @@ impl Engine {
             EngineError(format!("the rendering context is not usable: {error:?}"))
         })?;
 
+        limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
+        let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
+        let drawing_stopped: Rc<Cell<bool>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(
+            blocker.clone(),
+            closed.clone(),
+            drawing_stopped.clone(),
+        )));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -817,6 +951,11 @@ impl Engine {
             "dom_geolocation_enabled",
             // A page reads the clipboard only through the window (issue #334): `ClipboardGate`.
             "dom_async_clipboard_enabled",
+            // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
+            "dom_intersection_observer_enabled",
+            // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
+            // without them (issue #663). `preck-headless` switches it on too.
+            "dom_web_animations_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -827,6 +966,8 @@ impl Engine {
             servo,
             context,
             blocker,
+            closed,
+            drawing_stopped,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -835,6 +976,7 @@ impl Engine {
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
         };
+        limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();
@@ -892,15 +1034,31 @@ impl Engine {
     }
 
     /// Closes the page with this number. The page that is shown stays shown; if it was this one,
-    /// the page that took its number is, or the last one. The last page cannot be closed (the
-    /// window closes instead): that answers `false`.
-    pub fn close_tab(&mut self, index: usize) -> bool {
+    /// the page that has the number `coming` once this one is gone is shown. That page is shown
+    /// before this one is closed, and no other: a page in a folded group may not be shown, not
+    /// even for a moment (rule GR9 of `docs/design/ux/tab-groups.md`). The last page cannot be
+    /// closed (the window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize, coming: usize) -> bool {
         if self.views.len() < 2 || index >= self.views.len() {
             return false;
         }
+        if index == self.active {
+            // The number it has while the closed page is still in the list.
+            self.select_tab(coming + usize::from(coming >= index));
+        }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
-        drop(self.views.remove(index));
+        let view = self.views.remove(index);
+        // What it sent may still be on the way. There are no private windows yet.
+        if let Some(url) = view.webview.url() {
+            self.closed.borrow_mut().remember(
+                view.webview.id(),
+                url.to_string(),
+                WindowKind::Ordinary,
+                Instant::now(),
+            );
+        }
+        drop(view);
         if index < self.active {
             self.active -= 1;
         }
@@ -1040,6 +1198,8 @@ impl Engine {
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
         let events = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
+            // The window has no private pages yet (issue #554).
+            private_session: None,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
@@ -1082,9 +1242,27 @@ impl Engine {
         self.follow_location();
     }
 
+    /// Whether the engine draws no more, so that the browser has to be started again
+    /// (issue #968).
+    pub fn drawing_stopped(&self) -> bool {
+        self.drawing_stopped.get()
+    }
+
+    /// Ends the thread that draws the shown page, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_for_testing(&self) {
+        self.servo
+            .break_drawing_thread_for_testing(&self.view().webview);
+    }
+
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
         self.view().page()
+    }
+
+    /// Whether the page in front asks for rendering updates, as for an animation that moves.
+    pub fn animating(&self) -> bool {
+        self.view().webview.animating()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.
@@ -1460,4 +1638,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn an_icon_stands_only_on_the_site_that_it_was_given_for() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let site = site_of(&url("https://example.org/one")).expect("a site");
+        let kept = (icon.clone(), site);
+        let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
+        assert_eq!(on("https://example.org:443/two"), Some(icon));
+        for other in [
+            "http://example.org/one",
+            "https://example.com/one",
+            "https://example.org:8443/one",
+        ] {
+            assert_eq!(on(other), None, "{other}");
+        }
+        assert_eq!(icon_on(Some(&kept), None), None);
+    }
 }

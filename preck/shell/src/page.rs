@@ -31,6 +31,8 @@ pub struct PageState {
     /// been read yet to see whether it is one, so that `failure` may still come. The history
     /// waits for it (rule HI1).
     pub reading_failure: bool,
+    /// The site's own icon, once the engine has handed one over for this page.
+    pub icon: Option<crate::site_icon::SiteIcon>,
 }
 
 /// What the window learns of a failed load from the engine's own page for it, which is all the
@@ -57,4 +59,33 @@ pub enum LoadFailureKind {
     /// The page with the buttons "Go back (recommended)" and "Allow certificate temporarily",
     /// title `Certificate error` (`badcert.html`).
     Certificate,
+}
+
+/// The line that says why a page could not be loaded, if it is wanted.
+pub fn load_error_line(failure: &LoadFailure, wanted: bool) -> Option<String> {
+    wanted.then(|| {
+        format!(
+            "preck-shell: a page could not be loaded: {}",
+            failure.reason
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn why_a_page_could_not_be_loaded_is_said_only_when_wanted() {
+        let failure = LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: "Connection refused".to_owned(),
+            address: "http://127.0.0.1:8733/find.html".to_owned(),
+        };
+        assert_eq!(load_error_line(&failure, false), None);
+        assert_eq!(
+            load_error_line(&failure, true).as_deref(),
+            Some("preck-shell: a page could not be loaded: Connection refused")
+        );
+    }
 }

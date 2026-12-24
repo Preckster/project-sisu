@@ -21,11 +21,11 @@
 //!   process happens to be inheritable at that moment;
 //! * has **no console**, and no standard input. A console is shared with the program that
 //!   started the browser, and a process that holds it can put keystrokes into it. Standard
-//!   output and standard error are passed on when they are a file or a pipe, so that a child's
-//!   log lines still reach the log of a run that collects them.
+//!   output and standard error are the pipes that the launcher made for this child (issue
+//!   #936), never handles of the first process's own.
 
 use std::any::Any;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{
     AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
@@ -36,11 +36,9 @@ use std::{io, mem, ptr};
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
-use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
-use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
     DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -70,6 +68,8 @@ pub(crate) struct Creation<'a> {
     pub(crate) token: Option<BorrowedHandle<'a>>,
     /// The handles that the process inherits. Each must be inheritable when `create` is called.
     pub(crate) inherit: &'a [RawHandle],
+    /// The child's standard output and standard error. `None`: it has neither.
+    pub(crate) output: Option<[RawHandle; 2]>,
     /// The identifier of the AppContainer that the process is to run in, with no capabilities.
     pub(crate) app_container: Option<*mut c_void>,
     /// With `app_container`: a less privileged AppContainer.
@@ -158,8 +158,9 @@ impl AsHandle for MadeProcess {
 
 /// Make the process that `command` describes, suspended, with what `creation` says.
 ///
-/// Of `command`, its program (taken as the path that it is, with no search), its arguments, its
-/// changes to the environment and its directory are used. What it says about standard input,
+/// Of `command`, its program (taken as the path that it is, with no search), its arguments, the
+/// variables set on it and its directory are used. The new process gets those variables and none
+/// of this process's own (issue #570). What it says about standard input,
 /// output and error is not: see the module's documentation.
 pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<MadeProcess> {
     let program = wide(command.get_program())?;
@@ -175,10 +176,11 @@ pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<M
         .map(|directory| wide(directory.as_os_str()))
         .transpose()?;
 
-    // Standard output and standard error, when they are a file or a pipe: a copy of each that
-    // the child may inherit, which is closed again when this returns.
-    let output = inheritable_copy_of_standard(STD_OUTPUT_HANDLE);
-    let error = inheritable_copy_of_standard(STD_ERROR_HANDLE);
+    // The child's ends of the pipes for its standard output and standard error: a copy of each
+    // that the child may inherit, which is closed again when this returns.
+    let [output, error] = creation.output.map_or([None, None], |ends| ends.map(Some));
+    let output = output.map(inheritable_copy).transpose()?;
+    let error = error.map(inheritable_copy).transpose()?;
     let mut handles: Vec<HANDLE> = creation.inherit.to_vec();
     handles.extend(output.iter().chain(&error).map(AsRawHandle::as_raw_handle));
 
@@ -395,17 +397,16 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// The environment of the new process, as one block: that of this process with the changes
-/// that `command` asks for, each variable as `name=value` and a zero, sorted by name without
-/// regard to case as Windows asks, and one more zero at the end.
+/// The environment of the new process, as one block: the variables that are set on `command`,
+/// each as `name=value` and a zero, sorted by name without regard to case as Windows asks, and
+/// one more zero at the end. Nothing is taken from this process's environment: `Command` does
+/// not say whether it was to be cleared, so a child that is made here gets what was put on the
+/// command and nothing by default.
 fn environment(command: &Command) -> io::Result<Vec<u16>> {
-    let mut variables: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    for (name, value) in command.get_envs() {
-        variables.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
-        if let Some(value) = value {
-            variables.push((name.to_owned(), value.to_owned()));
-        }
-    }
+    let mut variables: Vec<(&OsStr, &OsStr)> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
     variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
 
     let mut block = Vec::new();
@@ -429,35 +430,74 @@ fn environment(command: &Command) -> io::Result<Vec<u16>> {
     Ok(block)
 }
 
-/// A copy of this process's standard output or standard error that a child may inherit, if it
-/// is a file or a pipe. A console is not passed on, and neither is anything else.
-fn inheritable_copy_of_standard(which: u32) -> Option<OwnedHandle> {
-    // SAFETY: plain calls. `GetStdHandle` returns a handle that this process owns, or nothing;
-    // `GetFileType` only reads; `DuplicateHandle` writes the new handle to `copy`.
+/// A copy of `handle` that a child may inherit.
+fn inheritable_copy(handle: RawHandle) -> io::Result<OwnedHandle> {
+    let mut copy = ptr::null_mut();
+    // SAFETY: a plain call. `handle` is open for the length of this call, and `DuplicateHandle`
+    // writes the new handle to `copy`.
     #[allow(unsafe_code)]
-    unsafe {
-        let standard = GetStdHandle(which);
-        if standard.is_null() || standard == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let kind = GetFileType(standard);
-        if kind != FILE_TYPE_DISK && kind != FILE_TYPE_PIPE {
-            return None;
-        }
-        let mut copy = ptr::null_mut();
+    let duplicated = unsafe {
         let this_process = GetCurrentProcess();
-        if DuplicateHandle(
+        DuplicateHandle(
             this_process,
-            standard,
+            handle,
             this_process,
             &mut copy,
             0,
             1,
             DUPLICATE_SAME_ACCESS,
-        ) == 0
-        {
-            return None;
-        }
-        Some(OwnedHandle::from_raw_handle(copy))
+        )
+    };
+    if duplicated == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `copy` is a new handle that nothing else owns.
+    #[allow(unsafe_code)]
+    let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+    Ok(copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::process::Command;
+
+    use super::environment;
+    use crate::environment::set_from;
+
+    /// The block that Windows would be given for the first process's variables in `variables`,
+    /// one `name=value` each.
+    fn block_for(variables: &[(&str, &str)]) -> Vec<String> {
+        let mut command = Command::new("never-started");
+        set_from(
+            &mut command,
+            variables
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+            false,
+            crate::Confinement::LockedDown,
+        );
+        let block = environment(&command).expect("a block");
+        let text = String::from_utf16(&block).expect("the block is text");
+        assert!(text.ends_with("\0\0"), "{text:?}");
+        text.split('\0')
+            .filter(|variable| !variable.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Issue #570. The whole block is compared, so a variable of this test's own process that
+    /// came into it (as each did before) fails the test as much as a secret does.
+    #[test]
+    fn the_block_holds_the_listed_variables_and_nothing_else() {
+        let block = block_for(&[
+            ("windir", r"C:\Windows"),
+            ("http_proxy", "http://someone:made-up-secret@127.0.0.1:9"),
+            ("HTTPS_PROXY", "http://someone:made-up-secret@127.0.0.1:9"),
+            ("PRECK_A_NAME_NOBODY_KNOWS", "made-up-secret"),
+            ("USERPROFILE", r"C:\Users\someone"),
+            ("SystemRoot", r"C:\Windows"),
+        ]);
+        assert_eq!(block, [r"SystemRoot=C:\Windows", r"windir=C:\Windows"]);
     }
 }

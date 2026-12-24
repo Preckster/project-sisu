@@ -8,7 +8,7 @@
 name = "preck-js-measure"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "Runs JavaScript files one after another on Boa or on SpiderMonkey, with no page around them, and times each one. The tool behind docs/measurements/boa-vs-spidermonkey.md."
 license.workspace = true
 edition.workspace = true
@@ -33,6 +33,13 @@ boa_engine = { workspace = true, optional = true }
 # (on by default in servoshell): without it SpiderMonkey is built with no compilers at all and
 # `--no-jit` would compare an engine with itself.
 preck-js = { workspace = true, optional = true, features = ["jit"] }
+# The allocator of the browser (jemalloc, except on Windows), with the feature that servoshell turns on.
+# Boa allocates so much that another allocator measures another program.
+servo-allocator = { workspace = true, features = ["use-jemalloc"] }
+
+[target.'cfg(unix)'.dependencies]
+# The processor time of the process, without `unsafe`.
+nix = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

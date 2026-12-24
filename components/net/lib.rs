@@ -11,6 +11,9 @@ pub mod cookie_storage;
 mod decoder;
 mod devtools;
 mod disk_cache;
+#[cfg(windows)]
+pub mod distrust_list;
+pub mod door;
 pub mod download;
 pub mod embedder;
 pub mod filemanager_thread;
@@ -24,6 +27,7 @@ pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;
 pub mod subresource_integrity;
+mod svg_work;
 #[cfg(feature = "test-util")]
 pub mod test_util;
 mod websocket_loader;
@@ -34,6 +38,7 @@ pub mod fetch {
     pub mod fetch_params;
     pub mod headers;
     pub mod methods;
+    pub mod preload_store;
 }
 
 /// A module for re-exports of items used in unit tests.

@@ -79,6 +79,7 @@ use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::embedded_content::media_elements::media_frame_renderer::MediaFrameRenderer;
+use crate::dom::html::embedded_content::media_player_slot::{MediaPlayerKind, MediaPlayerSlot};
 use crate::dom::html::htmlaudioelement::HTMLAudioElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlsourceelement::HTMLSourceElement;
@@ -216,6 +217,9 @@ pub(crate) struct HTMLMediaElement {
     #[ignore_malloc_size_of = "servo_media"]
     #[no_trace]
     player: DomRefCell<Option<Arc<Mutex<dyn Player>>>>,
+    /// The last load got no player because too many were held (issue #661). The element asks
+    /// again when it is told to play.
+    refused_a_player: Cell<bool>,
     #[conditional_malloc_size_of]
     #[no_trace]
     video_renderer: Arc<Mutex<MediaFrameRenderer>>,
@@ -423,6 +427,7 @@ impl HTMLMediaElement {
             pending_play_promises: Default::default(),
             in_flight_play_promises_queue: Default::default(),
             player: Default::default(),
+            refused_a_player: Cell::new(false),
             video_renderer: Arc::new(Mutex::new(MediaFrameRenderer::new(
                 document.webview_id(),
                 document.window().paint_api().clone(),
@@ -478,25 +483,32 @@ impl HTMLMediaElement {
             .as_ref()
             .is_some_and(|player| !player.lock().unwrap().paused());
 
-        if self.is_potentially_playing() && !is_playing {
-            if let Some(ref player) = *self.player.borrow() {
-                let player = player.lock().unwrap();
+        let is_potentially_playing = self.is_potentially_playing();
 
-                if let Err(error) = player.set_playback_rate(self.playback_rate.get()) {
-                    warn!("Could not set the playback rate: {error:?}");
+        match (is_playing, is_potentially_playing) {
+            (false, true) => {
+                if let Some(ref player) = *self.player.borrow() {
+                    let player = player.lock().unwrap();
+
+                    if let Err(error) = player.set_playback_rate(self.playback_rate.get()) {
+                        warn!("Could not set the playback rate: {error:?}");
+                    }
+                    if let Err(error) = player.set_volume(self.volume.get()) {
+                        warn!("Could not set the volume: {error:?}");
+                    }
+                    if let Err(error) = player.play() {
+                        error!("Could not play media: {error:?}");
+                    }
                 }
-                if let Err(error) = player.set_volume(self.volume.get()) {
-                    warn!("Could not set the volume: {error:?}");
+            },
+            (true, false) => {
+                if let Some(ref player) = *self.player.borrow() &&
+                    let Err(error) = player.lock().unwrap().pause()
+                {
+                    error!("Could not pause player: {error:?}");
                 }
-                if let Err(error) = player.play() {
-                    error!("Could not play media: {error:?}");
-                }
-            }
-        } else if is_playing &&
-            let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().pause()
-        {
-            error!("Could not pause player: {error:?}");
+            },
+            (true, true) | (false, false) => {},
         }
 
         self.update_keep_alive();
@@ -1264,7 +1276,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_src_object(&self, cx: &JSContext) {
+    fn load_from_src_object(&self, cx: &mut JSContext) {
         self.load_state.set(LoadState::LoadingFromSrcObject);
 
         // Step 9.object.1. Set the currentSrc attribute to the empty string.
@@ -1279,7 +1291,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_src_attribute(&self, cx: &JSContext, base_url: ServoUrl, src: &str) {
+    fn load_from_src_attribute(&self, cx: &mut JSContext, base_url: ServoUrl, src: &str) {
         self.load_state.set(LoadState::LoadingFromSrcAttribute);
 
         // Step 9.attribute.1. If the src attribute's value is the empty string, then end
@@ -1313,7 +1325,7 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
-    fn load_from_source_child(&self, cx: &JSContext, source: &HTMLSourceElement) {
+    fn load_from_source_child(&self, cx: &mut JSContext, source: &HTMLSourceElement) {
         self.load_state.set(LoadState::LoadingFromSourceChild);
 
         // Step 9.children.1. Let pointer be a position defined by two adjacent nodes in the media
@@ -1418,7 +1430,7 @@ impl HTMLMediaElement {
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-algorithm>
     fn select_next_source_child(&self, cx: &mut JSContext) {
         // Step 9.children.12. Forget the media element's media-resource-specific tracks.
-        self.AudioTracks(cx).clear();
+        self.AudioTracks(cx).clear(cx.no_gc());
         self.VideoTracks(cx).clear();
 
         // Step 9.children.13. Find next candidate: Let candidate be null.
@@ -1472,6 +1484,9 @@ impl HTMLMediaElement {
         self.load_state.set(LoadState::WaitingForSource);
 
         *self.source_children_pointer.borrow_mut() = None;
+
+        // The source that failed last needs its player no more (issue #661).
+        self.reset_media_player(cx.no_gc());
 
         // Step 9.children.18. Waiting: Set the element's networkState attribute to the
         // NETWORK_NO_SOURCE value.
@@ -1617,8 +1632,14 @@ impl HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
-    fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
-        if let Err(e) = self.create_media_player(&resource) {
+    fn resource_fetch_algorithm(&self, cx: &mut JSContext, resource: Resource) {
+        let Some(slot) = self.take_media_player_slot(cx) else {
+            warn!("Not loading media: this page holds as many media players as it may");
+            self.refused_a_player.set(true);
+            self.resource_selection_algorithm_failure_steps(cx);
+            return;
+        };
+        if let Err(e) = self.create_media_player(&resource, slot) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
             return;
@@ -1739,7 +1760,7 @@ impl HTMLMediaElement {
                         MEDIA_ERR_SRC_NOT_SUPPORTED)));
 
                     // Step 2. Forget the media element's media-resource-specific tracks.
-                    this.AudioTracks(cx).clear();
+                    this.AudioTracks(cx).clear(cx.no_gc());
                     this.VideoTracks(cx).clear();
 
                     // Step 3. Set the element's networkState attribute to the NETWORK_NO_SOURCE
@@ -1749,13 +1770,13 @@ impl HTMLMediaElement {
                     // Step 4. Set the element's show poster flag to true.
                     this.show_poster.set(true);
 
+                    // A source that failed needs no player, and a player holds one of the places
+                    // that this process has (issue #661). It goes before the event: a listener
+                    // may start the next load, and with it the next player.
+                    this.reset_media_player(cx.no_gc());
+
                     // Step 5. Fire an event named error at the media element.
                     this.upcast::<EventTarget>().fire_event(cx, atom!("error"));
-
-                    if let Some(ref player) = *this.player.borrow()
-                        && let Err(error) = player.lock().unwrap().stop() {
-                            error!("Could not stop player: {error:?}");
-                        }
 
                     // Step 6. Reject pending play promises with promises and a "NotSupportedError"
                     // DOMException.
@@ -1865,7 +1886,7 @@ impl HTMLMediaElement {
             // object, then detach it.
 
             // Step 7.4. Forget the media element's media-resource-specific tracks.
-            self.AudioTracks(cx).clear();
+            self.AudioTracks(cx).clear(cx.no_gc());
             self.VideoTracks(cx).clear();
 
             // Step 7.5. If readyState is not set to HAVE_NOTHING, then set it to that state.
@@ -1909,6 +1930,8 @@ impl HTMLMediaElement {
 
         // Step 8. Set the playbackRate attribute to the value of the defaultPlaybackRate attribute.
         self.playback_rate.set(self.default_playback_rate.get());
+
+        self.refused_a_player.set(false);
 
         // Step 9. Set the error attribute to null and the can autoplay flag to true.
         self.error.set(None);
@@ -2083,6 +2106,10 @@ impl HTMLMediaElement {
         // the load event.
         self.delay_load_event(cx, false);
 
+        // The resource is given up, and its player with it (issue #661). Before the event, so
+        // that a listener finds the place free.
+        self.reset_media_player(cx.no_gc());
+
         // Step 5. Fire an event named error at the media element.
         self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
 
@@ -2233,7 +2260,36 @@ impl HTMLMediaElement {
             .map(|player| player.lock().unwrap().get_id())
     }
 
-    fn create_media_player(&self, resource: &Resource) -> Result<(), ()> {
+    /// A place for one more media player. When there is none, the garbage is collected first:
+    /// elements that the page has dropped still hold their players until then.
+    fn take_media_player_slot(&self, cx: &mut JSContext) -> Option<MediaPlayerSlot> {
+        let kind = match self.media_type_id() {
+            HTMLMediaElementTypeId::HTMLAudioElement => MediaPlayerKind::Audio,
+            HTMLMediaElementTypeId::HTMLVideoElement => MediaPlayerKind::Video,
+        };
+        MediaPlayerSlot::take(kind)
+            .or_else(|| {
+                self.owner_window().gc(cx);
+                MediaPlayerSlot::take(kind)
+            })
+            .or_else(|| self.take_media_player_slot_for_a_person(kind))
+    }
+
+    /// What a person asks to play is played, however many players are held. One click gives one
+    /// such player: the activation is used up, so a script cannot take more with it.
+    fn take_media_player_slot_for_a_person(
+        &self,
+        kind: MediaPlayerKind,
+    ) -> Option<MediaPlayerSlot> {
+        let window = self.owner_window();
+        if self.Paused() || !window.has_transient_activation() {
+            return None;
+        }
+        window.consume_user_activation();
+        Some(MediaPlayerSlot::take_beyond_the_limit(kind))
+    }
+
+    fn create_media_player(&self, resource: &Resource, slot: MediaPlayerSlot) -> Result<(), ()> {
         let stream_type = match *resource {
             Resource::Object => {
                 if let Some(ref src_object) = *self.src_object.borrow() {
@@ -2266,7 +2322,7 @@ impl HTMLMediaElement {
         // The callback will be the only valid user after this function.
         let shared_player_id = Arc::new(OnceLock::new());
 
-        let event_handler = Arc::new(Mutex::new(HTMLMediaElementEventHandler::new(self)));
+        let event_handler = Arc::new(Mutex::new(HTMLMediaElementEventHandler::new(self, slot)));
         let weak_event_handler = Arc::downgrade(&event_handler);
         *self.event_handler.borrow_mut() = Some(event_handler);
 
@@ -2566,7 +2622,7 @@ impl HTMLMediaElement {
 
             // Steps 2. Update the media element's audioTracks attribute's AudioTrackList object
             // with the new AudioTrack object.
-            audio_track_list.add(&audio_track);
+            audio_track_list.add(cx.no_gc(), &audio_track);
 
             // Step 3. Let enable be unknown.
             // Step 4. If either the media resource or the URL of the current media resource
@@ -3416,6 +3472,12 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
 
         // TODO Step 1. If the media element is not allowed to play, then return a promise rejected
         // with a "NotAllowedError" DOMException.
+
+        // An element that was refused a player loads again when it is told to play, by a person
+        // or by a script (issue #661). This also takes its error away.
+        if self.refused_a_player.get() {
+            self.media_element_load_algorithm(cx);
+        }
 
         // Step 2. If the media element's error attribute is not null and its code is
         // MEDIA_ERR_SRC_NOT_SUPPORTED, then return a promise rejected with a "NotSupportedError"
@@ -4368,15 +4430,19 @@ impl MediaElementWeakRef {
 #[derive(JSTraceable, MallocSizeOf)]
 struct HTMLMediaElementEventHandler {
     element: MediaElementWeakRef,
+    /// Lives as long as the player of the element: both go on a reset and with the element.
+    #[no_trace]
+    _player_slot: MediaPlayerSlot,
 }
 
 #[expect(unsafe_code)]
 unsafe impl Send for HTMLMediaElementEventHandler {}
 
 impl HTMLMediaElementEventHandler {
-    fn new(element: &HTMLMediaElement) -> Self {
+    fn new(element: &HTMLMediaElement, player_slot: MediaPlayerSlot) -> Self {
         Self {
             element: MediaElementWeakRef::new(element),
+            _player_slot: player_slot,
         }
     }
 

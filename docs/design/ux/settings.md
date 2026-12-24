@@ -11,6 +11,7 @@
 - **Date:** 11 December 2026
 - **Changed:** 11 December 2026, with the specification of own requests (issue [#233](https://github.com/Preckster/project-sisu/issues/233)): the two checks are off in a new profile until a qualified lawyer's written answer exists. What changed is listed under [Changed with own requests](#changed-with-own-requests), and each place is marked "(changed with own requests, #233)" where it stands
 - **Changed:** 11 December 2026, with [the specification of the blocker's lists](../blocker-lists.md) (follow-up 7 of its section 14, issue #222): rule EP7, and the row of the string `lists_failed` in section 12, each marked "(changed with the blocker's lists, #222)"
+- **Changed:** 22 December 2026, with [the design of proxy settings](../proxy.md) (issue #539): the group "Network" under General, marked "(changed with the proxy, #539)" where it stands. The model that printed the tables was not run again, so what is said of its counts and drawings is of the page without this group
 - **Issue:** [#79](https://github.com/Preckster/project-sisu/issues/79)
 - **Builds on:** [the UX direction](../ux-direction.md), section 5.9 and the owner's decisions 1 to 4 and 7 of its section 7; [the specification of the first-run screen](../first-run.md), sections 7, 8 and 15; [the specification of the requests the browser makes on its own](../own-requests.md), sections 9, 10 and 14; and the specifications of [the address field](address-field.md), [the site button](site-button.md) and [permission prompts](permission-prompts.md), each in its section "Settings this specification needs"
 - **Touches:** #73 (commands and keys), #77 (the broken-site flow), #78 (the new tab page and the welcome page), #81 (the usability test), #82 (palette and sizes), #172 (the privacy notice and the terms), #177 (crash reports), #178 (the archive of the legal texts), #179 (licences and notices), #221 (the updater), and the installer and the row of tabs, which have no issue yet
@@ -29,13 +30,13 @@ It is a specification for a browser that has no settings, no profile, no blocker
 | --- | --- |
 | What is it? | A tab, `about:settings`, with a search field at the top, a list of seven categories, and one category shown at a time ([section 3](#3-the-page)). Opening it, or any part of it, sends nothing. |
 | Which categories? | The seven of the UX direction, in its order: General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. There is no account category, nothing asks for anything, and nothing mentions donations ([EL5](#32-the-rules)). |
-| How many settings? | Twenty-nine settings and four lists, with nine lines, buttons and pages beside them: forty-two things in all. Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
+| How many settings? | Thirty-two settings and five lists, with nine lines, buttons and pages beside them: forty-six things in all (changed with the proxy, #539, and the palette, #550). Which of them a build shows depends on what it can do ([EE10](#41-the-rules)). Two more have a place and are in no build yet ([section 3.3](#33-the-tree)). |
 | What does a setting say? | Its name, one sentence about what it does, and its state in words. If the browser sends something because of it, the sentence says what and to whom, in both states ([section 4](#4-every-setting)). |
 | What is the usual value in each mode? | The same in both, except for the three settings that the mode itself sets. The tables of [section 5](#5-the-seven-categories) give both columns for every setting. |
-| What leaves the computer? | Nineteen of the forty-two things can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
+| What leaves the computer? | Twenty-one of the forty-six things (changed with the proxy, #539, and the palette, #550) can make the browser send something, or change what a site gets or can find out; [section 4.3](#43-what-can-leave) lists them. One button on the page shows only those. |
 | How does the search work? | As the person types, on the computer. Every word typed has to begin a word of the setting: of its name, its sentence, its values, its category, or of a short list of other words such as "third party" and "IP". Any word of a name or a description therefore finds its setting ([section 6](#6-search)). |
 | What if there is no such setting? | The page says so, and for eight subjects it says why: there is no language setting, no telemetry, no account, and so on ([EF7](#61-the-rules)). |
-| How is everything put back? | One button under the list of categories. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, and the three lists. "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
+| How is everything put back? | One button at the end of General. It asks first, lists every setting that will change, and says what it does not touch: the protection mode, history, bookmarks, downloads, passwords, cookies and site data, the three lists and your proxy settings (changed with the proxy, #539). "Undo" gives everything back ([section 7](#7-putting-everything-back)). |
 | What about the two switches for the browser's own requests? | They stand where their specification puts them, with its words. A file beside the program can fix them to off for every account on a computer, and to on only where the check is on by default ([section 8](#8-one-file-for-every-account); changed with own requests, #233: it used to fix them either way). A person whose profile is older than the checks is shown both switches once, both off ([section 9](#9-a-profile-that-is-older-than-the-checks)). In a new profile both are off as well, until a qualified lawyer's written answer exists, and the welcome page asks about them (changed with own requests, #233: a new sentence; [EE4](#41-the-rules)). |
 | Does it work from the keyboard? | Yes, all of it. Nothing is chosen by moving through it ([section 10](#10-keyboard-pointer-and-focus)). |
 | What is for the owner? | Nine notes in [section 16](#16-for-the-owner-and-for-the-lawyer), each with the decision this document takes, and five questions for the lawyer. None blocks building the page. |
@@ -143,9 +144,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 
 ```text
 +--------------------------------------------------------------------------------------------------------+
-| Settings                                                                                               |
-| [ Search settings                                  ]                                                   |
-| [ Show the settings that can send something from this computer ]                                       |
+| [ Search settings                  ] [ Only settings that can send something ]                           |
 |                                                                                                        |
 | > General                  | General                                                                   |
 |   Privacy and protection   |                                                                           |
@@ -155,7 +154,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 |   Accessibility            |       time, their pages are loaded again, so those sites are contacted at |
 |   About                    |       every start.                                                        |
 |                            |       After an update or a crash your tabs come back, whichever is chosen.|
-| [ Put all settings back ]  |   Default browser                                                         |
+|                            |   Default browser                                                         |
 |                            |       The default browser is the one that opens when you click a link in  |
 |                            |       another program.                                                    |
 |                            |       This is not your default browser.                                   |
@@ -167,6 +166,7 @@ Names such as `example.org` and `example.net` are reserved for documents and tes
 |                            |   Show how much was blocked                                         [ On ]|
 |                            |       The new tab page shows one line that counts the requests blocked in |
 |                            |       the last 7 days, counted on this computer and sent nowhere.         |
+|                            |  [ Put all settings back ]                                                |
 +--------------------------------------------------------------------------------------------------------+
 ```
 
@@ -174,9 +174,9 @@ The folder is made up, and so is the answer of the system about the default brow
 
 ### 3.2 The rules
 
-**EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in the menu opens it (until the menu is built, the button "Settings" at the right end of the toolbar does, on every page: issue #472), and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
+**EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in [the menu](menu.md) opens it, and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
 
-**EL2. Three parts.** At the top the heading, the search field and one button under it ([EF11](#61-the-rules)). At the left the list of the seven categories, and under it, set apart, the button "Put all settings back". To the right of the list, the category that is shown, or the results of a search. In a window too narrow for two columns the list stands above the category, as one row that wraps. The list is part of the page and scrolls with nothing: it is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
+**EL2. Three parts.** At the top the search field and, beside it, one button ([EF11](#61-the-rules)); the page has no drawn heading, but a screen reader still reads the heading "Settings". At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version). To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands above the page on Bookmarks, History and Downloads, and under the search field and its button and above the category on Settings, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them, and the search field, the rows and the category scroll as one. A category is its heading, one sentence under it ([section 12.1](#121-the-words-of-this-document)) and cards of rows: at the left of a row the name, its sentence and, when it was changed, "Changed by you" with "Put back" on the line of that sentence (on a line of their own where there is no room); at its right the list, the switch or, for a row that opens something, an arrow, and the whole of such a row can be pressed. The sidebar is part of the page: in a wide window it does not scroll with the category (in a window too low for it, it scrolls by itself), and in both it shows the row that the keyboard has come to. It is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
 
 **EL3. Seven categories, in a fixed order,** which is that of [section 5.9 of the UX direction](../ux-direction.md#59-settings): General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. One category is shown at a time. The page opens on General, unless a button opened it at a place (EL7) or the view of [section 9](#9-a-profile-that-is-older-than-the-checks) is shown. Showing a category changes nothing and sends nothing.
 
@@ -192,7 +192,7 @@ The folder is made up, and so is the answer of the system about the default brow
 | --- | --- | --- |
 | "Change mode" ([section 5.4 of the site button](site-button.md#54-blocking)) | Privacy and protection | On the mode that is on |
 | "Settings for all sites" ([its rule SD8](site-button.md#57-the-sites-data)) | Privacy and protection, the same place | The same |
-| "Open settings", shown when blocking is off for all sites or not working | Privacy and protection, at "Blocking ads and trackers" | On the switch for blocking |
+| "Open settings", shown when blocking is off for all sites or not working | Privacy and protection, at "Blocking" | On the switch for blocking |
 | The label "No place chosen" beside the site button, and "Choose a place" ([rule LQ3 of the research on the location](../location.md#61-with-the-usual-value); built with the question for the location, #375) | Privacy and protection, at "Your place" | On the button of the place |
 
 Opened from the menu or by its key, the page starts with focus in the search field.
@@ -218,24 +218,28 @@ General
     Ask where to save each file  [switch, `downloads.ask`]
   New tab page
     Show how much was blocked  [switch, `new_tab.blocked_count`]
+  Network
+    Proxy  [choice, `network.proxy`]
+    Proxy server  [server, `network.proxy_server`]
+    Sites that do not use the proxy  [list, `network.proxy_bypass`]
 Privacy and protection
   Protection mode
     Protection mode  [choice, `protection.mode`]
   What this mode sets
     Cookies of a site shown inside another site  [choice, `cookies.third_party`]
-    Cookies and site data when you close the browser  [choice, `site_data.clear_on_close`]
+    Cookies and site data on close  [choice, `site_data.clear_on_close`]
     Pages without encryption  [choice, `connections.https_only`]
     (Not shown: not shown until there is a protection to describe (rule FP6 of the first-run screen))  [choice, `fingerprinting.protection`]
   Sites to keep
     Sites to keep  [list, `site_data.keep_for_sites`]
-  Blocking ads and trackers
+  Blocking
     Block ads and trackers  [switch, `blocking.enabled`]
     Sites where blocking is off  [list, `blocking.off_for_sites`]
     Keep the blocking lists up to date  [switch, `blocking.update_lists`]
   History
     Keep a list of the pages I visit  [switch, `history.keep`]
   Clear what has been stored
-    Clear data  [action]
+    Clear browsing data  [action]
   What sites may ask for
     Use your location  [choice, `permissions.location`]
     Your place  [place, `location.place`]
@@ -252,8 +256,11 @@ Search
     Search engine  [choice, `search.engine`]
     Show suggestions from Qwant as you type  [switch, `search.suggestions`]
 Appearance
-  Colours  [choice, `appearance.theme`]
-  Text size of the browser's own windows  [choice, `appearance.text_size`]
+  Palette
+    Palette  [choice of one, `appearance.palette`]
+  Colours and text size
+    Colours  [choice, `appearance.theme`]
+    Text size of the browser's own windows  [choice, `appearance.text_size`]
   Show the bookmarks bar  [choice, `appearance.bookmarks_bar`]
 Keyboard
   Commands and their keys  [list, `keys.changed`]
@@ -275,10 +282,10 @@ About
     Licences and notices  [page]
   Problems
     Report a problem  [action]
-Put all settings back  [button, under the list of categories]
+Put all settings back  [button, at the end of General]
 ```
 
-Forty-two things have a place on the page: twenty-nine settings, four lists, and nine lines, buttons and pages. The button under the list of categories is the last line of the tree and is not counted among them. A build shows those of the forty-two that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty-six things have a place on the page: thirty-two settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, and the palette, #550). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-six that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 
@@ -288,7 +295,7 @@ Forty-two things have a place on the page: twenty-nine settings, four lists, and
 | Is there a search field? | At the top in three: "Find in Settings" in Firefox, "Search settings" in Chromium and Brave. Edge has "Search settings" with "Most searched" shortcuts, and Vivaldi a search field; where those two stand was not recorded (seen) | At the top, named "Search settings", with no shortcuts (EL5, [EF1](#61-the-rules)) |
 | What comes first? | "Account and synchronisation" in Firefox, "You and Google" in Chromium, "Profiles" with three buttons for signing in in Edge, "Get started" in Brave, "General" in Vivaldi (seen) | What the browser opens when it starts (EL5) |
 | How many categories? | Firefox listed twelve, Chromium and Edge fourteen each, Brave sixteen, Mullvad Browser eleven, and Vivaldi twenty-one and "Display All" (seen) | Seven (EL3) |
-| Can everything be put back? | Chromium, Brave and Edge have a category "Reset settings" (seen). Chrome's help says of its reset that "Your saved bookmarks and passwords won't be deleted or changed."[5] Firefox has "Refresh", which "restores Firefox to its default state while keeping your essential data like bookmarks and passwords".[6] | One button under the list of categories ([section 7](#7-putting-everything-back)) |
+| Can everything be put back? | Chromium, Brave and Edge have a category "Reset settings" (seen). Chrome's help says of its reset that "Your saved bookmarks and passwords won't be deleted or changed."[5] Firefox has "Refresh", which "restores Firefox to its default state while keeping your essential data like bookmarks and passwords".[6] | One button at the end of General ([section 7](#7-putting-everything-back)) |
 | Can an administrator fix a setting? | Firefox reads "a JSON file called policies.json" from a folder beside its program;[7] Chrome's help tells a person to look at the bottom of its menu: "If you see “Managed by your organization,” your browser is managed."[9] | One file, two switches ([section 8](#8-one-file-for-every-account)) |
 
 ## 4. Every setting
@@ -299,19 +306,19 @@ Forty-two things have a place on the page: twenty-nine settings, four lists, and
 
 **EE2. One sentence says what it does.** The sentence is in plain words and speaks of what the person will notice. It is shown under the name whatever the state, so that a person can read what a switch would do before turning it; a design should speak "words, phrases, and concepts familiar to the user, rather than internal jargon".[4] The model fails if a sentence of this document is two sentences. One setting has a second line that is always there and states a separate fact ([EG2](#51-general)). Four things show the words of another specification, which are more than one sentence and are not shortened here: the two paragraphs of the modes ([rule FM11 of the first-run screen](../first-run.md#62-the-rules)), the two notes of the checks, which their specification made three and four sentences long on a judgement it states ([its section 10.3](../own-requests.md#103-the-words)), and "What is sent" under the switch for suggestions.
 
-**EE3. If the browser sends something because of it, the sentence says what and to whom,** in both states. [Section 5.9 of the UX direction](../ux-direction.md#59-settings) asks this of the state that sends; this document asks it of both. Three kinds of thing say it elsewhere than in a sentence of their own: for the two checks and "Check now" the note that own requests fixed says it; a report says on its own page to whom it goes (#77); and the question of "Clear data" says that open pages will be reloaded. Where nothing is sent and a page can find something out, the sentence says that: "pages are told whether light or dark is in use", "a page can work out that it is zoomed". Where a thing changes only what a site that the person visits gets back or may keep (the three settings of the mode, the sites to keep, the answers), the sentence says what is decided, in words about what the person will notice, and names no receiver: the site is the one on screen. The table of [section 4.3](#43-what-can-leave) says of which kind each thing is. The column "What leaves the computer" of the tables of section 5 says for every thing what its sentence rests on. It is for the people who build and review; the page shows the sentence.
+**EE3. If the browser sends something because of it, the sentence says what and to whom,** in both states. [Section 5.9 of the UX direction](../ux-direction.md#59-settings) asks this of the state that sends; this document asks it of both. Three kinds of thing say it elsewhere than in a sentence of their own: for the two checks and "Check now" the note that own requests fixed says it; a report says on its own page to whom it goes (#77); and the question of "Clear browsing data" says that open pages will be reloaded. Where nothing is sent and a page can find something out, the sentence says that: "a page can work out that it is zoomed". Where a thing changes only what a site that the person visits gets back or may keep (the three settings of the mode, the sites to keep, the answers), the sentence says what is decided, in words about what the person will notice, and names no receiver: the site is the one on screen. The table of [section 4.3](#43-what-can-leave) says of which kind each thing is. The column "What leaves the computer" of the tables of section 5 says for every thing what its sentence rests on. It is for the people who build and review; the page shows the sentence.
 
 **EE4. One usual value in both modes, except where the mode sets it.** A mode gives values to four settings and to nothing else ([rules FP1 and FP2 of the first-run screen](../first-run.md#73-the-rules)); three of them are on the page. For every other setting the two columns of the tables are the same, and the model fails if they are not. No usual value is chosen in the makers' favour ([principle 7 of the UX direction](../ux-direction.md#51-principles)): where a setting outside the mode's three can send something, its usual value is the one that sends less. (Changed with own requests, #233: this sentence used to except the two checks, which were on in every new profile.) The usual value of each of the two checks is the default of the release that made the profile ([rule UO2 of own requests](../own-requests.md#91-the-rules)). Until a qualified lawyer has answered that specification's question 1 in writing, that is off for both, and the tables and drawings of this document show it so. In a profile made by a release that has a check on by default, on is that check's usual value, and the sentence about sending less has that one exception again. What becomes of such a switch under a later release whose default is off is left open there, and here ([its section 17](../own-requests.md#17-assumptions-and-limits)). In a profile that is older than the checks, off is the usual value (EU2).
 
 **EE5. A change takes effect at once, and by itself does nothing drastic.** There is no "Save" and no "Apply", and nothing needs the browser to be started again. Changing a setting reloads no page, deletes nothing at that moment, and sends nothing at that moment ([rule UO6 of own requests](../own-requests.md#91-the-rules) says so of its switches). A change that leads to a deletion later asks first, in a question that says when and what ([EP2, EP4](#52-privacy-and-protection)). One such change does not ask and says at once what will follow, because it can be taken back in one step before anything is deleted: taking one site off "Sites to keep" ([EP5](#52-privacy-and-protection)). The W3C's guidelines ask that a person be told before a control does more than its own change,[1] and that there be a step to review and confirm before data is deleted.[1] A change that begins a sending says so in the sentence that is already under the control (EE3).
 
-**EE6. Three kinds of control.** A switch, for on and off. A list that opens, for a choice among a few named values. And, for the mode alone, the two choices with their paragraphs. A folder has a button that opens the system's dialog. No value is chosen by moving through a control ([EO4](#102-focus-order)).
+**EE6. Three kinds of control.** A switch, for on and off. A list that opens, for a choice among a few named values. And, for the mode alone, the two choices with their paragraphs. A folder has a button that opens the system's dialog. The proxy server is the one thing made of fields: a list for its kind and three fields to type into ([EG6](#51-general); changed with the proxy, #539). No value is chosen by moving through a control ([EO4](#102-focus-order)).
 
-**EE7. A switch says its state in a word, and its label does not change.** "On" or "Off" is drawn in the switch, as in [the address field's specification](address-field.md#62-the-wording) and the site button's, so that colour is not the only sign.[1] The label is the same in both states: "it is critical the label on a switch does not change when its state changes".[2] The model fails if a label holds the word "on" or "off".
+**EE7. A switch says its state by where its knob stands, and its label does not change.** The knob at the right, on a filled track, is on; at the left, on an empty track, is off, so that colour is not the only sign.[1] The word "On" or "Off" stands beside the switch (the design of the main window draws none: a difference from it), and a screen reader is told "on" or "off". The label is the same in both states: "it is critical the label on a switch does not change when its state changes".[2] The model fails if a label holds the word "on" or "off".
 
 **EE8. Nothing is greyed.** A setting that cannot be changed here stays in the order of focus and says why ([EA4](#81-the-rules)); a setting that does not exist in this build is left out ([EE10](#41-the-rules)). This is [rule SK5 of the site button](site-button.md#92-focus).
 
-**EE9. A setting that differs from its usual value says so, and can be put back.** It carries the words "Changed by you" and a button "Put back", which gives it its usual value again: for the three settings of the mode, the value of the mode that is on. These are the words that [rule FC6 of the first-run screen](../first-run.md#81-the-rules) proposed for those three; this document uses them for every setting, so that one thing has one name everywhere.[1] "Put back" follows every rule of EE5: where the usual value leads to a deletion, it asks first. A setting that the file fixes carries its line ([EA4](#81-the-rules)) and neither the mark nor "Put back": the mark is for what the person did. A setting that the person changes back by hand loses the mark.
+**EE9. A setting that differs from its usual value says so, and can be put back.** It carries the words "Changed by you" and a button "Put back" (drawn as an underlined link), which gives it its usual value again: for the three settings of the mode, the value of the mode that is on. These are the words that [rule FC6 of the first-run screen](../first-run.md#81-the-rules) proposed for those three; this document uses them for every setting, so that one thing has one name everywhere.[1] "Put back" follows every rule of EE5: where the usual value leads to a deletion, it asks first. A setting that the file fixes carries its line ([EA4](#81-the-rules)) and neither the mark nor "Put back": the mark is for what the person did. A setting that the person changes back by hand loses the mark.
 
 **EE10. What cannot be done is not shown.** A setting is on the page only in a build in which the browser does what the setting says; [rule FP4 of the first-run screen](../first-run.md#73-the-rules) says so of the mode's settings, and it holds for all. Where a thing waits for something that is specified elsewhere (a blocker, bookmarks, a question that is offered, a service that may be called, a copy that updates itself), the tables of section 5 name the condition in their last column. For every other thing the condition is the plain one: the build does what the sentence says. A thing that is not shown is not found by the search ([EF10](#61-the-rules)) and is no stop for the keyboard.
 
@@ -321,31 +328,33 @@ The page is where the browser keeps its promise that a person can see and contro
 
 ### 4.3 What can leave
 
-Every thing on the page because of which something leaves the computer, or because of which a site gets or can find out something it otherwise would not. The button "Show the settings that can send something from this computer" shows these and no others ([EF11](#61-the-rules)).
+Every thing on the page because of which something leaves the computer, or because of which a site gets or can find out something it otherwise would not. The button "Only settings that can send something" shows these and no others ([EF11](#61-the-rules)).
 
 | Category | Setting or button | Kind | What leaves the computer because of it |
 | --- | --- | --- | --- |
 | General | When the browser starts, open | The browser sends | With "A new tab": nothing. With "The tabs of last time": the pages of those tabs are asked for again from their sites when the browser starts |
+| General | Proxy | The browser sends | "No proxy": requests go to the sites themselves. Otherwise every request and name lookup of this browser goes to the proxy, whose operator sees which sites are contacted (changed with the proxy, #539) |
+| General | Proxy server | The browser sends | The same, to the server written here; the user name, and the password when the proxy asks, are sent to it unencrypted (changed with the proxy, #539) |
+| General | Sites that do not use the proxy | The browser sends | The sites of the list are contacted directly, so they see the internet address, and their names go to the system's resolver (changed with the proxy, #539) |
 | Privacy and protection | Cookies of a site shown inside another site | A site gets or can find out | User-friendly: an embedded site gets back only the cookies it set while shown inside this same site. Privacy first: an embedded site gets no cookies. Nothing to the makers, in either |
-| Privacy and protection | Cookies and site data when you close the browser | A site gets or can find out | User-friendly: on a later visit a site gets its own cookies back, which is how it keeps a person signed in. Privacy first: after the browser was closed, a site gets no cookie from before. Nothing to the makers, in either |
+| Privacy and protection | Cookies and site data on close | A site gets or can find out | User-friendly: on a later visit a site gets its own cookies back, which is how it keeps a person signed in. Privacy first: after the browser was closed, a site gets no cookie from before. Nothing to the makers, in either |
 | Privacy and protection | Pages without encryption | A site gets or can find out | User-friendly: what goes to and from such a page can be read on the network on the way. Privacy first: the try with encryption goes to the same host that was asked for; nothing goes out without encryption until the person agrees. Nothing to the makers, in either |
 | Privacy and protection | Sites to keep | A site gets or can find out | Nothing to the makers. On a later visit a site on the list gets its own cookies back |
 | Privacy and protection | Block ads and trackers | The browser sends | On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking |
 | Privacy and protection | Sites where blocking is off | The browser sends | Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services |
 | Privacy and protection | Keep the blocking lists up to date | The browser sends | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing |
-| Privacy and protection | Clear data | The browser sends | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded |
+| Privacy and protection | Clear browsing data | The browser sends | Nothing is sent by the clearing. After cookies and site data are cleared, the open pages are loaded again, so their sites are contacted, as when a page is reloaded |
 | Privacy and protection | Your place | A site gets or can find out | Nothing is sent to find your location. A site you allow is told where the place is, and nothing else |
 | Privacy and protection | Where your location comes from | The system finds the position, and what it sends is its maker's | With "A place you choose": nothing. With "This computer's location service", the words of rule LS2 of [the research on the location](../location.md#63-with-the-systems-service) for the system that the browser runs on: on Windows, what Microsoft says that the computer sends to Microsoft; on Linux, that services on the internet may be asked, which ones being set on the computer |
 | Privacy and protection | Your answers to sites | A site gets or can find out | Nothing is sent: the list is on this computer. A site with a row "always allowed" gets the thing without a question |
 | Search | Search engine | The browser sends | The text of a search, to the search engine, when you press Enter, with what any site learns from a visit: the internet address, and what the browser tells every site about itself |
 | Search | Show suggestions from Qwant as you type | The browser sends | Off: nothing. On: the text typed so far, to the search engine's suggestion service, each time it changes, with the internet address and the name and version of the browser |
-| Appearance | Colours | A site gets or can find out | Nothing is sent. A page can find out whether light or dark is in use |
 | Accessibility | Zoom for web pages | A site gets or can find out | Nothing is sent. A page can work out the zoom from the sizes it measures |
 | About | Check now | The browser sends | When pressed: the request for the index and, when there is a newer version, for it, and for newer lists while the lists' switch is on, to the makers' host, which sees the internet address and the time |
 | About | Check for updates automatically | The browser sends | On: about once a day, a request for the index and, when there is a newer version, for it, to the makers' host, which sees the internet address and the time; a download shows the kind of computer. Off: nothing, until "Check now" is pressed |
 | About | Report a problem | The browser sends | Nothing when the button is pressed. A report goes out only when you send it, as #77 specifies |
 
-Nineteen of forty-two. The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
+Twenty-one of forty-six (changed with the proxy, #539, and the palette, #550). The third column says of which kind each is: the browser sends something that it otherwise would not, or a site that the person visits gets or can find out something. Nothing in the table goes to the makers except the two checks and "Check now"; where a report goes is #77's to say. The rest is what sites and search engines get. What the browser sends that no setting governs (the pages a person opens, a crash report after a yes) is not in this table: the privacy notice says it, and [section 11.1 of own requests](../own-requests.md#111-the-facts) lists the facts the notice is held against.
 
 ## 5. The seven categories
 
@@ -360,6 +369,9 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 | `downloads.folder` | Save downloaded files in (folder) | Files you download are saved in this folder. | the system's folder for downloads, for this account | the system's folder for downloads, for this account | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "downloads folder" |
 | `downloads.ask` | Ask where to save each file (switch) | Each file you download waits in the downloads panel, with its name and folder, until you choose Save. Nothing is fetched while it waits. | `off`: Off | `off`: Off | Nothing | [Downloads](downloads.md), rule DL3 (issue #348) |
 | `new_tab.blocked_count` | Show how much was blocked (switch) | The new tab page shows one line that counts the requests blocked in the last 7 days, counted on this computer and sent nowhere. | `on`: On | `on`: On | Nothing | [the UX direction](../ux-direction.md#55-the-new-tab-page), section 5.5: the line "can be hidden". Shown when the new tab page has that line, which waits for the blocker |
+| `network.proxy` | Proxy (choice) | Decides whether this browser connects to sites itself or sends everything, names included, through a proxy, which then sees which sites you contact. | `none`: No proxy | `none`: No proxy | `none`: nothing more. `system`, `manual`: every request and name lookup goes to the proxy | [the design of proxy settings](../proxy.md), sections 2 and 5 (changed with the proxy, #539) |
+| `network.proxy_server` | Proxy server (server) | The proxy that everything is sent to when you set one; your user name and password reach it unencrypted. | none | none | To this server: every request. It cannot read pages that use encryption | [the design of proxy settings](../proxy.md), rules XP6 and XP9. Shown with `manual` (changed with the proxy, #539) |
+| `network.proxy_bypass` | Sites that do not use the proxy (list) | These sites are contacted directly, so they see your internet address and your system looks up their names. | empty | empty | To the listed sites, directly | [the design of proxy settings](../proxy.md), rule XP7. Shown with `manual` (changed with the proxy, #539) |
 
 **EG1. What the browser opens when it starts.** A new tab, or the tabs of last time; [section 5.3 of the UX direction](../ux-direction.md#53-the-tab-model) makes it a setting and leaves the usual value to a specification. It is "A new tab", in both modes, which is a judgement. Bringing back yesterday's tabs loads their pages again without the person having asked for them that day, and shows them to whoever starts the browser next; Mozilla's help says of the like in Firefox: "If someone else uses your computer, they may be able to access sites you were logged into."[11] Firefox restores a session "automatically when it starts or only when you request it", as the person chooses;[11] Chrome offers "Continue where you left off" beside opening the New Tab page;[12] Brave and Vivaldi came set to continue (seen). Whether a tab that is brought back loads its page at once or when it is first shown belongs to the row of tabs ([follow-up 13](#17-proposed-follow-ups)); the sentence is true either way for the tab in front.
 
@@ -371,21 +383,23 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 
 **EG5. The line on the new tab page** that counts what was blocked can be hidden ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)); this is the switch. Hiding the line does not stop the counting that [the site button's panel](site-button.md#54-blocking) shows for a page.
 
+**EG6. Network: the proxy.** (changed with the proxy, #539) The group "Network" is the last of General. `network.proxy` has three values: "No proxy" (the usual one), "The system's proxy settings" and "A proxy you set". Under the second, a line says what was read from the system: the server, or that the system names none and the browser connects directly, or why it cannot be used; on Linux a further line says that only the environment variables are read. Under the third stand `network.proxy_server` (the kind, "HTTP" or "SOCKS5"; the server; the port; a user name, which may be empty) and `network.proxy_bypass`. The password is no setting: it is asked for when the proxy wants it and kept until the browser is closed. A server that is not complete is kept as typed and pages fail until it is complete: the choice never falls back to "No proxy". A choice takes effect at once (EE5): open connections are closed and pages that were loading fail. Going from either of the two back to "No proxy", by the choice or by "Put back", asks first, with focus on "Cancel", because sites see the internet address from then on. "Remove" on a site of the list takes it off without asking. A profile that holds no choice, where the environment names a proxy, is shown and behaves as "The system's proxy settings" ([section 5 of the design](../proxy.md#5-the-systems-settings)). A choice is written to the file when it is made, "No proxy" too. When the file is there and cannot be read, or holds a value of `network.proxy` that is not known, pages do not load: the page says why, no value is chosen, and a choice made there holds until the browser is closed; "No proxy" asks the same question first. The same settings hold in private windows. While the choice is one of the two proxy choices and a proxy or a refusal comes of it, certificates on Windows are checked by the browser alone ([rule XP14 of the design](../proxy.md#3-rules), issue #585), and the person loses two things, which the description of the setting says: **a certificate that was revoked is not noticed**, and **a site whose server leaves out its intermediate certificate does not load**, although it may load with no proxy. A root certificate that a workplace installed still works.
+
 ### 5.2 Privacy and protection
 
 | Name | On the page | Its sentence | Usual value in User-friendly | In Privacy first | What leaves the computer | Asked for by |
 | --- | --- | --- | --- | --- | --- | --- |
 | `protection.mode` | Protection mode (choice) | The two paragraphs of the first-run screen, from the same strings (`uf_1` to `pf_warning`) | none: the person chose it | none: the person chose it | Nothing | [the first-run screen](../first-run.md#81-the-rules), rules FC1 to FC5 and FM11; [the site button](site-button.md#54-blocking), "Change mode" |
-| `cookies.third_party` | Cookies of a site shown inside another site (choice) | Decides whether a site shown inside another site, such as an embedded video, can keep cookies there. | `partitioned`: Kept apart for each site it is shown in | `blocked`: Not stored and not sent | User-friendly: an embedded site gets back only the cookies it set while shown inside this same site. Privacy first: an embedded site gets no cookies. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15. Shown only in a build in which a test shows both values (rule FP4 of the first-run screen) |
-| `site_data.clear_on_close` | Cookies and site data when you close the browser (choice) | Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them. | `off`: Kept | `on`: Deleted, except for sites you choose to keep | User-friendly: on a later visit a site gets its own cookies back, which is how it keeps a person signed in. Privacy first: after the browser was closed, a site gets no cookie from before. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15; [the UX direction](../ux-direction.md#59-settings), "what to clear and when". Shown as above |
-| `connections.https_only` | Pages without encryption (choice) | Decides whether a page without encryption opens at once or only after you agree. | `off`: Opened, marked "Not secure" | `on`: Tried with encryption first; opened without it only after you agree | User-friendly: what goes to and from such a page can be read on the network on the way. Privacy first: the try with encryption goes to the same host that was asked for; nothing goes out without encryption until the person agrees. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15. Shown as above |
+| `cookies.third_party` | Cookies of a site shown inside another site (choice) | Whether an embedded site, like a video, can keep cookies there. | `partitioned`: Kept apart for each site it is shown in | `blocked`: Not stored and not sent | User-friendly: an embedded site gets back only the cookies it set while shown inside this same site. Privacy first: an embedded site gets no cookies. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15. Shown only in a build in which a test shows both values (rule FP4 of the first-run screen) |
+| `site_data.clear_on_close` | Cookies and site data on close (choice) | Deleting them signs you out of every site except those you choose to keep. | `off`: Kept | `on`: Deleted, except for sites you choose to keep | User-friendly: on a later visit a site gets its own cookies back, which is how it keeps a person signed in. Privacy first: after the browser was closed, a site gets no cookie from before. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15; [the UX direction](../ux-direction.md#59-settings), "what to clear and when". Shown as above |
+| `connections.https_only` | Pages without encryption (choice) | Opens at once, or only after you agree. | `off`: Opened, marked "Not secure" | `on`: Tried with encryption first; opened without it only after you agree | User-friendly: what goes to and from such a page can be read on the network on the way. Privacy first: the try with encryption goes to the same host that was asked for; nothing goes out without encryption until the person agrees. Nothing to the makers, in either | [the first-run screen](../first-run.md#81-the-rules), rule FC6 and section 15. Shown as above |
 | `fingerprinting.protection` | Not shown: not shown until there is a protection to describe (rule FP6 of the first-run screen) |  | `standard` | `strict` | Nothing | [the first-run screen](../first-run.md#73-the-rules), rule FP6 |
 | `site_data.keep_for_sites` | Sites to keep (list) | Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not. | empty | empty | Nothing to the makers. On a later visit a site on the list gets its own cookies back | [the first-run screen](../first-run.md#81-the-rules), rule FC8 |
-| `blocking.enabled` | Block ads and trackers (switch) | Requests to known advertising and tracking services are not sent, except on the sites listed below. | `on`: On | `on`: On | On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking | [the site button](site-button.md#13-settings-this-specification-needs), section 13, and "Open settings" in its section 5.4. Shown when the browser has a blocker |
+| `blocking.enabled` | Block ads and trackers (switch) | On every site, unless you turn it off for one in its site panel. | `on`: On | `on`: On | On: nothing because of the setting; a blocked request is not sent. Off: requests to advertising and tracking services are sent to those services, as in a browser without blocking | [the site button](site-button.md#13-settings-this-specification-needs), section 13, and "Open settings" in its section 5.4. Shown when the browser has a blocker |
 | `blocking.off_for_sites` | Sites where blocking is off (list) | On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button. | empty | empty | Nothing to the makers. On the sites of the list, requests to advertising and tracking services are sent to those services | [the site button](site-button.md#71-the-rules), rule SW9 and section 13. Shown when the browser has a blocker |
 | `blocking.update_lists` | Keep the blocking lists up to date (switch) | The note `lists_note` of own requests, three sentences, as it stands there | `off`: Off | `off`: Off | On: about once a day, a request for the index and, when there are newer lists, for the lists file, to the makers' host, which sees the internet address and the time. Off: nothing | [own requests](../own-requests.md#91-the-rules), rules UO1 to UO5 and section 10.2. Shown when the browser has a blocker |
 | `history.keep` | Keep a list of the pages I visit (switch) | Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it. | `on`: On | `on`: On | Nothing | [the history](history.md), rules HI2 and HI3 (issue #358). Shown when the browser keeps a list |
-| clear data | Clear data (button) | Opens the form on the history page, where you choose the time and what to delete, now. |  |  | Nothing is sent by the clearing. Pages that are open keep what they have until they are loaded again | [the UX direction](../ux-direction.md#59-settings), section 5.9, "what to clear and when". The form is that of [the history page](history.md), section 3 (EP8) |
+| clear data | Clear browsing data (button) | History, cookies, cached files |  |  | Nothing is sent by the clearing. Pages that are open keep what they have until they are loaded again | [the UX direction](../ux-direction.md#59-settings), section 5.9, "what to clear and when". The form is that of [the history page](history.md), section 3 (EP8) |
 | `permissions.location` | Use your location (choice) | Decides whether a site may ask to use your location; with "No site may ask", every request is refused without a question. | `ask`: Sites ask first | `ask`: Sites ask first | Nothing because of the setting. With "Sites ask first", a site gets the thing only after you allow it | [permission prompts](permission-prompts.md#16-settings-this-specification-needs), section 16. Shown when the question for that kind is offered (rule PQ3 of permission prompts) |
 | `location.place` | Your place (place) | What sites that you allow are told when they ask for your location. Nothing is sent to find it. | none | none | Nothing is sent to find your location. A site you allow is told where the place is, and nothing else | [the research on the location](../location.md#8-settings-this-needs), rules LP1 and LP2, and rule EP11. Shown when the window answers for positions itself |
 | `location.source` | Where your location comes from (choice) | Decides where the position comes from that sites you allow are told: the place you chose, or this computer's location service, which finds it. | `place`: A place you choose | `place`: A place you choose | The words of rule LS2 of the research on the location, for Windows or for Linux (`set_leaves_windows`, `set_leaves_linux`); nothing with `place` | [the research on the location](../location.md#8-settings-this-needs), rules LO1, LO5 and LS1, and rule EP12. Shown on Windows and on Linux, and in no build of another system |
@@ -417,16 +431,13 @@ A made-up state, to show the parts: Privacy first, with deleting at close turned
 |  What this mode sets                                                       |
 |   Cookies of a site shown inside another site                              |
 |                                              [ Not stored and not sent v ] |
-|       Decides whether a site shown inside another site, such as an         |
-|       embedded video, can keep cookies there.                              |
-|   Cookies and site data when you close the browser              [ Kept v ] |
-|       Decides whether what sites have stored is deleted every time you     |
-|       close the browser, which signs you out of them.                      |
+|       Whether an embedded site, like a video, can keep cookies there.      |
+|   Cookies and site data on close                                [ Kept v ] |
+|       Deleting them signs you out of every site except those you choose    |
+|       to keep.                                                             |
 |       Changed by you   [ Put back ]                                        |
-|   Pages without encryption                                                 |
-|  [ Tried with encryption first; opened without it only after you agree v ] |
-|       Decides whether a page without encryption opens at once or only      |
-|       after you agree.                                                     |
+|   Pages without encryption                                 [ Ask first v ] |
+|       Opens at once, or only after you agree.                              |
 |   Sites to keep                                                            |
 |       Cookies and site data of these sites are kept when the rest is       |
 |       deleted at close; what other sites shown inside them have stored is  |
@@ -435,10 +446,9 @@ A made-up state, to show the parts: Privacy first, with deleting at close turned
 |       close.                                                               |
 |       example.org                                               [ Remove ] |
 |       [ Add a site ]  [ Remove all ]                                       |
-|  Blocking ads and trackers                                                 |
+|  Blocking                                                                  |
 |   Block ads and trackers                                            [ On ] |
-|       Requests to known advertising and tracking services are not sent,    |
-|       except on the sites listed below.                                    |
+|       On every site, unless you turn it off for one in its site panel.     |
 |   Sites where blocking is off                                              |
 |       On these sites nothing is blocked, so their advertising and tracking |
 |       services are contacted; you turned blocking off for them in the      |
@@ -484,7 +494,7 @@ The drawing shows a person in User-friendly who had turned on, by hand, the aski
 
 **EP3. After a switch, two lines.** The first says which mode is on and what happens at close: "User-friendly is on. Cookies and site data are kept when you close the browser.", or the like for Privacy first. The second is the line of [rule FC5](../first-run.md#81-the-rules): "Pages that are open follow the new mode fully after they are reloaded." Both are said to a screen reader without moving focus. That rule left open whether a button should reload the open pages. There is none: reloading every tab can lose what a person has typed into a page, which is the risk that [section 7.2 of the site button](site-button.md#72-why-it-reloads-at-once-and-what-that-risks) names for one tab, and a person can reload the page that matters to them. The two lines stand once, as a status under the row of the mode, and are not said a second time at the top of the page (W9 of [the research plan](../research-plan.md#74-what-a-walk-through-the-window-showed)).
 
-**EP4. Under the mode, what it sets.** The three settings stand under the heading "What this mode sets", with the names and the values of the first-run screen's comparison. Each can be changed alone (rule FC6). Turning on "Deleted, except for sites you choose to keep" by hand asks first, with the heading "Delete cookies and site data at every close?" and the same lines as the question of EP2, because it sets the same deletion going. The fourth setting of the mode, for fingerprinting, has no row until there is a protection to describe ([rule FP6](../first-run.md#73-the-rules)).
+**EP4. Under the mode, what it sets.** The three settings stand under the heading "What this mode sets", with the names and the values of the first-run screen's comparison, in the shorter words of the design where it has them ("Cookies and site data on close"; "Kept apart per site" and "Ask first" on the closed lists, with the full phrase in the list's entry and for a screen reader). Each can be changed alone (rule FC6). Turning on "Deleted, except for sites you choose to keep" by hand asks first, with the heading "Delete cookies and site data at every close?" and the same lines as the question of EP2, because it sets the same deletion going. The fourth setting of the mode, for fingerprinting, has no row until there is a protection to describe ([rule FP6](../first-run.md#73-the-rules)).
 
 **EP5. Three lists, each with "Remove" and "Remove all".**
 
@@ -500,7 +510,7 @@ The drawing shows a person in User-friendly who had turned on, by hand, the aski
 
 **EP7. When the lists could not be updated.** [Rule UV4 of own requests](../own-requests.md#62-the-rules) puts a line under About after 14 days without a check that worked although a switch is on. A copy that someone else updates has no switch under About and can still fetch lists (changed with own requests, #233: this used to say "still fetches lists"), and a person who looks at blocking does not look at About. So the same fact is also said here, under the date of the lists, while the lists' switch is on: "The lists could not be updated since {date}." The string is this document's, and proposed to that specification ([follow-up 5](#17-proposed-follow-ups)). (Changed with the blocker's lists, #222.) The line also covers lists that the index names and that cannot be put to use, so it says a wider fact than the line under About. A lists file that arrives as the index names it and fails a later check is not put to use, and the date of the lists stays as it was; for the timing of own requests that check has worked all the same ([rule BC10 of the blocker's lists](../blocker-lists.md#71-the-rules)). `about_failed` therefore stays silent for a copy in that state, and without this note the line here would never be shown either. The line is shown, while the lists' switch is on, after 14 days in which no check ended with the lists that the index names in use, unless the index names lists older than those in use. That covers three cases: no check worked; the lists file that the index names failed a check of [section 7 of that specification](../blocker-lists.md#7-what-the-browser-checks-before-it-uses-a-file); or that file was not fetched, because the index names it as too large or because this version could not use it when it came before ([its section 7.4](../blocker-lists.md#74-before-a-file-is-fetched)). `{date}` is the day of the last check that did end with the lists that the index named in use.
 
-**EP8. "Clear data" opens the form of the history page, and deletes only what is chosen.** The button shows the history page with its form that clears browsing data open ([the history page](history.md), rules CL1 to CL5), as Ctrl+Shift+Delete and the button of that page do. It asks for a time, with the last hour first, and has five boxes, none ticked: "History", "Cookies and site data", "Cached files", "The list of downloads" and "Your answers to sites"; under them it says that bookmarks, settings and files are not touched. "Clear" with no box ticked changes nothing and says "Choose what to clear."; the button is not greyed (EE8). Cookies and site data, cached files and the answers are cleared for every site, the sites to keep included, whatever the time, and the form says so under each of them: the engine does not say when they were made. The open pages are **not** reloaded (an earlier version of this rule said they would be, for the reason that [rule SD5 of the site button](site-button.md#57-the-sites-data) gives for one site): reloading every tab loses what a person typed, and the engine does not say which page was the answer to a form that was sent; the line afterwards says that pages keep what they have until they are loaded again. It clears what ordinary windows stored ([its rule SD7](site-button.md#57-the-sites-data)). The sentence beside the button names no box, so that it is true of any of them. "When" is the setting of EP4.
+**EP8. "Clear browsing data" opens the form of the history page, and deletes only what is chosen.** The button shows the history page with its form that clears browsing data open ([the history page](history.md), rules CL1 to CL5), as Ctrl+Shift+Delete and the button of that page do. It asks for a time, with the last hour first, and has five boxes, none ticked: "History", "Cookies and site data", "Cached files", "The list of downloads" and "Your answers to sites"; under them it says that bookmarks, settings and files are not touched. "Clear" with no box ticked changes nothing and says "Choose what to clear."; the button is not greyed (EE8). Cookies and site data, cached files and the answers are cleared for every site, the sites to keep included, whatever the time, and the form says so under each of them: the engine does not say when they were made. The open pages are **not** reloaded (an earlier version of this rule said they would be, for the reason that [rule SD5 of the site button](site-button.md#57-the-sites-data) gives for one site): reloading every tab loses what a person typed, and the engine does not say which page was the answer to a form that was sent; the line afterwards says that pages keep what they have until they are loaded again. It clears what ordinary windows stored ([its rule SD7](site-button.md#57-the-sites-data)). The sentence beside the button names no box, so that it is true of any of them. "When" is the setting of EP4.
 
 **EP9. Permissions by kind, and how long an unused allowance lasts.** One list that opens for each kind, with the two values "Sites ask first" and "No site may ask", and the length of [rule PU9 of permission prompts](permission-prompts.md#61-the-rules). There is no value that allows a kind for every site ([its section 16](permission-prompts.md#16-settings-this-specification-needs)). A kind has a row only when its question is offered at all: the location, for one, is not offered until it has a source and a sentence about what finding a position sends ([its rule PQ3](permission-prompts.md#32-the-rules)), and that sentence then belongs in the row's sentence here (EE3). While a kind is set to "No site may ask", an answer that allows stays in the list and is not used ([section 16 of permission prompts](permission-prompts.md#16-settings-this-specification-needs)); its row says "Not used while no site may ask for this."
 
@@ -527,17 +537,20 @@ The drawing shows a person in User-friendly who had turned on, by hand, the aski
 
 | Name | On the page | Its sentence | Usual value in User-friendly | In Privacy first | What leaves the computer | Asked for by |
 | --- | --- | --- | --- | --- | --- | --- |
-| `appearance.theme` | Colours (choice) | Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match. | `system`: The same as the system | `system`: The same as the system | Nothing is sent. A page can find out whether light or dark is in use | [the UX direction](../ux-direction.md#59-settings), section 5.9, "light, dark or the system's" |
+| `appearance.palette` | Palette (four circles, one chosen) | Sets which palette the browser's own windows are drawn in; web pages are not told. | `fjord`: Fjord | `fjord`: Fjord | Nothing | the palette ([palette.md](palette.md#3-the-palettes-and-the-variants), issue #550) |
+| `appearance.theme` | Colours (choice) | Sets the colours of the browser's own windows; web pages are not changed. | `system`: The same as the system | `system`: The same as the system | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "light, dark or the system's" |
 | `appearance.text_size` | Text size of the browser's own windows (choice) | Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages. | `100`: 100% | `100`: 100% | Nothing | [the UX direction](../ux-direction.md#59-settings), section 5.9, "text size" |
 | `appearance.bookmarks_bar` | Show the bookmarks bar (choice) | The bookmarks bar is a row of your bookmarks under the toolbar. | `new_tab`: On the new tab page only | `new_tab`: On the new tab page only | Nothing | [the UX direction](../ux-direction.md#52-layout), section 5.2: "unless the person asks for it always". Shown when the browser has bookmarks |
 
-**EV1. Colours: the system's, light or dark.** The usual value follows the system. Pages are told which of the two is in use, so that a page with a dark version shows it in a dark window; the sentence says so (EE3). A preference of this kind is one of the things by which sites tell browsers apart: the W3C's draft says: "Media features that reflect operating system preferences are a fingerprinting risk".[14] Whether Privacy first should one day tell every page "light" belongs with the first protection against fingerprinting ([rule FP6 of the first-run screen](../first-run.md#73-the-rules); [follow-up 19](#17-proposed-follow-ups)). The dark colours themselves are #82's; the window has only a light theme today ([section 15](#15-what-this-needs-from-the-browsers-engine-and-the-window)).
+**EV0. The palette is one of four,** each with its name, one sentence and a small sample of its background, surface, raised and accent colours ([palette.md](palette.md#3-the-palettes-and-the-variants)). A new profile has Fjord. A change shows at once, without a restart. A value in the file that is not one of the four is Fjord. **Pages are not told which palette is on:** nothing of it reaches the engine, so it cannot help to tell one person from another; `etc/ci/check_pages_not_told_palette.py` holds this. While Windows has a contrast theme on, the page says that the system's colours are used.
+
+**EV1. Colours: the system's, light or dark.** The usual value follows the system. Kaamos is dark only: while it is chosen, this choice is greyed, a line says why, and the value that was chosen is kept for the other palettes. **Pages are not told** today: the engine answers every page as before, whatever is chosen, and the sentence says so (EE3). Telling pages light or dark, so that a page with a dark version matches the window, was intended and is not built. A preference of this kind is one of the things by which sites tell browsers apart: the W3C's draft says: "Media features that reflect operating system preferences are a fingerprinting risk".[14] Whether to tell them, and whether Privacy first should then tell every page "light", belongs with the first protection against fingerprinting ([rule FP6 of the first-run screen](../first-run.md#73-the-rules); [follow-up 19](#17-proposed-follow-ups)).
 
 **EV2. Text size is for the browser's own windows.** It makes the text of tabs, menus, panels and the browser's own pages larger, in four sizes up to 200%, on top of what the system's scaling does. It does not change web pages: those have Zoom, under Accessibility. The UX direction names "text size" here and "zoom" there, and this is how this document divides them, which is a judgement.
 
 **EV3. The bookmarks bar** is shown on the new tab page only, unless the person asks for it always ([section 5.2 of the UX direction](../ux-direction.md#52-layout)). The row comes with bookmarks.
 
-There is no setting for where the tabs are (decision 1), and none for a theme of colours beyond these three.
+There is no setting for where the tabs are (decision 1), and none for a theme of colours beyond the four palettes.
 
 ### 5.5 Keyboard
 
@@ -673,7 +686,6 @@ Settings that nobody asks for are left out. These are things a reader might look
 | The half second, the five seconds and the other fixed times of a permission question | [Section 16 of permission prompts](permission-prompts.md#16-settings-this-specification-needs) | |
 | Hiding the number on the site button; the order of its panel | [Section 13 of the site button](site-button.md#13-settings-this-specification-needs) | When someone needs them |
 | A site that opens `mailto:` links | [Permission prompts](permission-prompts.md#35-not-this-component) left it to this document. The engine keeps that kind of registering turned off ([section 15](#15-what-this-needs-from-the-browsers-engine-and-the-window)), so there is nothing to set | When it is turned on |
-| A proxy | Not asked for as a setting; [own requests](../own-requests.md#16-proposed-follow-ups) lists it as a follow-up of its own | With that follow-up |
 | Fonts for web pages, a home page, a second search engine for private windows, zoom for single sites | No specification asks | When one does |
 | A page of every hidden setting of the engine | No specification asks, and a setting without a sentence breaks EE2 | |
 | Saving the settings to a file, or reading them from one | No specification asks. The settings are in one readable file in the profile (EN2) | |
@@ -696,13 +708,13 @@ Settings that nobody asks for are left out. These are things a reader might look
 
 **EF7. For eight subjects the page says why there is no setting.** A person who types "language" and finds nothing learns nothing; [principle 6 of the UX direction](../ux-direction.md#51-principles) asks for a plain sentence where the browser cannot do a thing. [Section 6.5](#65-no-setting) has the words, the sentences, and what makes each true. Each sentence is shown after the line of EF5 or EF6, above the results, and is said with it, when the typed words begin the words of one of its phrases. There is none for donations: the browser does not mention them (decision 4).
 
-**EF8. The button "Put all settings back" is found too.** It belongs to no category, so it is not among the results and is not counted in the line; it is shown under them when the typed words are among "reset", "restore", "default", "factory", "original", "undo" or the button's own words.
+**EF8. The button "Put all settings back" is found too.** It is not a setting, so it is not among the results and is not counted in the line; it is shown under them when the typed words are among "reset", "restore", "default", "factory", "original", "undo" or the button's own words.
 
 **EF9. Escape clears the search** and puts focus in the field; the category that was shown before the search is shown again.
 
 **EF10. What is not shown is not found:** a setting of a later phase, a row whose question is not offered, the switch for updates in a copy that someone else updates, "Check now" where the file fixes updates to off. A setting that the file fixes is found, also by the words "administrator", "managed", "locked" and "policy" ([EA6](#81-the-rules)).
 
-**EF11. One button shows what can leave.** Under the field stands "Show the settings that can send something from this computer". It shows those of the nineteen things of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
+**EF11. One button shows what can leave.** Beside the field stands "Only settings that can send something"; a screen reader is also given the description "Show the settings that can send something from this computer". It shows those of the twenty-two things (changed with the proxy, #539) of [section 4.3](#43-what-can-leave) that this copy shows, as a search does, under the heading "Settings that can send something from this computer". It is a proposal of this document for the person who wants to see in one place what leaves the machine; it needs nothing that the search does not have, and it can be dropped without touching anything else.
 
 **EF12. The search sends nothing and keeps nothing.** It is done on the computer (EL6). What was typed is not stored, not offered again, and gone when the tab is closed.
 
@@ -728,9 +740,9 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | 10 | `example.org` | Privacy and protection: Sites to keep; Privacy and protection: Your answers to sites | 2 settings match "example.org". | A site in a list (EF3): it is on the list of sites to keep, and one of its hosts has an answer |
 | 11 | `meet` | Privacy and protection: Your answers to sites | 1 setting matches "meet". | The beginning of a host in the list of answers |
 | 12 | `shortcut` | Keyboard: Commands and their keys | 1 setting matches "shortcut". | Another word for "keys" |
-| 13 | `reset` | nothing | No setting matches "reset". (the button "Put all settings back" is shown under the line) | The button under the list of categories belongs to no category and is not among the results; it is shown under the line (EF8) |
-| 14 | `cook` | Privacy and protection: Protection mode; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Cookies and site data when you close the browser; Privacy and protection: Sites to keep; Privacy and protection: Clear data | 5 settings match "cook". | The beginning of a word is enough |
-| 15 | `sent` | General: Show how much was blocked; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Block ads and trackers; Privacy and protection: Your place; Search: Search engine; Search: Show suggestions from Qwant as you type; About: Report a problem | 7 settings match "sent". | A word of several sentences: the results stand in the order of the page |
+| 13 | `reset` | nothing | No setting matches "reset". (the button "Put all settings back" is shown under the line) | The button at the end of General is not a setting and is not among the results; it is shown under the line (EF8) |
+| 14 | `cook` | Privacy and protection: Protection mode; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Cookies and site data on close; Privacy and protection: Sites to keep; Privacy and protection: Clear browsing data | 5 settings match "cook". | The beginning of a word is enough |
+| 15 | `sent` | General: Show how much was blocked; Privacy and protection: Cookies of a site shown inside another site; Privacy and protection: Your place; Search: Search engine; Search: Show suggestions from Qwant as you type; About: Report a problem | 6 settings match "sent". | A word of several sentences: the results stand in the order of the page |
 | 16 | `administrator` | About: Check for updates automatically | 1 setting matches "administrator". | A setting that the file fixes (EA6) |
 | 17 | `administrator` | nothing | No setting matches "administrator". | Nothing is fixed in this copy |
 | 18 | `language` | nothing | No setting matches "language". This browser is in English only for now, so it has no language setting. | No setting, and a sentence that says why (EF7) |
@@ -750,13 +762,13 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | Show how much was blocked | count, counter, statistics, hide |
 | Protection mode | strict, level, tracking protection |
 | Cookies of a site shown inside another site | third-party, third party, tracking, iframe, cross-site |
-| Cookies and site data when you close the browser | signed out, sign out, log out, logout, exit, quit, clear, delete |
+| Cookies and site data on close | signed out, sign out, log out, logout, exit, quit, clear, delete |
 | Pages without encryption | https, http, ssl, tls, secure, insecure, padlock |
 | Sites to keep | exceptions, stay signed in, whitelist, allow list |
 | Block ads and trackers | adblock, ad blocker, advertising, adverts, shields, blocker |
 | Sites where blocking is off | exceptions, whitelist, allow list |
 | Keep the blocking lists up to date | ip, filter lists, filters, update, refresh |
-| Clear data | delete, erase, wipe, cache, browsing data, forget |
+| Clear browsing data | delete, erase, wipe, cache, browsing data, forget |
 | Use your location | gps, position, geolocation, where i am, permission, permissions, allow |
 | Your place | location, gps, position, geolocation, where i am, coordinates, latitude, longitude, town, city |
 | Where your location comes from | location, gps, position, geolocation, where i am, place, system, windows, geoclue, source |
@@ -785,6 +797,8 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | Licences and notices | license, licenses, open source, credits, third party, copyright |
 | Report a problem | bug, feedback, broken, help, support |
 
+**EF13. The other words of the Network group** (changed with the proxy, #539): "proxy", "socks", "socks5", "tor", "vpn", "network", "connection", "ip" and "firewall".
+
 ### 6.5 No setting
 
 | Typed | The sentence | True because |
@@ -807,7 +821,7 @@ Each sentence is a claim about the browser, and is shipped only while it is true
 | 4 settings match "ip".                                                     |
 |                                                                            |
 | Privacy and protection                                                     |
-|  Blocking ads and trackers                                                 |
+|  Blocking                                                                  |
 |   Keep the blocking lists up to date                               [ Off ] |
 |       About once a day, this browser asks its makers' server for newer     |
 |       lists of ads and trackers to block. The request is the same from     |
@@ -855,9 +869,11 @@ The switch for suggestions is found by "IP", a word of what "What is sent" folds
 
 **ER1. Each setting can be put back by itself** ([EE9](#41-the-rules)). This section is about all of them at once.
 
-**ER2. One button, under the list of categories:** "Put all settings back". It is on screen whichever category is shown, and it is no eighth category. Chromium and Brave have "Reset settings" as the last entry of their lists of categories, and Edge near the end of its own (seen), so a person who looks for it looks there.
+**ER2. One button, at the end of General:** "Put all settings back". It is shown under General only, is no eighth category, and stands in a quiet place where the design of the main window has nothing (a difference from that design). What it says afterwards, and "Undo", stay at the end of the page whichever category is shown. General is the category that Settings opens on (EL3), so a person who looks for it sees it at the end of the first page.
 
-**ER3. It gives every setting its usual value, with three exceptions, and changes nothing else.** For the three settings of the mode the usual value is that of the mode that is on. Every command gets its own keys again. The exceptions are the settings of the box (ER6), a check that is off by default ([EU6](#91-the-rules); changed with own requests, #233: this used to say "the two checks in a profile that is older than they are") and what the file fixes ([EA7](#81-the-rules)); the question says each of them when it applies. The mode and the three lists stay as they are (ER7). [Section 7.4](#74-what-it-does-with-each-thing) says for each thing of the page what happens to it.
+**ER3. It gives every setting its usual value, with three exceptions, and changes nothing else.** For the three settings of the mode the usual value is that of the mode that is on. Every command gets its own keys again. The exceptions are the settings of the box (ER6), a check that is off by default ([EU6](#91-the-rules); changed with own requests, #233: this used to say "the two checks in a profile that is older than they are") and what the file fixes ([EA7](#81-the-rules)); the question says each of them when it applies. The mode, the three lists and the list of sites that do not use the proxy stay as they are (ER7 and the paragraph below; changed with the proxy, #539). [Section 7.4](#74-what-it-does-with-each-thing) says for each thing of the page what happens to it.
+
+**The proxy is left alone** (changed with the proxy, #539): `network.proxy`, `network.proxy_server` and `network.proxy_bypass` stay as they are, because putting back a setting that someone made to hide their internet address would show it again. While the choice is not "No proxy", the question says "Your proxy settings are not changed."
 
 **ER4. It asks first, and the question lists every change.** One row for each setting that will change, with its value now and its value afterwards, and one row for the keys. A person sees what they are about to lose, and can cancel because of one row. Focus starts on "Cancel". Checking for a slip and offering "a confirmation option before they commit to the action" is one of the oldest rules of usable design.[4]
 
@@ -890,7 +906,7 @@ A made-up profile: Privacy first, with deleting at close turned off by hand, ano
 +----------------------------------------------------------------------------+
 | Put all settings back?                                                     |
 | These settings will change:                                                |
-|   Cookies and site data when you close the browser: "Kept" becomes         |
+|   Cookies and site data on close: "Kept" becomes                           |
 |   "Deleted, except for sites you choose to keep".                          |
 |       Cookies and site data will again be deleted when you close the       |
 |       browser, and you will be signed out of every site that is not        |
@@ -915,7 +931,7 @@ A made-up profile: Privacy first, with deleting at close turned off by hand, ano
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Nothing has been changed | no: "Nothing to put back: no setting has been changed." | nothing | nothing | not shown | No setting carries the mark. The mode is User-friendly |
 | 2 | User-friendly; the search engine is Example Search, colours are dark | yes | Search engine: "Example Search" becomes "Qwant". Colours: "Dark" becomes "The same as the system". | What you search for will be sent to Qwant. | not shown | No setting carries the mark. The mode is User-friendly |
-| 3 | Privacy first, with deleting at close turned off by hand | yes | Cookies and site data when you close the browser: "Kept" becomes "Deleted, except for sites you choose to keep". | Cookies and site data will again be deleted when you close the browser, and you will be signed out of every site that is not on "Sites to keep". | not shown | No setting carries the mark. The mode is Privacy first |
+| 3 | Privacy first, with deleting at close turned off by hand | yes | Cookies and site data on close: "Kept" becomes "Deleted, except for sites you choose to keep". | Cookies and site data will again be deleted when you close the browser, and you will be signed out of every site that is not on "Sites to keep". | not shown | No setting carries the mark. The mode is Privacy first |
 | 4 | A profile of a release that has both checks on by default; both were turned off | yes | Keep the blocking lists up to date: "Off" becomes "On". Check for updates automatically: "Off" becomes "On". | This browser will again ask its makers' server about once a day for newer blocking lists. This browser will again ask its makers' server about once a day whether there is a newer version. | not shown | No setting carries the mark. The mode is User-friendly |
 | 5 | Zoom at 150%, a stronger focus outline, dark colours; the box is not ticked | yes | Colours: "Dark" becomes "The same as the system". | nothing | shown, not ticked | Still changed: `accessibility.strong_focus`, `accessibility.zoom`. The mode is User-friendly |
 | 6 | The same, with the box ticked | yes | Colours: "Dark" becomes "The same as the system". Stronger focus outline: "On" becomes "Off". Zoom for web pages: "150%" becomes "100%". | nothing | ticked | No setting carries the mark. The mode is User-friendly |
@@ -939,6 +955,9 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | `downloads.folder` | Put back to its usual value |
 | `downloads.ask` | Put back to its usual value |
 | `new_tab.blocked_count` | Put back to its usual value |
+| `network.proxy` | Left alone (changed with the proxy, #539) |
+| `network.proxy_server` | Left alone (changed with the proxy, #539) |
+| `network.proxy_bypass` | Left alone (changed with the proxy, #539) |
 | `protection.mode` | Left alone: the mode stays what it is |
 | `cookies.third_party` | Put back to the value of the mode that is on |
 | `site_data.clear_on_close` | Put back to the value of the mode that is on |
@@ -959,6 +978,7 @@ Rows 7, 12 and 14 are the cases in which the question has no rows: only a settin
 | the answers | Left alone |
 | `search.engine` | Put back to its usual value |
 | `search.suggestions` | Put back to its usual value |
+| `appearance.palette` | Put back to its usual value |
 | `appearance.theme` | Put back to its usual value |
 | `appearance.text_size` | Left alone, unless the box is ticked; then put back to its usual value |
 | `appearance.bookmarks_bar` | Put back to its usual value |
@@ -1073,14 +1093,14 @@ Screen-reader support does not gate the first release (decision 5 of the UX dire
 
 | Key | Where | What it does |
 | --- | --- | --- |
-| Tab, Shift+Tab | Anywhere on the page | Move focus to the next or the previous stop, in the order of section 10.2. After the last comes the first |
+| Tab, Shift+Tab | Anywhere on the page | Move focus to the next or the previous stop, in the order of section 10.2. After the last comes the first entry of the Library in the sidebar, and before the first its last one; from there Tab goes back into the page |
 | Up, Down | The list of categories | Move to the next or previous category and show it. Nothing is changed by looking (EL3) |
 | Up, Down | The two modes | Move to the other mode. It is not chosen (EO4) |
 | Space | On a mode | Choose it |
 | Space, Enter | On a switch | Turn it |
 | Space, Enter, Alt+Down | On a list that opens | Open it. Up and Down then move in it; Enter or Space chooses; Escape closes it with nothing chosen |
 | Space, Enter | On a button | Press it |
-| Up, Down | In one of the four lists | Move to the next or the previous button of the list (EO3) |
+| Up, Down | In one of the five lists (changed with the proxy, #539) | Move to the next or the previous button of the list (EO3) |
 | Space | On a box | Ticks it, or clears it |
 | Typing, then Enter | In the field that "Add a site" opens | Enter adds the site |
 | Any keys but Escape | In a row that waits for new keys (EK2) | They are taken as the new keys, if EK3 to EK6 allow. While the row waits no key does anything else: not Tab, not Ctrl+F, not F6. The row says how to leave: "Press the new keys, or Escape to cancel." |
@@ -1097,14 +1117,14 @@ Where more than one row for Escape applies, the innermost does.
 
 | View | Tab goes through, in this order |
 | --- | --- |
-| Settings, with General shown | the search field; "Show the settings that can send something from this computer"; the list of categories (one stop; Up and Down move in it); "Put all settings back"; When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; then the first again |
+| Settings, with General shown | the three entries of the Library in the sidebar (they come before the page from the toolbar, and after its last stop); the search field; "Only settings that can send something"; the list of categories (one stop; Up and Down move in it); When the browser starts, open; Default browser; Save downloaded files in; Show how much was blocked; "Put all settings back"; then the first again |
 | A question | the box, if the question has one; "Cancel", where focus starts; the answer that acts; then round again, and not out of the question |
 
 **EO1. Everything on the page can be done from the keyboard,** with the keys of section 10.1. Nothing needs a pointer, two keys at once beyond the modifiers, or a key held down.
 
-**EO2. The order of focus is the order of reading:** the search field, the button under it, the list of categories as one stop, "Put all settings back", then the settings of the category from top to bottom, each with its "Put back" after it when it has one.
+**EO2. The order of focus is the order of reading:** the Library of the sidebar, the search field, the button beside it, the list of categories as one stop, then the settings of the category from top to bottom, each with its "Put back" after it when it has one, and at the end of General "Put all settings back".
 
-**EO3. The list of categories is one stop, and so is each of the four lists.** Tab enters the list of categories on the category that is shown and leaves it again; Up and Down move in it. A list of sites, of answers or of commands is entered on its first button and left with Tab; Up and Down move between its buttons in the order of reading: "Remove" for each row, then "Add a site" where there is one, then "Remove all"; for the commands, in each row "Change" and "Remove" for each key, then "Add a key", then "Put back" where the row has it, and, while the row says that the keys belong to another command, "Use it here instead" and "Cancel". An empty list is a stop as well, and what is read there is its one line, so that the line is not passed over ([ED3](#13-what-a-screen-reader-is-given)). That a list is one stop is a judgement; whether the list of commands, which is long, should be walked another way is #73's ([follow-up 1](#17-proposed-follow-ups)).
+**EO3. The list of categories is one stop, and so is each of the five lists.** (Five with the proxy; changed with the proxy, #539.) Tab enters the list of categories on the category that is shown and leaves it again; Up and Down move in it. A list of sites, of answers or of commands is entered on its first button and left with Tab; Up and Down move between its buttons in the order of reading: "Remove" for each row, then "Add a site" where there is one, then "Remove all"; for the commands, in each row "Change" and "Remove" for each key, then "Add a key", then "Put back" where the row has it, and, while the row says that the keys belong to another command, "Use it here instead" and "Cancel". An empty list is a stop as well, and what is read there is its one line, so that the line is not passed over ([ED3](#13-what-a-screen-reader-is-given)). That a list is one stop is a judgement; whether the list of commands, which is long, should be walked another way is #73's ([follow-up 1](#17-proposed-follow-ups)).
 
 **EO4. Nothing is chosen by moving.** On the first-run screen an arrow key chooses the mode it moves to, which [its section 10.1](../first-run.md#101-keys) calls safe "because a choice counts for nothing until "Start browsing" is pressed". In Settings a choice counts at once, and a switch of the mode can ask a question. So here the arrows move between the two modes without choosing, and Space chooses. The W3C's pattern for such a group knows both ways: ordinarily an arrow will "check the newly focused button", and inside a toolbar "the button that is checked does not change".[3] A list that opens changes nothing until a value is chosen in it. When focus arrives on the modes or on a list that opens, it is on the value in force. Changing a setting never moves a person somewhere else without having said so.[1]
 
@@ -1122,24 +1142,24 @@ Each row begins on a page as the first column says, and the model fails if a run
 
 | # | Starts | Keys | Ends on | Then | Why |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Settings opened from the menu, Privacy first | Tab, Tab, Down, Tab, Tab | Protection mode, on "Privacy first" | mode: Privacy first | The search field, the button under it, the list of categories, the button under the list, the first setting. Focus lands on the mode that is on (EO4) |
+| 1 | Settings opened from the menu, Privacy first | Tab, Tab, Down, Tab | Protection mode, on "Privacy first" | mode: Privacy first | The search field, the button beside it, the list of categories, the first setting. Focus lands on the mode that is on (EO4) |
 | 2 | On the mode, Privacy first | Up | Protection mode, on "User-friendly" | mode: Privacy first | An arrow moves to the other mode and does not choose it (EO4) |
 | 3 | The same | Up, Space | Protection mode, on "User-friendly" | mode: User-friendly; said: "User-friendly is on. Cookies and site data are kept when you close the browser." | Space chooses. To User-friendly nothing is asked when no setting of the mode was changed by hand (EP2) |
 | 4 | Opened with "Change mode", User-friendly | Down, Space | "Cancel", in the question | mode: User-friendly | To Privacy first a question comes first, with focus on "Cancel" (EP2, EO6) |
 | 5 | The same | Down, Space, Escape | Protection mode, on "User-friendly" | mode: User-friendly | Escape is "Cancel": nothing changed, and focus is back on the mode that is on |
 | 6 | The same | Down, Space, Tab, Enter | Protection mode, on "Privacy first" | mode: Privacy first; said: "Privacy first is on. Cookies and site data are deleted when you close the browser, except for the sites to keep." | The answer that switches |
-| 7 | Opened from the menu | type `dark`, Tab, Tab, Tab, Tab, Space, Down, Down, Enter | Colours, on "Dark" | mode: User-friendly; colours: Dark | A setting is changed where the search shows it (EF5). Space opens the list, the arrows move in it, Enter chooses (EO4) |
-| 8 | The same | type `dark`, Tab, Tab, Tab, Tab, Escape | the search field | mode: User-friendly | Escape clears the search, and focus goes to the field (EF9) |
+| 7 | Opened from the menu | type `dark`, Tab, Tab, Tab, Space, Down, Down, Enter | Colours, on "Dark" | mode: User-friendly; colours: Dark | A setting is changed where the search shows it (EF5). Space opens the list, the arrows move in it, Enter chooses (EO4) |
+| 8 | The same | type `dark`, Tab, Tab, Tab, Escape | the search field | mode: User-friendly | Escape clears the search, and focus goes to the field (EF9) |
 | 9 | Nothing has been changed | Enter | "Put all settings back" | mode: User-friendly; said: "Nothing to put back: no setting has been changed." | No question (ER7) |
 | 10 | Dark colours and suggestions were chosen | Enter | "Cancel", in the question | mode: User-friendly; colours: Dark | The question, with focus on "Cancel" (ER4) |
 | 11 | The same | Enter, Tab, Enter | "Put all settings back" | mode: User-friendly; colours: The same as the system; said: "The settings were put back." | Put back; focus is where the question was asked |
 | 12 | The same | Enter, Tab, Enter, Tab, Enter | "Put all settings back" | mode: User-friendly; colours: Dark; said: "Your settings are as they were before." | "Undo" is the next stop, and gives back what was there (ER8) |
-| 13 | On "Cookies and site data when you close the browser", User-friendly | Space, Down, Enter | "Cancel", in the question | mode: User-friendly | Deleting at close, turned on by hand, asks first as the switch of the mode does (EP4) |
-| 14 | The same | Space, Down, Enter, Tab, Enter | Cookies and site data when you close the browser, on "Deleted, except for sites you choose to keep" | mode: User-friendly | The answer that turns it on; the setting then carries the mark "Changed by you" |
+| 13 | On "Cookies and site data on close", User-friendly | Space, Down, Enter | "Cancel", in the question | mode: User-friendly | Deleting at close, turned on by hand, asks first as the switch of the mode does (EP4) |
+| 14 | The same | Space, Down, Enter, Tab, Enter | Cookies and site data on close, on "Deleted, except for sites you choose to keep" | mode: User-friendly | The answer that turns it on; the setting then carries the mark "Changed by you" |
 | 15 | Opened with "Open settings"; the file fixes the lists' switch | Tab, Tab, Space | Keep the blocking lists up to date | mode: User-friendly; said: "Fixed in the file fixed-settings.json beside the program. It cannot be changed here." | A fixed switch takes focus, does not change, and says why (EA4) |
 | 16 | Dark colours and suggestions were chosen | Enter, Escape | "Put all settings back" | mode: User-friendly; colours: Dark | Escape in the question is "Cancel": nothing is put back, and there is nothing to undo (EO6) |
 | 17 | The same | Enter, Enter | "Put all settings back" | mode: User-friendly; colours: Dark | Enter on "Cancel", where focus starts, does the same |
-| 18 | The same | Enter, Tab, Enter, Tab, Tab, Tab, Tab, Tab, Space, Shift+Tab, Shift+Tab, Shift+Tab, Shift+Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page is turned: "Undo" is gone, and Shift+Tab passes where it stood (ER8) |
+| 18 | The same | Enter, Tab, Enter, Shift+Tab, Space, Tab, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, the stop before, is turned: "Undo" is gone, and Tab passes its "Put back" to the button (ER8) |
 
 ## 11. Names and storing
 
@@ -1167,6 +1187,8 @@ The other specifications proposed names "for #79, which owns how settings are na
 | `downloads.folder` | a folder | the system's folder for downloads, for this account | the system's folder for downloads, for this account | this document |
 | `downloads.ask` | `on`, `off` | `off` | `off` | this document |
 | `new_tab.blocked_count` | `on`, `off` | `on` | `on` | this document |
+| `network.proxy` | `none`, `system`, `manual` | `none` | `none` | the design of proxy settings |
+| `network.proxy_server` | none, or `http://` or `socks5://`, then an optional user name, the server and the port; never a password | none | none | the design of proxy settings |
 | `protection.mode` | `user-friendly`, `privacy-first` | none | none | the first-run screen, section 15 |
 | `cookies.third_party` | `partitioned`, `blocked` | `partitioned` | `blocked` | the first-run screen, section 15 |
 | `site_data.clear_on_close` | `off`, `on` | `off` | `on` | the first-run screen, section 15 |
@@ -1185,6 +1207,7 @@ The other specifications proposed names "for #79, which owns how settings are na
 | protected video | `on`, `off` | `on` | `on` | permission prompts, rule PV4, which gives it neither a name nor values: the row keeps a place for it |
 | `search.engine` | an engine of the list of engines; today that list has one entry | `qwant` | `qwant` | the address field, section 10 |
 | `search.suggestions` | `off`, `on` | `off` | `off` | the address field, section 10 |
+| `appearance.palette` | `fjord`, `birch`, `aurora`, `kaamos` | `fjord` | `fjord` | [palette.md](palette.md) |
 | `appearance.theme` | `system`, `light`, `dark` | `system` | `system` | this document |
 | `appearance.text_size` | `100`, `125`, `150`, `200` | `100` | `100` | this document |
 | `appearance.bookmarks_bar` | `new_tab`, `always` | `new_tab` | `new_tab` | this document |
@@ -1195,10 +1218,11 @@ The other specifications proposed names "for #79, which owns how settings are na
 | `updates.automatic` | `on`, `off` | `off` | `off` | own requests, section 14 |
 | `site_data.keep_for_sites` | a list | empty | empty | the first-run screen, section 15 |
 | `blocking.off_for_sites` | a list | empty | empty | the site button, section 13 |
+| `network.proxy_bypass` | a list | empty | empty | the design of proxy settings |
 | the answers | a list | empty | empty | permission prompts, section 16 |
 | `keys.changed` | a list | empty: every command has its own keys | empty: every command has its own keys | this document |
 
-Eleven names are new with this document; the others are the proposals of the five specifications, unchanged. "The answers" has no name of this kind in its specification and gets none here.
+Eleven names are new with this document and three with the proxy (changed with the proxy, #539); the others are the proposals of the five specifications, unchanged. "The answers" has no name of this kind in its specification and gets none here.
 
 ## 12. Every word
 
@@ -1216,6 +1240,8 @@ Eleven names are new with this document; the others are the proposals of the fiv
 
 The braces mark a place for a value.
 
+A category's sentence (`privacy_says` to `about_says`) names only what the build shows ([EE10](#41-the-rules)): whoever adds a setting to what the page shows (`SHOWN` in the code) looks at the sentence again.
+
 | Name | Text | Where |
 | --- | --- | --- |
 | `title` | Settings | The tab's title and the page's heading |
@@ -1223,7 +1249,15 @@ The braces mark a place for a value.
 | `search_one` | 1 setting matches "{text}". | Above the results, and said without moving focus (EF5) |
 | `search_many` | {n} settings match "{text}". | The same, for any other number |
 | `search_none` | No setting matches "{text}". | In the place of the results when nothing matches (EF6) |
-| `filter_leaves` | Show the settings that can send something from this computer | Button under the search field (EF11) |
+| `filter_leaves` | Only settings that can send something | Button beside the search field (EF11) |
+| `filter_says` | Show the settings that can send something from this computer | The description of that button, for a screen reader (EF11) |
+| `privacy_says` | What sites may store and see, and what is blocked. | Under the heading of Privacy and protection |
+| `general_says` | What the browser does when it starts. | Under the heading of General |
+| `search_says` | Which search engine is used, and what is sent to it. | Under the heading of Search |
+| `appearance_says` | How the browser's own windows look. | Under the heading of Appearance |
+| `keyboard_says` | Which keys carry out which command. | Under the heading of Keyboard |
+| `accessibility_says` | What makes web pages easier to see. | Under the heading of Accessibility |
+| `about_says` | Which version this is, how it is updated, and on what terms. | Under the heading of About |
 | `filter_heading` | Settings that can send something from this computer | Heading of the view that the button opens |
 | `cat_general` | General | The list of categories, and the heading of the category |
 | `cat_privacy` | Privacy and protection | The same |
@@ -1236,7 +1270,7 @@ The braces mark a place for a value.
 | `on` | On | A switch that is on (EE7) |
 | `off` | Off | A switch that is off |
 | `changed_mark` | Changed by you | Beside a setting that differs from its usual value (EE9) |
-| `put_back` | Put back | Button beside that mark |
+| `put_back` | Put back | Button beside that mark, drawn as an underlined link |
 | `put_back_name` | Put back: {name} | The name of that button for a screen reader, with the name of its setting (ED4) |
 | `remove_name` | Remove {entry} | The name of a "Remove" button for a screen reader, with the site or the answer of its row (ED4) |
 | `cancel` | Cancel | Every question, the answer that changes nothing |
@@ -1277,11 +1311,13 @@ The braces mark a place for a value.
 | `q_uf_yes` | Switch to User-friendly | That question, the answer that switches |
 | `q_put_back` | These settings, which you changed by hand, will follow the mode again: {settings}. | Both questions, when a setting that was changed by hand will follow the mode again (EP2) |
 | `g_sets` | What this mode sets | Privacy and protection, second group |
-| `third_says` | Decides whether a site shown inside another site, such as an embedded video, can keep cookies there. | The sentence of `cookies.third_party` |
-| `close_says` | Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them. | The sentence of `site_data.clear_on_close` |
+| `third_says` | Whether an embedded site, like a video, can keep cookies there. | The sentence of `cookies.third_party` |
+| `close_says` | Deleting them signs you out of every site except those you choose to keep. | The sentence of `site_data.clear_on_close` |
 | `q_close_heading` | Delete cookies and site data at every close? | The question before deleting at close is turned on by hand (EP4) |
 | `q_close_yes` | Delete at every close | That question, the answer that turns it on |
-| `http_says` | Decides whether a page without encryption opens at once or only after you agree. | The sentence of `connections.https_only` |
+| `http_says` | Opens at once, or only after you agree. | The sentence of `connections.https_only` |
+| `third_partitioned_drawn` | Kept apart per site | The closed list of `cookies.third_party`; its entry says "Kept apart for each site it is shown in" |
+| `https_only_drawn` | Ask first | The closed list of `connections.https_only`; its entry says "Tried with encryption first; opened without it only after you agree" |
 | `g_keep` | Sites to keep | Privacy and protection, third group, and the name of the list |
 | `keep_says` | Cookies and site data of these sites are kept when the rest is deleted at close; what other sites shown inside them have stored is not. | Its sentence |
 | `keep_unused` | This list is used only while cookies and site data are deleted at close. | Under it, while nothing is deleted at close |
@@ -1293,7 +1329,7 @@ The braces mark a place for a value.
 | `q_keep_all_heading` | Remove all {n} sites from "Sites to keep"? | The question before the whole list is emptied |
 | `q_keep_all_body` | While cookies and site data are deleted at close, these sites will be signed out when you next close the browser. | That question |
 | `blocking_name` | Block ads and trackers | The name of `blocking.enabled` |
-| `blocking_says` | Requests to known advertising and tracking services are not sent, except on the sites listed below. | Its sentence |
+| `blocking_says` | On every site, unless you turn it off for one in its site panel. | Its sentence |
 | `offsites_name` | Sites where blocking is off | The name of the list `blocking.off_for_sites` |
 | `offsites_says` | On these sites nothing is blocked, so their advertising and tracking services are contacted; you turned blocking off for them in the panel of the site button. | Its sentence |
 | `offsites_empty` | Blocking is not off for any site. | In the place of the rows, when the list is empty |
@@ -1304,8 +1340,8 @@ The braces mark a place for a value.
 | `history_keep_name` | Keep a list of the pages I visit | The name of the switch `history.keep` |
 | `history_keep_says` | Keeps the pages you visit in a list on this computer, for the history page and the address field; when it is off no page is added, and the list that is there stays until you delete it. | Its sentence |
 | `g_clear` | Clear what has been stored | Privacy and protection, sixth group |
-| `clear_name` | Clear data | Button |
-| `clear_says` | Opens the form on the history page, where you choose the time and what to delete, now. | The sentence beside the button |
+| `clear_name` | Clear browsing data | Button |
+| `clear_says` | History, cookies, cached files | The sentence beside the button |
 | `g_perm` | What sites may ask for | Privacy and protection, sixth group |
 | `perm_ask` | Sites ask first | First value of each kind |
 | `perm_block` | No site may ask | Second value of each kind |
@@ -1340,10 +1376,23 @@ The braces mark a place for a value.
 | `q_answers_all_body` | Sites you blocked will be able to ask again, and sites you allowed will have to ask again. | That question |
 | `g_engine` | Search engine | Search: the group, and the name of `search.engine` |
 | `engine_says` | What you type in the address field that is not an address is sent to this search engine when you press Enter. | Its sentence |
+| `palette_name` | Palette | The name of `appearance.palette` |
+| `palette_says` | Sets which palette the browser's own windows are drawn in; web pages are not told. | Its sentence |
+| `palette_fjord` | Fjord | Its first value |
+| `palette_fjord_says` | Cool slate greys with a clear blue. Calm and familiar. | Under it |
+| `palette_birch` | Birch | Its second value |
+| `palette_birch_says` | Warm paper greys with a forest green. Soft and Nordic, easy on the eyes. | Under it |
+| `palette_aurora` | Aurora | Its third value |
+| `palette_aurora_says` | Neutral greys with a violet accent. A little more playful and distinct. | Under it |
+| `palette_kaamos` | Kaamos | Its fourth value |
+| `palette_kaamos_says` | For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only. | Under it |
+| `contrast_theme` | Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off. | Above the palettes, while the theme is on |
+| `theme_kaamos` | Kaamos is dark only, so this choice does nothing while Kaamos is chosen. | Under the greyed choice |
+| `g_colours_text` | Colours and text size | Appearance: the group of `appearance.theme` and `appearance.text_size` |
 | `theme_name` | Colours | The name of `appearance.theme` |
 | `theme_light` | Light | Its second value |
 | `theme_dark` | Dark | Its third value |
-| `theme_says` | Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match. | Its sentence |
+| `theme_says` | Sets the colours of the browser's own windows; web pages are not changed. | Its sentence |
 | `text_name` | Text size of the browser's own windows | The name of `appearance.text_size` |
 | `text_says` | Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages. | Its sentence |
 | `bar_name` | Show the bookmarks bar | The name of `appearance.bookmarks_bar` |
@@ -1389,7 +1438,7 @@ The braces mark a place for a value.
 | `g_report` | Problems | About, fourth group |
 | `report_name` | Report a problem | Button; it opens the report of #77 |
 | `report_says` | Opens a report that you can read in full before anything is sent. | The sentence beside it |
-| `reset_button` | Put all settings back | Under the list of categories (ER2) |
+| `reset_button` | Put all settings back | At the end of General (ER2) |
 | `reset_q_heading` | Put all settings back? | The question (ER4) |
 | `reset_q_changes` | These settings will change: | Above the rows of the question |
 | `reset_q_none` | No other setting has been changed. | In the place of the rows, when the question lists nothing: only settings of the box were changed, or only a check that is off by default (EU6) |
@@ -1425,6 +1474,43 @@ The braces mark a place for a value.
 | `none_video` | This browser cannot play protected video yet. | The same, about protected video |
 
 One hundred and ninety-four strings (changed with own requests, #233: two more, for the sentence of EU6 where it names one check). The tone of voice is the owner's; a change of words must not change what a sentence states.
+
+The words of the Network group (changed with the proxy, #539); the model does not have them.
+
+| Name | Text | Where |
+| --- | --- | --- |
+| `group_network` | Network | Heading of the group |
+| `set_proxy_name` | Proxy | Name of `network.proxy` |
+| `set_proxy_says` | Decides whether this browser connects to sites itself or sends everything, names included, through a proxy, which then sees which sites you contact. | Its sentence |
+| `proxy_none` | No proxy | A value |
+| `proxy_system` | The system's proxy settings | A value |
+| `proxy_manual` | A proxy you set | A value |
+| `set_server_name` | Proxy server | Name of `network.proxy_server` |
+| `set_server_says` | The proxy that everything is sent to when you set one; your user name and password reach it unencrypted. | Its sentence |
+| `server_kind` | Kind | Label of a field; its values are "HTTP" and "SOCKS5" |
+| `server_host` | Server | Label of a field |
+| `server_port` | Port | Label of a field |
+| `server_user` | User name (optional) | Label of a field |
+| `server_incomplete` | Pages will not load until the server and the port are filled in. | Under the fields |
+| `set_bypass_name` | Sites that do not use the proxy | Name of `network.proxy_bypass` |
+| `set_bypass_says` | These sites are contacted directly, so they see your internet address and your system looks up their names. | Its sentence |
+| `system_uses` | Your system names {server}. | Under the choice |
+| `system_none` | Your system names no proxy, so this browser connects directly. | Under the choice |
+| `system_env_only` | Only the proxy environment variables are read, not your desktop's settings. | Under the choice, on Linux |
+| `system_script` | Your system uses a setup script for its proxy, which this browser cannot run. Pages will not load until you turn the script off or choose another setting here. | Under the choice, and on the error page |
+| `system_detect` | Your system is set to detect a proxy automatically, which this browser cannot do. Pages will not load until you turn detection off or choose another setting here. | Under the choice, and on the error page |
+| `system_unreadable` | Your system's proxy settings cannot be used. Pages will not load until you choose another setting here. | The same |
+| `proxy_unreadable` | Your settings cannot be read, so the browser does not know whether you use a proxy. Pages will not load until you choose here. | Under the choice, and on the error page |
+| `system_star` | Your system's exception “*” is not used: everything goes through the proxy. | Under the choice |
+| `proxy_off_question` | Stop using the proxy? | Heading of the question of EG6 |
+| `proxy_off_says` | Sites will see your internet address, and your system will look up their names. | Under that heading |
+| `proxy_off_yes` | Stop using the proxy | Its second button, beside "Cancel" |
+| `password_question` | The proxy asks for a password for {user}. | When the proxy wants one |
+| `proxy_down` | The proxy did not answer. The page was not loaded, and nothing was sent around the proxy. | Error page |
+| `proxy_refused` | The proxy refused the user name or password. Nothing was sent around the proxy. | Error page |
+| `proxy_bad` | The proxy cannot be used as it is set. Nothing was sent around it. | Error page |
+| `onion_no_proxy` | An address ending in .onion can be opened only through a proxy that reaches it. | Error page |
+| `reset_proxy_kept` | Your proxy settings are not changed. | In the question of ER4 |
 
 ### 12.2 Words taken from the other specifications
 
@@ -1533,7 +1619,7 @@ The code was read on `dev` at commit `de43d66508`, on 11 December 2026, and the 
 | --- | --- | --- |
 | EN2: a profile, and a file of settings | The window "sets no configuration or storage directory" ([docs/shell.md](../../shell.md#what-is-there-and-what-is-not)); `Opts::storage_directory` in `components/config/opts.rs` says a temporary directory is used when none is given | A profile folder; the settings file, which is the window's own and not the engine's |
 | EE5: a change takes effect at once | `Servo::set_preference` in `components/servo/servo.rs` replaces the engine's preferences while it runs; `ServoBuilder::preferences` sets them at the start | Which settings of this document become a preference of the engine is not settled. The three of the mode need engine work first ([section 14 of the first-run screen](../first-run.md#14-what-this-needs-from-the-browsers-engine-and-the-window)) |
-| EV1: colours, and telling pages | `WebView::notify_theme_change` in `components/servo/webview.rs` takes `Theme`, which is light or dark (`components/shared/embedder/lib.rs`); `set_theme` in `components/layout/layout_impl.rs` makes it the page's colour scheme. The window draws one theme: `look.rs` says "there is no dark theme yet" | A dark palette (#82); reading the system's choice; calling the engine for every tab when the setting changes |
+| EV1: colours, and telling pages | `WebView::notify_theme_change` in `components/servo/webview.rs` takes `Theme`, which is light or dark (`components/shared/embedder/lib.rs`); `set_theme` in `components/layout/layout_impl.rs` makes it the page's colour scheme. The window draws its palettes in light and dark and reads the system's choice (#550) | Telling pages: calling the engine for every tab when the setting changes |
 | EY1, EY3: motion and contrast | The same file of the layout code sets `prefers_contrast: PrefersContrast::NoPreference` and `prefers_reduced_motion: PrefersReducedMotion::NoPreference` for every page | A way to tell pages, if it is decided that they should be told. Until then the two sentences say that web pages are not changed |
 | EY4: zoom | `WebView::set_page_zoom` in `webview.rs`; its comment says it "will adjust the `devicePixelRatio` of the page" | Applying the setting to every tab as it opens |
 | EK: commands and keys | `preck/shell/src/commands.rs` holds the window's commands in one list, each with a name such as `navigation.back`, a label and its keys, and a test that no two share a key. The keys are constants | Keys read from the settings; the list of #73 |
@@ -1589,7 +1675,7 @@ None has been filed.
 15. **For #178 and #179:** every version of the two texts in every build (EB4); the page of licences (EB5).
 16. **Delete the model** in `docs/design/ux/settings/model/` when the unit tests of ET1 exist. **Done with issue #285:** the tables of sections 5.5, 6.3, 7.3, 8.2, 9.2 and 10.3 are unit tests in `preck/shell/src/settings/`, and the directory is gone. Its sources stay in the history of the repository, at the commit before the one that deleted them.
 17. **Phase 4:** the switch for protected video and its "Reset" (EP10), with their words.
-18. **The profile:** what the browser does when the settings file cannot be read. This document recommends saying so on the page, keeping the file, and deleting nothing at close in that run.
+18. **The profile:** what the browser does when the settings file cannot be read. This document recommends saying so on the page, keeping the file, and deleting nothing at close in that run. Pages do not load in such a run until a proxy choice is made, "No proxy" included ([the design of proxy settings](../proxy.md), rule XP3; changed with the proxy, #539).
 19. **Fingerprinting:** when the first protection exists, what Privacy first tells pages about colours and zoom (EV1, EY4).
 
 ## 18. Assumptions and limits
@@ -1597,7 +1683,7 @@ None has been filed.
 - **Nothing here has been built, and nobody has used it.** The tables that the model printed (in sections 4.3, 5.1 to 5.7, 6.3 to 6.5, 7.3, 7.4, 8.2, 9.2, 10.2, 10.3, 11.2 and 12) and the seven drawings come from a model in another language than the browser's. Section 14 exists to catch the differences.
 - **This document is not legal advice and contains no legal text.** The questions of section 16 are the author's guesses at what a lawyer will want to settle.
 - **The other specifications are taken as they stood on `dev` at commit `5604c1a42d`.** Where this document shows their words, it shows them as they were then. (Changed with own requests, #233: the specification of own requests is the exception. It is taken as the change for issue #233 leaves it.)
-- **Judgements, not findings:** the list of categories at the left (EL2); opening on General (EL3); one settings tab for a window (EL1); "A new tab" as the usual value at the start (EG1); that the page says "Put back" for a value and never "default" (section 2); "Changed by you" for every setting (EE9); no button that reloads open pages (EP3); that "Remove all" asks and "Remove" does not (EP5); the three boxes of "Clear data", none ticked, and that it clears the sites to keep as well (EP8); the two words "Sites ask first" and "No site may ask" (EP9); how text size and zoom are divided (EV2); the steps of text size and of zoom; that a key needs Ctrl or Alt, and that four commands are fixed (EK3, EK6); two values for motion and for contrast (EY1, EY3); earlier versions of the texts in the browser, and no word of its own for a change that matters (EB4); that taking a site off "Sites to keep" says what follows and does not ask (EP5); that each list is one stop (EO3); that a file's "on" is not in force where a check is off by default (EA9); that "set" is read as "fix" (section 8); the condition under which the switch for suggestions is shown (EQ2); beginnings of words, no ranking, and every other word of section 6.4 (EF3 to EF5); the eight subjects of section 6.5; the button of EF11; where "Put all settings back" stands, what it leaves alone, the box, and "Undo" (section 7); one file, two names, its name and its place, and no "Check now" where it fixes updates to off (section 8); one tab, once, with both switches off (section 9); that arrows do not choose (EO4); Ctrl+F; every word of section 12.1.
+- **Judgements, not findings:** the list of categories at the left (EL2); opening on General (EL3); one settings tab for a window (EL1); "A new tab" as the usual value at the start (EG1); that the page says "Put back" for a value and never "default" (section 2); "Changed by you" for every setting (EE9); no button that reloads open pages (EP3); that "Remove all" asks and "Remove" does not (EP5); the three boxes of "Clear browsing data", none ticked, and that it clears the sites to keep as well (EP8); the two words "Sites ask first" and "No site may ask" (EP9); how text size and zoom are divided (EV2); the steps of text size and of zoom; that a key needs Ctrl or Alt, and that four commands are fixed (EK3, EK6); two values for motion and for contrast (EY1, EY3); earlier versions of the texts in the browser, and no word of its own for a change that matters (EB4); that taking a site off "Sites to keep" says what follows and does not ask (EP5); that each list is one stop (EO3); that a file's "on" is not in force where a check is off by default (EA9); that "set" is read as "fix" (section 8); the condition under which the switch for suggestions is shown (EQ2); beginnings of words, no ranking, and every other word of section 6.4 (EF3 to EF5); the eight subjects of section 6.5; the button of EF11; where "Put all settings back" stands, what it leaves alone, the box, and "Undo" (section 7); one file, two names, its name and its place, and no "Check now" where it fixes updates to off (section 8); one tab, once, with both switches off (section 9); that arrows do not choose (EO4); Ctrl+F; every word of section 12.1.
 - **Words that differ from a proposal made elsewhere.** [Section 8.2 of the first-run screen](../first-run.md#82-the-settings-page) used "The four settings of this mode" as a stand-in; this document has "What this mode sets". Its other stand-ins ("Changed by you", "Put back", "Sites to keep", "Add a site", "Remove") and the words it proposed for the question and the two lines of its rules FC4 and FC5 are taken as they are.
 - **What other browsers do** is taken from the record of what was seen on 10 December 2026 ([observations.md](observations.md)), in which the settings of Firefox, Chromium, Brave, Edge, Vivaldi and Mullvad Browser were looked at and those of no other, and which does not say where each of them puts its list of categories, and from their makers' pages, read on 11 December 2026. A statement about another browser is a statement about that day. Mozilla's help pages on refreshing, on its policies file and on restoring a session say they were last updated on 20 September, 23 October and 9 October 2026;[6][7][11] its pages on the default browser and on keyboard shortcuts bear no date that was relied on.[10][13] Google's three help pages bear the year 2026 and no day.[5][9][12] Microsoft's page on contrast themes says it was last updated on 29 August 2026,[16] and its page on Edge bears no date that was relied on.[15] The list of heuristics is dated 24 April 1994 and was last reviewed on 30 January 2024.[4] The W3C's guidelines are the Recommendation of 12 December 2024,[1] its draft on media queries is the Working Draft of 19 February 2026,[14] and its two patterns bear the year 2026.[2][3] Mozilla's policy templates bear no date that was relied on.[8]
 - **Nothing was seen of how another browser's settings behave under a screen reader, at 200% text size, or with a file of policies in place.** What Firefox and Chrome do for administrators is taken from their help pages alone.

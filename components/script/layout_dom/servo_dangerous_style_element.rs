@@ -28,7 +28,7 @@ use style::bloom::each_relevant_element_hash;
 use style::context::SharedStyleContext;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::dom::{LayoutIterator, TDocument, TElement, TNode, TShadowRoot};
-use style::properties::{ComputedValues, PropertyDeclarationBlock};
+use style::properties::{ComputedValues, Importance, PropertyDeclarationBlock};
 use style::selector_parser::{
     AttrValue as SelectorAttrValue, Lang, NonTSPseudoClass, PseudoElement, RestyleDamage,
     SelectorImpl, extended_filtering,
@@ -59,6 +59,7 @@ use crate::layout_dom::{
 ///
 /// Note: This should only be used for `stylo` or `selectors interaction.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
 pub struct ServoDangerousStyleElement<'dom> {
     pub(crate) element: LayoutDom<'dom, Element>,
 }
@@ -67,6 +68,18 @@ unsafe impl Send for ServoDangerousStyleElement<'_> {}
 unsafe impl Sync for ServoDangerousStyleElement<'_> {}
 
 impl<'dom> ServoDangerousStyleElement<'dom> {
+    /// A row of `LayoutDom<Element>` as the row of the wrappers of them, which the selector
+    /// engine reads. This is the one place that reads one as the other: the wrapper is
+    /// `#[repr(transparent)]` over the `LayoutDom<Element>` (a `&Element`), so the two rows
+    /// are the same bytes. It is not a cast of a row of `Dom<Element>` (a handle, which on
+    /// Boa is not a pointer to the element).
+    pub(crate) fn from_layout_slice<'a>(row: &'a [LayoutDom<'dom, Element>]) -> &'a [Self] {
+        // SAFETY: `Self` is `#[repr(transparent)]` over `LayoutDom<'dom, Element>`, which is
+        // `#[repr(transparent)]` over a `&'dom Element`; the lifetime of the result is the
+        // row's own.
+        unsafe { slice::from_raw_parts(row.as_ptr().cast::<Self>(), row.len()) }
+    }
+
     pub(crate) fn rooted(self) -> DomRoot<Element> {
         DomRoot::from_ref(unsafe { self.element.as_ref() })
     }
@@ -180,11 +193,28 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
     ) -> Option<Arc<StyleLocked<PropertyDeclarationBlock>>> {
         let node = self.as_node();
         let document = node.owner_doc();
-        context.animations.get_animation_declarations(
+        let css_animations = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(node.opaque()),
             context.current_time_for_animations,
             &document.shared_style_locks().author,
-        )
+        );
+        let Some(script) = self.element.script_animation_values() else {
+            return css_animations;
+        };
+        let Some(css_animations) = css_animations else {
+            return Some(script.clone());
+        };
+        // The values of script animations go on top of the ones of CSS animations.
+        let lock = &document.shared_style_locks().author;
+        let block = {
+            let guard = lock.read();
+            let mut block = css_animations.read_with(&guard).clone();
+            for declaration in script.read_with(&guard).declarations() {
+                block.push(declaration.clone(), Importance::Normal);
+            }
+            block
+        };
+        Some(Arc::new(lock.wrap(block)))
     }
 
     fn transition_rule(
@@ -367,9 +397,10 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         // This is not used for pseudo elements currently so we can use the non-pseudo key.
         let key = AnimationSetKey::new_for_non_pseudo(self.as_node().opaque());
         self.may_have_animations() &&
-            context
-                .animations
-                .has_active_animations_or_transitions(&key)
+            (self.element.script_animation_values().is_some() ||
+                context
+                    .animations
+                    .has_active_animations_or_transitions(&key))
     }
 
     fn has_css_animations(
@@ -503,18 +534,11 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         let Some(slot_element) = self.element.downcast::<HTMLSlotElement>() else {
             return &[];
         };
-        let assigned_nodes = slot_element.unsafe_get().assigned_nodes();
-
-        // SAFETY:
-        // Self::ConcreteNode (aka ServoDangerousStyleNode) and Slottable are guaranteed to
-        // have the same layout and alignment as ptr::NonNull<T>. Lifetimes are not an issue
-        // because the slottables are being kept alive by the slot element.
-        unsafe {
-            slice::from_raw_parts(
-                assigned_nodes.as_ptr() as *const ServoDangerousStyleNode,
-                assigned_nodes.len(),
-            )
-        }
+        // SAFETY: Stylo and the selector engine call this during a reflow, for which the script
+        // thread waits, and do not keep the row after it. The slot element holds handles to the
+        // nodes, so they stay alive.
+        let assigned_nodes = unsafe { slot_element.unsafe_get().assigned_nodes_for_layout() };
+        ServoDangerousStyleNode::from_layout_slice(assigned_nodes)
     }
 
     fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
@@ -558,6 +582,10 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
                 Some(PseudoElement::Before | PseudoElement::After | PseudoElement::Marker),
             ) && old.get_list().quotes != new.get_list().quotes
             {
+                return true;
+            }
+
+            if old.get_writing_mode() != new.get_writing_mode() {
                 return true;
             }
 
@@ -620,8 +648,7 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         };
 
         let text_shaping_needs_recollect = || {
-            if !old.writing_mode_equals(new) ||
-                !old.direction_equals(new) ||
+            if !old.direction_equals(new) ||
                 !old.unicode_bidi_equals(new) ||
                 !old.text_orientation_equals(new)
             {

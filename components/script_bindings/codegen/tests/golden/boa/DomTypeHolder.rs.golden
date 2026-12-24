@@ -12,6 +12,7 @@ impl crate::DomTypes for DomTypeHolder {
     type Storage = crate::dom::storage::Storage;
     type TestArguments = crate::dom::testarguments::TestArguments;
     type TestAttributeExtras = crate::dom::testattributeextras::TestAttributeExtras;
+    type TestBorrowedStrings = crate::dom::testborrowedstrings::TestBorrowedStrings;
     type TestBuffers = crate::dom::testbuffers::TestBuffers;
     type TestCallbacks = crate::dom::testcallbacks::TestCallbacks;
     type TestDictionaries = crate::dom::testdictionaries::TestDictionaries;

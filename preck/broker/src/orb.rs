@@ -35,22 +35,23 @@
 //!   that is not JavaScript); a `<script>` that is served that way runs as an empty script,
 //!   and does not run its code. An answer of an HTML, JSON or XML type that reaches the step is
 //!   still blocked: a script of such a type is an HTML page that is also JavaScript, which is
-//!   rare. Follow-up F18 is the parser in a process of its own.
-//! * The request's "no-cors media request state" is not kept (the script of Servo does not set
-//!   it), and the destination of a request is the process's word. The specification **allows** a
-//!   later range request of a media element without sniffing it (step 4: the bytes from the middle
-//!   of a file do not sniff as media), if the initial answer to that process sniffed as audio or
-//!   video; and it **blocks** an answer that sniffs as audio or video for a request that is not a
-//!   media request (step 7.1). Here an answer that sniffs as audio or video is allowed for any
-//!   `no-cors` request (a part of what a request with a `Range` header gets: see step 5), and a
-//!   later range request of a media element is blocked, as the bytes do not sniff. **A cross-site
-//!   `<video>` or `<audio>` without `crossorigin` therefore cannot seek, and may not play at all
-//!   if its player reads the end of the file first, in several processes.** Follow-up F18 (the
-//!   state, in the first process, as the explainer's "implementation considerations" ask).
-//! * A **partial answer** (status 206) is blocked unless its `Content-Range` begins at byte 0
-//!   (step 5 of the explainer, "validate a partial response" given 0), before any sniffing. A page
-//!   that sends a `Range` header with `no-cors` (it is CORS-safelisted) would otherwise have the
-//!   rest of a text file that holds `GIF89a` or `ID3` at an offset of its choosing.
+//!   rare. Follow-up F18 is the parser in a process of its own (issue #949).
+//! * **Media.** The specification lets a media element ask for the middle of a file (step 4:
+//!   those bytes do not sniff as media) if the request is marked as a later one of the element.
+//!   That mark would be the content process's word, so the first process keeps the state itself
+//!   ([`SniffedMedia`], as the explainer's "implementation considerations" ask): for each content
+//!   process, the addresses whose answer to a `GET` sniffed as audio or video. A part from the
+//!   middle of a file (206) from one of them is allowed, as Chromium does; it is the address that
+//!   answered, after redirects, that counts, so that a server cannot send the later request on to
+//!   somewhere else. Steps 3.2 to 3.4 come first: a part that is labelled HTML, JSON or XML stays
+//!   blocked, whatever was learned of its address. The destination of the request is not read, so
+//!   step 7.1 is not run: an answer that sniffs as audio or video is allowed for any `no-cors`
+//!   request (a part of what a request with a `Range` header gets: see step 5).
+//! * A **partial answer** (status 206) from any other address is blocked unless its
+//!   `Content-Range` begins at byte 0 (step 5 of the explainer, "validate a partial response"
+//!   given 0), before any sniffing. A page that sends a `Range` header with `no-cors` (it is
+//!   CORS-safelisted) would otherwise have the rest of a text file that holds `GIF89a` or `ID3`
+//!   at an offset of its choosing.
 //! * The MIME type is **extracted as the Fetch Standard does** (`net_traits`' own extraction),
 //!   not parsed with the `mime` crate, which rejects values that Fetch reads as `text/html`
 //!   (`text/html; charset`, `text/html ;charset=utf-8`, an unclosed quote, and the like): a value
@@ -65,8 +66,10 @@
 //! What is not touched: answers that the network does not mark opaque (same-origin and
 //! CORS-allowed ones, and navigations). Those are what the page may read.
 
-use std::sync::LazyLock;
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
+use http::Method;
 use http::header::{CONTENT_RANGE, HeaderMap, SET_COOKIE, X_CONTENT_TYPE_OPTIONS};
 use mime::Mime;
 use net_traits::fetch::headers::extract_mime_type_as_dataurl_mime;
@@ -75,9 +78,18 @@ use net_traits::{
     FetchMetadata, FetchResponseMsg, FilteredMetadata, LoadContext, Metadata, NetworkError,
     ResourceFetchTiming, ResourceTimingType,
 };
+use servo_url::ServoUrl;
 
 /// How much of the answer is waited for before it is sniffed.
 const SNIFF_LENGTH: usize = 1024;
+
+/// How many addresses of media are remembered for one content process; the one that has not been
+/// asked for the longest goes first.
+const MEDIA_ADDRESSES: usize = 512;
+
+/// The longest address that is remembered, so that what a process makes the first process keep
+/// is bounded.
+const MEDIA_ADDRESS_LENGTH: usize = 8192;
 
 /// The essences of the types that ORB never sniffs: a page has no use for them, and what they
 /// carry is the other site's.
@@ -177,35 +189,57 @@ fn nosniff(headers: Option<&HeaderMap>) -> bool {
         .is_some_and(|first| first.trim().eq_ignore_ascii_case("nosniff"))
 }
 
-/// Whether the answer's `Content-Range` says that it begins at byte 0
-/// (<https://fetch.spec.whatwg.org/#validate-a-partial-response> given 0): one header, `bytes
-/// 0-END/LENGTH` or `bytes 0-END/*`. Anything else is not.
-fn partial_from_the_start(headers: Option<&HeaderMap>) -> bool {
-    let Some(headers) = headers else {
-        return false;
-    };
-    let mut ranges = headers.get_all(CONTENT_RANGE).iter();
+/// The first byte that the answer's `Content-Range` names
+/// (<https://fetch.spec.whatwg.org/#validate-a-partial-response>): one header, `bytes
+/// START-END/LENGTH` or `bytes START-END/*`. Anything else names none.
+fn range_start(headers: Option<&HeaderMap>) -> Option<u64> {
+    let mut ranges = headers?.get_all(CONTENT_RANGE).iter();
     let (Some(range), None) = (ranges.next(), ranges.next()) else {
-        return false;
+        return None;
     };
-    let Some(range) = range
-        .to_str()
-        .ok()
-        .and_then(|text| text.strip_prefix("bytes "))
-    else {
-        return false;
-    };
-    let Some((span, length)) = range.trim().split_once('/') else {
-        return false;
-    };
-    let Some((start, end)) = span.split_once('-') else {
-        return false;
-    };
+    let range = range.to_str().ok()?.strip_prefix("bytes ")?;
+    let (span, length) = range.trim().split_once('/')?;
+    let (start, end) = span.split_once('-')?;
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    start.parse::<u64>() == Ok(0) &&
-        digits(start) &&
-        digits(end) &&
-        (length == "*" || digits(length))
+    if !(digits(start) && digits(end) && (length == "*" || digits(length))) {
+        return None;
+    }
+    start.parse().ok()
+}
+
+/// The addresses whose answer to one content process sniffed as audio or video: the "no-cors
+/// media request state" of ORB, kept by the first process. Nothing that the content process says
+/// puts an address here; only the bytes that the network answered with do.
+#[derive(Default)]
+pub struct SniffedMedia(Mutex<VecDeque<ServoUrl>>);
+
+impl SniffedMedia {
+    fn addresses(&self) -> MutexGuard<'_, VecDeque<ServoUrl>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, address: &ServoUrl) {
+        let mut addresses = self.addresses();
+        if address.as_str().len() > MEDIA_ADDRESS_LENGTH || addresses.contains(address) {
+            return;
+        }
+        if addresses.len() == MEDIA_ADDRESSES {
+            addresses.pop_front();
+        }
+        addresses.push_back(address.clone());
+    }
+
+    /// Whether `address` is known as media. One that is asked for is the last to be forgotten.
+    fn holds(&self, address: &ServoUrl) -> bool {
+        let mut addresses = self.addresses();
+        let Some(at) = addresses.iter().position(|known| known == address) else {
+            return false;
+        };
+        if let Some(hit) = addresses.remove(at) {
+            addresses.push_back(hit);
+        }
+        true
+    }
 }
 
 /// The classifier of the standard's sniffing tables, made once.
@@ -238,6 +272,9 @@ fn sniffs_as_audio_or_video(bytes: &[u8]) -> bool {
 pub enum Verdict {
     /// The content process may read it.
     Allow,
+    /// It may, because it sniffs as audio or video: later parts of the same address are a media
+    /// element's to ask for.
+    AllowMedia,
     /// It may not: it is replaced by a network error.
     Block,
     /// It would have been decided by parsing the body as JavaScript, which the first process does
@@ -249,10 +286,12 @@ pub enum Verdict {
 
 /// Run ORB on the answer `metadata`, whose body begins with `bytes` (at most the first 1024 are
 /// looked at). `complete` says that `bytes` is the whole body: nothing more will come.
+/// `known_media` says that an earlier answer from this address sniffed as audio or video
+/// ([`SniffedMedia`]).
 ///
 /// This is the algorithm of <https://github.com/annevk/orb>, with the differences that the
 /// module's header lists.
-pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool) -> Verdict {
+pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool, known_media: bool) -> Verdict {
     let mime = mime_of(metadata);
     let nosniff = nosniff(metadata.headers.as_ref().map(|headers| &headers.0));
     let status = metadata.status.raw_code();
@@ -277,10 +316,15 @@ pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool) -> Verdict {
         }
     }
 
-    // 5. A partial answer that does not begin at byte 0: blocked (before anything is sniffed).
-    if status == 206 && !partial_from_the_start(metadata.headers.as_ref().map(|headers| &headers.0))
-    {
-        return Verdict::Block;
+    if status == 206 {
+        match range_start(metadata.headers.as_ref().map(|headers| &headers.0)) {
+            Some(0) => {},
+            // 4. A later part of a file that began as audio or video: allowed.
+            Some(_) if known_media => return Verdict::Allow,
+            // 5. A partial answer that does not begin at byte 0: blocked (before anything is
+            // sniffed).
+            _ => return Verdict::Block,
+        }
     }
 
     // 6. Wait for 1024 bytes of the answer, or its end.
@@ -289,11 +333,10 @@ pub fn judge(metadata: &Metadata, bytes: &[u8], complete: bool) -> Verdict {
     }
     let head = &bytes[..bytes.len().min(SNIFF_LENGTH)];
 
-    // 7. Audio or video: allowed if the status is 200 or 206 (the request is taken to be an
-    // initial one: see the header of this module).
+    // 7. Audio or video: allowed if the status is 200 or 206.
     if sniffs_as_audio_or_video(head) {
         return if status == 200 || status == 206 {
-            Verdict::Allow
+            Verdict::AllowMedia
         } else {
             Verdict::Block
         };
@@ -343,17 +386,52 @@ fn emptied_metadata(metadata: &Metadata) -> FetchMetadata {
 /// out: the cookies that the other site set in it.
 fn without_cookies(metadata: FetchMetadata) -> FetchMetadata {
     match metadata {
-        FetchMetadata::Filtered {
+        FetchMetadata::Filtered { filtered, unsafe_ } => FetchMetadata::Filtered {
             filtered,
-            mut unsafe_,
-        } => {
-            if let Some(headers) = &mut unsafe_.headers {
-                headers.0.remove(SET_COOKIE);
-                headers.0.remove("set-cookie2");
-            }
-            FetchMetadata::Filtered { filtered, unsafe_ }
+            unsafe_: what_goes_on(unsafe_),
         },
         other => other,
+    }
+}
+
+/// What of the metadata of an allowed opaque answer goes on to the content process.
+///
+/// Every field is named, on both sides and without `..`, so that a field that Servo adds to
+/// `Metadata` does not compile here until someone has said whether a process that has been taken
+/// over may have it. A new field can be more than a fact about the answer: it can hold a sender
+/// with which the process asks for the body, past this filter.
+fn what_goes_on(metadata: Metadata) -> Metadata {
+    let Metadata {
+        final_url,
+        location_url,
+        content_type,
+        charset,
+        mut headers,
+        status,
+        referrer,
+        referrer_policy,
+        timing,
+        redirected,
+        tls_security_info,
+        redirect_taint,
+    } = metadata;
+    if let Some(headers) = &mut headers {
+        headers.0.remove(SET_COOKIE);
+        headers.0.remove("set-cookie2");
+    }
+    Metadata {
+        final_url,
+        location_url,
+        content_type,
+        charset,
+        headers,
+        status,
+        referrer,
+        referrer_policy,
+        timing,
+        redirected,
+        tls_security_info,
+        redirect_taint,
     }
 }
 
@@ -395,17 +473,30 @@ enum Stage {
 /// order the network sent it; it returns what is to go to the content process.
 pub struct OpaqueResponseBlocking {
     stage: Stage,
+    /// What is known of media for the process that asked; none for a request that is not a `GET`.
+    media: Option<Arc<SniffedMedia>>,
 }
 
 impl Default for OpaqueResponseBlocking {
     fn default() -> OpaqueResponseBlocking {
         OpaqueResponseBlocking {
             stage: Stage::Before,
+            media: None,
         }
     }
 }
 
 impl OpaqueResponseBlocking {
+    /// For a request with `method` of the process that `media` belongs to. Only a `GET` teaches
+    /// or uses what is media: what another method is answered with says nothing of the file that
+    /// a later `GET` of a part reads.
+    pub fn new(method: &Method, media: &Arc<SniffedMedia>) -> OpaqueResponseBlocking {
+        OpaqueResponseBlocking {
+            media: (method == Method::GET).then(|| Arc::clone(media)),
+            ..Default::default()
+        }
+    }
+
     pub fn feed(&mut self, message: FetchResponseMsg) -> Vec<FetchResponseMsg> {
         match self.stage {
             Stage::Pass => vec![message],
@@ -469,8 +560,13 @@ impl OpaqueResponseBlocking {
                 }),
             )
         };
-        match judge(&unsafe_, &[], false) {
-            Verdict::Allow => {
+        let known_media = self
+            .media
+            .as_ref()
+            .is_some_and(|media| media.holds(&unsafe_.final_url));
+        match judge(&unsafe_, &[], false, known_media) {
+            // (`AllowMedia` needs bytes, of which there are none yet.)
+            Verdict::Allow | Verdict::AllowMedia => {
                 self.stage = Stage::Pass;
                 vec![without_cookies_message(rebuilt(unsafe_))]
             },
@@ -519,8 +615,13 @@ impl OpaqueResponseBlocking {
         if bytes.len() < SNIFF_LENGTH && !complete {
             return Vec::new();
         }
-        match judge(metadata, bytes, complete) {
-            Verdict::Allow => {
+        // (A later part of a known address was allowed before any bytes were waited for.)
+        let verdict = judge(metadata, bytes, complete, false);
+        if let (Verdict::AllowMedia, Some(media)) = (verdict, &self.media) {
+            media.note(&metadata.final_url);
+        }
+        match verdict {
+            Verdict::Allow | Verdict::AllowMedia => {
                 let held = std::mem::take(held);
                 self.stage = Stage::Pass;
                 held.into_iter().map(without_cookies_message).collect()
@@ -588,7 +689,7 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
     fn judged(metadata: &Metadata, body: &[u8]) -> Verdict {
-        judge(metadata, body, true)
+        judge(metadata, body, true, false)
     }
 
     #[test]
@@ -739,7 +840,7 @@ mod tests {
         let ogg = b"OggS\0\x02\0\0\0\0\0\0\0\0";
         assert_eq!(
             judged(&metadata(Some("audio/ogg"), 200, &[]), ogg),
-            Verdict::Allow
+            Verdict::AllowMedia
         );
         assert_eq!(
             judged(
@@ -750,7 +851,7 @@ mod tests {
                 ),
                 ogg
             ),
-            Verdict::Allow
+            Verdict::AllowMedia
         );
         assert_eq!(
             judged(&metadata(Some("audio/ogg"), 404, &[]), ogg),
@@ -877,11 +978,16 @@ mod tests {
     fn the_bytes_are_waited_for_only_when_the_name_does_not_say() {
         // Said by the name: no wait.
         assert_eq!(
-            judge(&metadata(Some("text/css"), 200, &[]), &[], false),
+            judge(&metadata(Some("text/css"), 200, &[]), &[], false, false),
             Verdict::Allow
         );
         assert_eq!(
-            judge(&metadata(Some("application/pdf"), 200, &[]), &[], false),
+            judge(
+                &metadata(Some("application/pdf"), 200, &[]),
+                &[],
+                false,
+                false
+            ),
             Verdict::Block
         );
         assert_eq!(
@@ -892,17 +998,28 @@ mod tests {
                     &[("x-content-type-options", "nosniff")]
                 ),
                 &[],
+                false,
                 false
             ),
             Verdict::Block
         );
         // Not said: wait for 1024 bytes or the end.
         assert_eq!(
-            judge(&metadata(Some("text/html"), 200, &[]), b"<html>", false),
+            judge(
+                &metadata(Some("text/html"), 200, &[]),
+                b"<html>",
+                false,
+                false
+            ),
             Verdict::NeedBytes
         );
         assert_eq!(
-            judge(&metadata(Some("text/html"), 200, &[]), &[0u8; 1024], false),
+            judge(
+                &metadata(Some("text/html"), 200, &[]),
+                &[0u8; 1024],
+                false,
+                false
+            ),
             Verdict::Block
         );
     }
@@ -1028,6 +1145,31 @@ mod tests {
     }
 
     #[test]
+    fn everything_else_that_the_network_says_of_an_allowed_answer_goes_on() {
+        // Each field has a value that is not its default, so that one that `what_goes_on` drops
+        // or mixes up shows.
+        let address = |text: &str| ServoUrl::parse(text).unwrap();
+        let headers = [("set-cookie", "sid=secret; HttpOnly"), ("etag", "x")];
+        let mut said = metadata(Some("text/css"), 203, &headers);
+        said.location_url = Some(Ok(address("https://bank.example/next")));
+        said.set_content_type(Some(&mime::TEXT_CSS));
+        said.charset = Some("utf-8".to_owned());
+        said.referrer = Some(address("https://own.example/"));
+        said.referrer_policy = net_traits::ReferrerPolicy::NoReferrer;
+        said.timing = Some(ResourceFetchTiming::new(ResourceTimingType::Resource));
+        said.redirected = true;
+        said.tls_security_info = Some(net_traits::TlsSecurityInfo {
+            weakness_reasons: vec!["a reason".to_owned()],
+            ..Default::default()
+        });
+        said.redirect_taint = net_traits::response::RedirectTaint::CrossSite;
+
+        let mut expected = said.clone();
+        expected.headers.as_mut().unwrap().0.remove(SET_COOKIE);
+        assert_eq!(format!("{:?}", what_goes_on(said)), format!("{expected:?}"));
+    }
+
+    #[test]
     fn an_answer_that_is_sniffed_is_held_until_it_can_be_told_and_then_goes_on_whole() {
         let mut orb = OpaqueResponseBlocking::default();
         let out = orb.feed(opaque(metadata(Some("application/octet-stream"), 200, &[])));
@@ -1048,6 +1190,196 @@ mod tests {
         assert!(matches!(out[2], FetchResponseMsg::ProcessResponseChunk(..)));
         assert!(!orb.blocked());
         assert_eq!(orb.feed(end()).len(), 1);
+    }
+
+    /// The start of an MP4 file.
+    const MP4: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+
+    fn address_of(metadata: &mut Metadata, address: &str) {
+        metadata.final_url = ServoUrl::parse(address).unwrap();
+    }
+
+    /// Feed `orb` a whole answer and say whether the answer went on, with its body.
+    fn goes_on(mut orb: OpaqueResponseBlocking, answer: Metadata, body: &'static [u8]) -> bool {
+        let mut out = orb.feed(opaque(answer));
+        out.extend(orb.feed(chunk(body)));
+        out.extend(orb.feed(end()));
+        out.iter().all(|message| !is_error(message)) &&
+            out.iter()
+                .any(|message| matches!(message, FetchResponseMsg::ProcessResponseChunk(..)))
+    }
+
+    fn get(media: &Arc<SniffedMedia>) -> OpaqueResponseBlocking {
+        OpaqueResponseBlocking::new(&Method::GET, media)
+    }
+
+    /// A part from the middle of the file at `address`, of the type that `content_type` says.
+    fn middle(address: &str, content_type: &str, extra: &[(&str, &str)]) -> Metadata {
+        let mut headers = vec![("content-range", "bytes 5000-5999/9000")];
+        headers.extend_from_slice(extra);
+        let mut answer = metadata(Some(content_type), 206, &headers);
+        address_of(&mut answer, address);
+        answer
+    }
+
+    const CLIP: &str = "https://video.example/clip.mp4";
+
+    /// What a process knows after a media element of it began to play `CLIP`.
+    fn after_the_start_of_the_clip() -> Arc<SniffedMedia> {
+        let media = Arc::default();
+        let mut start = metadata(
+            Some("video/mp4"),
+            206,
+            &[("content-range", "bytes 0-23/9000")],
+        );
+        address_of(&mut start, CLIP);
+        assert!(goes_on(get(&media), start, MP4));
+        media
+    }
+
+    #[test]
+    fn a_later_part_of_a_video_that_the_process_began_goes_on() {
+        let media = after_the_start_of_the_clip();
+        let mut orb = get(&media);
+        // It is not waited for: the bytes from the middle of a file say nothing.
+        let out = orb.feed(opaque(middle(
+            CLIP,
+            "video/mp4",
+            &[("set-cookie", "sid=secret")],
+        )));
+        let [FetchResponseMsg::ProcessResponse(_, Ok(FetchMetadata::Filtered { unsafe_, .. }))] =
+            &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        let headers = unsafe_.headers.as_ref().expect("headers");
+        assert!(headers.0.get(SET_COOKIE).is_none());
+        assert_eq!(orb.feed(chunk(b"frames")).len(), 1);
+        assert_eq!(orb.feed(end()).len(), 1);
+        // A whole answer that sniffs teaches the address as well.
+        let media = Arc::default();
+        let mut whole = metadata(Some("video/mp4"), 200, &[]);
+        address_of(&mut whole, CLIP);
+        assert!(goes_on(get(&media), whole, MP4));
+        assert!(goes_on(
+            get(&media),
+            middle(CLIP, "video/mp4", &[]),
+            b"frames"
+        ));
+    }
+
+    #[test]
+    fn a_later_part_goes_on_only_from_the_address_that_answered_with_media() {
+        let media = after_the_start_of_the_clip();
+        // Another address: also where a redirect of a request for the clip leads.
+        let elsewhere = middle("https://bank.example/statement.bin", "video/mp4", &[]);
+        assert!(!goes_on(get(&media), elsewhere, b"balance=100"));
+        // Another process.
+        assert!(!goes_on(
+            get(&Arc::default()),
+            middle(CLIP, "video/mp4", &[]),
+            b"frames"
+        ));
+        // A part that does not say where it begins.
+        let mut unsaid = metadata(Some("video/mp4"), 206, &[]);
+        address_of(&mut unsaid, CLIP);
+        assert!(!goes_on(get(&media), unsaid, b"frames"));
+        // What is not a part is judged by its bytes, as from any address.
+        let mut changed = metadata(Some("text/html"), 200, &[]);
+        address_of(&mut changed, CLIP);
+        assert!(!goes_on(get(&media), changed, b"<html>balance 100"));
+    }
+
+    #[test]
+    fn a_later_part_that_is_called_html_json_or_xml_stays_blocked() {
+        let media = after_the_start_of_the_clip();
+        for content_type in ["text/html", "application/json", "text/xml"] {
+            assert!(
+                !goes_on(get(&media), middle(CLIP, content_type, &[]), b"balance"),
+                "{content_type}"
+            );
+        }
+        let nosniff = [("x-content-type-options", "nosniff")];
+        let answer = middle(CLIP, "text/plain", &nosniff);
+        assert!(!goes_on(get(&media), answer, b"balance"));
+    }
+
+    #[test]
+    fn only_bytes_that_sniff_as_audio_or_video_teach_an_address() {
+        for (content_type, status, body) in [
+            ("video/mp4", 200, &b"{\"balance\":100}"[..]),
+            ("video/mp4", 404, MP4),
+            ("image/png", 200, PNG),
+            ("text/css", 200, MP4),
+            ("text/plain", 200, b"balance=100"),
+        ] {
+            let media = Arc::default();
+            let mut start = metadata(Some(content_type), status, &[]);
+            address_of(&mut start, CLIP);
+            goes_on(get(&media), start, body);
+            assert!(
+                !goes_on(get(&media), middle(CLIP, "video/mp4", &[]), b"frames"),
+                "{content_type} {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_from_the_middle_teaches_no_address() {
+        // Not even one whose bytes look like the start of a video.
+        for content_type in ["video/mp4", "text/plain", "application/octet-stream"] {
+            let media = Arc::default();
+            let part = middle(CLIP, content_type, &[]);
+            assert!(!goes_on(get(&media), part, MP4), "{content_type}");
+            let later = middle(CLIP, content_type, &[]);
+            assert!(!goes_on(get(&media), later, b"frames"), "{content_type}");
+        }
+    }
+
+    #[test]
+    fn only_a_get_teaches_or_uses_what_is_media() {
+        let post = |media| OpaqueResponseBlocking::new(&Method::POST, media);
+        // Not taught by one.
+        let media = Arc::default();
+        let mut start = metadata(Some("video/mp4"), 200, &[]);
+        address_of(&mut start, CLIP);
+        assert!(goes_on(post(&media), start, MP4));
+        assert!(!goes_on(
+            get(&media),
+            middle(CLIP, "video/mp4", &[]),
+            b"frames"
+        ));
+        // And one does not use what a `GET` taught.
+        let media = after_the_start_of_the_clip();
+        assert!(!goes_on(
+            post(&media),
+            middle(CLIP, "video/mp4", &[]),
+            b"frames"
+        ));
+    }
+
+    #[test]
+    fn what_is_kept_of_media_is_bounded() {
+        let address = |text: String| ServoUrl::parse(&text).unwrap();
+        let numbered = |number| address(format!("https://video.example/{number}"));
+        let media = SniffedMedia::default();
+        for number in 0..MEDIA_ADDRESSES {
+            media.note(&numbered(number));
+        }
+        // One that is known already takes no place.
+        media.note(&numbered(1));
+        // The oldest is asked for, so the next oldest is the one to go.
+        assert!(media.holds(&numbered(0)));
+        media.note(&numbered(MEDIA_ADDRESSES));
+        assert!(!media.holds(&numbered(1)));
+        assert!(media.holds(&numbered(0)));
+        assert!(media.holds(&numbered(MEDIA_ADDRESSES)));
+        let long = address(format!(
+            "https://video.example/{}",
+            "a".repeat(MEDIA_ADDRESS_LENGTH)
+        ));
+        media.note(&long);
+        assert!(!media.holds(&long));
     }
 
     #[test]

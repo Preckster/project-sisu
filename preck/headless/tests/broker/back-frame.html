@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that history loads again</title>
+<!-- The frame of back-frames.html. It says when it has loaded, and answers each message. With
+     `?slow=`, an image holds its load event back by that many milliseconds. -->
+<script>
+  const query = new URLSearchParams(location.search);
+  const n = query.get("n");
+  if (query.has("slow")) {
+    new Image().src = "back-frame.html?delay=" + query.get("slow");
+  }
+  addEventListener("message", () => top.postMessage({ n, kind: "answer" }, "*"));
+  addEventListener("load", () => top.postMessage({ n, kind: "loaded" }, "*"));
+</script>

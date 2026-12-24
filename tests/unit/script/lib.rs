@@ -6,6 +6,15 @@
 mod console;
 #[cfg(test)]
 mod encoding_detection;
+#[cfg(all(
+    test,
+    feature = "boa",
+    not(feature = "spidermonkey"),
+    target_pointer_width = "64"
+))]
+mod glue;
+#[cfg(test)]
+mod held_responses;
 #[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
@@ -14,6 +23,8 @@ mod origin;
 mod size_of;
 #[cfg(test)]
 mod srcset;
+#[cfg(test)]
+mod svg_file;
 #[cfg(test)]
 mod textinput;
 #[cfg(test)]

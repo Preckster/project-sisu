@@ -2,14 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::fs;
+use std::io::{Read, Write};
 use std::iter::FromIterator;
+use std::net::TcpListener;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+use std::{fs, thread};
 
+use base64::Engine as _;
 use content_security_policy as csp;
 use crossbeam_channel::{Sender, unbounded};
 use devtools_traits::{
@@ -26,6 +29,7 @@ use http::{Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
+use ipc_channel::ipc;
 use mime::{self, Mime};
 use net::async_runtime::spawn_blocking_task;
 use net::connector::CACertificates;
@@ -39,12 +43,16 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, UrlWithBlobClaim};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
-    Destination, RedirectMode, Referrer, Request, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, RedirectMode, Referrer, Request,
+    RequestBody, RequestBuilder, RequestMode,
 };
 use net_traits::response::{CacheState, Response, ResponseBody, ResponseType};
 use net_traits::{
     FetchTaskTarget, IncludeSubdomains, NetworkError, ReferrerPolicy, get_current_locale,
 };
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::Mutex as TokioMutex;
@@ -187,7 +195,7 @@ fn test_fetch_blob() {
         filename: Some("test .txt".into()),
         type_string: "text/plain".into(),
         size: bytes.len() as u64,
-        bytes: bytes.to_vec(),
+        bytes: Bytes::from_owner(bytes),
     };
 
     let origin = ServoUrl::parse("http://www.example.org/").unwrap();
@@ -967,6 +975,179 @@ fn test_fetch_self_signed() {
     let _ = server.close();
 }
 
+/// What a server does with one connection that it has accepted.
+#[derive(Clone, Copy)]
+enum Server {
+    /// Closes it with the client's hello unread, which resets it.
+    Reset,
+    /// Reads the hello, then closes in an orderly way, with no answer.
+    Close,
+    /// Answers the hello with bytes that are not TLS.
+    Garbage,
+    /// Does the handshake with the self-signed certificate.
+    Handshake,
+    /// Does the handshake, reads the request, then closes with no answer.
+    DropRequest,
+}
+
+/// Fetches `method` from a server that treats connection `n` as `behaviour[n]`, and every later one
+/// as the last. Returns the network error and the number of connections that the server got.
+fn fetch_from_broken_server(
+    method: Method,
+    behaviour: &'static [Server],
+    trust_certificate: bool,
+) -> (Option<NetworkError>, usize) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let certificates: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/self_signed_certificate_for_testing.crt"
+    ))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap();
+    let key = PrivateKeyDer::from_pem_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/privatekey_for_testing.key"
+    ))
+    .unwrap();
+
+    let mut context = new_fetch_context(None, None, None);
+    if trust_certificate {
+        context
+            .state
+            .override_manager
+            .add_override(&certificates[0]);
+    }
+    let config = Arc::new(
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .unwrap(),
+    );
+
+    let counter = connections.clone();
+    std::thread::spawn(move || {
+        for mut tcp in listener.incoming().flatten() {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            let mut byte = [0];
+            match behaviour[n.min(behaviour.len() - 1)] {
+                Server::Reset => {
+                    let _ = tcp.peek(&mut byte);
+                },
+                Server::Close => {
+                    let mut hello = [0; 16384];
+                    let _ = tcp.read(&mut hello);
+                    let _ = tcp.shutdown(std::net::Shutdown::Write);
+                    while matches!(tcp.read(&mut hello), Ok(read) if read > 0) {}
+                },
+                Server::Garbage => {
+                    let mut hello = [0; 16384];
+                    let _ = tcp.read(&mut hello);
+                    let _ = tcp.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                    while matches!(tcp.read(&mut hello), Ok(read) if read > 0) {}
+                },
+                then @ (Server::Handshake | Server::DropRequest) => {
+                    let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut stream = rustls::Stream::new(&mut tls, &mut tcp);
+                    let mut request = [0; 4096];
+                    // Reading finishes the handshake, then waits for the request.
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    if read > 0 && matches!(then, Server::Handshake) {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.flush();
+                    }
+                },
+            }
+        }
+    });
+
+    let url = ServoUrl::parse(&format!("https://localhost:{port}/")).unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::new(url.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .method(method)
+    .destination(Destination::Document)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default())
+    .build();
+    let response = fetch_with_context(request, &mut context);
+    (
+        response.get_network_error().cloned(),
+        connections.load(Ordering::SeqCst),
+    )
+}
+
+#[test]
+fn test_fetch_tries_once_more_when_reset_during_the_handshake() {
+    for first in [
+        &[Server::Reset, Server::Handshake],
+        &[Server::Close, Server::Handshake],
+    ] {
+        let (error, connections) = fetch_from_broken_server(Method::GET, first, true);
+        assert_eq!(error, None);
+        assert_eq!(connections, 2);
+    }
+}
+
+#[test]
+fn test_fetch_shows_the_certificate_error_of_the_second_try() {
+    let (error, connections) =
+        fetch_from_broken_server(Method::GET, &[Server::Reset, Server::Handshake], false);
+    assert!(
+        matches!(error, Some(NetworkError::SslValidation(..))),
+        "{error:?}"
+    );
+    assert_eq!(connections, 2);
+}
+
+#[test]
+fn test_fetch_reset_twice_during_the_handshake_has_a_kind_of_its_own() {
+    for method in [Method::GET, Method::POST] {
+        let (error, connections) = fetch_from_broken_server(method, &[Server::Reset], true);
+        assert_eq!(error, Some(NetworkError::HandshakeCutOff));
+        assert_eq!(connections, 2);
+    }
+}
+
+#[test]
+fn test_fetch_does_not_try_again_after_a_certificate_error() {
+    let (error, connections) = fetch_from_broken_server(Method::GET, &[Server::Handshake], false);
+    assert!(
+        matches!(error, Some(NetworkError::SslValidation(..))),
+        "{error:?}"
+    );
+    assert_eq!(connections, 1);
+}
+
+#[test]
+fn test_fetch_does_not_try_again_after_an_answer_that_is_not_tls() {
+    let (error, connections) = fetch_from_broken_server(Method::GET, &[Server::Garbage], true);
+    assert!(
+        matches!(error, Some(NetworkError::HttpError(..))),
+        "{error:?}"
+    );
+    assert_eq!(connections, 1);
+}
+
+#[test]
+fn test_fetch_does_not_try_again_after_the_request_was_sent() {
+    for method in [Method::GET, Method::POST] {
+        let (error, connections) = fetch_from_broken_server(method, &[Server::DropRequest], true);
+        assert!(
+            matches!(error, Some(NetworkError::HttpError(..))),
+            "{error:?}"
+        );
+        assert_eq!(connections, 1);
+    }
+}
+
 #[test]
 fn test_fetch_with_sri_network_error() {
     static MESSAGE: &'static [u8] = b"alert('Hello, Network Error');";
@@ -1620,4 +1801,170 @@ fn test_fetch_request_intercepted() {
         STATUS_MESSAGE,
         "The status_message was not set correctly!"
     );
+}
+
+/// A `POST` to `chrome:allowcert` of the kind that reaches its handler, with a body whose
+/// messages the caller reads.
+fn allowcert_request() -> (Request, ipc::IpcReceiver<BodyChunkRequest>) {
+    let (body_sender, body_receiver) = ipc::channel().unwrap();
+    let url = ServoUrl::parse("chrome:allowcert").unwrap();
+    let origin = ServoUrl::parse("https://www.example.org/").unwrap();
+    let request = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::new(url, None),
+        Referrer::NoReferrer,
+    )
+    .origin(origin.origin())
+    .method(Method::POST)
+    .mode(RequestMode::NoCors)
+    .body(Some(RequestBody::new(
+        body_sender,
+        BodySource::Object,
+        None,
+    )))
+    .policy_container(Default::default())
+    .build();
+    (request, body_receiver)
+}
+
+/// A timed wait on Windows can end a few milliseconds before its time.
+const ALLOWCERT_TIMER_SLACK: Duration = Duration::from_millis(100);
+
+/// Only one body is waited for at a time in the whole process, so the tests that need theirs to
+/// be asked for take turns.
+static ALLOWCERT_TESTS: Mutex<()> = Mutex::new(());
+
+fn allowcert_turn() -> MutexGuard<'static, ()> {
+    ALLOWCERT_TESTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+#[test]
+fn test_allowcert_waits_for_one_body_at_a_time() {
+    let _turn = allowcert_turn();
+    let (first, first_receiver) = allowcert_request();
+    let (asked, was_asked) = unbounded();
+    // The other side takes the sender for the first body, keeps it, and writes nothing.
+    let holder = thread::spawn(move || {
+        let connect = first_receiver.recv();
+        asked.send(()).unwrap();
+        (connect, first_receiver)
+    });
+    let waiter = thread::spawn(move || {
+        let started = Instant::now();
+        fetch(first, None);
+        started.elapsed()
+    });
+    was_asked.recv().unwrap();
+
+    let (second, second_receiver) = allowcert_request();
+    let started = Instant::now();
+    let response = fetch(second, None);
+    let waited = started.elapsed();
+    assert!(!response.is_network_error());
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    let message = second_receiver.try_recv();
+    assert!(
+        message.is_err(),
+        "the second body was asked for: {message:?}"
+    );
+
+    let waited = waiter.join().unwrap();
+    assert!(
+        waited >= methods::ALLOWCERT_BODY_WAIT - ALLOWCERT_TIMER_SLACK,
+        "{waited:?}"
+    );
+    drop(holder.join().unwrap());
+}
+
+#[test]
+fn test_allowcert_does_not_wait_for_ever_for_a_body_that_is_never_written() {
+    let _turn = allowcert_turn();
+    let (request, body_receiver) = allowcert_request();
+    // The other side takes the sender for the body, keeps it, and writes nothing.
+    let holder = thread::spawn(move || match body_receiver.recv() {
+        Ok(BodyChunkRequest::Connect(sender)) => (sender, body_receiver),
+        other => panic!("expected the sender for the body, got {other:?}"),
+    });
+
+    let started = Instant::now();
+    let response = fetch(request, None);
+    let waited = started.elapsed();
+    assert!(!response.is_network_error());
+    assert!(
+        waited >= methods::ALLOWCERT_BODY_WAIT - ALLOWCERT_TIMER_SLACK &&
+            waited < methods::ALLOWCERT_BODY_WAIT + Duration::from_secs(5),
+        "{waited:?}"
+    );
+
+    // Nothing waits for the body any more: the receiving end is gone.
+    let (sender, _body_receiver) = holder.join().unwrap();
+    assert!(sender.send(BodyChunkResponse::Done).is_err());
+}
+
+#[test]
+fn test_allowcert_ends_at_once_when_the_body_stream_is_closed() {
+    let _turn = allowcert_turn();
+    let (request, body_receiver) = allowcert_request();
+    let closer = thread::spawn(move || {
+        let connect = body_receiver.recv();
+        let chunk = body_receiver.recv();
+        drop((connect, chunk));
+    });
+
+    let started = Instant::now();
+    fetch(request, None);
+    let waited = started.elapsed();
+    assert!(waited < methods::ALLOWCERT_BODY_WAIT, "{waited:?}");
+    closer.join().unwrap();
+}
+
+#[test]
+fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
+    let _turn = allowcert_turn();
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, mut url) = make_ssl_server(handler);
+    url.as_mut_url().set_scheme("https").unwrap();
+    let mut context = new_fetch_context(None, None, None);
+    let certificate = server.certificates.as_ref().unwrap()[0].clone();
+
+    let (request, body_receiver) = allowcert_request();
+    let body = format!(
+        "{}&{}",
+        *net_traits::PRIVILEGED_SECRET,
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(&certificate)
+    );
+    let writer = thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(sender)) = body_receiver.recv() else {
+            panic!("expected the sender for the body");
+        };
+        sender
+            .send(BodyChunkResponse::Chunk(GenericSharedMemory::from_vec(
+                body.into_bytes(),
+            )))
+            .unwrap();
+        // Open until the handler has read the chunk.
+        let _ = body_receiver.recv();
+        let _ = body_receiver.recv();
+    });
+    fetch_with_context(request, &mut context);
+
+    let page = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let response = fetch_with_context(page, &mut context);
+    server.close();
+    assert!(
+        !response.is_network_error(),
+        "{:?}",
+        response.get_network_error()
+    );
+    drop(context);
+    writer.join().unwrap();
 }

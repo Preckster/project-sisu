@@ -9,12 +9,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
 use std::mem;
 use std::ops::{Deref, Index};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use bytes::{BufMut, Bytes, BytesMut};
 use content_security_policy::CspList;
 use crossbeam_channel::Sender;
 #[cfg(feature = "devtools")]
@@ -62,8 +63,8 @@ use script_bindings::settings_stack::run_a_script;
 use servo_base::generic_channel;
 use servo_base::generic_channel::{GenericCallback, GenericSend};
 use servo_base::id::{
-    BlobId, BroadcastChannelRouterId, MessagePortId, MessagePortRouterId, PipelineId,
-    ServiceWorkerId, ServiceWorkerRegistrationId, TEST_WEBVIEW_ID, WebViewId,
+    BlobId, BroadcastChannelRouterId, BrowsingContextId, MessagePortId, MessagePortRouterId,
+    PipelineId, ServiceWorkerId, ServiceWorkerRegistrationId, TEST_WEBVIEW_ID, WebViewId,
 };
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
@@ -97,10 +98,8 @@ use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlo
 use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
 #[cfg(feature = "js_backtrace")]
 use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
-use crate::dom::bindings::error::{ErrorInfo, Fallible};
-#[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::error::{
-    report_pending_exception, take_and_report_pending_exception_for_api,
+    ErrorInfo, Fallible, report_pending_exception, take_and_report_pending_exception_for_api,
 };
 use crate::dom::bindings::frozenarray::CachedFrozenArray;
 use crate::dom::bindings::inheritance::Castable;
@@ -163,9 +162,11 @@ use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoop
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
-#[cfg(feature = "spidermonkey")]
 use crate::scripting::fetching_options::ScriptFetchOptions;
+#[cfg(feature = "boa")]
+use crate::scripting::fetching_options::{BaseScript, while_running};
 use crate::scripting::import_map::ImportMap;
+use crate::scripting::module_loading::LoadState;
 #[cfg(feature = "spidermonkey")]
 use crate::scripting::script_execution::{
     ScriptOptions, fill_compile_options, maybe_associate_with_script,
@@ -291,6 +292,11 @@ pub(crate) struct GlobalScope {
     #[allow(clippy::vec_box)]
     consumed_rejections: DomRefCell<Vec<Box<Heap<*mut JSObject>>>>,
 
+    /// Module graph loads that may still be in flight. See [`GlobalScope::tear_down`].
+    #[ignore_malloc_size_of = "Weak references"]
+    #[no_trace]
+    pending_module_loads: RefCell<Vec<Weak<LoadState>>>,
+
     /// Identity Manager for WebGPU resources
     #[ignore_malloc_size_of = "defined in wgpu"]
     #[no_trace]
@@ -362,6 +368,14 @@ impl GlobalScope {
         }
         self.with_module_map(|module_map| std::mem::take(&mut *module_map.borrow_mut()));
 
+        // Without the module map's callbacks an unfinished module graph load never settles,
+        // and what it holds, such as its `<script>` element, would keep this global alive.
+        for load_state in self.pending_module_loads.take() {
+            if let Some(load_state) = load_state.upgrade() {
+                load_state.abandon();
+            }
+        }
+
         // Dedicated and shared workers have their own font context (service workers share one),
         // so free the WebRender font resources it created.
         if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>()) &&
@@ -409,7 +423,9 @@ impl GlobalScope {
         if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() {
             return Some(worker.webview_id());
         }
-        // TODO: This should only return None for ServiceWorkerGlobalScope.
+        if let Some(worker) = self.downcast::<ServiceWorkerGlobalScope>() {
+            return Some(worker.webview_id());
+        }
         None
     }
 
@@ -471,6 +487,7 @@ impl GlobalScope {
             abort_signal_dependents: Default::default(),
             uncaught_rejections: Default::default(),
             consumed_rejections: Default::default(),
+            pending_module_loads: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu_id_hub,
             #[cfg(feature = "webgpu")]
@@ -1626,7 +1643,7 @@ impl GlobalScope {
 
     /// Get a slice to the inner data of a Blob,
     /// In the case of a File-backed blob, this might incur synchronous read and caching.
-    pub(crate) fn get_blob_bytes(&self, blob_id: &BlobId) -> Result<Vec<u8>, ()> {
+    pub(crate) fn get_blob_bytes(&self, blob_id: &BlobId) -> Result<Bytes, ()> {
         let parent = {
             match *self.get_blob_data(blob_id) {
                 BlobData::Sliced(parent, rel_pos) => Some((parent, rel_pos)),
@@ -1637,7 +1654,7 @@ impl GlobalScope {
         match parent {
             Some((parent_id, rel_pos)) => self.get_blob_bytes_non_sliced(&parent_id).map(|v| {
                 let range = rel_pos.to_abs_range(v.len());
-                v.index(range).to_vec()
+                v.slice(range)
             }),
             None => self.get_blob_bytes_non_sliced(blob_id),
         }
@@ -1658,13 +1675,13 @@ impl GlobalScope {
     }
 
     /// Get bytes from a non-sliced blob
-    fn get_blob_bytes_non_sliced(&self, blob_id: &BlobId) -> Result<Vec<u8>, ()> {
+    fn get_blob_bytes_non_sliced(&self, blob_id: &BlobId) -> Result<Bytes, ()> {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => {
                 let (buffer, is_new_buffer) = match f.get_cache() {
                     Some(bytes) => (bytes, false),
                     None => {
-                        let bytes = self.read_file(f.get_id())?;
+                        let bytes = self.read_file(f.get_id())?.into();
                         (bytes, true)
                     },
                 };
@@ -1717,10 +1734,10 @@ impl GlobalScope {
     fn get_blob_bytes_non_sliced_or_file_id(&self, blob_id: &BlobId) -> BlobResult {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => match f.get_cache() {
-                Some(bytes) => BlobResult::Bytes(bytes),
+                Some(bytes) => BlobResult::Bytes(bytes.to_vec()),
                 None => BlobResult::File(f.get_id(), f.get_size() as usize),
             },
-            BlobData::Memory(ref s) => BlobResult::Bytes(s.clone()),
+            BlobData::Memory(ref s) => BlobResult::Bytes(s.to_vec()),
             BlobData::Sliced(_, _) => panic!("This blob doesn't have a parent."),
         }
     }
@@ -1840,7 +1857,7 @@ impl GlobalScope {
     fn promote_memory_entry(
         &self,
         blob_info: &BlobInfo,
-        blob_bytes: &[u8],
+        blob_bytes: Bytes,
         set_valid: bool,
     ) -> Uuid {
         let origin = self.origin().immutable().clone();
@@ -1848,7 +1865,7 @@ impl GlobalScope {
             filename: None,
             type_string: blob_info.blob_impl.type_string(),
             size: blob_bytes.len() as u64,
-            bytes: blob_bytes.to_vec(),
+            bytes: blob_bytes,
         };
         let id = Uuid::new_v4();
         let msg = FileManagerThreadMsg::PromoteMemory(id, blob_buf, set_valid, origin);
@@ -1862,7 +1879,7 @@ impl GlobalScope {
     ///    Depending on set_valid, the returned FileID can be part of
     ///    valid or invalid Blob URL.
     pub(crate) fn promote(&self, blob_info: &mut BlobInfo, set_valid: bool) -> Uuid {
-        let mut bytes = vec![];
+        let mut bytes = Bytes::new();
 
         match blob_info.blob_impl.blob_data_mut() {
             BlobData::Sliced(_, _) => {
@@ -1873,7 +1890,7 @@ impl GlobalScope {
                     // File blobs with cached byte data (converted from Memory)
                     // need a unique UUID per URL.createObjectURL call.
                     if let Some(cached_bytes) = f.get_cache() {
-                        return self.promote_memory_entry(blob_info, &cached_bytes, true);
+                        return self.promote_memory_entry(blob_info, cached_bytes, true);
                     }
 
                     let origin = self.origin().immutable().clone();
@@ -1897,14 +1914,11 @@ impl GlobalScope {
             BlobData::Memory(bytes_in) => mem::swap(bytes_in, &mut bytes),
         };
 
-        let id = self.promote_memory_entry(blob_info, &bytes, set_valid);
+        let id = self.promote_memory_entry(blob_info, bytes.clone(), set_valid);
 
-        *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
-            id,
-            None,
-            Some(bytes.to_vec()),
-            bytes.len() as u64,
-        ));
+        let bytes_len = bytes.len();
+        *blob_info.blob_impl.blob_data_mut() =
+            BlobData::File(FileBlob::new(id, None, Some(bytes), bytes_len as u64));
 
         id
     }
@@ -2000,18 +2014,18 @@ impl GlobalScope {
     fn read_msg(
         receiver: profile_generic_channel::GenericReceiver<FileManagerResult<ReadFileProgress>>,
     ) -> Result<Vec<u8>, ()> {
-        let mut bytes = vec![];
+        let mut bytes = BytesMut::new();
 
         loop {
             match receiver.recv().unwrap() {
-                Ok(ReadFileProgress::Meta(mut blob_buf)) => {
-                    bytes.append(&mut blob_buf.bytes);
+                Ok(ReadFileProgress::Meta(blob_buf)) => {
+                    bytes.put(blob_buf.bytes);
                 },
-                Ok(ReadFileProgress::Partial(mut bytes_in)) => {
-                    bytes.append(&mut bytes_in);
+                Ok(ReadFileProgress::Partial(bytes_in)) => {
+                    bytes.extend_from_slice(&bytes_in);
                 },
                 Ok(ReadFileProgress::EOF) => {
-                    return Ok(bytes);
+                    return Ok(bytes.into());
                 },
                 Err(_) => return Err(()),
             }
@@ -2027,6 +2041,7 @@ impl GlobalScope {
     pub(crate) fn track_worker(
         &self,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         join_handle: JoinHandle<()>,
         control_sender: Sender<DedicatedWorkerControlMsg>,
@@ -2036,6 +2051,7 @@ impl GlobalScope {
             .borrow_mut()
             .push(AutoCloseWorker {
                 closing,
+                told_to_end,
                 animation_frame_provider_supported,
                 join_handle: Some(join_handle),
                 control_sender,
@@ -2147,6 +2163,13 @@ impl GlobalScope {
     #[allow(clippy::vec_box)]
     pub(crate) fn get_consumed_rejections(&self) -> &DomRefCell<Vec<Box<Heap<*mut JSObject>>>> {
         &self.consumed_rejections
+    }
+
+    /// Remember a module graph load, so that [`GlobalScope::tear_down`] can abandon it.
+    pub(crate) fn add_pending_module_load(&self, load_state: &Rc<LoadState>) {
+        let mut loads = self.pending_module_loads.borrow_mut();
+        loads.retain(|load_state| load_state.strong_count() > 0);
+        loads.push(Rc::downgrade(load_state));
     }
 
     pub(crate) fn with_module_map<T>(
@@ -2424,8 +2447,18 @@ impl GlobalScope {
             upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: false,
             network_partition_key: None,
-            top_level_url: None,
+            top_level_url: self.top_level_url(),
         }
+    }
+
+    /// The address of the tab's page that this global belongs to: a document's own answer, and
+    /// for a worker the page it was started for. `None` where it is not known.
+    pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
+        if let Some(window) = self.downcast::<Window>() {
+            return window.Document().top_level_url();
+        }
+        self.downcast::<WorkerGlobalScope>()
+            .and_then(WorkerGlobalScope::top_level_url)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-policy-container>
@@ -2728,6 +2761,23 @@ impl GlobalScope {
         }
     }
 
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        if let Some(window) = self.downcast::<Window>() {
+            window.window_proxy().browsing_context_id()
+        } else if let Some(dedicated) = self.downcast::<DedicatedWorkerGlobalScope>() {
+            dedicated.browsing_context_id()
+        } else if let Some(shared_worker) = self.downcast::<SharedWorkerGlobalScope>() {
+            shared_worker.browsing_context_id()
+        } else if let Some(service_worker) = self.downcast::<ServiceWorkerGlobalScope>() {
+            service_worker.browsing_context_id()
+        } else {
+            unreachable!(
+                "Tried to access browsing context id for incompatible \
+                 GlobalScope (PaintWorklet or DissimilarOriginWindow)"
+            );
+        }
+    }
+
     /// Evaluate JS code on this global scope.
     #[cfg(feature = "spidermonkey")]
     #[expect(unsafe_code)]
@@ -2778,18 +2828,50 @@ impl GlobalScope {
         })
     }
 
-    /// Evaluate JS code on this global scope: **a stub on Boa** (compiling and running a script is milestone 5's;
-    /// `Compile1` and `JS_ExecuteScript` have no Boa counterpart yet). A page with no script does not call it.
-    #[cfg(not(feature = "spidermonkey"))]
+    /// Evaluate JS code on this global scope.
+    #[cfg(feature = "boa")]
     pub(crate) fn evaluate_js_on_global(
         &self,
-        _cx: &mut CurrentRealm,
-        _code: Cow<'_, str>,
-        _filename: &str,
+        cx: &mut CurrentRealm,
+        code: Cow<'_, str>,
+        filename: &str,
         _introduction_type: Option<&'static CStr>,
-        _rval: Option<MutableHandleValue>,
+        rval: Option<MutableHandleValue>,
     ) -> Result<(), JavaScriptEvaluationError> {
-        js::boa_stub!("evaluating script on a global", "5")
+        run_a_script::<DomTypeHolder, _, _>(cx, self, |cx| {
+            let compiled = js::rust::compile_script(cx, &code, filename, 1);
+            if let Some(parse_error) = compiled.parse_error() {
+                debug!("error compiling Dom string");
+                // Running a script that was not parsed throws the error. Its place is the compiled script's to
+                // tell, as in `ClassicScript::report_the_error`.
+                let _ = js::rust::execute_script(cx, &compiled, None);
+                rooted!(&in(cx) let mut error = UndefinedValue());
+                if js::rust::error_info_from_exception_stack(cx, error.handle_mut()).is_some() {
+                    let error_info = ErrorInfo {
+                        message: parse_error.message.clone(),
+                        filename: parse_error.filename.clone(),
+                        lineno: parse_error.line,
+                        column: parse_error.col,
+                    };
+                    GlobalScope::from_current_realm(cx).report_an_error(
+                        cx,
+                        error_info,
+                        error.handle(),
+                    );
+                }
+                return Err(JavaScriptEvaluationError::CompilationFailure);
+            }
+
+            let script = Rc::new(BaseScript::new(
+                self.api_base_url(),
+                ScriptFetchOptions::default(),
+            ));
+            if while_running(script, || js::rust::execute_script(cx, &compiled, rval)).is_err() {
+                let error_info = take_and_report_pending_exception_for_api(cx);
+                return Err(JavaScriptEvaluationError::EvaluationFailure(error_info));
+            }
+            Ok(())
+        })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
@@ -2885,6 +2967,14 @@ impl GlobalScope {
 
         // TODO: plug worklets into this.
         true
+    }
+
+    /// Whether a load that this global waits for synchronously has to be given up.
+    pub(crate) fn must_stop_loading(&self) -> bool {
+        match self.downcast::<WorkerGlobalScope>() {
+            Some(worker) => worker.is_told_to_end(),
+            None => !self.can_continue_running(),
+        }
     }
 
     /// Potentially instantiate and return this [`GlobalScope`]'s [`IDBFactory`].

@@ -6,11 +6,12 @@ use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
+use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
-    self as gl, NativeBuffer, NativeFence, NativeFramebuffer, NativeProgram, NativeQuery,
-    NativeRenderbuffer, NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeBuffer, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer,
+    NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -38,6 +39,14 @@ where
 {
     servo_base::generic_channel::channel()
 }
+
+/// `MAX_CLIENT_WAIT_TIMEOUT_WEBGL`: the longest that a `ClientWaitSync` may wait. The page is told
+/// it, and the first process's gate and the WebGL thread hold a content process to it.
+///
+/// It is zero, so a page can ask whether a fence is signalled and cannot wait for it. The thread
+/// that would wait is shared by every page, and waits of any length can be sent one after another.
+/// WebGL allows a limit of zero (WebGL 2.0, section 5, "clientWaitSync"), and Chromium has it.
+pub const MAX_CLIENT_WAIT_TIMEOUT_WEBGL: Duration = Duration::ZERO;
 
 /// Entry point channel type used for sending WebGLMsg messages to the WebGL renderer.
 #[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
@@ -288,8 +297,11 @@ pub enum WebGLCommand {
     AttachShader(WebGLProgramId, WebGLShaderId),
     DetachShader(WebGLProgramId, WebGLShaderId),
     BindAttribLocation(WebGLProgramId, u32, String),
-    BufferData(u32, GenericReceiver<GenericSharedMemory>, u32),
-    BufferSubData(u32, isize, GenericReceiver<GenericSharedMemory>),
+    // The data comes with the command, as for a texture, and not on a channel that the command
+    // carries: the WebGL thread, which every page shares, would wait for a process that never
+    // sends it (docs/design/process-broker.md, F39 (b)).
+    BufferData(u32, TruncatedDebug<GenericSharedMemory>, u32),
+    BufferSubData(u32, isize, TruncatedDebug<GenericSharedMemory>),
     GetBufferSubData(u32, usize, usize, GenericSender<GenericSharedMemory>),
     CopyBufferSubData(u32, u32, i64, i64, i64),
     Clear(u32),
@@ -728,18 +740,8 @@ define_resource_id!(WebGLProgramId, u32, NativeProgram);
 define_resource_id!(WebGLQueryId, u32, NativeQuery);
 define_resource_id!(WebGLSamplerId, u32, NativeSampler);
 define_resource_id!(WebGLShaderId, u32, NativeShader);
+// Not GL's own name, which is a pointer: the WebGL thread hands these numbers out.
 define_resource_id!(WebGLSyncId, u64);
-impl WebGLSyncId {
-    #[inline]
-    pub fn glow(&self) -> NativeFence {
-        NativeFence(self.0.get() as _)
-    }
-
-    #[inline]
-    pub fn from_glow(glow: NativeFence) -> Self {
-        Self::maybe_new(glow.0 as _).expect("Glow should have valid fence")
-    }
-}
 define_resource_id!(WebGLVertexArrayId, u32, NativeVertexArray);
 define_resource_id!(WebXRLayerManagerId, u32);
 
@@ -1737,7 +1739,7 @@ impl TexDataType {
             TexDataType::UnsignedInt248 => 4,
             TexDataType::Float => 4,
             TexDataType::HalfFloat => 2,
-            TexDataType::Float32UnsignedInt248Rev => 4,
+            TexDataType::Float32UnsignedInt248Rev => 8,
         }
     }
 
@@ -1756,7 +1758,7 @@ impl TexDataType {
             TexDataType::UnsignedInt => 1,
             TexDataType::UnsignedInt10f11f11fRev => 3,
             TexDataType::UnsignedInt2101010Rev => 4,
-            TexDataType::UnsignedInt5999Rev => 4,
+            TexDataType::UnsignedInt5999Rev => 3,
             TexDataType::UnsignedInt248 => 2,
             TexDataType::Float => 1,
             TexDataType::HalfFloat => 1,
@@ -1775,6 +1777,11 @@ impl TexDataType {
             _ => WebGLVersion::WebGL2,
         }
     }
+}
+
+/// Returns the bytes one pixel of `format` and `data_type` takes in client memory.
+pub fn bytes_per_pixel(format: TexFormat, data_type: TexDataType) -> u32 {
+    data_type.element_size() * format.components() / data_type.components_per_element()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]

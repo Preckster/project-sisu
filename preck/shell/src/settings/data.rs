@@ -9,7 +9,7 @@
 //! (`docs/design/ux/settings.md`, sections 3.3, 4 to 7, 11.2).
 
 use super::tree::{Back, Cat, Control, Kind, Thing, Usual};
-use crate::strings::location as location_words;
+use crate::strings::{location as location_words, settings as words};
 
 /// What leaves the computer with the setting `location.source` (rule LS2 of
 /// `docs/design/location.md`): the words differ by system, since what is sent differs. With the
@@ -21,7 +21,7 @@ const LEAVES_WITH_THE_SYSTEMS_SERVICE: &str = if cfg!(windows) {
     location_words::SET_LEAVES_LINUX
 };
 
-pub static THINGS: [Thing; 44] = [
+pub static THINGS: [Thing; 45] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -182,7 +182,7 @@ pub static THINGS: [Thing; 44] = [
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Cookies of a site shown inside another site",
-        says: "Decides whether a site shown inside another site, such as an embedded video, can keep cookies there.",
+        says: "Whether an embedded site, like a video, can keep cookies there.",
         extra: &[],
         always: &[],
         folded: &[],
@@ -215,8 +215,8 @@ pub static THINGS: [Thing; 44] = [
         group: "What this mode sets",
         kind: Kind::Setting,
         control: Control::Choice,
-        name: "Cookies and site data when you close the browser",
-        says: "Decides whether what sites have stored is deleted every time you close the browser, which signs you out of them.",
+        name: "Cookies and site data on close",
+        says: "Deleting them signs you out of every site except those you choose to keep.",
         extra: &[],
         always: &[],
         folded: &[],
@@ -253,7 +253,7 @@ pub static THINGS: [Thing; 44] = [
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Pages without encryption",
-        says: "Decides whether a page without encryption opens at once or only after you agree.",
+        says: "Opens at once, or only after you agree.",
         extra: &[],
         always: &[],
         folded: &[],
@@ -332,11 +332,11 @@ pub static THINGS: [Thing; 44] = [
     Thing {
         id: "blocking.enabled",
         cat: Cat::Privacy,
-        group: "Blocking ads and trackers",
+        group: "Blocking",
         kind: Kind::Setting,
         control: Control::Switch,
         name: "Block ads and trackers",
-        says: "Requests to known advertising and tracking services are not sent, except on the sites listed below.",
+        says: "On every site, unless you turn it off for one in its site panel.",
         extra: &["Pages that are open follow this after they are reloaded."],
         always: &[],
         folded: &[],
@@ -361,7 +361,7 @@ pub static THINGS: [Thing; 44] = [
     Thing {
         id: "blocking.off_for_sites",
         cat: Cat::Privacy,
-        group: "Blocking ads and trackers",
+        group: "Blocking",
         kind: Kind::List,
         control: Control::List,
         name: "Sites where blocking is off",
@@ -383,7 +383,7 @@ pub static THINGS: [Thing; 44] = [
     Thing {
         id: "blocking.update_lists",
         cat: Cat::Privacy,
-        group: "Blocking ads and trackers",
+        group: "Blocking",
         kind: Kind::Setting,
         control: Control::Switch,
         name: "Keep the blocking lists up to date",
@@ -441,8 +441,8 @@ pub static THINGS: [Thing; 44] = [
         group: "Clear what has been stored",
         kind: Kind::Action,
         control: Control::Button,
-        name: "Clear data",
-        says: "Opens the form on the history page, where you choose the time and what to delete, now.",
+        name: "Clear browsing data",
+        says: "History, cookies, cached files",
         extra: &[
             "History",
             "Cookies and site data",
@@ -785,13 +785,40 @@ pub static THINGS: [Thing; 44] = [
         check: false,
     },
     Thing {
-        id: "appearance.theme",
+        id: "appearance.palette",
         cat: Cat::Appearance,
         group: "",
         kind: Kind::Setting,
         control: Control::Choice,
+        name: words::PALETTE_NAME,
+        says: words::PALETTE_SAYS,
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[
+            ("fjord", words::PALETTE_FJORD),
+            ("birch", words::PALETTE_BIRCH),
+            ("aurora", words::PALETTE_AURORA),
+            ("kaamos", words::PALETTE_KAAMOS),
+        ],
+        usual: Usual::Same("fjord"),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &["palette", "oled", "fjord", "birch", "aurora", "kaamos"],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "appearance.theme",
+        cat: Cat::Appearance,
+        group: words::COLOURS_AND_TEXT,
+        kind: Kind::Setting,
+        control: Control::Choice,
         name: "Colours",
-        says: "Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match.",
+        says: words::THEME_SAYS,
         extra: &[],
         always: &[],
         folded: &[],
@@ -803,7 +830,7 @@ pub static THINGS: [Thing; 44] = [
         usual: Usual::Same("system"),
         no_usual: false,
         free: false,
-        leaves: "Nothing is sent. A page can find out whether light or dark is in use",
+        leaves: "Nothing",
         sent: false,
         words: &["theme", "dark mode", "night", "color", "colors", "scheme"],
         back: Back::Usual,
@@ -813,7 +840,7 @@ pub static THINGS: [Thing; 44] = [
     Thing {
         id: "appearance.text_size",
         cat: Cat::Appearance,
-        group: "",
+        group: words::COLOURS_AND_TEXT,
         kind: Kind::Setting,
         control: Control::Choice,
         name: "Text size of the browser's own windows",

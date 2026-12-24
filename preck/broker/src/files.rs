@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{EmbedderControlId, EmbedderControlResponse, FilePickerRequest};
-use net_traits::blob_url_store::BlobURLStoreError;
+use net_traits::blob_url_store::{BlobURLStoreError, TransferableUrlWithBlobClaim};
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
@@ -25,7 +25,7 @@ use servo_url::ImmutableOrigin;
 use uuid::Uuid;
 
 use crate::Refused;
-use crate::gate::gate;
+use crate::gate::gate_late;
 use crate::record::{ProcessRecord, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -228,9 +228,67 @@ fn token_gates(
     refresh: GenericSender<CoreResourceMsg>,
 ) -> TokenGates {
     record.token_gates_or_make(|| TokenGates {
-        revoke: gate(record, TOKEN_CHANNEL, revoke, token_rule),
-        refresh: gate(record, TOKEN_CHANNEL, refresh, token_rule),
+        revoke: gate_late(
+            record,
+            TOKEN_CHANNEL,
+            revoke.clone(),
+            token_rule,
+            late_token,
+        ),
+        refresh: gate_late(
+            record,
+            TOKEN_CHANNEL,
+            refresh.clone(),
+            token_rule,
+            late_token,
+        ),
+        network_revoke: revoke,
+        network_refresh: refresh,
     })
+}
+
+/// **Check 24, a claim that goes to a shared worker's manager.** A shared worker may be made from
+/// a blob URL, and may run on when the page that made it has gone: the URL was resolved when the
+/// page parsed it (File API, "blob URL entry"). The page sends its claim with the request to
+/// connect, and the first process makes it the manager's: the token is taken from the page's
+/// process and given to the manager's, which revokes and refreshes it through gates of its own,
+/// whatever becomes of the page. Only a token that the page's process holds is handed over, and
+/// no other.
+///
+/// `false` if the address holds a claim that the page's process was not given; the connection is
+/// then not to be made.
+pub fn hand_over_claim(
+    page: &ProcessRecord,
+    manager: &Arc<ProcessRecord>,
+    url: &TransferableUrlWithBlobClaim,
+) -> bool {
+    url.with_claim(|claim| {
+        let Some(gates) = page
+            .token_gates()
+            .filter(|_| page.holds_token(claim.file_id, claim.token))
+        else {
+            page.refuse(
+                TOKEN_CHANNEL,
+                "ConnectSharedWorker",
+                format!(
+                    "it sent token {} of file {} to a shared worker, which the first process did \
+                     not give it",
+                    claim.token, claim.file_id
+                ),
+            );
+            return false;
+        };
+        page.drop_token(claim.file_id, claim.token);
+        manager.grant_token(claim.file_id, claim.token);
+        let gates = token_gates(manager, gates.network_revoke, gates.network_refresh);
+        claim.set_channels(gates.revoke, gates.refresh);
+        true
+    })
+    .unwrap_or(true)
+}
+
+fn late_token(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+    check_token_message(record, message).is_ok()
 }
 
 /// Make the answer to a request for a token go through the first process once more. The answer

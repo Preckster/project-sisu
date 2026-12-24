@@ -30,7 +30,7 @@ use http::{HeaderMap, Method, StatusCode};
 use log::warn;
 use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
-use pixels::{Multiply, SharedRasterImage, transform_inplace};
+use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
@@ -394,21 +394,6 @@ impl TraversalId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
-}
-
-/// The pixel format of the buffer representing a raster image.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, MallocSizeOf)]
-pub enum PixelFormat {
-    /// Luminance channel only
-    K8,
-    /// Luminance + alpha
-    KA8,
-    /// RGB, 8 bits per channel
-    RGB8,
-    /// RGB + alpha, 8 bits per channel
-    RGBA8,
-    /// BGR + alpha, 8 bits per channel
-    BGRA8,
 }
 
 /// A raster image buffer.
@@ -777,6 +762,9 @@ pub enum GamepadHapticEffectType {
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct WebResourceRequest {
+    /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
+    /// for a request that belongs to no tab.
+    pub webview_id: Option<WebViewId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
@@ -799,6 +787,9 @@ pub struct WebResourceRequest {
     /// The engine used a kept copy of a file and is fetching a fresh one in the background.
     /// The page asked once, and was answered.
     pub is_background_refresh: bool,
+    /// Whether this is the embedder's own request for a file that the person downloads
+    /// (`NetworkManager::fetch_download`). No page causes it.
+    pub is_own_download: bool,
     /// The request opens a connection that is kept open (a WebSocket). For such a request
     /// `url` has the scheme `http` or `https`, as the WebSocket specification says, and
     /// `destination` does not tell it apart from another request.
@@ -1241,6 +1232,9 @@ pub enum ScreenshotCaptureError {
     CouldNotReadImage,
     /// The WebView that this screenshot request was made for no longer exists.
     WebViewDoesNotExist,
+    /// WebRender's drawing thread has ended, and no picture is made any more. The browser has
+    /// to be started again.
+    DrawingStopped,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -1276,27 +1270,35 @@ impl ScriptToEmbedderChan {
     }
 
     /// As [`new`](ScriptToEmbedderChan::new), for one content process: `rule` sees each message
-    /// first, on the router thread of the first process, and returns it if it may go on to the
-    /// embedder. A rule that returns `None` has dealt with the message itself (docs/design/process-broker.md).
+    /// first, on a thread of its own (not the router thread of the first process, which is one
+    /// for every process), and returns it if it may go on to the embedder. A rule that returns
+    /// `None` has dealt with the message itself (docs/design/process-broker.md). The thread reads
+    /// inside `scope`: the senders in a message are replaced by ones that the embedder answers
+    /// into without waiting for the process (F31).
     pub fn new_checked(
         embedder_chan: Sender<EmbedderMsg>,
         waker: Box<dyn EventLoopWaker>,
+        scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
     ) -> ScriptToEmbedderChan {
-        let embedder_callback = GenericCallback::new(move |embedder_msg| {
-            let msg = match embedder_msg {
-                Ok(embedder_msg) => embedder_msg,
-                Err(err) => {
-                    log::warn!("Script to Embedder message error: {err}");
+        let embedder_callback = GenericCallback::new_read_on_thread(
+            "Gate:embedder".to_owned(),
+            scope,
+            move |embedder_msg| {
+                let msg = match embedder_msg {
+                    Ok(embedder_msg) => embedder_msg,
+                    Err(err) => {
+                        log::warn!("Script to Embedder message error: {err}");
+                        return;
+                    },
+                };
+                let Some(msg) = rule(msg) else {
                     return;
-                },
-            };
-            let Some(msg) = rule(msg) else {
-                return;
-            };
-            let _ = embedder_chan.send(msg);
-            waker.wake();
-        })
+                };
+                let _ = embedder_chan.send(msg);
+                waker.wake();
+            },
+        )
         .expect("Failed to create channel");
         ScriptToEmbedderChan(embedder_callback)
     }
@@ -1314,6 +1316,9 @@ pub struct NewWebViewDetails {
     pub webview_id: WebViewId,
     pub viewport_details: ViewportDetails,
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether this is a private page. Read for a `WebView` that the embedder opens itself; one
+    /// that a page opened has its opener's kind.
+    pub is_private: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

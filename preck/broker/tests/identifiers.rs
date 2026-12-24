@@ -28,7 +28,10 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
-use net_traits::request::{Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
+    Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
+};
 use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
     FetchChannels, FetchResponseMsg, ResourceThreads,
@@ -74,6 +77,8 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
 fn holding_one_site() -> Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    // The page that the requests of the tests are for, in the tab that they name.
+    record.hold_pipeline(pipeline(900), TEST_WEBVIEW_ID, &own());
     record
 }
 
@@ -203,6 +208,7 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
         url("http://b.example/new"),
     );
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     record.hold_answer(page, &from, Some(&to));
     let builder = RequestBuilder::new(
         Some(TEST_WEBVIEW_ID),
@@ -239,6 +245,252 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let message = CoreResourceMsg::Fetch(refused, FetchChannels::Prefetch);
     assert!(resource::rule(&record, message).is_none());
     assert!(!record.made_request(&not_made));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Check 12: whose answer the network kept.
+
+/// A request of a page at `own()`, for `of`. Its answer is kept under `keep`, and its client names
+/// the numbers in `names` as kept answers, each for an address of its own.
+fn preloading(of: &ServoUrl, keep: Option<&PreloadId>, names: &[&PreloadId]) -> CoreResourceMsg {
+    let request = |address: &ServoUrl| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(address.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .mode(RequestMode::SameOrigin)
+    };
+    let preloaded_resources: PreloadedResources = names
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let address = url(&format!("http://www.own.example/{index}.json"));
+            (PreloadKey::new(&request(&address)), (*id).clone())
+        })
+        .collect();
+    let mut builder = request(of).client(RequestClient {
+        preloaded_resources,
+        policy_container: Default::default(),
+        origin: Origin::Origin(origin(&own())),
+        is_nested_browsing_context: false,
+        insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+        upgrade_insecure_navigations_set: Default::default(),
+        has_trustworthy_ancestor_origin: false,
+        network_partition_key: None,
+        top_level_url: None,
+    });
+    builder.preload_id = keep.cloned();
+    let callback = GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+}
+
+/// What goes to the network of `message`: the number that its answer is kept under, and the kept
+/// answers that it names.
+fn passed_on(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> (Option<PreloadId>, Vec<PreloadId>) {
+    let Some(CoreResourceMsg::Fetch(builder, _)) = resource::rule(record, message) else {
+        panic!("passed on: {:?}", record.refusals())
+    };
+    let client = builder.client.expect("the client goes on");
+    let names = client.preloaded_resources.into_values().collect();
+    (builder.preload_id, names)
+}
+
+/// The number that the network keeps the answer under which `record`'s process calls `id`.
+fn kept_as(record: &Arc<ProcessRecord>, id: &PreloadId) -> PreloadId {
+    let (kept, _) = passed_on(record, preloading(&own(), Some(id), &[]));
+    kept.expect("the answer is kept")
+}
+
+/// The kept answers that a request of `record`'s process which names `names` goes on with.
+fn names_passed_on(record: &Arc<ProcessRecord>, names: &[&PreloadId]) -> Vec<PreloadId> {
+    passed_on(record, preloading(&own(), None, names)).1
+}
+
+/// Check 12, `number_kept_answers` in `src/resource.rs`: the network has one store of kept answers
+/// for all processes, and the number of each is the first process's.
+#[test]
+fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_replaced() {
+    let (first, second) = (holding_one_site(), holding_one_site());
+    let (one, two) = (PreloadId::default(), PreloadId::default());
+    let (first_kept, second_kept) = (kept_as(&first, &one), kept_as(&second, &two));
+
+    // The network is given a number that the process did not send.
+    assert!(![&one, &two].contains(&&first_kept));
+    assert!(![&one, &two].contains(&&second_kept));
+
+    // Each goes on with its own answer only, also when it names the network's own numbers.
+    let names = [&one, &two, &first_kept, &second_kept];
+    assert_eq!(
+        names_passed_on(&first, &names),
+        std::slice::from_ref(&first_kept)
+    );
+    assert_eq!(
+        names_passed_on(&second, &names),
+        std::slice::from_ref(&second_kept)
+    );
+
+    // The second has an answer kept under the first's number, and under the network's: neither
+    // takes the place of the first's answer, and each of them names only its own.
+    for id in [&one, &first_kept] {
+        let kept = kept_as(&second, id);
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
+    // Nor does a prefetch, which goes to the network through a channel of its own: the number is
+    // the first process's there too, and the names are translated.
+    for id in [&one, &first_kept] {
+        let CoreResourceMsg::Fetch(builder, _) =
+            preloading(&own(), Some(id), &[&one, &first_kept, &two])
+        else {
+            unreachable!("a fetch")
+        };
+        let prefetch = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let named_before = names_passed_on(&second, &[&one, &first_kept, &two]);
+        let (kept, names) = passed_on(&second, prefetch);
+        let kept = kept.expect("the answer is kept");
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert!(!names.contains(&first_kept));
+        assert_eq!(names.len(), named_before.len());
+        assert!(names.iter().all(|name| named_before.contains(name)));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
+    // A number that the process uses again is a new one for the network, and means that one now.
+    let again = kept_as(&first, &one);
+    assert_ne!(again, first_kept);
+    assert_eq!(
+        names_passed_on(&first, &[&one]),
+        std::slice::from_ref(&again)
+    );
+
+    // A request does not name its own answer, which it would wait for.
+    let itself = PreloadId::default();
+    let (kept, names) = passed_on(&first, preloading(&own(), Some(&itself), &[&itself]));
+    assert!(kept.is_some());
+    assert!(names.is_empty());
+    assert_eq!((first.refused(), second.refused()), (0, 0));
+}
+
+/// Check 12, the memory of the record: the oldest kept answer is forgotten first.
+#[test]
+fn check_12_the_oldest_kept_answer_is_forgotten_first() {
+    let record = holding_one_site();
+    let ids: Vec<PreloadId> = (0..preck_broker::MOST_KEPT_ANSWERS + 1)
+        .map(|_| PreloadId::default())
+        .collect();
+    let kept: Vec<PreloadId> = ids.iter().map(|id| kept_as(&record, id)).collect();
+    assert_eq!(record.kept_answers(), preck_broker::MOST_KEPT_ANSWERS);
+    let all: Vec<&PreloadId> = ids.iter().collect();
+    let named = names_passed_on(&record, &all);
+    assert_eq!(named.len(), preck_broker::MOST_KEPT_ANSWERS);
+    assert!(!named.contains(&kept[0]), "the oldest is forgotten");
+    assert!(kept[1..].iter().all(|id| named.contains(id)));
+
+    // A number that is used again and again takes one place.
+    for _ in 0..3 {
+        kept_as(&record, &ids[1]);
+    }
+    assert_eq!(record.kept_answers(), preck_broker::MOST_KEPT_ANSWERS);
+    assert_eq!(names_passed_on(&record, &[&ids[2]]), [kept[2].clone()]);
+}
+
+/// Check 12: a request that is refused leaves no number behind, and neither does a process that has
+/// ended, nor one that sends its last messages after that.
+#[test]
+fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
+    let record = holding_one_site();
+    // A navigation to an address that nobody named (check 8).
+    let CoreResourceMsg::Fetch(builder, channels) =
+        preloading(&own(), Some(&PreloadId::default()), &[])
+    else {
+        unreachable!("a fetch")
+    };
+    // It is for the process's own page in its own tab, so check 42 lets it through to check 8.
+    let builder = builder
+        .mode(RequestMode::Navigate)
+        .redirect_mode(RedirectMode::Manual)
+        .pipeline_id(Some(pipeline(900)));
+    let navigation = CoreResourceMsg::Fetch(builder, channels);
+    assert!(resource::rule(&record, navigation).is_none());
+    let reason = &record.refusals()[0].reason;
+    assert!(reason.contains("did not put in it"), "{reason}");
+    assert_eq!(record.kept_answers(), 0);
+
+    let id = PreloadId::default();
+    kept_as(&record, &id);
+    assert_eq!(record.kept_answers(), 1);
+    record.close();
+    assert_eq!(record.kept_answers(), 0);
+    assert!(names_passed_on(&record, &[&id]).is_empty());
+    assert_ne!(kept_as(&record, &id), id);
+    assert_eq!(record.kept_answers(), 0);
+}
+
+/// Check 12, `number_kept_answers`: a page notes the number of a preload that was refused as
+/// well, and its later requests, which all name it, go on.
+#[test]
+fn check_12_a_preload_that_was_refused_does_not_stop_the_later_requests_of_its_page() {
+    let record = holding_one_site();
+    let id = PreloadId::default();
+    let refused = preloading(&url("file:///etc/passwd"), Some(&id), &[]);
+    assert!(resource::rule(&record, refused).is_none());
+    assert!(names_passed_on(&record, &[&id]).is_empty());
+}
+
+/// Check 12, `number_kept_answers` for `FetchRedirect`: the network gets a new number here too.
+#[test]
+fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
+    let record = holding_one_site();
+    let to = url("http://www.own.example/next.html");
+    let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
+    let redirect = |keep: &PreloadId| {
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(page))
+        .redirect_mode(RedirectMode::Manual);
+        builder.preload_id = Some(keep.clone());
+        let answer = net_traits::response::ResponseInit {
+            url: own(),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: Some(Ok(to.clone())),
+        };
+        let callback =
+            GenericCallback::new(|_: Result<FetchResponseMsg, _>| {}).expect("a callback");
+        CoreResourceMsg::FetchRedirect(builder, answer, callback)
+    };
+    let id = PreloadId::default();
+    let kept = kept_as(&record, &id);
+    for sent in [&id, &kept] {
+        record.hold_answer(page, &own(), Some(&to));
+        let Some(CoreResourceMsg::FetchRedirect(builder, ..)) =
+            resource::rule(&record, redirect(sent))
+        else {
+            panic!("passed on: {:?}", record.refusals())
+        };
+        let number = builder.preload_id.expect("the answer is kept");
+        assert!(![&id, &kept].contains(&&number));
+    }
 }
 
 /// Check 19, the memory of the record: the oldest request is forgotten first, and the number that
@@ -861,7 +1113,7 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
                     filename: None,
                     type_string: "text/plain".to_owned(),
                     size: 0,
-                    bytes: Vec::new(),
+                    bytes: bytes::Bytes::new(),
                 },
                 true,
                 o(),
@@ -1321,6 +1573,157 @@ fn check_24_the_token_that_the_first_process_gave_is_the_processs_and_its_sender
     }
     assert_eq!(record.refused(), 3);
     assert!(!record.holds_token(blob, refreshed_token));
+}
+
+/// The claim on a blob address of a process that was given the gates `revoke_sender` and
+/// `refresh_sender` with `token`, as `BlobResolver` makes it.
+fn claim_through(
+    address: &ServoUrl,
+    token: Uuid,
+    revoke_sender: GenericSender<CoreResourceMsg>,
+    refresh_sender: GenericSender<CoreResourceMsg>,
+) -> UrlWithBlobClaim {
+    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
+    thread::spawn(move || {
+        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
+            requests.recv()
+        {
+            let _ = reply.send(GetTokenForFileReply {
+                token: Some(token),
+                revoke_sender,
+                refresh_sender,
+            });
+        }
+    });
+    let resource_threads = ResourceThreads::new(to_the_file_manager);
+    let guard = BlobResolver {
+        origin: origin(&own()),
+        resource_threads: &resource_threads,
+    }
+    .acquire_blob_token_for(address)
+    .expect("a token for a blob address");
+    UrlWithBlobClaim::new(address.clone(), Some(guard))
+}
+
+/// Ask for a token of `blob` for the process of `record`, as the engine does, and answer as the
+/// file manager would: what the process is given.
+fn give_a_token(
+    record: &Arc<ProcessRecord>,
+    blob: Uuid,
+    token: Uuid,
+    revoke_sender: GenericSender<CoreResourceMsg>,
+    refresh_sender: GenericSender<CoreResourceMsg>,
+) -> GetTokenForFileReply {
+    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
+    let message =
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
+    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+        _,
+        to_the_file_manager,
+    ))) = resource::rule(record, message)
+    else {
+        panic!("a request for a token is passed on");
+    };
+    to_the_file_manager
+        .send(GetTokenForFileReply {
+            token: Some(token),
+            revoke_sender,
+            refresh_sender,
+        })
+        .expect("the first process takes the answer");
+    answer
+        .try_recv_timeout(PATIENCE)
+        .ok()
+        .expect("the answer arrives")
+}
+
+/// The network's side of one refresh: answer it with `token`.
+fn answer_refresh(network: &mpsc::Receiver<CoreResourceMsg>, token: Uuid) {
+    match network.recv_timeout(PATIENCE) {
+        Ok(CoreResourceMsg::RefreshTokenForFile(request)) => request
+            .new_token_sender
+            .send(token)
+            .expect("the first process takes the answer"),
+        other => panic!("a refresh was expected, not {other:?}"),
+    }
+}
+
+/// Check 24, `hand_over_claim` in `src/files.rs`: the claim on a blob address that a page sends to
+/// a shared worker becomes the worker manager's. The manager renews it after the page's process
+/// has gone; the page keeps nothing of it; a claim that the page was not given is not handed over.
+#[test]
+fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
+    let (page, manager) = (holding_one_site(), holding_one_site());
+    let blob = Uuid::new_v4();
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
+    let (network_revoke, revoked) = watched::<CoreResourceMsg>();
+    let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
+
+    // The page is given its gates and a token, as it is in the engine.
+    let first = Uuid::new_v4();
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
+    let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
+
+    // The page sends it to a shared worker: a token of its own for the way.
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, sent);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(page.holds_token(blob, sent));
+
+    assert!(files::hand_over_claim(&page, &manager, &transfer));
+    assert!(
+        !page.holds_token(blob, sent),
+        "the page keeps nothing of it"
+    );
+    assert!(manager.holds_token(blob, sent));
+    assert!(!manager.holds_token(blob, first), "no other");
+    refused_as(
+        resource::check(&manager, &refresh(Uuid::new_v4()).0),
+        "RefreshTokenForFile",
+    );
+
+    // The page's process goes. The manager renews the claim through gates of its own.
+    page.close();
+    let claim = transfer.into_url();
+    let renewed = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, renewed);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(manager.holds_token(blob, renewed));
+    assert_eq!(transfer.with_claim(|claim| claim.token), Some(renewed));
+    assert_eq!(manager.refused(), 0, "{:?}", manager.refusals());
+
+    // And it revokes it through them.
+    drop(transfer.into_url());
+    loop {
+        match revoked.recv_timeout(PATIENCE) {
+            Ok(CoreResourceMsg::RevokeTokenForFile(request)) if request.token == renewed => break,
+            Ok(_) => {},
+            Err(error) => panic!("the manager's revocation did not arrive: {error}"),
+        }
+    }
+
+    // A claim with a token that the page was not given is not handed over, although the page
+    // was given gates and another token of the same file.
+    let another = holding_one_site();
+    let (its_own, not_given) = (Uuid::new_v4(), Uuid::new_v4());
+    let (network_revoke, _network_revokes) = watched::<CoreResourceMsg>();
+    let (network_refresh, _network_refreshes) = watched::<CoreResourceMsg>();
+    give_a_token(&another, blob, its_own, network_revoke, network_refresh);
+    let (revoke_sender, _revokes) = channel::<CoreResourceMsg>().expect("a channel");
+    let (refresh_sender, refreshes) = watched::<CoreResourceMsg>();
+    let claim = claim_through(&address, first, revoke_sender, refresh_sender);
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshes, not_given);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(!files::hand_over_claim(&another, &manager, &transfer));
+    assert!(!manager.holds_token(blob, not_given));
+    assert!(another.holds_token(blob, its_own));
+    assert_eq!(another.refused(), 1);
 }
 
 /// Check 24, `interpose_replies` in `src/resource.rs`: the same two messages on the process's main

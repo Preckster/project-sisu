@@ -407,7 +407,9 @@ struct FlexItemBoxInlineContentSizesInfo {
     outer_max_main_size: Option<Au>,
     min_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
     max_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
-    min_content_main_size_for_multiline_container: Au,
+    /// The min-content contribution of the item, or its flex base size if the item would have to
+    /// shrink or grow to reach that contribution and cannot.
+    min_content_main_size: Au,
     depends_on_block_constraints: bool,
 }
 
@@ -419,13 +421,7 @@ impl ComputeInlineContentSizes for FlexContainer {
         constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
         match self.config.flex_axis {
-            FlexAxis::Row => {
-                self.main_content_sizes(layout_context, &constraint_space.into(), || {
-                    unreachable!(
-                        "Unexpected FlexContext query during row flex intrinsic size calculation."
-                    )
-                })
-            },
+            FlexAxis::Row => self.main_content_sizes(layout_context, &constraint_space.into()),
             FlexAxis::Column => self.cross_content_sizes(layout_context, &constraint_space.into()),
         }
     }
@@ -472,11 +468,10 @@ impl FlexContainer {
         }
     }
 
-    fn main_content_sizes<'a>(
+    fn main_content_sizes(
         &self,
         layout_context: &LayoutContext,
         containing_block_for_children: &IndefiniteContainingBlock,
-        flex_context_getter: impl Fn() -> &'a FlexContext<'a>,
     ) -> InlineContentSizesResult {
         // - TODO: calculate intrinsic cross sizes when container is a column
         // (and check for ‘writing-mode’?)
@@ -503,7 +498,6 @@ impl FlexContainer {
                         layout_context,
                         containing_block_for_children,
                         &self.config,
-                        &flex_context_getter,
                     );
 
                     // > 2. Place all flex items into lines of infinite length. Within
@@ -565,7 +559,7 @@ impl FlexContainer {
             outer_max_main_size,
             min_flex_factors,
             max_flex_factors,
-            min_content_main_size_for_multiline_container,
+            min_content_main_size,
             depends_on_block_constraints,
         } in item_infos.iter()
         {
@@ -580,9 +574,14 @@ impl FlexContainer {
                 ))
             .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
 
-            // > The min-content main size of a single-line flex container is calculated
-            // > identically to the max-content main size, except that the flex items’
-            // > min-content contributions are used instead of their max-content contributions.
+            // The min-content main size of a single-line flex container is the sum of the smallest
+            // sizes of its items. This is not the algorithm above with min-content contributions,
+            // which the specification calls ideal but not web-compatible: there the item that
+            // shrinks least decides for all, so a text beside an icon that cannot shrink would
+            // keep its max-content size. See
+            // <https://drafts.csswg.org/css-flexbox/#intrinsic-main-sizes-compat> and
+            // <https://github.com/w3c/csswg-drafts/issues/8884>.
+            // The flex fraction is only used for items that grow to reach their contribution.
             //
             // > However, for a multi-line container, the min-content main size is simply the
             // > largest min-content contribution of all the non-collapsed flex items in the
@@ -590,15 +589,16 @@ impl FlexContainer {
             // > item’s flex base size if the item is not growable, floored by the item’s flex
             // > base size if the item is not shrinkable, and then further clamped by the item’s
             // > min and max main sizes.
-            if self.config.flex_wrap == FlexWrap::NOWRAP {
+            if self.config.flex_wrap != FlexWrap::NOWRAP {
+                container_min_content_size.max_assign(*min_content_main_size);
+            } else if min_flex_factors.desired_flex_fraction > 0.0 {
                 container_min_content_size += (*outer_flex_base_size +
                     Au::from_f32_px(
                         min_flex_factors.flex_grow_or_shrink_factor * chosen_min_flex_fraction,
                     ))
                 .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
             } else {
-                container_min_content_size
-                    .max_assign(*min_content_main_size_for_multiline_container);
+                container_min_content_size += *min_content_main_size;
             }
 
             container_depends_on_block_constraints |= depends_on_block_constraints;
@@ -647,7 +647,7 @@ impl FlexContainer {
             FlexAxis::Column => lazy_block_size.resolve(|| {
                 let mut containing_block = IndefiniteContainingBlock::from(containing_block);
                 containing_block.size.maybe_quirky_block_size = None;
-                self.main_content_sizes(layout_context, &containing_block, || &flex_context)
+                self.main_content_sizes(layout_context, &containing_block)
                     .sizes
                     .max_content
             }),
@@ -1108,7 +1108,6 @@ impl<'a> FlexItem<'a> {
             &containing_block,
             &content_box_sizes_and_pbm,
             &flex_context.config,
-            &|| flex_context,
         )
     }
 }
@@ -1665,22 +1664,22 @@ impl InitialFlexLineLayout<'_> {
                 // https://drafts.csswg.org/css-align/#valdef-justify-content-left
                 AlignFlags::LEFT if inline_axis_is_main_axis => {
                     if line_left_is_inline_start {
-                        AlignFlags::FLEX_START
+                        AlignFlags::START
                     } else {
-                        AlignFlags::FLEX_END
+                        AlignFlags::END
                     }
                 },
                 // https://drafts.csswg.org/css-align/#valdef-justify-content-right
                 AlignFlags::RIGHT if inline_axis_is_main_axis => {
                     if line_left_is_inline_start {
-                        AlignFlags::FLEX_END
+                        AlignFlags::END
                     } else {
-                        AlignFlags::FLEX_START
+                        AlignFlags::START
                     }
                 },
                 // On the block axis these keywords are not parallel with the
                 // left-right axis, so they behave as `start`.
-                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::FLEX_START,
+                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::START,
                 justify_content => justify_content,
             };
             let mut is_safe = justify_content_style.flags() == AlignFlags::SAFE;
@@ -1691,8 +1690,10 @@ impl InitialFlexLineLayout<'_> {
             //    https://www.w3.org/TR/css-align-3/#distribution-values
             if item_count <= 1 || free_space_in_main_axis <= Au::zero() {
                 (resolved_justify_content, is_safe) = match resolved_justify_content {
-                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, true),
-                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, true),
+                    // Not safe: an overflowing item of a reversed container stays at main-start.
+                    // <https://github.com/w3c/csswg-drafts/issues/11937>
+                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, false),
+                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, false),
                     AlignFlags::SPACE_AROUND => (AlignFlags::CENTER, true),
                     AlignFlags::SPACE_EVENLY => (AlignFlags::CENTER, true),
                     _ => (resolved_justify_content, is_safe),
@@ -1708,23 +1709,16 @@ impl InitialFlexLineLayout<'_> {
         };
 
         // Implement "unsafe" alignment. "safe" alignment is handled by the fallback process above.
+        // The position is relative to the main-start side. `flex-start` is always that side, but
+        // `start` is the opposite one in a reversed container.
+        let flex_direction_is_reversed = flex_context.config.flex_direction_is_reversed;
         let main_start_position = match resolved_justify_content {
+            AlignFlags::START if flex_direction_is_reversed => free_space_in_main_axis,
             AlignFlags::START => Au::zero(),
-            AlignFlags::FLEX_START => {
-                if flex_context.config.flex_direction_is_reversed {
-                    free_space_in_main_axis
-                } else {
-                    Au::zero()
-                }
-            },
+            AlignFlags::END if flex_direction_is_reversed => Au::zero(),
             AlignFlags::END => free_space_in_main_axis,
-            AlignFlags::FLEX_END => {
-                if flex_context.config.flex_direction_is_reversed {
-                    Au::zero()
-                } else {
-                    free_space_in_main_axis
-                }
-            },
+            AlignFlags::FLEX_START => Au::zero(),
+            AlignFlags::FLEX_END => free_space_in_main_axis,
             AlignFlags::CENTER => free_space_in_main_axis / 2,
             AlignFlags::STRETCH => Au::zero(),
             AlignFlags::SPACE_BETWEEN => Au::zero(),
@@ -1929,7 +1923,7 @@ impl FlexItem<'_> {
             flex_context.layout_context,
             &mut positioning_context,
             &item_as_containing_block,
-            containing_block,
+            &containing_block.into(),
             self.preferred_aspect_ratio,
             &lazy_block_size,
         );
@@ -2198,7 +2192,7 @@ impl FlexItem<'_> {
     #[inline]
     fn inline_content_sizes(&self, flex_context: &FlexContext, block_size: Au) -> ContentSizes {
         self.box_.inline_content_sizes(
-            flex_context,
+            flex_context.layout_context,
             SizeConstraint::Definite(block_size),
             self.preferred_aspect_ratio,
         )
@@ -2267,13 +2261,12 @@ impl FlexItem<'_> {
 }
 
 impl FlexItemBox {
-    fn to_flex_item<'a>(
+    fn to_flex_item(
         &self,
         layout_context: &LayoutContext,
         containing_block: &IndefiniteContainingBlock,
         content_box_sizes_and_pbm: &ContentBoxSizesAndPBM,
         config: &FlexContainerConfig,
-        flex_context_getter: &impl Fn() -> &'a FlexContext<'a>,
     ) -> FlexItem<'_> {
         let flex_axis = config.flex_axis;
         let style = self.style();
@@ -2386,7 +2379,6 @@ impl FlexItemBox {
         // <https://drafts.csswg.org/css-flexbox/#algo-main-item>
         let flex_base_size_is_definite = Cell::new(true);
         let main_content_sizes = LazyCell::new(|| {
-            let flex_item = &self.independent_formatting_context;
             // > B: If the flex item has ...
             // >   - a preferred aspect ratio,
             // >   - a used flex basis of content, and
@@ -2409,11 +2401,8 @@ impl FlexItemBox {
             if cross_axis_is_item_block_axis {
                 // The main axis is the inline axis, so we can get the content size from the normal
                 // preferred widths calculation.
-                let constraint_space =
-                    ConstraintSpace::new(cross_size, style, preferred_aspect_ratio);
-                let content_sizes = flex_item
-                    .inline_content_sizes(layout_context, &constraint_space)
-                    .sizes;
+                let content_sizes =
+                    self.inline_content_sizes(layout_context, cross_size, preferred_aspect_ratio);
                 if let Some(ratio) = preferred_aspect_ratio {
                     let transferred_min = ratio.compute_dependent_size(main_axis, min_cross_size);
                     let transferred_max =
@@ -2425,9 +2414,9 @@ impl FlexItemBox {
                 }
             } else {
                 self.layout_for_block_content_size(
-                    flex_context_getter(),
-                    &pbm_auto_is_zero,
-                    content_box_sizes,
+                    layout_context,
+                    containing_block,
+                    content_box_sizes_and_pbm,
                     preferred_aspect_ratio,
                     automatic_cross_size_for_intrinsic_sizing,
                     IntrinsicSizingMode::Size,
@@ -2517,12 +2506,11 @@ impl FlexItemBox {
         }
     }
 
-    fn main_content_size_info<'a>(
+    fn main_content_size_info(
         &self,
         layout_context: &LayoutContext,
         containing_block: &IndefiniteContainingBlock,
         config: &FlexContainerConfig,
-        flex_context_getter: &impl Fn() -> &'a FlexContext<'a>,
     ) -> FlexItemBoxInlineContentSizesInfo {
         let content_box_sizes_and_pbm = self
             .independent_formatting_context
@@ -2544,7 +2532,6 @@ impl FlexItemBox {
             containing_block,
             &content_box_sizes_and_pbm,
             config,
-            flex_context_getter,
         );
 
         // Compute the min-content and max-content contributions of the item.
@@ -2571,9 +2558,9 @@ impl FlexItemBox {
             },
             FlexAxis::Column => {
                 let size = self.layout_for_block_content_size(
-                    flex_context_getter(),
-                    &pbm_auto_is_zero,
-                    &content_box_sizes_and_pbm.content_box_sizes,
+                    layout_context,
+                    containing_block,
+                    &content_box_sizes_and_pbm,
                     preferred_aspect_ratio,
                     automatic_cross_size_for_intrinsic_sizing,
                     IntrinsicSizingMode::Contribution,
@@ -2591,9 +2578,8 @@ impl FlexItemBox {
             outer_flex_base_size,
         );
 
-        // > The min-content main size of a single-line flex container is calculated
-        // > identically to the max-content main size, except that the flex items’
-        // > min-content contributions are used instead of their max-content contributions.
+        // These only matter for the items that grow to reach their min-content contribution,
+        // see `FlexContainer::main_content_sizes`.
         let min_flex_factors = self.desired_flex_factors_for_preferred_width(
             content_contribution_sizes.min_content,
             flex_base_size,
@@ -2606,18 +2592,18 @@ impl FlexItemBox {
         // > item’s flex base size if the item is not growable, floored by the item’s flex
         // > base size if the item is not shrinkable, and then further clamped by the item’s
         // > min and max main sizes.
-        let mut min_content_main_size_for_multiline_container =
-            content_contribution_sizes.min_content;
+        //
+        // A single-line container uses the sum of these sizes.
+        let mut min_content_main_size = content_contribution_sizes.min_content;
         let style_position = &self.style().get_position();
         if style_position.flex_grow.is_zero() {
-            min_content_main_size_for_multiline_container.min_assign(outer_flex_base_size);
+            min_content_main_size.min_assign(outer_flex_base_size);
         }
         if style_position.flex_shrink.is_zero() {
-            min_content_main_size_for_multiline_container.max_assign(outer_flex_base_size);
+            min_content_main_size.max_assign(outer_flex_base_size);
         }
-        min_content_main_size_for_multiline_container =
-            min_content_main_size_for_multiline_container
-                .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
+        min_content_main_size =
+            min_content_main_size.clamp_between_extremums(outer_min_main_size, outer_max_main_size);
 
         FlexItemBoxInlineContentSizesInfo {
             outer_flex_base_size,
@@ -2625,7 +2611,7 @@ impl FlexItemBox {
             outer_max_main_size,
             min_flex_factors,
             max_flex_factors,
-            min_content_main_size_for_multiline_container,
+            min_content_main_size,
             depends_on_block_constraints,
         }
     }
@@ -2727,18 +2713,18 @@ impl FlexItemBox {
     #[servo_tracing::instrument(name = "FlexContainer::layout_for_block_content_size", skip_all)]
     fn layout_for_block_content_size(
         &self,
-        flex_context: &FlexContext,
-        pbm_auto_is_zero: &FlexRelativeVec2<Au>,
-        content_box_sizes: &LogicalVec2<Sizes>,
+        layout_context: &LayoutContext,
+        containing_block: &IndefiniteContainingBlock,
+        content_box_sizes_and_pbm: &ContentBoxSizesAndPBM,
         preferred_aspect_ratio: Option<AspectRatio>,
         automatic_inline_size: Size<Au>,
         intrinsic_sizing_mode: IntrinsicSizingMode,
     ) -> Au {
         let mut positioning_context = PositioningContext::default();
-
-        let inline_stretch_size = flex_context
-            .containing_block
-            .inline_stretch_size(pbm_auto_is_zero.cross);
+        let pbm_auto_is_zero = content_box_sizes_and_pbm
+            .pbm
+            .sums_auto_is_zero(Default::default());
+        let inline_stretch_size = containing_block.inline_stretch_size(pbm_auto_is_zero.inline);
 
         // We are computing the intrinsic block size, so the tentative block size that we use
         // as an input to the intrinsic inline sizes needs to ignore the values of the sizing
@@ -2747,9 +2733,8 @@ impl FlexItemBox {
             .independent_formatting_context
             .tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size)
             .map(|tentative_block_content_size| {
-                let block_stretch_size = flex_context
-                    .containing_block
-                    .block_stretch_size(pbm_auto_is_zero.main);
+                let block_stretch_size =
+                    containing_block.block_stretch_size(pbm_auto_is_zero.block);
                 SizeConstraint::Definite(Size::Initial.resolve_for_preferred(
                     Size::FitContent,
                     block_stretch_size,
@@ -2763,12 +2748,12 @@ impl FlexItemBox {
         let inline_size = LazyCell::new(|| {
             let get_content_size = || {
                 self.inline_content_sizes(
-                    flex_context,
+                    layout_context,
                     tentative_block_size,
                     preferred_aspect_ratio,
                 )
             };
-            content_box_sizes.inline.resolve(
+            content_box_sizes_and_pbm.content_box_sizes.inline.resolve(
                 LogicalAxis::Inline,
                 automatic_inline_size,
                 Au::zero,
@@ -2784,20 +2769,18 @@ impl FlexItemBox {
         let mut content_block_size = || {
             self.independent_formatting_context
                 .content_block_size_under_default_constraint(
-                    flex_context.layout_context,
+                    layout_context,
                     &mut positioning_context,
                     *inline_size,
-                    flex_context.containing_block,
+                    containing_block,
                     preferred_aspect_ratio,
                     &LazySize::intrinsic(),
                 )
         };
         match intrinsic_sizing_mode {
             IntrinsicSizingMode::Contribution => {
-                let stretch_size = flex_context
-                    .containing_block
-                    .block_stretch_size(pbm_auto_is_zero.main);
-                let inner_block_size = content_box_sizes.block.resolve(
+                let stretch_size = containing_block.block_stretch_size(pbm_auto_is_zero.block);
+                let inner_block_size = content_box_sizes_and_pbm.content_box_sizes.block.resolve(
                     LogicalAxis::Block,
                     Size::FitContent,
                     Au::zero,
@@ -2812,7 +2795,7 @@ impl FlexItemBox {
                     false, /* is_table */
                     get_ratio_dependent_block_size,
                 );
-                inner_block_size + pbm_auto_is_zero.main
+                inner_block_size + pbm_auto_is_zero.block
             },
             IntrinsicSizingMode::Size => {
                 get_ratio_dependent_block_size().unwrap_or_else(content_block_size)
@@ -2822,14 +2805,14 @@ impl FlexItemBox {
 
     fn inline_content_sizes(
         &self,
-        flex_context: &FlexContext,
+        layout_context: &LayoutContext,
         block_size: SizeConstraint,
         preferred_aspect_ratio: Option<AspectRatio>,
     ) -> ContentSizes {
         let style = self.independent_formatting_context.style();
         let constraint_space = ConstraintSpace::new(block_size, style, preferred_aspect_ratio);
         self.independent_formatting_context
-            .inline_content_sizes(flex_context.layout_context, &constraint_space)
+            .inline_content_sizes(layout_context, &constraint_space)
             .sizes
     }
 }

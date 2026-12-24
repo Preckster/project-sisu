@@ -17,6 +17,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionEvent, ScriptToEmbedderChan, ViewportDetails, WakeLockType,
 };
 use encoding_rs::Encoding;
+use euclid::Rect;
 use euclid::default::Size2D as UntypedSize2D;
 use fonts_traits::SystemFontServiceProxySender;
 use http::{HeaderMap, Method};
@@ -44,8 +45,10 @@ use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 use servo_canvas_traits::webgl::WebGLChan;
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
+use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
+use style_traits::CSSPixel;
 #[cfg(feature = "webgpu")]
 use webgpu_traits::{WebGPU, WebGPUAdapterResponse};
 
@@ -539,8 +542,6 @@ pub struct IFrameLoadInfo {
     pub webview_id: WebViewId,
     /// The new pipeline ID that the iframe has generated.
     pub new_pipeline_id: PipelineId,
-    ///  Whether this iframe should be considered private
-    pub is_private: bool,
     ///  Whether this iframe should be considered secure
     pub inherited_secure_context: Option<bool>,
     /// Whether this load should replace the current entry (reload). If true, the current
@@ -593,6 +594,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// The address of the tab's page that the worker was started for, for the requests of the
+    /// worker (`RequestClient::top_level_url`).
+    pub top_level_url: Option<ServoUrl>,
     /// The origin
     pub origin: ImmutableOrigin,
     /// True if secure context
@@ -632,6 +636,16 @@ pub struct IFrameSizeMsg {
     pub size: ViewportDetails,
     /// The kind of sizing operation.
     pub type_: WindowSizeType,
+}
+
+/// What part of an `<iframe>` whose page runs in another script thread the person can see.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct IFrameVisiblePart {
+    /// The child browsing context of the `<iframe>`.
+    pub browsing_context_id: BrowsingContextId,
+    /// The visible part, in the coordinates of the frame's own viewport. `None` if no part of
+    /// the frame is visible.
+    pub visible_part: Option<Rect<f32, CSSPixel>>,
 }
 
 /// An enum that describe a type of keyboard scroll.
@@ -718,6 +732,10 @@ pub enum ScriptToConstellationMessage {
     ),
     /// A global has stopped managing broadcast-channels.
     RemoveBroadcastChannelRouter(BroadcastChannelRouterId, ImmutableOrigin),
+    /// A global wants to open a connection to the client storage thread for
+    /// its origin. The constellation checks the origin and hands the client's
+    /// end of the connection over to the client storage thread.
+    NewClientStorageConnection(ImmutableOrigin, GenericCallback<ToClient>),
     /// A global started managing broadcast channels for a given channel-name.
     NewBroadcastChannelNameInRouter(BroadcastChannelRouterId, String, ImmutableOrigin),
     /// A global stopped managing broadcast channels for a given channel-name.
@@ -854,6 +872,10 @@ pub enum ScriptToConstellationMessage {
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
     /// Discard the document.
     DiscardDocument,
+    /// A document of this pipeline's page gave up what it kept for a page that was left (issue
+    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
+    /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
+    DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
     /// Notifies the constellation that this pipeline has exited.
@@ -878,6 +900,9 @@ pub enum ScriptToConstellationMessage {
     TitleChanged(PipelineId, String),
     /// Notify the constellation that the size of some `<iframe>`s has changed.
     IFrameSizes(Vec<IFrameSizeMsg>),
+    /// Tells the pages of frames that run apart from the sending page what part of them can be
+    /// seen, which their `IntersectionObserver`s need.
+    IFrameVisibleParts(Vec<IFrameVisiblePart>),
     /// Request results from the memory reporter.
     ReportMemory(GenericCallback<MemoryReportResult>),
     /// Return the result of the evaluated JavaScript with the given [`JavaScriptEvaluationId`].

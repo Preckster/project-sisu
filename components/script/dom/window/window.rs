@@ -79,12 +79,13 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
+use script_traits::{
+    ConstellationInputEvent, ScriptThreadMessage, WebViewState, visible_part_within_viewport,
+};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
 use servo_arc::Arc as ServoArc;
-use servo_base::Epoch;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
@@ -99,7 +100,7 @@ use servo_constellation_traits::{
     ScriptToConstellationSender, StructuredSerializedData, WindowSizeType,
 };
 use servo_geometry::DeviceIndependentIntRect;
-use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
 use style::dom::OpaqueNode;
@@ -154,6 +155,7 @@ use crate::dom::bindings::weakref::DOMTracker;
 #[cfg(feature = "bluetooth")]
 use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
+use crate::dom::console::Console;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
@@ -365,6 +367,12 @@ pub(crate) struct Window {
     #[no_trace]
     unhandled_resize_event: DomRefCell<Option<(ViewportDetails, WindowSizeType)>>,
 
+    /// The part of this window's viewport that can be seen, as a parent page that runs in
+    /// another script thread said. See [`Window::visible_part`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+
     /// The viewport at the time of the last "run the resize steps".
     ///
     /// This allows us to detect ABA changes, and suppress firing the event in that case.
@@ -474,6 +482,10 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// Whether the `WebView` that contains this [`Window`] is hidden. Unlike `throttled`,
+    /// this says nothing about whether the [`Document`] is active.
+    webview_hidden: Cell<bool>,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -663,6 +675,30 @@ impl Window {
 
     pub(crate) fn parent_info(&self) -> Option<PipelineId> {
         self.parent_info
+    }
+
+    /// The origin and the internal ancestor origin objects list of the container document of
+    /// this window's frame, asked of the script thread that has that document.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
+    ///
+    /// A frame's window stays a child of the document that holds its frame while that document
+    /// is not fully active: a page that was left is kept for history, with its frames, and can
+    /// come back. So the question names that document (`parent_info`). The `WindowProxy` of the
+    /// parent says what the parent shows now, which is nothing, or another page. `None` once
+    /// the document is gone: its frames went with it.
+    pub(crate) fn parent_document_origin_details(
+        &self,
+    ) -> Option<(OriginSnapshot, Vec<ImmutableOrigin>)> {
+        let parent = self.parent_info?;
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        self.as_global_scope()
+            .script_to_constellation_chan()
+            .send(ScriptToConstellationMessage::GetDocumentOriginDetails(
+                parent, sender,
+            ))
+            .ok()?;
+        receiver.recv().ok()?
     }
 
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
@@ -857,6 +893,21 @@ impl Window {
         }
     }
 
+    /// Whether layout has asked for an image for this node, or for the rasterization of one, that is
+    /// not there yet.
+    pub(crate) fn is_waiting_for_image(&self, node: &Node) -> bool {
+        self.pending_layout_images
+            .borrow()
+            .values()
+            .flatten()
+            .any(|data| *data.node == *node) ||
+            self.pending_images_for_rasterization
+                .borrow()
+                .values()
+                .flatten()
+                .any(|pending_node| **pending_node == *node)
+    }
+
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
         no_gc: &NoGC,
@@ -879,6 +930,10 @@ impl Window {
         response: PendingImageResponse,
         cx: &mut JSContext,
     ) {
+        if let Some(refusal) = &response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal.clone());
+        }
+
         // We take the images here, in order to prevent maintaining a mutable borrow when
         // image callbacks are called. These, in turn, can trigger garbage collection.
         // Normally this shouldn't trigger more pending image notifications, but just in
@@ -1897,6 +1952,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             None,
             options,
             realm,
+            move |buffer| self.image_cache().decode_image(buffer),
         )
     }
 
@@ -1920,6 +1976,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             Some(sh),
             options,
             realm,
+            move |buffer| self.image_cache().decode_image(buffer),
         )
     }
 
@@ -2833,6 +2890,11 @@ impl Window {
         self.document_unrooted(cx.no_gc())
             .ensure_safe_to_run_script_or_layout();
 
+        // The values of script animations are part of what layout has to see.
+        if document.script_animations().is_stale() {
+            document.script_animations().apply(cx, &document);
+        }
+
         // Explicitly match, so that a variant addition (unlikely but possible)
         // would break here, and force considering if parents are already laid out
         // or need a flush.
@@ -2960,8 +3022,6 @@ impl Window {
             return Default::default();
         };
 
-        self.handle_accessibility_actions(reflow_result.pending_accessibility_actions, cx);
-
         debug!("script: layout complete");
         #[cfg(feature = "devtools")]
         if let Some(marker) = marker {
@@ -2995,6 +3055,13 @@ impl Window {
         }
 
         document.update_animations_post_reflow();
+
+        if let Some(addresses) = reflow_result.scroll_box_nodes {
+            self.process_scroll_box_nodes_post_reflow(addresses, &document);
+        }
+
+        // Last: these run script, and everything above takes node addresses from this reflow.
+        self.handle_accessibility_actions(reflow_result.pending_accessibility_actions, cx);
 
         (
             reflow_result.reflow_phases_run,
@@ -3159,6 +3226,12 @@ impl Window {
                 ReflowGoal::LayoutQuery(QueryMsg::FlushForUpdateTheRenderingQuery),
             );
         }
+    }
+
+    /// Whether the nodes that layout names in its answers can be used. The layout of a
+    /// document that is not fully active is not updated, so those nodes may be gone.
+    fn layout_may_name_nodes(&self) -> bool {
+        self.Document().is_fully_active()
     }
 
     /// Trigger a reflow that is required by certain queries.
@@ -3384,8 +3457,7 @@ impl Window {
         element: TrustedNodeAddress,
     ) -> Option<accesskit::Node> {
         debug_assert!(pref!(accessibility_enabled));
-        self.layout()
-            .set_accessibility_active(true, Epoch::default());
+        self.layout().set_accessibility_active(true, None);
         self.layout_reflow(cx, QueryMsg::AccessKitNodeQuery);
         self.layout().query_accesskit_node(element)
     }
@@ -3411,6 +3483,9 @@ impl Window {
         cx: &mut JSContext,
         node: &Node,
     ) -> (Option<DomRoot<Element>>, Rect<Au, CSSPixel>) {
+        if !self.layout_may_name_nodes() {
+            return Default::default();
+        }
         self.layout_reflow(cx, QueryMsg::OffsetParentQuery);
         let response = self
             .layout
@@ -3429,6 +3504,9 @@ impl Window {
         node: Option<&Node>,
         flags: ScrollContainerQueryFlags,
     ) -> Option<ScrollContainerResponse> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::ScrollParentQuery);
         self.layout
             .borrow()
@@ -3476,6 +3554,9 @@ impl Window {
         node: &Node,
         point_in_viewport: Point2D<Au, CSSPixel>,
     ) -> Option<(DomRoot<Node>, Utf32CodeUnits)> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::TextIndexOrSegmentQuery);
         let result = self
             .layout
@@ -3497,6 +3578,9 @@ impl Window {
         offset: Utf32CodeUnitsOrNodeOffset,
         granularity: SegmentGranularity,
     ) -> Option<(RootedSelectionBoundary, RootedSelectionBoundary)> {
+        if !self.layout_may_name_nodes() {
+            return None;
+        }
         self.layout_reflow(cx, QueryMsg::TextIndexOrSegmentQuery);
         let ((start_node, start_offset), (end_node, end_offset)) = self
             .layout()
@@ -3518,6 +3602,9 @@ impl Window {
         flags: HitTestFlags,
         point: LayoutPoint,
     ) -> layout_api::HitTestResult {
+        if !self.layout_may_name_nodes() {
+            return Default::default();
+        }
         self.layout_reflow(cx, QueryMsg::ElementsFromPoint);
         self.layout().hit_test(flags, point)
     }
@@ -3771,6 +3858,21 @@ impl Window {
         self.dom_static.windowproxy_handler
     }
 
+    /// The part of this window's viewport that the person can see, as the page that embeds it
+    /// said, when that page runs in another script thread. `None` if no part is, or if nothing
+    /// has been said yet.
+    ///
+    /// It is cut to the viewport here, at the time of use, so that a resize that is still on
+    /// its way does not cut off what the embedding page said for good.
+    pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.visible_part.get()?, self.viewport_details().size)
+    }
+
+    /// Set [`Self::visible_part`]. Returns whether it changed.
+    pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.visible_part.replace(part) != part
+    }
+
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
         if self.viewport_details() == event {
             return;
@@ -3945,6 +4047,14 @@ impl Window {
         self.throttled.get()
     }
 
+    pub(crate) fn set_webview_hidden(&self, hidden: bool) {
+        self.webview_hidden.set(hidden);
+    }
+
+    pub(crate) fn webview_hidden(&self) -> bool {
+        self.webview_hidden.get()
+    }
+
     pub(crate) fn local_script_source(&self) -> &Option<String> {
         &self.local_script_source_override
     }
@@ -4028,7 +4138,24 @@ impl Window {
         }
     }
 
+    /// Keep the nodes that have a scroll box, for the scroll reports that painting sends.
+    #[expect(unsafe_code)]
+    fn process_scroll_box_nodes_post_reflow(
+        &self,
+        addresses: Vec<UntrustedNodeAddress>,
+        document: &Document,
+    ) {
+        // Safety: these are nodes layout saw while it built this reflow's display list.
+        let nodes: Vec<_> = addresses
+            .into_iter()
+            .map(|address| unsafe { from_untrusted_node_address(address) })
+            .collect();
+        document.event_handler().set_scroll_box_nodes(&nodes);
+    }
+
     /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
+    /// Layout hands each candidate out once, with the reflow whose display list found it, so the
+    /// node is still there.
     #[expect(unsafe_code)]
     fn process_lcp_candidate_post_reflow(&self, candidate: LCPCandidate, document: &Document) {
         let element = candidate.node.and_then(|node| {
@@ -4146,11 +4273,33 @@ impl Window {
             }
         }
 
-        for node in pending_svg_element_for_serialization.into_iter() {
-            let node = unsafe { from_untrusted_node_address(node) };
-            let svg = node.downcast::<SVGSVGElement>().unwrap();
-            svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Other);
+        let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
+            if svg.update_serialized_subtree(cx) {
+                svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+            }
+        };
+        let restyled_svgs: Vec<_> = pending_svg_element_for_serialization
+            .into_iter()
+            .map(|node| {
+                let node = unsafe { from_untrusted_node_address(node) };
+                DomRoot::downcast::<SVGSVGElement>(node).unwrap()
+            })
+            .collect();
+        for svg in &restyled_svgs {
+            update(cx, svg);
+        }
+
+        // A change in one inline SVG can show in others, which `<use>` a part of it and which
+        // layout has no reason to look at. The same is true of attributes that are not styles.
+        let restyled = restyled_svgs
+            .iter()
+            .map(|svg| svg.upcast::<Node>().to_opaque())
+            .collect();
+        let outdated_svgs = self
+            .Document()
+            .take_outdated_inline_svg_pictures(cx.no_gc(), &restyled);
+        for svg in outdated_svgs {
+            update(cx, &svg);
         }
     }
 
@@ -4160,10 +4309,22 @@ impl Window {
         actions: Vec<AccessibilityActionRequest>,
         cx: &mut JSContext,
     ) {
-        for action_request in actions {
-            let target_opaque = action_request.target;
-            let target = unsafe { from_untrusted_node_address(target_opaque.into()) };
-            match action_request.action {
+        // Turn every address into a node before the first action runs: an action runs script,
+        // which may remove the target of a later one and collect it.
+        let targets: Vec<_> = actions
+            .into_iter()
+            .map(|request| {
+                let target = unsafe { from_untrusted_node_address(request.target.into()) };
+                (request.action, target)
+            })
+            .collect();
+        let document = self.Document();
+        for (action, target) in targets {
+            // An earlier action may have removed this target or moved it to another document.
+            if !target.is_connected() || *target.owner_document() != *document {
+                continue;
+            }
+            match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
                 },
@@ -4389,6 +4550,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
+            visible_part: Cell::new(None),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -4417,6 +4579,7 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            webview_hidden: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

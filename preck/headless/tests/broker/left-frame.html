@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that was loading when its page was left</title>
+<!-- Said again and again: a message sent while the parent is away is lost. -->
+<body onload="
+  setInterval(function () {
+    parent.postMessage({
+      who: new URLSearchParams(location.search).get('who'),
+      ancestors: Array.from(location.ancestorOrigins),
+    }, '*');
+  }, 50);
+"></body>

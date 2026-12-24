@@ -283,6 +283,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::ActivateDocument |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -321,6 +322,24 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         },
         M::MediaSessionEvent(named, _) => own_pipeline(record, "MediaSessionEvent", *named),
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
+        // Check 41: a visible part is a rectangle. Which frames the sender may say it of is
+        // the constellation's to check ([`named`]).
+        M::IFrameVisibleParts(parts) => {
+            let is_rectangle = parts.iter().filter_map(|part| part.visible_part).all(|rect| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .iter()
+                    .all(|value| value.is_finite()) &&
+                    rect.size.width >= 0. &&
+                    rect.size.height >= 0.
+            });
+            if is_rectangle {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "IFrameVisibleParts",
+                "it gave a visible part that is not a rectangle".to_owned(),
+            ))
+        },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
@@ -383,6 +402,15 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
             origin_of_a_held_site(record, "ScheduleBroadcast", &broadcast.origin)
         },
 
+        // Upstream's new way to storage: the constellation hands the process's end to the
+        // client-storage thread, and what goes over the connection afterwards does not come past
+        // the gate of the client-storage channel (checks 2 and 3). Nothing sends it yet, so it is
+        // refused, whatever its origin. The end that is dropped with it closes the connection.
+        M::NewClientStorageConnection(..) => Err(Refused::new(
+            "NewClientStorageConnection",
+            "it asked for a connection to storage that does not go through its gate".to_owned(),
+        )),
+
         // F10: the address that a page says it was redirected to is not the process's to say.
         // It is the address that the constellation put the page at, or one that the network's
         // answer to the page's navigation named.
@@ -437,6 +465,10 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
             .collect(),
+        M::IFrameVisibleParts(parts) => parts
+            .iter()
+            .map(|part| Named::IFrameOfProcess(part.browsing_context_id))
+            .collect(),
         M::ScriptLoadedURLInIFrame(load) => {
             let mut named = vec![Named::IFrameOfProcess(load.info.browsing_context_id)];
             if let Some(old) = load.old_pipeline_id {
@@ -464,6 +496,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::NewBroadcastChannelNameInRouter(..) |
         M::RemoveBroadcastChannelNameInRouter(..) |
         M::ScheduleBroadcast(..) |
+        M::NewClientStorageConnection(..) |
         M::RegisterInterest(_) |
         M::UnregisterInterest(_) |
         M::BroadcastStorageEvent(..) |
@@ -486,6 +519,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -639,6 +673,13 @@ fn about_a_page_of_another_process(record: &ProcessRecord, message: &mut Message
     }
 }
 
+/// Whether the process had the right to send `message`, which was read after its record was
+/// closed ([`crate::gate::Late`]): [`check`], of the message as [`rule`] would look at it.
+pub(crate) fn late(record: &ProcessRecord, message: &mut Message) -> bool {
+    about_a_page_of_another_process(record, message);
+    check(record, message).is_ok()
+}
+
 /// Whether a worker's manager process may send `message` to the constellation (check 37, F11 (b)
 /// and F21). A manager runs the script of workers, which is as much of a page's as the web
 /// platform gives it: message ports, broadcast channels, the animation frames of a dedicated
@@ -671,6 +712,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ChangeWorkerAnimationFrameProviderState(..) |
         M::CreateCanvasPaintThread(..) |
         M::LogEntry(..) => true,
+        M::NewClientStorageConnection(..) |
         M::ConnectSharedWorker(_) |
         M::ServiceWorkerStateUpdateDone(..) |
         M::ServiceWorkerAlgorithm(_) |
@@ -692,6 +734,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -714,6 +757,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
         M::IFrameSizes(_) |
+        M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
         M::PostMessage { .. } => false,
@@ -739,6 +783,25 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     None
 }
 
+/// Say in the body of a load who wrote it, so that the process that later makes the request with
+/// it is not blamed for it (issue #835).
+fn stamp_bodies(
+    record: &std::sync::Arc<ProcessRecord>,
+    message: &mut ScriptToConstellationMessage,
+) {
+    use ScriptToConstellationMessage as M;
+    match message {
+        M::LoadUrl(load, ..) => record.stamp_body(None, load),
+        // A load for an iframe of the sender's page, which the constellation may have sent it.
+        M::ScriptLoadedURLInIFrame(load) => {
+            record.stamp_body(Some(load.info.browsing_context_id), &mut load.load_data)
+        },
+        M::ScriptNewIFrame(load) => record.stamp_body(None, &mut load.load_data),
+        M::CreateAuxiliaryWebView(request) => record.stamp_body(None, &mut request.load_data),
+        _ => {},
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
@@ -753,7 +816,8 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).
-            let (webview, pipeline, content) = message;
+            let (webview, pipeline, mut content) = message;
+            stamp_bodies(record, &mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(

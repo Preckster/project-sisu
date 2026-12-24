@@ -2,17 +2,20 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::resources::ResourceBytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use malloc_size_of_derive::MallocSizeOf;
-use net::image_cache::ImageCacheFactoryImpl;
+use net::image_cache::{ImageCacheFactoryImpl, SIZE_THAT_PANICS};
 use net_traits::image_cache::{
     FontResolver, ImageCache, ImageCacheFactory, ImageCacheResponseMessage, ImageCacheResult,
     ImageLoadListener, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
-    PendingImageResponse, RasterizationResult,
+    PendingImageResponse, RasterizationResult, VectorImage,
 };
 use net_traits::request::RequestId;
 use net_traits::{
@@ -20,9 +23,11 @@ use net_traits::{
     ResourceTimingType,
 };
 use paint_api::{CrossProcessPaintApi, PaintMessage};
+use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
 use resvg::usvg::{Font, fontdb};
 use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::threadpool::ThreadPool;
 use servo_url::ServoUrl;
 use uuid::Uuid;
 use webrender_api::ImageKey;
@@ -48,21 +53,25 @@ impl FontResolver for DummyFontResolver {
 }
 
 fn create_test_image_cache() -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
+    create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(DummyFontResolver),
+    )
+}
+
+fn create_test_image_cache_with(
+    image_decoder: Arc<dyn ImageCodec>,
+    font_resolver: Arc<dyn FontResolver>,
+) -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
     let (sender, receiver) = unbounded();
     let paint_api = CrossProcessPaintApi::dummy_with_callback(Some(Box::new(move |msg| {
         if let PaintMessage::GenerateImageKeysForPipeline(_, pipeline_id) = msg {
             let _ = sender.send(pipeline_id);
         }
     })));
-    let dummy_resolver = Arc::new(DummyFontResolver);
 
-    let factory = ImageCacheFactoryImpl::new(ResourceBytes::from_vec(vec![]));
-    let cache = factory.create(
-        TEST_WEBVIEW_ID,
-        TEST_PIPELINE_ID,
-        &paint_api,
-        dummy_resolver.clone(),
-    );
+    let factory = ImageCacheFactoryImpl::new(image_decoder, ResourceBytes::from_vec(vec![]));
+    let cache = factory.create(TEST_WEBVIEW_ID, TEST_PIPELINE_ID, &paint_api, font_resolver);
     (cache, receiver)
 }
 
@@ -541,8 +550,8 @@ fn test_cached_image_reuse() {
     }
 }
 
-#[test]
-fn test_svg_rasterization() {
+/// Load the given SVG document and wait until it is in the cache.
+fn load_svg_image(svg_bytes: Vec<u8>) -> (Arc<dyn ImageCache>, VectorImage) {
     let (cache, key_receiver) = create_test_image_cache();
     let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
     let origin = mock_origin();
@@ -560,7 +569,6 @@ fn test_svg_rasterization() {
         ),
     );
 
-    let svg_bytes = svg_image_bytes();
     cache.notify_pending_response(
         id,
         FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_bytes.into()),
@@ -586,9 +594,584 @@ fn test_svg_rasterization() {
         };
         break vec_img;
     };
+    (cache, vec_img)
+}
 
+#[test]
+fn test_svg_rasterization() {
+    let (cache, vec_img) = load_svg_image(svg_image_bytes());
     let size = webrender_api::units::DeviceIntSize::new(100, 100);
     cache.rasterize_vector_image(vec_img.id, size, None);
+}
+
+#[test]
+fn test_natural_size_of_svg() {
+    let natural_size = |attributes: &str| {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {attributes}></svg>"#);
+        let (_, image) = load_svg_image(svg.into_bytes());
+        let size = image.natural_size;
+        (size.width, size.height, size.ratio)
+    };
+
+    assert_eq!(
+        natural_size(r#"width="30" height="20px" viewBox="0 0 10 10""#),
+        (Some(30.), Some(20.), Some(1.5))
+    );
+    assert_eq!(
+        natural_size(r#"viewBox="0 0 10 20""#),
+        (None, None, Some(0.5))
+    );
+    assert_eq!(
+        natural_size(r#"width="100%" height="100%" viewBox="1,2,40,20""#),
+        (None, None, Some(2.))
+    );
+    assert_eq!(
+        natural_size(r#"width="30" viewBox="0 0 10 20""#),
+        (Some(30.), None, Some(0.5))
+    );
+    assert_eq!(natural_size(r#"height="30""#), (None, Some(30.), None));
+    assert_eq!(natural_size(""), (None, None, None));
+}
+
+#[test]
+fn test_natural_size_of_compressed_svg() {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20"></svg>"#)
+        .unwrap();
+    let (_, image) = load_svg_image(encoder.finish().unwrap());
+    let size = image.natural_size;
+    assert_eq!(
+        (size.width, size.height, size.ratio),
+        (None, None, Some(0.5))
+    );
+}
+
+fn gzip(source: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(source).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Whether the SVG is shown. If not, it is broken like a picture that cannot be read.
+fn is_svg_shown(source: &[u8]) -> bool {
+    let (cache, key_receiver) = create_test_image_cache();
+    is_picture_shown(&cache, &key_receiver, "image.svg", mime::IMAGE_SVG, source)
+}
+
+fn is_picture_shown(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    name: &str,
+    mime_type: mime::Mime,
+    source: &[u8],
+) -> bool {
+    let url = ServoUrl::parse(&format!("http://example.com/{name}")).unwrap();
+    let origin = mock_origin();
+    let ImageCacheResult::ReadyForRequest(id) =
+        cache.get_cached_image_status(url.clone(), &origin, None)
+    else {
+        panic!("Expected ReadyForRequest");
+    };
+    for message in [
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime_type))),
+        ),
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.to_vec().into()),
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    ] {
+        cache.notify_pending_response(id, message);
+    }
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        match cache.get_cached_image_status(url.clone(), &origin, None) {
+            ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable { .. }) => {
+                return true;
+            },
+            ImageCacheResult::FailedToLoadOrDecode => return false,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// Panics for every file but the JPEG of these tests, as a decoder with a fault would.
+struct PanickingCodec;
+
+impl ImageCodec for PanickingCodec {
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+        assert_eq!(buffer, jpeg_image_bytes(), "wanted by the test");
+        DefaultImageCodec::default().decode_image(buffer)
+    }
+}
+
+/// `usvg` asks for a font while it reads an SVG with text.
+#[derive(MallocSizeOf)]
+struct PanickingFontResolver;
+
+impl FontResolver for PanickingFontResolver {
+    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+
+    fn resolve_fallback(
+        &self,
+        _: char,
+        _: &[fontdb::ID],
+        _: &mut Arc<fontdb::Database>,
+    ) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+}
+
+// A picture that cannot be decoded is a broken picture.
+#[test]
+fn test_picture_whose_decoder_panics_is_broken() {
+    let (cache, receiver) =
+        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver));
+    let is_shown =
+        |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_JPEG, source);
+    assert!(!is_shown("bad.jpeg", b"a file that makes a decoder panic"));
+    // The next picture is decoded as if nothing had happened.
+    assert!(is_shown("good.jpeg", &jpeg_image_bytes()));
+}
+
+#[test]
+fn test_svg_whose_parser_panics_is_broken() {
+    let (cache, receiver) = create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(PanickingFontResolver),
+    );
+    let is_shown =
+        |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_SVG, source);
+    let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+        <text y="9">a</text></svg>"#;
+    assert!(is_svg_shown(text));
+    assert!(!is_shown("bad.svg", text));
+    assert!(is_shown("good.svg", &svg_image_bytes()));
+}
+
+/// An SVG with an entity of `length` bytes that is used `uses` times.
+fn svg_with_entity(length: usize, uses: usize) -> Vec<u8> {
+    let entity = "x".repeat(length);
+    let content = r#"<g class="&a;"/>"#.repeat(uses);
+    format!(
+        r#"<!DOCTYPE svg [<!ENTITY a "{entity}">]>
+        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{content}</svg>"#
+    )
+    .into_bytes()
+}
+
+/// An SVG that shows a picture in a `data:` address `uses` times.
+fn svg_with_picture(mime: &str, picture: &[u8], uses: usize) -> Vec<u8> {
+    let picture: String = picture.iter().map(|byte| format!("%{byte:02x}")).collect();
+    let content = r##"<use xlink:href="#a"/>"##.repeat(uses);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="10" height="10">
+        <defs><image id="a" xlink:href="data:{mime},{picture}"/></defs>{content}</svg>"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn test_svg_with_too_large_entities_is_broken() {
+    assert!(is_svg_shown(&svg_with_entity(80, 50)));
+    // 60 kB that become 30 MB: more than entities may add, and less than a picture may have.
+    assert!(!is_svg_shown(&svg_with_entity(10_000, 3_000)));
+}
+
+#[test]
+fn test_compressed_svg_with_too_large_entities_is_broken() {
+    assert!(is_svg_shown(&gzip(&svg_with_entity(80, 50))));
+    assert!(!is_svg_shown(&gzip(&svg_with_entity(10_000, 3_000))));
+}
+
+#[test]
+fn test_svg_that_is_compressed_twice_is_broken() {
+    let picture = gzip(&gzip(&svg_with_entity(80, 50)));
+    assert!(!is_svg_shown(&picture));
+    let svg = svg_with_picture("image/svg+xml", &picture, 1);
+    assert!(!is_svg_shown(&svg));
+}
+
+#[test]
+fn test_svg_that_is_too_large_when_unpacked_is_broken() {
+    let svg = |spaces: usize| {
+        let content = " ".repeat(spaces);
+        gzip(
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{content}</svg>"#
+            )
+            .as_bytes(),
+        )
+    };
+    assert!(is_svg_shown(&svg(1024 * 1024)));
+    assert!(!is_svg_shown(&svg(32 * 1024 * 1024)));
+}
+
+#[test]
+fn test_svg_inside_of_svg_has_the_same_limits() {
+    let small = svg_with_entity(80, 50);
+    let large = svg_with_entity(10_000, 3_000);
+    for mime in ["image/svg+xml", "text/plain"] {
+        for (small, large) in [(small.clone(), large.clone()), (gzip(&small), gzip(&large))] {
+            assert!(is_svg_shown(&svg_with_picture(mime, &small, 1)));
+            assert!(!is_svg_shown(&svg_with_picture(mime, &large, 1)));
+        }
+    }
+}
+
+#[test]
+fn test_svgs_inside_of_svg_have_one_limit_together() {
+    // The entities add 10 MB, which is allowed for each.
+    let picture = svg_with_entity(10_000, 1_000);
+    let svg = |uses| svg_with_picture("image/svg+xml", &picture, uses);
+    assert!(is_svg_shown(&svg(2)));
+    assert!(!is_svg_shown(&svg(10)));
+}
+
+/// 31 MB in a compressed picture whose checksum is wrong, which shows only at its end.
+fn broken_gzip() -> Vec<u8> {
+    let mut picture = gzip(&vec![b' '; 31 * 1024 * 1024]);
+    let checksum = picture.len() - 8;
+    picture[checksum] ^= 0xff;
+    picture
+}
+
+#[test]
+fn test_broken_compressed_svg_counts_with_what_was_unpacked() {
+    let svg = |uses| svg_with_picture("image/svg+xml", &broken_gzip(), uses);
+    // Only the picture inside is broken.
+    assert!(is_svg_shown(&svg(1)));
+    // The second one is beyond the 32 MB of source, and far from the limit of the work.
+    assert!(!is_svg_shown(&svg(2)));
+}
+
+#[test]
+fn test_svg_of_drawing_programs_is_shown() {
+    // Adobe Illustrator 16, with a document type and eight entities.
+    let illustrator =
+        include_bytes!("../../../tests/wpt/tests/css/css-images/support/1x1-green.svg");
+    assert!(illustrator.windows(8).any(|bytes| bytes == b"<!ENTITY"));
+    assert!(is_svg_shown(illustrator));
+    // Inkscape 0.43.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/Samurai.svg"
+    )));
+    // CorelDRAW, with a document type.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/HarveyRayner.svg"
+    )));
+    // Adobe Illustrator 9, 1.8 MB with style sheets.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/Worldcup.svg"
+    )));
+}
+
+#[test]
+fn test_svg_of_maps_and_icon_sheets_is_shown() {
+    // MapGen, 2.4 MB.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/WorldIso.svg"
+    )));
+    // Another map, 1.1 MB.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/MtSaintHelens.svg"
+    )));
+    // The icons of Font Awesome.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/wpt/tests/tools/wave/www/webfonts/fa-solid-900.svg"
+    )));
+    // Symbols that use symbols, six deep. No other file in the tree is so much work.
+    assert!(is_svg_shown(include_bytes!(
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/SierpinskiCarpet.svg"
+    )));
+}
+
+fn svg(defs: &str, content: &str) -> Vec<u8> {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+        <defs>{defs}</defs>{content}</svg>"#
+    )
+    .into_bytes()
+}
+
+/// Small pictures that would need more than a gigabyte of memory, many seconds or the whole stack.
+fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
+    let path = format!(r#"<path id="a" d="M0 0h1v1{}"/>"#, "h1".repeat(40_000));
+    let repeat = |defs: String, element: &str| svg(&defs, &element.repeat(5_000));
+    let nested = |levels: usize, first: &str, level: &dyn Fn(usize) -> String| {
+        let levels: String = (1..=levels).map(level).collect();
+        format!("{first}{levels}")
+    };
+    let first_mask = r#"<mask id="l0"><path d="M0 0h1v1z"/></mask>"#;
+    let mask = |level: usize, uses: usize| {
+        let shape = format!(
+            r#"<rect width="1" height="1" mask="url(#l{})"/>"#,
+            level - 1
+        );
+        format!(r#"<mask id="l{level}">{}</mask>"#, shape.repeat(uses))
+    };
+    let doubled_uses = nested(25, r#"<path id="l0" d="M0 0h1v1z"/>"#, &|level| {
+        let below = format!(r##"<use href="#l{}"/>"##, level - 1).repeat(2);
+        format!(r#"<g id="l{level}">{below}</g>"#)
+    });
+    let shape = |attribute: &str| format!(r#"<rect width="9" height="9" {attribute}/>"#);
+    let uses = repeat(path.clone(), r##"<use href="#a"/>"##);
+    vec![
+        ("a use, compressed", gzip(&uses)),
+        (
+            "a use in a picture inside",
+            svg_with_picture("image/svg+xml", &uses, 1),
+        ),
+        ("a use", uses),
+        (
+            "uses in uses",
+            svg(&doubled_uses, r##"<use href="#l25"/>"##),
+        ),
+        (
+            "a clip path",
+            repeat(
+                format!(r#"<clipPath id="c" clipPathUnits="objectBoundingBox">{path}</clipPath>"#),
+                &shape(r#"clip-path="url(#c)""#),
+            ),
+        ),
+        (
+            "a mask",
+            repeat(
+                format!(r#"<mask id="c">{path}</mask>"#),
+                &shape(r#"mask="url(#c)""#),
+            ),
+        ),
+        (
+            "a pattern",
+            repeat(
+                format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#),
+                &shape(r#"fill="url(#c)""#),
+            ),
+        ),
+        (
+            "a pattern of a text",
+            svg(
+                &format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#),
+                &format!(
+                    r#"<text fill="url(#c)" x="{}">{}</text>"#,
+                    "1 ".repeat(5_000),
+                    "a".repeat(5_000)
+                ),
+            ),
+        ),
+        (
+            "a marker",
+            svg(
+                &format!(r#"<marker id="c">{path}</marker>"#),
+                &format!(
+                    r#"<path marker-mid="url(#c)" d="M0 0{}"/>"#,
+                    "h1".repeat(5_000)
+                ),
+            ),
+        ),
+        (
+            "masks in masks",
+            svg(
+                &nested(25, first_mask, &|level| mask(level, 2)),
+                &shape(r#"mask="url(#l25)""#),
+            ),
+        ),
+        (
+            "very deep masks",
+            svg(
+                &nested(20_000, first_mask, &|level| mask(level, 1)),
+                &shape(r#"mask="url(#l20000)""#),
+            ),
+        ),
+        (
+            "a broken compressed picture inside",
+            svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
+        ),
+        (
+            "shared clip paths in clip paths",
+            svg(
+                &shared_clip_paths(40, 2),
+                &shape(r#"clip-path="url(#l40)""#),
+            ),
+        ),
+        (
+            "very deep shared clip paths",
+            svg(
+                &shared_clip_paths(5_000, 1),
+                &nested(5_000, "", &|level| {
+                    shape(&format!(r#"clip-path="url(#l{level})""#))
+                }),
+            ),
+        ),
+        ("deep pictures in pictures", pictures_in_pictures(20, 480)),
+        (
+            "a parameter entity",
+            String::from_utf8(svg_with_entity(100_000, 20_000))
+                .unwrap()
+                .replace("<!ENTITY a", "<!ENTITY % a")
+                .into_bytes(),
+        ),
+    ]
+}
+
+/// Clip paths that `usvg` makes only once. Each has a shape, and `uses` more that have the clip path
+/// before.
+fn shared_clip_paths(levels: usize, uses: usize) -> String {
+    let shape = r#"<rect width="9" height="9"/>"#;
+    let clip_paths: String = (1..=levels)
+        .map(|level| {
+            let below = shape.replace("/>", &format!(r#" clip-path="url(#l{})"/>"#, level - 1));
+            format!(
+                r#"<clipPath id="l{level}">{shape}{}</clipPath>"#,
+                below.repeat(uses)
+            )
+        })
+        .collect();
+    format!(r#"<clipPath id="l0">{shape}</clipPath>{clip_paths}"#)
+}
+
+/// A picture with a picture in it and so on, each inside of `groups` groups.
+fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
+    let mut source = svg("", r#"<path d="M0 0h1v1z"/>"#);
+    for _ in 0..pictures {
+        let picture: String = gzip(&source)
+            .iter()
+            .map(|byte| format!("%{byte:02x}"))
+            .collect();
+        let content = format!(
+            r#"{}<image href="data:image/svg+xml,{picture}"/>{}"#,
+            "<g>".repeat(groups),
+            "</g>".repeat(groups)
+        );
+        source = svg("", &content);
+    }
+    source
+}
+
+/// The body of the next test, which runs this in a process of its own with little memory.
+#[test]
+#[ignore = "test_svg_that_grows_is_broken runs this"]
+fn svg_that_grows_with_little_memory() {
+    for (name, source) in svgs_that_grow() {
+        assert!(source.len() < 2 * 1024 * 1024, "{name}");
+        let start = std::time::Instant::now();
+        assert!(!is_svg_shown(&source), "{name}");
+        // It takes a fraction of a second. This leaves room for a busy machine and a debug build.
+        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_svg_that_grows_is_broken() {
+    // `ulimit` counts in kilobytes: 1.5 GB of addresses, with the program and its threads.
+    let output = std::process::Command::new("sh")
+        .args(["-c", r#"ulimit -v 1500000 && exec "$0" "$@""#])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "image_cache::svg_that_grows_with_little_memory",
+        ])
+        .env("MALLOC_ARENA_MAX", "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}{errors}");
+    assert!(log.contains("1 passed"), "{log}");
+}
+
+#[test]
+fn test_svg_resources_that_are_used_often_are_shown() {
+    let shapes = |attribute: &str| format!(r#"<path d="M0 0h1v1z" {attribute}/>"#).repeat(1_000);
+    for (defs, attribute) in [
+        (
+            r#"<clipPath id="a"><path d="M0 0h1v1z"/></clipPath>"#,
+            "clip-path",
+        ),
+        (r#"<mask id="a"><path d="M0 0h1v1z"/></mask>"#, "mask"),
+        (
+            r#"<pattern id="a" width="1" height="1"><path d="M0 0h1v1z"/></pattern>"#,
+            "fill",
+        ),
+        (
+            r#"<marker id="a"><path d="M0 0h1v1z"/></marker>"#,
+            "marker-mid",
+        ),
+    ] {
+        let content = shapes(&format!(r#"{attribute}="url(#a)""#));
+        assert!(is_svg_shown(&svg(defs, &content)), "{attribute}");
+    }
+}
+
+/// The deepest resources that are allowed must not need more of the stack than there is.
+#[test]
+fn test_deepest_svg_is_shown() {
+    let groups = |levels: usize| format!("{}{}", "<g>".repeat(levels), "</g>".repeat(levels));
+    assert!(is_svg_shown(&svg("", &groups(490))));
+    let levels = 20;
+    let markers: String = (1..=levels)
+        .map(|level| {
+            let below = level - 1;
+            format!(
+                r#"<marker id="m{level}"><path d="M0 0h1" marker-start="url(#m{below})"/></marker>"#
+            )
+        })
+        .collect();
+    let content = format!(r#"<path d="M0 0h1" marker-start="url(#m{levels})"/>"#);
+    let first = r#"<marker id="m0"><path d="M0 0h1v1z"/></marker>"#;
+    assert!(is_svg_shown(&svg(&format!("{first}{markers}"), &content)));
+    // The most pictures, and the most groups with a few pictures.
+    assert!(is_svg_shown(&pictures_in_pictures(20, 0)));
+    assert!(is_svg_shown(&pictures_in_pictures(4, 90)));
+}
+
+#[test]
+fn test_refused_svg_says_why() {
+    let refusal = |source: &[u8]| {
+        let (cache, _key_receiver) = create_test_image_cache();
+        let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+        let ImageCacheResult::ReadyForRequest(id) =
+            cache.get_cached_image_status(url, &mock_origin(), None)
+        else {
+            panic!("Expected ReadyForRequest");
+        };
+        let (sender, receiver) = unbounded();
+        let callback = Box::new(move |message: ImageCacheResponseMessage| {
+            if let ImageCacheResponseMessage::NotifyPendingImageLoadStatus(response) = message &&
+                matches!(response.response, ImageResponse::FailedToLoadOrDecode)
+            {
+                let _ = sender.send(response.refusal);
+            }
+        });
+        cache.add_listener(ImageLoadListener::new(callback, TEST_PIPELINE_ID, id));
+        for message in [
+            FetchResponseMsg::ProcessResponse(
+                create_request_id(),
+                Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+            ),
+            FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.to_vec().into()),
+            FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+        ] {
+            cache.notify_pending_response(id, message);
+        }
+        receiver.recv_timeout(Duration::from_secs(60)).unwrap()
+    };
+    // One that cannot be read is broken, but no limit of ours is the reason.
+    assert_eq!(refusal(b"<svg"), None);
+    let entities = refusal(&svg_with_entity(10_000, 3_000)).unwrap();
+    assert!(
+        entities.contains("http://example.com/image.svg"),
+        "{entities}"
+    );
+    assert!(entities.contains("entities"), "{entities}");
+    let path = format!(r#"<path id="a" d="M0 0{}"/>"#, "h1".repeat(40_000));
+    let uses = refusal(&svg(&path, &r##"<use href="#a"/>"##.repeat(5_000))).unwrap();
+    assert!(uses.contains("too often"), "{uses}");
 }
 
 #[test]
@@ -719,6 +1302,213 @@ fn test_svg_rasterization_do_not_double_rasterize() {
         RasterizationResult::PendingRasterization
     ));
     assert_eq!(cache.number_of_rasterize_tasks(), 1);
+}
+
+/// Load an SVG at `url`, and wait until it is there.
+fn load_svg(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &ServoUrl,
+) -> PendingImageId {
+    let origin = mock_origin();
+    let ImageCacheResult::ReadyForRequest(id) =
+        cache.get_cached_image_status(url.clone(), &origin, None)
+    else {
+        panic!("Expected ReadyForRequest");
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+        ),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    );
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if cache.get_image(url.clone(), origin.clone(), None).is_some() {
+            return id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Rasterize an SVG for the inline SVG with the given id, and wait until that is done.
+fn rasterize_svg(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    image_id: PendingImageId,
+    svg_id: Uuid,
+) {
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    while !matches!(
+        cache.rasterize_vector_image(image_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ) {
+        handle_pending_key_requests(cache, key_receiver);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn test_inline_svg_picture_stays_while_another_svg_shows_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let origin = mock_origin();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    rasterize_svg(&cache, &key_receiver, image_id, first);
+    // The picture is ready by now, so the second one starts no work of its own.
+    rasterize_svg(&cache, &key_receiver, image_id, second);
+
+    assert!(!cache.evict_inline_svg_picture(&url, &origin, &first));
+    assert!(cache.get_image(url.clone(), origin.clone(), None).is_some());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, Some(second)),
+        RasterizationResult::Image(_)
+    ));
+
+    assert!(cache.evict_inline_svg_picture(&url, &origin, &second));
+    assert!(cache.get_image(url.clone(), origin.clone(), None).is_none());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::InvalidSvgParameters
+    ));
+}
+
+#[test]
+fn test_inline_svg_keeps_its_picture_while_it_gets_a_new_one() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let old_url = ServoUrl::parse("http://example.com/old.svg").unwrap();
+    let new_url = ServoUrl::parse("http://example.com/new.svg").unwrap();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let svg_id = Uuid::from_u128(1);
+
+    let old_id = load_svg(&cache, &key_receiver, &old_url);
+    rasterize_svg(&cache, &key_receiver, old_id, svg_id);
+    let new_id = load_svg(&cache, &key_receiver, &new_url);
+    rasterize_svg(&cache, &key_receiver, new_id, svg_id);
+
+    assert!(matches!(
+        cache.rasterize_vector_image(old_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ));
+    assert!(cache.evict_inline_svg_picture(&old_url, &mock_origin(), &svg_id));
+    assert!(matches!(
+        cache.rasterize_vector_image(new_id, size, Some(svg_id)),
+        RasterizationResult::Image(_)
+    ));
+}
+
+#[test]
+fn test_evicted_inline_svg_picture_ends_the_wait_for_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    let svg_id = Uuid::from_u128(1);
+
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    // This cannot end by itself, because nobody answers the request for image keys.
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, Some(svg_id)),
+        RasterizationResult::PendingRasterization
+    ));
+    let (sender, receiver) = unbounded();
+    cache.add_rasterization_complete_listener(
+        TEST_PIPELINE_ID,
+        image_id,
+        size,
+        Box::new(move |message| {
+            if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) = message {
+                let _ = sender.send((response.image_id, response.requested_size));
+            }
+        }),
+    );
+    assert!(receiver.try_recv().is_err());
+
+    assert!(cache.evict_inline_svg_picture(&url, &mock_origin(), &svg_id));
+    assert_eq!(receiver.try_recv(), Ok((image_id, size)));
+}
+
+#[test]
+fn test_failed_rasterization_ends_the_wait_for_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    let size = SIZE_THAT_PANICS;
+
+    let (sender, receiver) = unbounded();
+    let listen = |name: &'static str| {
+        let sender = sender.clone();
+        cache.add_rasterization_complete_listener(
+            TEST_PIPELINE_ID,
+            image_id,
+            size,
+            Box::new(move |message| {
+                if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) =
+                    message
+                {
+                    let _ = sender.send((name, response.image_id, response.requested_size));
+                }
+            }),
+        );
+    };
+
+    // Every thread of the pool is busy until the first listener is there.
+    let (release, busy) = unbounded::<()>();
+    for _ in 0..256 {
+        let busy = busy.clone();
+        ThreadPool::global().spawn(move || {
+            let _ = busy.recv();
+        });
+    }
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::PendingRasterization
+    ));
+    listen("before");
+    assert!(receiver.try_recv().is_err());
+    drop(release);
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(10)),
+        Ok(("before", image_id, size))
+    );
+
+    listen("after");
+    assert_eq!(receiver.try_recv(), Ok(("after", image_id, size)));
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::InvalidSvgParameters
+    ));
+}
+
+#[test]
+fn test_listener_for_an_unknown_rasterization_does_not_wait() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let image_id = load_svg(&cache, &key_receiver, &url);
+
+    // The image is known, and nobody has asked for this size of it.
+    let (sender, receiver) = unbounded();
+    cache.add_rasterization_complete_listener(
+        TEST_PIPELINE_ID,
+        image_id,
+        webrender_api::units::DeviceIntSize::new(100, 100),
+        Box::new(move |_| {
+            let _ = sender.send(());
+        }),
+    );
+    assert_eq!(receiver.try_recv(), Ok(()));
 }
 
 #[test]

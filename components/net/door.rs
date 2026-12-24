@@ -1,0 +1,1071 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// Parts of this file are taken from Servo's components/net/connector.rs
+// (the Servo Project Developers), under the same licence.
+
+//! The door (`docs/design/proxy.md`, rule XP1): the one place that opens a connection to another
+//! computer, that looks up the name it connects to, and that reads the proxy configuration.
+//! The HTTP connector and WebSocket both come through here.
+//!
+//! While a proxy is configured there is no other way out: a proxy that fails, or a configuration
+//! that cannot be read, fails the request (XP2, XP3).
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io::IoSlice;
+use std::net::{IpAddr, Shutdown};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures::task::{Context, Poll};
+use futures::{Future, TryFutureExt};
+use http::HeaderValue;
+use http::uri::{Authority, Uri as Destination};
+use hyper::rt::{Read, ReadBufCursor, Write};
+use hyper_util::client::legacy::connect::proxy::{SocksV5, Tunnel};
+use hyper_util::client::legacy::connect::{
+    Connected, Connection, HttpConnector as HyperHttpConnector,
+};
+use hyper_util::rt::TokioIo;
+use ipnet::IpNet;
+use log::warn;
+use parking_lot::Mutex;
+use percent_encoding::percent_decode_str;
+use rustc_hash::FxHashMap;
+use servo_config::{pref, prefs};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tower::Service;
+use url::{Host, Url};
+
+use crate::connector::ConnectionError;
+use crate::hosts::replace_host;
+
+/// Why nothing may leave for a scheme (XP3). The texts name no address: it may hold a password.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// The mode is `refuse`, or a value that is not known.
+    Mode,
+    /// The environment names a proxy, but none for this scheme.
+    NotNamed,
+    /// The address has no host, no usable port, or cannot be read at all.
+    Unreadable,
+    /// A scheme of proxy address that is not offered.
+    UnknownScheme,
+    /// `https://`: TLS to the proxy is not built.
+    TlsToProxy,
+    /// A password in the address of the preference, where none is allowed (XP9).
+    PasswordInPreference,
+    /// The configuration changed while the request was under way (XP10).
+    Changed,
+    /// A `.onion` name that only the system's resolver could be asked for (XP8).
+    Onion,
+    /// A `file:` address that names another computer, while the connection is not direct (XP16).
+    FileOfAnotherComputer,
+    /// The proxy did not open the tunnel within the time limit.
+    NoAnswer,
+    /// The proxy did not accept the user name and password.
+    PasswordRejected,
+}
+
+/// What a person is told when a request is refused.
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match self {
+            Self::Mode => {
+                "the proxy setting says to send nothing, or is not one this browser knows"
+            },
+            Self::NotNamed => "the system names a proxy, but none for this kind of address",
+            Self::Unreadable => "the address of the proxy that is set cannot be read",
+            Self::UnknownScheme => {
+                "the proxy that is set is of a kind that this browser cannot use"
+            },
+            Self::TlsToProxy => {
+                "the proxy that is set asks for an encrypted connection to it, which this \
+                 browser cannot use yet"
+            },
+            Self::PasswordInPreference => {
+                "the proxy setting holds a password, which is not allowed there"
+            },
+            // Something may have been sent, so this one has its own sentence.
+            Self::Changed => {
+                return formatter
+                    .write_str("The connection was closed, because the proxy setting changed.");
+            },
+            Self::Onion => {
+                "an .onion name is never looked up by this computer, and only a proxy can reach it"
+            },
+            Self::FileOfAnotherComputer => {
+                "a file on another computer cannot be opened while a proxy is set"
+            },
+            Self::NoAnswer => "the proxy did not answer in time",
+            Self::PasswordRejected => "the proxy did not accept the user name and password",
+        };
+        write!(formatter, "Nothing was sent, because {why}.")
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// A proxy that can be used.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProxyAddress {
+    /// The host and port of the proxy itself. The scheme is `http` whatever the proxy speaks,
+    /// since the URI only says where to connect to.
+    pub uri: Destination,
+    pub protocol: Protocol,
+}
+
+/// What a proxy speaks, with what it takes to log in to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Protocol {
+    /// HTTP. The proxy is asked to forward `http:` requests, and to open a `CONNECT` tunnel for
+    /// everything else.
+    Http {
+        /// The `Proxy-Authorization` value. Marked sensitive, so it is not printed.
+        authorization: Option<HeaderValue>,
+    },
+    /// SOCKS5, which opens a tunnel for everything.
+    Socks5 { credentials: Option<Credentials> },
+}
+
+/// A user name and password for a SOCKS5 proxy.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Credentials {
+    user: String,
+    password: String,
+}
+
+/// Neither is printed (XP9).
+impl fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Credentials(..)")
+    }
+}
+
+/// What happens to the requests of one of the two pairs of schemes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Route {
+    Direct,
+    Proxy(ProxyAddress),
+    Refuse(Refusal),
+}
+
+/// A destination that the person wrote down as not using the proxy (XP7).
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Exception {
+    /// A host name, which covers the names under it.
+    Name(String),
+    /// An address, or a range of addresses.
+    Range(IpNet),
+}
+
+impl Exception {
+    /// `None` for an entry that is none of the forms of XP7; `*` is one of those.
+    fn parse(entry: &str) -> Option<Self> {
+        let entry = entry.trim();
+        let entry = entry
+            .strip_prefix("*.")
+            .or_else(|| entry.strip_prefix('.'))
+            .unwrap_or(entry);
+        if let Ok(range) = entry.parse::<IpNet>() {
+            return Some(Self::Range(range));
+        }
+        if let Ok(address) = without_brackets(entry).parse::<IpAddr>() {
+            return Some(Self::Range(address.into()));
+        }
+        if entry.contains('*') {
+            return None;
+        }
+        match Host::parse(entry) {
+            Ok(Host::Domain(name)) => Some(Self::Name(name)),
+            _ => None,
+        }
+    }
+
+    /// Whether this covers the host of a destination. A name is matched as text and is never
+    /// looked up to see whether it falls in a range.
+    fn covers(&self, host: &str) -> bool {
+        match (self, without_brackets(host).parse::<IpAddr>()) {
+            (Self::Range(range), Ok(address)) => range.contains(&address),
+            (Self::Name(name), Err(_)) => {
+                let host = host.to_ascii_lowercase();
+                host.strip_suffix(name.as_str())
+                    .is_some_and(|under| under.is_empty() || under.ends_with('.'))
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Whether the last part of the name is `onion` (RFC 7686), with or without the closing dot.
+fn is_onion(host: &str) -> bool {
+    host.trim_end_matches('.')
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| last.eq_ignore_ascii_case("onion"))
+}
+
+/// Whether the configuration that the preferences and the environment name is direct, for the
+/// parts of the engine that do not hold the configuration (XP12, XP15).
+pub fn configured_as_direct() -> bool {
+    ProxyConfig::new(
+        &pref!(network_proxy_mode),
+        &pref!(network_proxy_url),
+        &pref!(network_proxy_bypass),
+        |name| std::env::var_os(name),
+    )
+    .is_direct()
+}
+
+fn without_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Read `[scheme://][user[:password]@]host[:port]`, where the scheme is `http` (the usual one),
+/// `socks5` or `socks5h`. The last two mean the same: the proxy looks the names up (XP5).
+fn parse_address(value: &str) -> Result<ProxyAddress, Refusal> {
+    let value = value.trim();
+    let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
+    let socks = match scheme.to_ascii_lowercase().as_str() {
+        "http" => false,
+        "socks5" | "socks5h" => true,
+        "https" => return Err(Refusal::TlsToProxy),
+        _ => return Err(Refusal::UnknownScheme),
+    };
+    // The URL parser skips extra slashes, and would take a path for the host.
+    if rest.starts_with(['/', '\\']) {
+        return Err(Refusal::Unreadable);
+    }
+    let url = Url::parse(&format!("http://{rest}")).map_err(|_| Refusal::Unreadable)?;
+    let host = url.host_str().ok_or(Refusal::Unreadable)?;
+    // The parser drops a port that is the usual one of its scheme. Read as `https:` too, a
+    // port 80 that was written is told apart from no port.
+    let written = url.port().or_else(|| {
+        Url::parse(&format!("https://{rest}"))
+            .ok()
+            .and_then(|url| url.port())
+    });
+    // The proxy's own host is looked up by the system, which is never asked for such a name.
+    if is_onion(host) {
+        return Err(Refusal::Onion);
+    }
+    let port = written.unwrap_or(if socks { 1080 } else { 80 });
+    if port == 0 {
+        return Err(Refusal::Unreadable);
+    }
+    let uri = format!("http://{host}:{port}/")
+        .parse()
+        .map_err(|_| Refusal::Unreadable)?;
+
+    let credentials = (!url.username().is_empty() || url.password().is_some()).then(|| {
+        let decode = |part| percent_decode_str(part).decode_utf8_lossy().into_owned();
+        Credentials {
+            user: decode(url.username()),
+            password: decode(url.password().unwrap_or_default()),
+        }
+    });
+    let protocol = if socks {
+        // RFC 1929 gives the length of each one byte, and hyper-util does not check it.
+        if credentials.as_ref().is_some_and(|credentials| {
+            credentials.user.len() > 255 || credentials.password.len() > 255
+        }) {
+            return Err(Refusal::Unreadable);
+        }
+        Protocol::Socks5 { credentials }
+    } else {
+        Protocol::Http {
+            authorization: credentials.map(basic_authorization),
+        }
+    };
+
+    Ok(ProxyAddress { uri, protocol })
+}
+
+fn basic_authorization(credentials: Credentials) -> HeaderValue {
+    let credentials = format!("{}:{}", credentials.user, credentials.password);
+    let mut value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(credentials)))
+        .expect("base64 is a valid header value");
+    value.set_sensitive(true);
+    value
+}
+
+/// The proxy configuration (section 2 of the design). The first process holds it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProxyConfig {
+    /// For `http:` and `ws:`.
+    plain: Route,
+    /// For `https:` and `wss:`.
+    secure: Route,
+    exceptions: Vec<Exception>,
+    /// How long a proxy may take to open a tunnel, the connection to it included.
+    handshake_limit: Duration,
+}
+
+impl ProxyConfig {
+    /// No proxy.
+    pub fn direct() -> Self {
+        Self::both(Route::Direct)
+    }
+
+    fn both(route: Route) -> Self {
+        Self {
+            plain: route.clone(),
+            secure: route,
+            exceptions: Vec::new(),
+            handshake_limit: Duration::from_secs(pref!(network_connection_timeout)),
+        }
+    }
+
+    /// The same configuration with another time limit for a proxy that opens a tunnel.
+    pub fn with_handshake_limit(mut self, limit: Duration) -> Self {
+        self.handshake_limit = limit;
+        self
+    }
+
+    /// The configuration that the preferences and, in the mode `system`, the environment name.
+    pub fn from_preferences() -> Self {
+        // One reading of the three, so that a change never gives the address of one setting
+        // with the exceptions of another. The lock is let go before the environment is read.
+        let (mode, url, bypass) = {
+            let prefs = prefs::get();
+            (
+                prefs.network_proxy_mode.clone(),
+                prefs.network_proxy_url.clone(),
+                prefs.network_proxy_bypass.clone(),
+            )
+        };
+        let config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
+        for (schemes, route) in [
+            ("http: and ws:", &config.plain),
+            ("https: and wss:", &config.secure),
+        ] {
+            if let Route::Refuse(reason) = route {
+                warn!("For {schemes}: {reason}");
+            }
+        }
+        config
+    }
+
+    /// The configuration for the values of the three preferences. `variable` reads the
+    /// environment, and is asked only in the mode `system`.
+    pub fn new(
+        mode: &str,
+        url: &str,
+        bypass: &str,
+        variable: impl Fn(&str) -> Option<OsString>,
+    ) -> Self {
+        match mode {
+            "none" => Self::direct(),
+            "manual" => {
+                let route = match parse_address(url) {
+                    Ok(_) if has_password(url) => Route::Refuse(Refusal::PasswordInPreference),
+                    Ok(address) => Route::Proxy(address),
+                    Err(reason) => Route::Refuse(reason),
+                };
+                Self {
+                    exceptions: parse_exceptions(bypass),
+                    ..Self::both(route)
+                }
+            },
+            // Empty is the built-in value of the preference, which nobody has set.
+            "system" | "" => Self::from_variables(variable),
+            _ => Self::both(Route::Refuse(Refusal::Mode)),
+        }
+    }
+
+    /// Section 5, the environment. An empty variable counts as not set.
+    fn from_variables(variable: impl Fn(&str) -> Option<OsString>) -> Self {
+        let read = |name: &str| {
+            [name.to_owned(), name.to_ascii_uppercase()]
+                .iter()
+                .find_map(|name| variable(name).filter(|value| !value.is_empty()))
+        };
+        let (http, https, all) = (read("http_proxy"), read("https_proxy"), read("all_proxy"));
+        if http.is_none() && https.is_none() && all.is_none() {
+            return Self::direct();
+        }
+
+        let route = |own: Option<OsString>| {
+            let Some(value) = own.or_else(|| all.clone()) else {
+                return Route::Refuse(Refusal::NotNamed);
+            };
+            match value
+                .to_str()
+                .ok_or(Refusal::Unreadable)
+                .and_then(parse_address)
+            {
+                Ok(address) => Route::Proxy(address),
+                Err(reason) => Route::Refuse(reason),
+            }
+        };
+        let exceptions = read("no_proxy")
+            .and_then(|value| value.into_string().ok())
+            .map(|value| parse_exceptions(&value))
+            .unwrap_or_default();
+
+        Self {
+            plain: route(http),
+            secure: route(https),
+            exceptions,
+            ..Self::direct()
+        }
+    }
+
+    /// Whether the connection is direct in the sense of section 2: both pairs of schemes go
+    /// straight to their destination. A refused one is not direct, and exceptions do not count.
+    pub fn is_direct(&self) -> bool {
+        self.plain == Route::Direct && self.secure == Route::Direct
+    }
+
+    /// What happens to a request for `host`. An exception does not open a way for a scheme that
+    /// is refused, nor for a `.onion` name, which only a proxy may be given (XP8).
+    pub fn route(&self, secure: bool, host: &str) -> &Route {
+        let route = if secure { &self.secure } else { &self.plain };
+        let onion = is_onion(host);
+        match route {
+            Route::Direct if onion => &Route::Refuse(Refusal::Onion),
+            Route::Proxy(_) if !onion && self.exceptions.iter().any(|entry| entry.covers(host)) => {
+                &Route::Direct
+            },
+            route => route,
+        }
+    }
+
+    /// The HTTP proxy that is asked to fetch `url` itself: an `http:` request is sent to it in
+    /// absolute form, and not through a tunnel (XP6). `ws:` is tunnelled and does not ask this.
+    pub(crate) fn forwarding_proxy(&self, url: &Destination) -> Option<ForwardingProxy<'_>> {
+        if url.scheme_str() != Some("http") {
+            return None;
+        }
+        match self.route(false, url.host()?) {
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Http { authorization },
+            }) => Some(ForwardingProxy {
+                uri,
+                authorization: authorization.as_ref(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// What it takes to have an HTTP proxy forward a request.
+pub(crate) struct ForwardingProxy<'a> {
+    uri: &'a Destination,
+    pub(crate) authorization: Option<&'a HeaderValue>,
+}
+
+fn has_password(value: &str) -> bool {
+    let value = value.trim();
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    Url::parse(&format!("http://{rest}")).is_ok_and(|url| url.password().is_some())
+}
+
+fn parse_exceptions(list: &str) -> Vec<Exception> {
+    list.split(',')
+        .filter_map(|entry| {
+            if entry.trim() == "*" {
+                warn!("The proxy exception \"*\" is ignored: the proxy is used.");
+            }
+            Exception::parse(entry)
+        })
+        .collect()
+}
+
+/// Every connection that was opened under one configuration, so that all of them can be closed
+/// when the configuration changes (XP10). A closed gate opens nothing again.
+#[derive(Clone, Default)]
+pub(crate) struct Gate(Arc<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    closed: CancellationToken,
+    next: AtomicU64,
+    /// A second handle on the socket of each open connection, to shut it down with.
+    sockets: Mutex<FxHashMap<u64, std::net::TcpStream>>,
+}
+
+impl Gate {
+    /// Shut down every connection, and give up every attempt to open one. When this returns,
+    /// nothing more can be written to any of them, whenever their tasks are next run. What was
+    /// written before and is still waiting in the system is thrown away when the connection's
+    /// [`Guarded`] is dropped, which closing the gate wakes its task to do. Until then the
+    /// system may go on sending it.
+    pub(crate) fn close(&self) {
+        let mut sockets = self.0.sockets.lock();
+        // Before the sockets, so that the end of a stream is never taken for the end of an answer.
+        self.0.closed.cancel();
+        for (_, socket) in sockets.drain() {
+            // It fails on a connection that the other end has already reset.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.closed.is_cancelled()
+    }
+
+    /// `connecting`, given up when the gate is closed.
+    fn until_closed<T: Send + 'static>(&self, connecting: Connecting<T>) -> Connecting<T> {
+        let closed = self.0.closed.clone();
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => {
+                    Err(ConnectionError::ProxyError(Box::new(Refusal::Changed)))
+                },
+                result = connecting => result,
+            }
+        })
+    }
+
+    /// Take note of a new connection. It fails, and the connection is dropped, when the gate has
+    /// been closed in the meantime.
+    fn guard(&self, stream: TcpStream) -> std::io::Result<Guarded> {
+        let handle = second_handle(&stream)?;
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+        let mut sockets = self.0.sockets.lock();
+        if self.is_closed() {
+            return Err(std::io::Error::other(Refusal::Changed));
+        }
+        sockets.insert(id, handle);
+        Ok(Guarded {
+            stream,
+            gate: self.clone(),
+            id,
+            read_closed: Box::pin(self.0.closed.clone().cancelled_owned()),
+            write_closed: Box::pin(self.0.closed.clone().cancelled_owned()),
+        })
+    }
+}
+
+fn second_handle(stream: &TcpStream) -> std::io::Result<std::net::TcpStream> {
+    #[cfg(unix)]
+    let handle = std::os::fd::AsFd::as_fd(stream).try_clone_to_owned()?;
+    #[cfg(windows)]
+    let handle = std::os::windows::io::AsSocket::as_socket(stream).try_clone_to_owned()?;
+    Ok(std::net::TcpStream::from(handle))
+}
+
+/// A TCP connection that ends when its [`Gate`] is closed: reading and writing then fail.
+pub struct Guarded {
+    stream: TcpStream,
+    gate: Gate,
+    id: u64,
+    /// Ready when the gate is closed. One for each direction, since each wakes its own task.
+    read_closed: Pin<Box<WaitForCancellationFutureOwned>>,
+    write_closed: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        self.gate.0.sockets.lock().remove(&self.id);
+        // A shutdown leaves what was already written to be sent. With no time to linger, closing
+        // the socket throws it away and resets the connection (XP10).
+        if self.gate.is_closed() {
+            // It fails on a connection that is gone, which has nothing left to send.
+            let _ = self.stream.set_zero_linger();
+        }
+    }
+}
+
+/// Run one operation on the socket, unless `gate` is closed before or during it. Waiting for
+/// `closed` wakes the task when the gate is closed, which the socket alone may not do.
+fn unless_closed<T>(
+    gate: &Gate,
+    closed: &mut Pin<Box<WaitForCancellationFutureOwned>>,
+    stream: &mut TcpStream,
+    cx: &mut Context<'_>,
+    operation: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<std::io::Result<T>>,
+) -> Poll<std::io::Result<T>> {
+    let failed = || {
+        Poll::Ready(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            Refusal::Changed,
+        )))
+    };
+    if closed.as_mut().poll(cx).is_ready() {
+        return failed();
+    }
+    let result = operation(Pin::new(stream), cx);
+    // The shutdown may be what ended the operation.
+    if result.is_ready() && gate.is_closed() {
+        return failed();
+    }
+    result
+}
+
+impl Connection for Guarded {
+    fn connected(&self) -> Connected {
+        self.stream.connected()
+    }
+}
+
+impl AsyncRead for Guarded {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.read_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_read(cx, buf),
+        )
+    }
+}
+
+impl AsyncWrite for Guarded {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_write(cx, buf),
+        )
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_flush(cx),
+        )
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_shutdown(cx),
+        )
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_write_vectored(cx, bufs),
+        )
+    }
+}
+
+/// Opens a TCP connection to the host and port of the URI, looking the name up with the system.
+#[derive(Clone)]
+struct DirectConnector {
+    inner: HyperHttpConnector,
+    gate: Gate,
+}
+
+impl DirectConnector {
+    fn new(gate: Gate) -> Self {
+        let mut inner = HyperHttpConnector::new();
+        inner.enforce_http(false);
+        inner.set_happy_eyeballs_timeout(None);
+        inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
+        Self { inner, gate }
+    }
+}
+
+type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
+
+impl Service<Destination> for DirectConnector {
+    type Response = TokioIo<Guarded>;
+    type Error = ConnectionError;
+    type Future = Connecting<TokioIo<Guarded>>;
+
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        // Perform host replacement when making the actual TCP connection.
+        let mut new_dest = dest.clone();
+        let mut parts = dest.into_parts();
+
+        if let Some(auth) = parts.authority {
+            let host = auth.host();
+            let host = replace_host(host);
+
+            let authority = if let Some(port) = auth.port() {
+                format!("{}:{}", host, port.as_str())
+            } else {
+                (*host).to_string()
+            };
+
+            if let Ok(authority) = Authority::from_maybe_shared(authority) {
+                parts.authority = Some(authority);
+                if let Ok(dest) = Destination::from_parts(parts) {
+                    new_dest = dest
+                }
+            }
+        }
+
+        let gate = self.gate.clone();
+        let connecting = self.inner.call(new_dest);
+        Box::pin(async move {
+            let stream = connecting
+                .await
+                .map_err(|error| ConnectionError::HttpError(Box::new(error)))?;
+            gate.guard(stream.into_inner())
+                .map(TokioIo::new)
+                .map_err(|error| ConnectionError::ProxyError(Box::new(error)))
+        })
+    }
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Ok(()).into()
+    }
+}
+
+/// A connection that the door opened for the HTTP connector.
+pub struct DoorStream {
+    stream: TokioIo<Guarded>,
+    /// Whether the other end is a proxy that requests are sent to, rather than the destination or
+    /// a tunnel to it. hyper then writes the whole address in the request line.
+    to_forwarding_proxy: bool,
+}
+
+impl Connection for DoorStream {
+    fn connected(&self) -> Connected {
+        self.stream.connected().proxy(self.to_forwarding_proxy)
+    }
+}
+
+impl Read for DoorStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl Write for DoorStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+}
+
+/// The door: connects to a destination directly, through the proxy, or not at all.
+#[derive(Clone)]
+pub struct Door {
+    direct: DirectConnector,
+    config: Arc<ProxyConfig>,
+}
+
+impl Door {
+    pub(crate) fn new(config: Arc<ProxyConfig>, gate: Gate) -> Self {
+        Self {
+            direct: DirectConnector::new(gate),
+            config,
+        }
+    }
+
+    /// A connection that carries bytes to the destination and back: direct, or a tunnel through
+    /// the proxy. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as
+    /// well. For an HTTP proxy it writes out its port unless it is 443.
+    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<Guarded>> {
+        let connecting = self.open_tunnel(dest);
+        self.direct.gate.until_closed(connecting)
+    }
+
+    fn open_tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<Guarded>> {
+        let secure = dest.scheme_str() == Some("https");
+        match self.config.route(secure, dest.host().unwrap_or_default()) {
+            Route::Direct => self.direct.call(dest),
+            // Either kind of proxy is given the name and looks it up (XP5).
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Http { authorization },
+            }) => {
+                let mut tunnel = Tunnel::new(uri.clone(), self.direct.clone());
+                if let Some(authorization) = authorization {
+                    tunnel = tunnel.with_auth(authorization.clone());
+                }
+                within(
+                    self.config.handshake_limit,
+                    tunnel
+                        .call(dest)
+                        .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
+                )
+            },
+            Route::Proxy(ProxyAddress {
+                uri,
+                protocol: Protocol::Socks5 { credentials },
+            }) => {
+                let mut socks = SocksV5::new(uri.clone(), self.direct.clone());
+                if let Some(credentials) = credentials {
+                    socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
+                }
+                within(
+                    self.config.handshake_limit,
+                    socks.call(with_port(dest)).map_err(|error| {
+                        // hyper-util does not export the type of its error, only the words.
+                        ConnectionError::ProxyError(
+                            if error.to_string() == "SOCKS error: credentials not accepted" {
+                                Box::new(Refusal::PasswordRejected)
+                            } else {
+                                Box::new(error)
+                            },
+                        )
+                    }),
+                )
+            },
+            Route::Refuse(reason) => Box::pin(std::future::ready(Err(
+                ConnectionError::ProxyError(Box::new(*reason)),
+            ))),
+        }
+    }
+}
+
+/// `tunnel`, which fails when the proxy has not opened it within `limit`. A proxy that accepts the
+/// connection and then says nothing would leave the request waiting for ever.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    tunnel: impl Future<Output = Result<T, ConnectionError>> + Send + 'static,
+) -> Connecting<T> {
+    Box::pin(async move {
+        tokio::time::timeout(limit, tunnel)
+            .await
+            .unwrap_or_else(|_| Err(ConnectionError::ProxyError(Box::new(Refusal::NoAnswer))))
+    })
+}
+
+/// `dest` with the usual port of its scheme written out, when it names none. hyper-util's
+/// `SocksV5` takes 443 for every address without a port.
+fn with_port(dest: Destination) -> Destination {
+    if dest.port().is_some() || dest.scheme_str() != Some("http") {
+        return dest;
+    }
+    let mut parts = dest.clone().into_parts();
+    parts.authority = dest
+        .host()
+        .and_then(|host| Authority::try_from(format!("{host}:80")).ok());
+    Destination::from_parts(parts).unwrap_or(dest)
+}
+
+/// For the HTTP connector, which asks a proxy to forward `http:` requests.
+impl Service<Destination> for Door {
+    type Response = DoorStream;
+    type Error = ConnectionError;
+    type Future = Connecting<DoorStream>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.direct.poll_ready(cx)
+    }
+
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        let (connecting, to_forwarding_proxy) = match self.config.forwarding_proxy(&dest) {
+            Some(proxy) => {
+                let connecting = self
+                    .direct
+                    .call(proxy.uri.clone())
+                    .map_err(|error| ConnectionError::ProxyError(Box::new(error)));
+                (self.direct.gate.until_closed(Box::pin(connecting)), true)
+            },
+            None => (self.tunnel(dest), false),
+        };
+        Box::pin(connecting.map_ok(move |stream| DoorStream {
+            stream,
+            to_forwarding_proxy,
+        }))
+    }
+}
+
+/// Each way a closed gate stops something, on its own. In a whole request the shutdown of the
+/// sockets gets there first, at least on Linux.
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::io::Read as _;
+    use std::net::TcpListener;
+
+    use tokio::net::TcpSocket;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// A connection to a server that never says anything, and the server's side of it.
+    async fn connection() -> (TcpStream, std::net::TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        (stream, listener.accept().unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_takes_no_new_connection() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        gate.close();
+        assert!(gate.guard(stream).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_gives_up_what_is_being_opened() {
+        let gate = Gate::default();
+        let connecting = gate.until_closed::<()>(Box::pin(std::future::pending()));
+        gate.close();
+        let result = tokio::time::timeout(WAIT, connecting).await.unwrap();
+        assert!(matches!(result, Err(ConnectionError::ProxyError(_))));
+    }
+
+    /// Only the gate is closed here, and the socket is left open: waiting for the gate has to
+    /// wake the reader by itself.
+    #[tokio::test]
+    async fn test_closing_a_gate_wakes_a_waiting_reader() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        let mut guarded = gate.guard(stream).unwrap();
+        let reader = tokio::spawn(async move {
+            let mut bytes = [0; 1];
+            let mut buffer = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| Pin::new(&mut guarded).poll_read(cx, &mut buffer)).await
+        });
+        // Let the reader get to waiting.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.0.closed.cancel();
+        let result = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_throws_away_what_was_not_sent() {
+        let gate = Gate::default();
+        // A large send buffer and a small receive buffer, so that what is written waits on the
+        // sending side. With the buffers as the system sets them, Windows takes so little that
+        // all of it can be at the server already.
+        let listening = TcpSocket::new_v4().unwrap();
+        listening.set_recv_buffer_size(16 * 1024).unwrap();
+        listening.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listening.listen(1).unwrap();
+        let connecting = TcpSocket::new_v4().unwrap();
+        connecting.set_send_buffer_size(4 * 1024 * 1024).unwrap();
+        let stream = connecting
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut server = listener.accept().await.unwrap().0.into_std().unwrap();
+        server.set_nonblocking(false).unwrap();
+        let mut guarded = gate.guard(stream).unwrap();
+        // Fill the connection, to a server that does not read, until it takes no more.
+        let bytes = [0; 64 * 1024];
+        let mut written = 0;
+        while let Ok(result) = tokio::time::timeout(
+            Duration::from_millis(500),
+            poll_fn(|cx| Pin::new(&mut guarded).poll_write(cx, &bytes)),
+        )
+        .await
+        {
+            written += result.unwrap();
+        }
+        gate.close();
+        drop(guarded);
+
+        server.set_read_timeout(Some(WAIT)).unwrap();
+        let mut buffer = [0; 64 * 1024];
+        let mut received = 0;
+        // The end is a reset, or the end of the stream when everything was sent after all.
+        loop {
+            match server.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => received += length,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+                    break;
+                },
+            }
+        }
+        assert!(received < written, "{received} of {written} bytes arrived");
+    }
+
+    #[tokio::test]
+    async fn test_an_operation_that_the_close_ended_fails() {
+        let gate = Gate::default();
+        let (mut stream, _server) = connection().await;
+        let mut closed = Box::pin(gate.0.closed.clone().cancelled_owned());
+        // The gate is closed while the socket is at work, which then reports the end.
+        let result = poll_fn(|cx| {
+            unless_closed(&gate, &mut closed, &mut stream, cx, |_, _| {
+                gate.close();
+                Poll::Ready(Ok(()))
+            })
+        })
+        .await;
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+}

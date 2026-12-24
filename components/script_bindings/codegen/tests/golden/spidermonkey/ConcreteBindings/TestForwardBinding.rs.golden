@@ -26,8 +26,8 @@ impl IDLInterface for TestForward {
     }
     const PROTO_ID: PrototypeList::ID = PrototypeList::ID::TestForward;
 
-    const PROTO_FIRST: u16 = 15;
-    const PROTO_LAST: u16 = 15;
+    const PROTO_FIRST: u16 = 16;
+    const PROTO_LAST: u16 = 16;
 }
 
 

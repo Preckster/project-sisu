@@ -120,6 +120,7 @@ pub fn check_web_storage(
         WebStorageThreadMsg::ListOrigins(..) => first_process_only("ListOrigins"),
         WebStorageThreadMsg::ClearDataForSites(..) => first_process_only("ClearDataForSites"),
         WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
+        WebStorageThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
 
         // Copies the session storage of one top-level page into another: only for a window that a
@@ -244,6 +245,7 @@ pub fn check_indexed_db(
     message: &IndexedDBThreadMsg,
 ) -> Result<(), Refused> {
     match message {
+        IndexedDBThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         IndexedDBThreadMsg::Sync(operation) => check_sync_operation(record, operation),
         IndexedDBThreadMsg::Async(origin, ..) => storage_of(record, "Async", origin),
         IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } => {
@@ -298,6 +300,7 @@ pub fn check_client_storage(
         // a content process does not approve its own.
         ClientStorageThreadMessage::NewConnection { .. } => first_process_only("NewConnection"),
         ClientStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        ClientStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 
@@ -412,6 +415,22 @@ pub fn client_storage_rule(
 // ---------------------------------------------------------------------------------------------
 // The Cache API.
 
+/// **Check 2, the handle of a cache.** The answer to `OpenCache` is a handle to that cache, and
+/// what a process sends through it (`CacheOperation`) does not come past a gate: it is read on the
+/// router thread that all processes share. The handle reaches that one cache and no other, but no
+/// process gets one while the Cache API is off: the page's `caches` follows the same preference
+/// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
+/// switched on, the handle needs a gate of its own.
+fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
+    if servo_config::pref!(dom_serviceworker_enabled) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "it asked for a handle to a cache, and the Cache API is off".to_owned(),
+    ))
+}
+
 pub fn check_cache_storage(
     record: &ProcessRecord,
     message: &CacheStorageThreadMessage,
@@ -422,10 +441,10 @@ pub fn check_cache_storage(
             bottle_of(record, "HasCache", proxy.bottle_id)
         },
         CacheStorageThreadMessage::OpenCache { proxy, origin, .. } => {
+            cache_api_is_on("OpenCache")?;
             storage_of(record, "OpenCache", origin)?;
             bottle_of(record, "OpenCache", proxy.bottle_id)
         },
-        CacheStorageThreadMessage::Keys { origin, .. } => storage_of(record, "Keys", origin),
         CacheStorageThreadMessage::DeleteCache { proxy, origin, .. } => {
             storage_of(record, "DeleteCache", origin)?;
             bottle_of(record, "DeleteCache", proxy.bottle_id)
@@ -434,6 +453,7 @@ pub fn check_cache_storage(
             storage_of(record, "CacheNames", origin)
         },
         CacheStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        CacheStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 

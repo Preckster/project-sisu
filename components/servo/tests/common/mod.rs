@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use embedder_traits::EventLoopWaker;
@@ -22,6 +22,8 @@ use webrender_api::units::DevicePoint;
 pub struct ServoTest {
     pub servo: Servo,
     pub rendering_context: Rc<dyn RenderingContext>,
+    /// When set, the waits of [`ServoTest::spin_for`] fail after this time and say what did not come.
+    deadline: Cell<Option<Instant>>,
 }
 
 impl ServoTest {
@@ -58,8 +60,7 @@ impl ServoTest {
         let user_event_triggered = Arc::new(AtomicBool::new(false));
         // Set the proxy to null as the tests will all be on localhost, hence, proxy might interfere.
         let mut preferences = Preferences::default();
-        preferences.network_http_proxy_uri = String::new();
-        preferences.network_https_proxy_uri = String::new();
+        preferences.network_proxy_mode = "none".into();
 
         let builder = ServoBuilder::default()
             .preferences(preferences)
@@ -68,6 +69,7 @@ impl ServoTest {
         Self {
             servo: builder.build(),
             rendering_context,
+            deadline: Cell::new(None),
         }
     }
 
@@ -75,9 +77,30 @@ impl ServoTest {
         &self.servo
     }
 
+    /// Fail every wait of this test that is not over `after` from now. Without it, a wait for
+    /// something that never comes ends only at the time limit of the test runner, which does not
+    /// say what was waited for.
+    #[allow(dead_code)] // Used by some tests and not others
+    pub(crate) fn set_deadline(&self, after: Duration) {
+        self.deadline.set(Some(Instant::now() + after));
+    }
+
     /// Spin the Servo event loop until the provided callback returns `false`.
+    #[allow(dead_code)] // Used by some tests and not others
     pub fn spin(&self, callback: impl Fn() -> bool) {
+        self.spin_for(|| "a condition".to_owned(), callback);
+    }
+
+    /// Like [`ServoTest::spin`], but `what` names what is waited for if the deadline passes.
+    pub fn spin_for(&self, what: impl Fn() -> String, callback: impl Fn() -> bool) {
         while callback() {
+            if self
+                .deadline
+                .get()
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                panic!("The deadline passed while waiting for {}", what());
+            }
             self.servo.spin_event_loop();
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -89,6 +112,7 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) url_changed: Cell<bool>,
     pub(crate) cursor_changed: Cell<bool>,
     pub(crate) new_frame_ready: Cell<bool>,
+    pub(crate) new_frames: Cell<usize>,
     pub(crate) load_status_changed: Cell<bool>,
     pub(crate) controls_shown: RefCell<Vec<EmbedderControl>>,
     pub(crate) active_dialog: RefCell<Option<SimpleDialog>>,
@@ -108,6 +132,7 @@ impl WebViewDelegateImpl {
         self.url_changed.set(false);
         self.cursor_changed.set(false);
         self.new_frame_ready.set(false);
+        self.new_frames.set(0);
         self.load_status_changed.set(false);
         self.controls_shown.borrow_mut().clear();
         *self.active_dialog.borrow_mut() = None;
@@ -151,6 +176,7 @@ impl WebViewDelegate for WebViewDelegateImpl {
 
     fn notify_new_frame_ready(&self, webview: WebView) {
         self.new_frame_ready.set(true);
+        self.new_frames.set(self.new_frames.get() + 1);
         webview.paint();
     }
 
@@ -239,12 +265,15 @@ pub(crate) fn evaluate_javascript(
     webview: WebView,
     script: impl ToString,
 ) -> Result<JSValue, JavaScriptEvaluationError> {
-    let _ = servo_test.spin(|| {
-        !matches!(
-            webview.load_status(),
-            LoadStatus::Complete | LoadStatus::Stopped,
-        )
-    });
+    servo_test.spin_for(
+        || "the page to finish loading, before a script".to_owned(),
+        || {
+            !matches!(
+                webview.load_status(),
+                LoadStatus::Complete | LoadStatus::Stopped,
+            )
+        },
+    );
 
     let saved_result = Rc::new(RefCell::new(None));
     let callback_result = saved_result.clone();
@@ -252,7 +281,10 @@ pub(crate) fn evaluate_javascript(
         *callback_result.borrow_mut() = Some(result)
     });
 
-    let _ = servo_test.spin(|| saved_result.borrow().is_none());
+    servo_test.spin_for(
+        || "the result of a script".to_owned(),
+        || saved_result.borrow().is_none(),
+    );
 
     (*saved_result.borrow())
         .clone()
@@ -267,12 +299,15 @@ pub(crate) fn show_webview_and_wait_for_rendering_to_be_ready(
     webview: &WebView,
     delegate: &Rc<WebViewDelegateImpl>,
 ) {
-    servo_test.spin(|| {
-        !matches!(
-            webview.load_status(),
-            LoadStatus::Complete | LoadStatus::Stopped,
-        )
-    });
+    servo_test.spin_for(
+        || "the page to finish loading".to_owned(),
+        || {
+            !matches!(
+                webview.load_status(),
+                LoadStatus::Complete | LoadStatus::Stopped,
+            )
+        },
+    );
 
     delegate.reset();
 
@@ -288,7 +323,10 @@ pub(crate) fn show_webview_and_wait_for_rendering_to_be_ready(
     );
 
     // Wait for at least one frame after the load completes.
-    servo_test.spin(|| !delegate.new_frame_ready.get());
+    servo_test.spin_for(
+        || "a new frame after the load".to_owned(),
+        || !delegate.new_frame_ready.get(),
+    );
 }
 
 /// Wait for the WebRender scene to reflect the current state of the WebView
@@ -304,7 +342,10 @@ pub fn wait_for_webview_scene_to_be_up_to_date(servo_test: &ServoTest, webview: 
         assert!(result.is_ok());
         callback_waiting.set(false);
     });
-    servo_test.spin(move || waiting.get());
+    servo_test.spin_for(
+        || "the screen to show the current page".to_owned(),
+        move || waiting.get(),
+    );
 }
 
 #[allow(dead_code)] // Used by some tests and not others

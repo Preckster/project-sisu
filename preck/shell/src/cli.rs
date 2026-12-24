@@ -8,9 +8,10 @@
 
 use std::path::PathBuf;
 
-use crate::look::Choice;
+use crate::look::{Choice, Scheme};
 
-pub const USAGE: &str = "\
+pub const USAGE: &str = concat!(
+    "\
 preck-shell: a minimal browser window, with an address bar, back, forward and reload.
 
 Usage:
@@ -28,7 +29,8 @@ Options:
                        and F6 between the interface and the page, and compare what the engine
                        and the window report with what each step should cause. Prints one line
                        per step. Exit code 0: every step did what it should; 1: one did not, or
-                       the check timed out.
+                       the check timed out. Each step is printed when it starts, and a check in
+                       the window that hangs is ended after 180 seconds, with the step it was in.
   --check-start-pages  Run the check that opening the window's own pages causes no network
                        request: open the welcome page, press Tab three times and Space to reach
                        and press Continue, which opens the new tab page. Exit code 0 only if the
@@ -70,9 +72,16 @@ Options:
                        coordinates as three decimals, and the page, told nothing while Settings
                        is in front of it, is told the place when Back shows it again. Needs
                        --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing       Open two pages of the program's own and type in the address field, one
+                       character at a time, with a bookmark and open tabs to suggest. Nothing may
+                       be sent while typing; the automated checks watch that with strace. Needs
+                       --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing-enter TEXT
+                       With --check-typing: at the end, type TEXT and press Enter.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
+                       A run that has not ended after 180 seconds ends with an error.
   --after-notification
                        With --screenshot and an address: wait until the page has been allowed
                        to show a notification and the window shows it, then take the picture.
@@ -85,6 +94,8 @@ Options:
                        in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
+                       the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
   --licences           Open the window on the page of third-party licences: the licences of the
                        packages this program is built from, with the tag or commit that its source
@@ -95,20 +106,27 @@ Options:
                        Write that page (HTML) to FILE and exit. No window is opened. With `-`, the
                        page is printed on standard output. It cannot be combined with another
                        option.
-  --colours NAME       The colours to draw the window in: system (the default: what the system
-                       says, which is light or dark, or a contrast theme on Windows), light,
+  --colours NAME       The colours to draw the window in: system (the default: what Settings
+                       says, or else the system, which is light or dark, or a contrast theme
+                       on Windows), light,
                        dark or high-contrast. The window's own colours only; pages are not
                        changed. docs/design/ux/palette.md says more.
+  --palette NAME       The palette of those colours, in place of the one chosen in Settings:
+                       fjord (the usual), birch, aurora or kaamos, which is dark only. High
+                       contrast is the same in every one.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
 Exit code 2: the command line was wrong, or the window could not be opened.
 
-Source code: https://github.com/Preckster/project-sisu
+Source code: ",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\n\
 Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0.
 `--licences` shows the licences of the packages it is built from, and the tag or commit that its
 source is at.
-";
+"
+);
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -124,6 +142,10 @@ pub struct Options {
     /// (`check_tabs.rs`).
     pub check_tabs: bool,
     pub check_tabs_again: bool,
+    /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
+    /// control, send this text with Enter at the end.
+    pub check_typing: bool,
+    pub check_typing_enter: Option<String>,
     pub screenshot: Option<PathBuf>,
     /// With a screenshot of a page: wait until a notification is shown before taking it (issue
     /// #333).
@@ -135,8 +157,12 @@ pub struct Options {
     pub profile: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Keep the system's title bar (`--system-title-bar`), and do not draw one.
+    pub system_title_bar: bool,
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
     pub colours: Choice,
+    /// Which of the four palettes (`--palette`).
+    pub palette: Option<Scheme>,
     /// Open the window on the page of third-party licences (`licences.rs`).
     pub licences: bool,
     /// Write that page to this file, or to standard output for `-`, and exit with no window.
@@ -163,13 +189,17 @@ impl Default for Options {
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
+            check_typing: false,
+            check_typing_enter: None,
             screenshot: None,
             after_notification: false,
             stats: false,
             lists: None,
             profile: None,
             size: (1100, 800),
+            system_title_bar: false,
             colours: Choice::System,
+            palette: None,
             licences: false,
             write_licences: None,
             downloads_folder: None,
@@ -178,6 +208,21 @@ impl Default for Options {
             check_system_location: false,
             check_place: false,
         }
+    }
+}
+
+impl Options {
+    /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
+    /// ends by itself once it has saved a picture.
+    pub fn has_time_limit(&self) -> bool {
+        self.screenshot.is_some() ||
+            self.check ||
+            self.check_start_pages ||
+            self.check_tabs ||
+            self.check_tabs_again ||
+            self.check_typing ||
+            self.check_downloads ||
+            self.check_place
     }
 }
 
@@ -201,6 +246,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-typing" => options.check_typing = true,
+            "--check-typing-enter" => {
+                let text = args.next().ok_or("--check-typing-enter needs a text")?;
+                options.check_typing_enter = Some(text);
+            },
             "--check-downloads" => options.check_downloads = true,
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
@@ -211,6 +261,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .ok_or("--downloads-folder needs the path of a folder")?;
                 options.downloads_folder = Some(PathBuf::from(path));
             },
+            "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
@@ -244,6 +295,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .ok_or_else(|| format!("--colours needs one of: {}", Choice::NAMES))?;
                 options.colours = Choice::parse(&name)
                     .ok_or_else(|| format!("{name:?} is not one of: {}", Choice::NAMES))?;
+            },
+            "--palette" => {
+                let name = args
+                    .next()
+                    .ok_or_else(|| format!("--palette needs one of: {}", Scheme::NAMES))?;
+                options.palette = Scheme::parse(&name)
+                    .map(Some)
+                    .ok_or_else(|| format!("{name:?} is not one of: {}", Scheme::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => {
@@ -299,6 +358,34 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
                  --profile DIR"
                     .to_string(),
+            );
+        }
+    }
+    if options.check_typing_enter.is_some() && !options.check_typing {
+        return Err("--check-typing-enter is a part of --check-typing".to_string());
+    }
+    if options.check_typing {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_downloads ||
+            options.check_place ||
+            options.check_location ||
+            options.check_system_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-typing opens its own pages, and runs alone: leave the address and the \
+                 other checks out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() {
+            return Err(
+                "--check-typing keeps its bookmark in a profile: give --profile DIR".to_string(),
             );
         }
     }
@@ -418,6 +505,16 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_title_bar_is_kept_only_when_it_is_asked_for() {
+        let kept = |args: &[&str]| match parse(args.iter().map(|arg| arg.to_string())) {
+            Ok(Command::Run(options)) => options.system_title_bar,
+            other => panic!("{other:?}"),
+        };
+        assert!(!kept(&[]));
+        assert!(kept(&["--system-title-bar"]));
+    }
 
     fn parse_all(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|arg| arg.to_string()))
@@ -570,6 +667,33 @@ mod tests {
     }
 
     #[test]
+    fn the_checks_and_the_runs_for_a_picture_have_a_time_limit() {
+        for args in [
+            &["--check"][..],
+            &["--check-start-pages"],
+            &["--check-tabs", "--profile", "folder"],
+            &["--check-tabs-again", "--profile", "folder"],
+            &[
+                "--check-downloads",
+                "--profile",
+                "folder",
+                "--downloads-folder",
+                "files",
+            ],
+            &["--check-place", "--profile", "folder"],
+            &["about:report", "--screenshot", "a.png"],
+            &["--screenshot", "a.png"],
+        ] {
+            let Ok(Command::Run(options)) = parse_all(args) else {
+                panic!("{args:?} is a run");
+            };
+            assert!(options.has_time_limit(), "{args:?}");
+        }
+        // A person's own start is never ended by the limit.
+        assert!(!Options::default().has_time_limit());
+    }
+
+    #[test]
     fn the_start_page_check_is_asked_for_alone() {
         let Ok(Command::Run(options)) =
             parse_all(&["--check-start-pages", "--screenshot", "a.png"])
@@ -650,6 +774,21 @@ mod tests {
         assert_eq!(options.colours, Choice::Variant(Variant::Dark));
         assert!(parse_all(&["--colours"]).is_err());
         assert!(parse_all(&["--colours", "blue"]).is_err());
+    }
+
+    #[test]
+    fn the_palette_is_chosen_by_name() {
+        let palette = |words: &[&str]| match parse_all(words) {
+            Ok(Command::Run(options)) => Ok(options.palette),
+            Ok(other) => panic!("not a run: {other:?}"),
+            Err(why) => Err(why),
+        };
+        assert_eq!(palette(&[]), Ok(None), "Settings chooses");
+        for scheme in Scheme::ALL {
+            assert_eq!(palette(&["--palette", scheme.name()]), Ok(Some(scheme)));
+        }
+        assert!(palette(&["--palette"]).is_err());
+        assert!(palette(&["--palette", "blue"]).is_err());
     }
 
     #[test]

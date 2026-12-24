@@ -18,7 +18,7 @@
 //! | --- | --- |
 //! | `RustRuntime::new(handle)`, `create_with_parent(parent)` | `js::rust::Runtime::new(handle)`, with the handle of the engine that the parent's `ParentRuntime` carries or the process's. |
 //! | `JS_AddExtraGCRootsTracer(trace_rust_roots)`: the roots of `ScriptThread`, of `trace_roots`, of the promise table (`trace_refcounted_objects`) and of `settings_stack::trace` | **None.** Boa finds its roots by counting: a handle outside the heap is one. `trace_roots`, the list of rooted objects, is not there on Boa (`script-bindings-memory.md`, section 1), the tables hold handles, and the settings stack holds `Dom`s. `runtime_is_alive` still says when the thread's tables are gone. |
-//! | `JS_SetSecurityCallbacks(SECURITY_CALLBACKS)` | `subsumes`: **none**: Boa has no compartments, and the principals are in the realm's host data (issue 5). `contentSecurityPolicyAllows` and `codeForEvalGets`: [`content_security_policy_allows`] and [`code_for_eval_gets`], **stubs marked `5`**: the engine asks them when script compiles a string (`eval`, `Function`), which no page without script does. Boa's hook for it is `HostHooks::ensure_can_compile_strings`, to be written when script runs. |
+//! | `JS_SetSecurityCallbacks(SECURITY_CALLBACKS)` | `subsumes`: **none**: Boa has no compartments, and the principals are in the realm's host data (issue 5). `contentSecurityPolicyAllows` and `codeForEvalGets`: [`content_security_policy_allows`] and [`code_for_eval_gets`], which the stand-in's host hooks call when script compiles a string (`eval`, `Function`): `js::jobs::check_compiled_strings_with`. WebAssembly is milestone 8's. |
 //! | `JS_InitDestroyPrincipalsCallback`, `JS_InitReadPrincipalsCallback` | **None**: principals in a structured clone are milestone 6d's, and a principal that a realm holds is dropped with the realm. |
 //! | `JS_SetGCCallback(debug_gc_callback)` (`thread_state::IN_GC`, debug) | **None.** `during_gc_collection` asks the collector (`js::gc::collection_in_progress`), which is what the assertions that `IN_GC` served ask. |
 //! | `SetGCSliceCallback(gc_slice_callback)` (`--debug gc-profile`) | **None**: Boa's collector is one stop-the-world pass without slices, so there is no slice to report. |
@@ -27,13 +27,13 @@
 //! | `InitConsumeStreamCallback(consume_stream, report_stream_error)` | **None**: `WebAssembly.compileStreaming` is milestone 8's. [`StreamConsumer`] is here because `trace.rs` names the type. |
 //! | `JobQueue::new()`, `set_on_context`, `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)` | The executor and the rejection hook that the context was made with (`js::jobs`): a job queue that [`job_queue`](super::job_queue) runs at a microtask checkpoint, and a hook that writes down what the engine tells the host about rejected promises. The promises it is told about are read into the global's state at each checkpoint (`start_rejection_tracker`, `notify_rejection_tracker`: issue 8, `boa/promise`). |
 //! | `RegisterScriptEnvironmentPreparer(invoke_script_environment_preparer)` (the engine runs a Rust closure in a script's settings) | **None**: Boa calls into Rust only from native functions, which are given the context and whose caller entered the settings (`run_a_script`). |
-//! | `EnsureModuleHooksInitialized` | **None** here: modules are milestone 6c's (`ModuleLoader` of the context). |
+//! | `EnsureModuleHooksInitialized` | `js::jobs::refuse_modules_with`: every `import()` rejects. Modules are milestone 6c's (`ModuleLoader` of the context). |
 //! | `set_gc_zeal_options` (`debugmozjs`) | `js_mem_gc_zeal_level` above 0 in a debug build: the collector collects at every allocation (`js::dom::collect_at_every_allocation`, milestone 2). SpiderMonkey's frequency has no counterpart: it is every allocation or none. |
 //! | `ContextOptionsRef`: asm.js, WebAssembly, `asyncStackCaptureDebuggeeOnly` | **None**: Boa has no asm.js; WebAssembly is Wasmtime's (milestone 8); async stacks are for the debugger, which is not built on Boa (D7). |
 //! | `JS_SetGlobalJitCompilerOption`, `JS_SetOffthreadIonCompilationEnabled`, `SetProcessBuildIdOp`, `DisableJitBackend` | **None**: Boa has no JIT and no machine code. |
 //! | `JS_SetGCParameter`: `js_mem_max` (`JSGC_MAX_BYTES`) | **None**: Boa's heap has no limit. |
 //! | `JS_SetGCParameter`: incremental, per zone, compacting, the slice budget | **None**: Boa's collector is not incremental, has no zones, and does not move objects. |
-//! | `JS_SetGCParameter`: the heap-growth parameters (`js_mem_gc_high_frequency_*`, `js_mem_gc_low_frequency_heap_growth`), the empty chunks, the malloc and urgent thresholds | **None**: Boa has one growth rule (a collection that leaves more than 70% of the threshold sets the next threshold to the live bytes over 70 and times 100) and a threshold of 1 MiB to start with, which `boa_gc::control` can change and no preference of Servo's names. |
+//! | `JS_SetGCParameter`: the heap-growth parameters (`js_mem_gc_high_frequency_*`, `js_mem_gc_low_frequency_heap_growth`), the empty chunks, the malloc and urgent thresholds | **None**: Boa has one growth rule (a collection that the allocator started sets the next threshold to three times the live bytes, at most 64 MiB above them and at least 16 MiB) and a threshold of 16 MiB to start with, which `boa_gc::control` can change and no preference of Servo's names. |
 //! | the native stack quota that `js::rust::Runtime::new` of `mozjs` sets (6 MiB) | The value stack and the depth of calls: `js::rust::limits::apply`. |
 //!
 //! What the runtime lacks on Boa that SpiderMonkey's has, as the memory reporter shows it: see [`get_reports`].
@@ -43,7 +43,10 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Weak;
 
 use js::context::JSContext;
+use js::jobs::StringsToCompile;
 use js::jsapi::JSObject;
+use js::jsval::{ObjectValue, UndefinedValue};
+use js::realm::CurrentRealm;
 use js::rust::{ParentRuntime, Runtime as RustRuntime, ThreadSafeJSContext, heap, limits};
 use malloc_size_of::MallocSizeOfOps;
 use malloc_size_of_derive::MallocSizeOf;
@@ -54,8 +57,14 @@ use servo_config::pref;
 
 use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
+use crate::boa::scripting::refuse_import;
+use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
+use crate::dom::bindings::conversions::root_from_object;
 use crate::dom::bindings::refcounted::LivePromiseReferences;
+use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::engine::handle::current_js_engine_handle;
 use crate::messaging::ScriptEventLoopSender;
 use crate::runtime::job_queue::{JobQueue, job_queue_clear};
@@ -114,6 +123,14 @@ impl Runtime {
         // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
         // reads them (issue 8, `boa/promise`).
         start_rejection_tracker(cx);
+        // Modules are milestone 6c's: `import()` rejects.
+        js::jobs::refuse_modules_with(cx, refuse_import);
+        // `JS_SetSecurityCallbacks`: what `eval` and `Function` may compile.
+        js::jobs::check_compiled_strings_with(
+            cx,
+            content_security_policy_allows,
+            code_for_eval_gets,
+        );
         limits::apply(cx);
         // SpiderMonkey's `set_gc_zeal_options`, with `debugmozjs`.
         if cfg!(debug_assertions) && pref!(js_mem_gc_zeal_level) > 0 {
@@ -215,29 +232,61 @@ pub(crate) fn get_reports(
 /// because `trace.rs` says that it has nothing to trace.
 pub(crate) struct StreamConsumer;
 
-/// Whether a script may compile a string (`eval`, `Function`) in `global`: the content security policy's check, and
-/// the one of Trusted Types (`can_compile_string_with_trusted_type`).
-///
-/// **A stub marked `5`.** SpiderMonkey asks it through `JSSecurityCallbacks` when script compiles a string; Boa's hook
-/// is `HostHooks::ensure_can_compile_strings`, which a realm of script's gets when script runs (milestone 5). No page
-/// without script compiles a string, so nothing asks it before then.
-#[expect(dead_code)]
-pub(crate) fn content_security_policy_allows(
-    _cx: &mut JSContext,
-    _global: &GlobalScope,
-    _code: &str,
-    _direct_eval: bool,
-) -> bool {
-    js::boa_stub!(
-        "the content security policy's check of the strings that script compiles",
-        "5"
+/// Whether a script may compile a string (`eval`, `Function`) in the current realm: the content security policy's
+/// check, and the one of Trusted Types (`can_compile_string_with_trusted_type`). What SpiderMonkey asks through
+/// `JSSecurityCallbacks`; Boa's hook is `HostHooks::ensure_can_compile_strings`, which the stand-in passes on here
+/// (`js::jobs::check_compiled_strings_with`). The refusal is reported to the global, and the hook throws.
+fn content_security_policy_allows(cx: &mut JSContext, strings: &StringsToCompile) -> bool {
+    let mut realm = CurrentRealm::assert(cx);
+    let global = GlobalScope::from_current_realm(&mut realm);
+    let cx: &mut JSContext = &mut realm;
+    // If we don't have any CSP checks to run, short-circuit all logic here
+    if global.call_on_csp_list(|csp_list| csp_list.is_none()) {
+        return true;
+    }
+
+    // Only whether a parameter is a `TrustedScript` matters; its string is in `parameter_strings`.
+    let parameter_args = strings
+        .parameter_objects
+        .iter()
+        .map(|&object| match trusted_script(cx, object) {
+            Some(script) => TrustedScriptOrString::TrustedScript(script),
+            None => TrustedScriptOrString::String(DOMString::new()),
+        })
+        .collect();
+    // What is not an object is no `TrustedScript`, so `undefined` stands for all of it.
+    rooted!(&in(cx) let mut body_arg = UndefinedValue());
+    if !strings.body_object.is_null() {
+        body_arg.set(ObjectValue(strings.body_object));
+    }
+
+    TrustedScript::can_compile_string_with_trusted_type(
+        cx,
+        &global,
+        DOMString::from(strings.code_string.clone()),
+        strings.compilation_type,
+        strings
+            .parameter_strings
+            .iter()
+            .map(|parameter| DOMString::from(parameter.clone()))
+            .collect(),
+        DOMString::from(strings.body_string.clone()),
+        parameter_args,
+        body_arg.handle(),
     )
 }
 
+/// The `TrustedScript` that `object` is, if it is one.
+#[expect(unsafe_code)]
+fn trusted_script(cx: &mut JSContext, object: *mut JSObject) -> Option<DomRoot<TrustedScript>> {
+    if object.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's object is alive during the call of the hook.
+    unsafe { root_from_object::<TrustedScript>(cx, object) }.ok()
+}
+
 /// The string that `eval` is given when its argument is a `TrustedScript` (its data).
-///
-/// **A stub marked `5`**, for the same reason as [`content_security_policy_allows`].
-#[expect(dead_code)]
-pub(crate) fn code_for_eval_gets(_cx: &mut JSContext, _code: &str) -> Option<String> {
-    js::boa_stub!("the string of a TrustedScript that eval is given", "5")
+fn code_for_eval_gets(cx: &mut JSContext, code: *mut JSObject) -> Option<String> {
+    trusted_script(cx, code).map(|script| String::from(&*script.data().str()))
 }

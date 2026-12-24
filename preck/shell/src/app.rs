@@ -32,7 +32,7 @@ use iced::widget::{
 use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Point, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse,
-    system, theme,
+    system, theme, touch,
 };
 use preck_blocker::hook::Hook;
 use preck_blocker::{Blocker, Named, Source, State};
@@ -56,7 +56,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
-use crate::focus::{self, Focus, QuestionStop};
+use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
 use crate::history::page::{Key as HistoryKey, Page as HistoryPage, Stop as HistoryStop};
 use crate::history::store::Store as HistoryStore;
@@ -82,23 +82,28 @@ use crate::settings::page::{
 };
 use crate::settings::profile::Context as SettingsContext;
 use crate::settings::window::{self as settings_window, Loaded};
+use crate::sidebar::{Scrolls, Stands, scrolled_by};
 use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
-use crate::suggest::{self as address_suggest, Row as Suggested};
+use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
+use crate::tab::group::GroupId;
+use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
-use crate::tab_row::{Hand, Row as TabRow};
+use crate::tab_row::Hand;
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, history, history_view,
-    licences, look, notice_view, notification_view, question_view, report_view, settings_view,
-    site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts,
+    group_view, history, history_view, licences, limit, look, menu_view, notice_view,
+    notification_view, question_view, report_view, settings_view, sidebar_view, site_view,
+    start_view, strings, suggest_view, tab_view,
 };
 
 mod address;
 mod bookmarks_page;
+mod chrome;
 mod command;
 mod downloads;
 mod events;
@@ -106,6 +111,7 @@ mod find;
 mod focus_keys;
 mod history_page;
 mod location;
+mod menu;
 mod notices;
 mod page_input;
 mod permissions;
@@ -113,6 +119,7 @@ mod pump;
 mod report;
 mod reveal;
 mod settings_page;
+mod sidebar;
 mod site_panel;
 mod startup;
 mod tabs;
@@ -120,7 +127,11 @@ mod tree;
 mod view;
 mod zoom;
 
-use self::view::{command_button, ring};
+use self::chrome::{Chrome, ChromeMessage};
+use self::tabs::follow_pointer;
+use self::view::{command_button, field_ring};
+use crate::title_bar::WindowButton;
+use crate::{frame, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -156,6 +167,7 @@ const STATUS_ID: &str = "status";
 /// The parts whose place is asked for, each with the id it has in Iced.
 fn surveyed_parts(
     tabs: usize,
+    groups: impl Iterator<Item = GroupId>,
     panel: Option<&crate::panel::Panel>,
     settings: usize,
 ) -> Vec<(widget::Id, Part)> {
@@ -173,12 +185,18 @@ fn surveyed_parts(
             parts.push((site_view::control_id(control), Part::PanelControl(control)));
         }
     }
-    for command in access::BUTTONS.into_iter().chain(access::PAGE_BUTTONS) {
+    for command in access::BUTTONS {
         parts.push((widget::Id::new(command.name()), Part::Button(command)));
     }
     parts.push((tab_view::new_tab_id(), Part::Button(Command::NewTab)));
+    for button in WindowButton::ALL {
+        parts.push((title_bar_view::id(button), Part::WindowButton(button)));
+    }
     for index in 0..tabs {
         parts.push((tab_view::tab_id(index), Part::Tab(index)));
+    }
+    for group in groups {
+        parts.push((group_view::label_id(group), Part::Group(group)));
     }
     for index in 0..settings {
         parts.push((settings_view::item_id(index), Part::Settings(index)));
@@ -209,6 +227,12 @@ struct Survey {
     /// How far that part has scrolled: Iced reports the places of what is in it as if it had
     /// not, and draws it moved.
     scroll: f32,
+    /// The same for the column of the sidebar, with the items of the settings page that stand
+    /// in it.
+    side_scroll: f32,
+    side_items: std::collections::HashSet<usize>,
+    /// Whether the sidebar is rows that scroll with the page.
+    narrow: bool,
     /// The same for the row of tabs, which scrolls sideways when they do not fit.
     tab_scroll: f32,
 }
@@ -220,16 +244,29 @@ impl Survey {
         };
         for (wanted, part) in &self.wanted {
             if wanted == id {
-                let moved = match part {
-                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index)
-                        if self.scrolled.contains(index) =>
-                    {
-                        self.scroll
+                let stands = match part {
+                    Part::Side(_) => Some(Stands::Column),
+                    Part::Settings(index) if self.side_items.contains(index) => {
+                        Some(Stands::Column)
                     },
-                    _ => 0.0,
+                    Part::Settings(index) | Part::Bookmarks(index) | Part::History(index) => {
+                        Some(if self.scrolled.contains(index) {
+                            Stands::Main
+                        } else {
+                            Stands::Above
+                        })
+                    },
+                    Part::DownloadsPage => Some(Stands::Above),
+                    Part::DownloadsPageStop(_) => Some(Stands::Main),
+                    _ => None,
+                };
+                let moved = match stands.and_then(|stands| scrolled_by(stands, self.narrow)) {
+                    Some(Scrolls::Column) => self.side_scroll,
+                    Some(Scrolls::Page) => self.scroll,
+                    None => 0.0,
                 };
                 let moved_x = match part {
-                    Part::Tab(_) => self.tab_scroll,
+                    Part::Tab(_) | Part::Group(_) => self.tab_scroll,
                     _ => 0.0,
                 };
                 self.found.parts.insert(
@@ -266,9 +303,13 @@ impl Operation<Surveyed> for Survey {
     ) {
         if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
             id == Some(&widget::Id::new(bookmarks_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(history_view::MAIN_ID))
+            id == Some(&widget::Id::new(history_view::MAIN_ID)) ||
+            id == Some(&widget::Id::new(download_view::MAIN_ID))
         {
             self.scroll = translation.y;
+        }
+        if id == Some(&widget::Id::new(sidebar_view::SIDE_ID)) {
+            self.side_scroll = translation.y;
         }
         if id == Some(&tab_view::scroll_id()) {
             self.tab_scroll = translation.x;
@@ -419,6 +460,8 @@ enum Message {
     OutsideQuestion,
     /// The left mouse button was pressed somewhere in the window.
     MousePressed,
+    /// Any mouse button, or a finger, went down: the ring of the keyboard goes.
+    PointerDown,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
     AddressFocused(bool),
     /// A key was pressed or released, or a mouse button was: whatever it did to the address
@@ -460,7 +503,7 @@ enum Message {
     /// Physical pixels to a logical one.
     Scale(f32),
     /// The window was given this width, in logical pixels.
-    Width(f32),
+    Width(f32, f32),
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -479,9 +522,11 @@ enum Message {
     /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>),
+    SystemContrast(Option<look::SystemColours>, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
+    /// A press on an entry of the sidebar of the four pages.
+    SidePressed(crate::sidebar::Entry),
     /// A key that only the settings page uses: an arrow, Alt+Down, Ctrl+F, text, Backspace.
     SettingsInput(SettingsInput),
     /// Every press of a key with its modifiers, written as the table of commands writes it
@@ -494,14 +539,28 @@ enum Message {
     BookmarksAct(BookmarkStop),
     /// A stop of the history page was pressed or clicked.
     HistoryAct(HistoryStop),
+    /// A press outside the open menu of a history row.
+    HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
+    /// A press began in the panel under the address field.
+    SuggestionsHeld,
+    /// A press is over: the left button was let go, or a finger left the screen.
+    SuggestionsLet,
+    /// Half a second has gone by since the field was typed in this many times.
+    TypingPaused(u64),
     /// The pointer moved over the row of tabs, this far from its left edge.
     TabsMoved(Point),
     /// The left button was pressed on a tab: it is shown, and a drag may begin.
     TabsPressed,
+    /// The left button was let go over the row of tabs.
+    TabsReleased,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
+    /// The pointer left the row of tabs.
+    TabsLeft,
+    /// The window's own title bar was used, or something about it changed (`chrome.rs`).
+    Chrome(ChromeMessage),
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
     /// so in the order of the press): a drag of a tab ends.
     PointerReleased,
@@ -523,6 +582,14 @@ enum Message {
     DownloadsPagePressed(usize),
     /// A click outside the downloads panel, which closes it and does nothing else.
     CloseDownloads,
+    /// The menu button was pressed with the pointer: the menu opens, or closes.
+    MenuButton,
+    /// A control of the menu was pressed with the pointer.
+    MenuPressed(crate::menu::Stop),
+    /// A click outside the menu, which closes it.
+    CloseMenu,
+    /// A click on the menu that is on none of its controls.
+    InMenu,
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -573,6 +640,7 @@ struct App {
     /// The width of the window in logical pixels: what it was opened with, then what Iced
     /// reports when it changes.
     window_width: f32,
+    window_height: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
     /// What the window tells screen readers.
@@ -599,14 +667,16 @@ struct App {
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
-    /// The picture of the button's shape, kept while what it is made from stays the same.
-    shape: Option<(site_view::ShapeKey, Handle)>,
     /// The panel was closed because the page changed under it (rule SP3), and the status says
     /// so until the next key or click.
     panel_closed_by_page: bool,
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
+    /// Whether the keyboard was the last to move it (`focus::led_by_keyboard`).
+    by_keyboard: bool,
+    /// Whether the system is set to show where the keyboard is at all times (Windows).
+    keyboard_cues: bool,
     /// What the system says about colours: light or dark (Iced reads it), and the contrast
     /// theme, if one is on (Windows).
     system: look::System,
@@ -667,25 +737,34 @@ struct App {
     history_items: Vec<HistoryItem>,
     /// The profile folder's file of the history, if there is a profile folder.
     history_store: Option<HistoryStore>,
-    /// The suggestions that the address field makes for what is typed (bookmarks and history),
-    /// and the row that is highlighted, while they are shown.
-    suggestions: Option<(Vec<Suggested>, Option<usize>)>,
-    /// The picture of the star, kept while what it is made from stays the same.
-    star_picture: Option<(bookmarks_view::StarKey, Handle)>,
+    /// The panel under the address field while it is open: what Enter will do, and the rows.
+    suggestions: Option<Suggestions>,
+    /// Whether a press that began in that panel still lasts.
+    suggestions_held: bool,
+    /// What a screen reader is told of that panel, once typing pauses (rule A5).
+    announced: address_suggest::Announced,
+    /// How many times the text of the field has been typed in, to know when it paused.
+    typed_count: u64,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
+    /// The label of a group that the left button was pressed on and not yet let go.
+    label_pressed: Option<GroupId>,
+    /// What the status says of the groups of tabs, until the next key or press.
+    tabs_said: Option<String>,
+    /// The window's own title bar, while it has one.
+    chrome: Option<Chrome>,
     /// The left button, and the tab it holds while it is down: perhaps being dragged.
     hand: Hand,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
-    /// The addresses of the tabs of last time that are not opened yet, after the first (rule
-    /// TB11), until the engine has started.
-    restore: Vec<String>,
-    /// The addresses of the tabs that were last written for the next start (rule TB11).
-    remembered: Vec<String>,
+    /// The tabs of last time and which of them the window started with (rules TB11 and GR11),
+    /// until the engine has started and the others are opened.
+    restore: Option<(SavedTabs, usize)>,
+    /// The tabs that were last written for the next start (rule TB11).
+    remembered: SavedTabs,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -694,6 +773,8 @@ struct App {
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
+    /// Whether the menu is open, and the line about an update (`app/menu.rs`).
+    menu: menu::MenuState,
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
@@ -732,19 +813,28 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     (Some(hook), site, Some(failed))
 }
 
+/// Whether the window draws its own title bar on this system.
+const OWN_TITLE_BAR: bool = cfg!(any(windows, target_os = "linux"));
+
 /// Opens the window and runs until it is closed. Returns when the window is gone.
 pub fn run(options: Options) -> iced::Result {
     let (width, height) = options.size;
+    let system_title_bar = options.system_title_bar || !OWN_TITLE_BAR;
     iced::application(move || App::boot(options.clone()), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(|app: &App| app.paint.theme())
+        .font(fonts::REGULAR_BYTES)
+        .font(fonts::BOLD_BYTES)
+        .default_font(fonts::REGULAR)
         .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
             // AccessKit's adapter must be attached before the window is first shown, so on a
             // system that has one the window is opened hidden and shown once it is attached.
             visible: !bridge::HIDE_UNTIL_INSTALLED,
+            // The window draws its own title bar unless the system's is asked for.
+            decorations: system_title_bar,
             ..window::Settings::default()
         })
         .run()
@@ -771,7 +861,9 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        follow_pointer(&mut self.tabs_pointer, &message);
         let task = self.handle(message);
+        self.tell_frame();
         // The engine is told when the page gains or loses the keyboard, so that a field of the
         // page shows its caret only while the person can type into it.
         self.tell_page_about_the_keyboard();
@@ -779,8 +871,6 @@ impl App {
         self.remember_tabs();
         // The connection of a page of ours is the one of a page that could not be loaded.
         self.site.set_failed(self.ours().is_some());
-        self.refresh_shape();
-        self.refresh_star();
         self.refresh_bookmarks();
         self.refresh_history();
         // What the page answered to the find bar, and the zoom that each page has (`app/find.rs`,
@@ -792,6 +882,10 @@ impl App {
             Some(moved) => Task::batch([task, moved]),
             None => task,
         };
+        // The menu is closed when the person leaves the tab (rule MN11).
+        if self.menu.on.is_some() && !self.menu_is_open() {
+            self.menu.on = None;
+        }
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -800,7 +894,58 @@ impl App {
         }
     }
 
+    /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
+    /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        let travels = match &message {
+            Message::Key(shortcut) => {
+                Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
+            },
+            Message::Chord(_) | Message::SettingsInput(_) => Some(false),
+            Message::PointerDown => {
+                self.note(Cause::Pointer);
+                None
+            },
+            Message::Platform(FromPlatform::Action(request))
+                if request.action == AccessAction::Focus =>
+            {
+                self.note(Cause::AssistiveTool);
+                None
+            },
+            _ => None,
+        };
+        let Some(travels) = travels else {
+            return self.act(message);
+        };
+        let before = self.keyboard_place();
+        let task = self.act(message);
+        let moved = before != self.keyboard_place();
+        self.note(Cause::Key { travels, moved });
+        task
+    }
+
+    /// The control that has the keyboard and, on the pages with stops of their own, which.
+    fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.settings.as_ref().map(SettingsPage::keyboard_place),
+            self.bookmarks.focus.clone(),
+            self.history.focus.clone(),
+        )
+    }
+
+    fn note(&mut self, cause: Cause) {
+        self.by_keyboard = focus::led_by_keyboard(self.by_keyboard, cause);
+        self.show_rings();
+    }
+
+    fn show_rings(&mut self) {
+        self.paint = self
+            .paint
+            .with_rings(self.by_keyboard || self.keyboard_cues);
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
@@ -821,37 +966,44 @@ impl App {
                 self.redraws += 1;
                 self.pump()
             },
-            Message::AddressEdited(typed) => {
-                // The suggestions follow the text typed or pasted (rule G3): nothing when it is
-                // empty, and no empty box when nothing matches.
-                let rows = address_suggest::suggest(
-                    &self.bookmarks.bookmarks,
-                    &self.history.history,
-                    &typed,
-                    history::now(),
-                );
-                self.suggestions = (!rows.is_empty()).then_some((rows, None));
-                let tab = self.tabs.active_mut();
-                tab.address = typed;
-                tab.address_edited = true;
-                tab.notice = None;
+            Message::AddressEdited(typed) => self.type_address(typed),
+            Message::TypingPaused(count) => {
+                self.typing_paused(count);
                 Task::none()
             },
             Message::Command(command) => self.run(command),
             Message::StarPressed => {
                 self.site.close_panel();
+                self.leave_menu();
                 let moved = self.set_focus(Focus::Star);
                 Task::batch([moved, self.bookmark_this_page()])
             },
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
             Message::HistoryAct(stop) => self.history_act(stop),
+            Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
+            Message::SuggestionsHeld => {
+                self.suggestions_held = true;
+                Task::none()
+            },
+            Message::SuggestionsLet => {
+                self.let_go_of_panel();
+                Task::none()
+            },
             Message::SettingsAct(act) => self.settings_act(act),
+            Message::SidePressed(entry) => self.press_side(entry),
             Message::SettingsInput(input) => self.settings_input(input),
             Message::Chord(chord) => self.chord(chord),
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
+            Message::TabsReleased => self.tabs_released(),
             Message::TabsMiddle => self.tabs_middle(),
+            // The pointer is no longer followed: `follow_pointer` has done that.
+            Message::TabsLeft => {
+                self.label_pressed = None;
+                Task::none()
+            },
+            Message::Chrome(message) => self.chrome_message(message),
             Message::PointerReleased => {
                 self.hand.release();
                 Task::none()
@@ -875,6 +1027,7 @@ impl App {
                 // control closes the panel without taking the keyboard back to its own button
                 // (rule SK3).
                 self.site.close_panel();
+                self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
                 Task::batch([moved, self.run(command)])
             },
@@ -886,6 +1039,15 @@ impl App {
                 Task::batch([moved, self.downloads_page_press(index)])
             },
             Message::CloseDownloads => self.close_downloads_panel(),
+            Message::MenuButton => self.toggle_menu(false),
+            Message::MenuPressed(stop) => self.menu_press(stop),
+            // A click outside the menu closes it. On a control, the control says where the
+            // keyboard goes; elsewhere it is back on the menu button.
+            Message::CloseMenu => {
+                self.leave_menu();
+                Task::none()
+            },
+            Message::InMenu => Task::none(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -902,6 +1064,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.tabs_said = None;
                 self.key(shortcut)
             },
             Message::PageKey(event) => {
@@ -913,8 +1076,13 @@ impl App {
                 Task::none()
             },
             Message::OutsideQuestion => self.press_outside_question(),
+            // Noted by `handle`.
+            Message::PointerDown => Task::none(),
             Message::MousePressed => {
                 self.panel_closed_by_page = false;
+                // What was said of the groups is over with the next press, wherever it is. A
+                // group folds when its label is let go, which is after this.
+                self.tabs_said = None;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
                 if matches!(self.focus, Focus::Stop(_)) &&
@@ -945,10 +1113,20 @@ impl App {
                     // The field took the keyboard from a click on itself: the panel is closed,
                     // and the keyboard is not taken back to the site button (rule SK3).
                     self.site.close_panel();
+                    // At rest the field shows a shorter text than the one it holds, so a press
+                    // that gives it the keyboard selects the whole address, which can then be
+                    // read and copied (section 3.1 of the address field).
+                    let came = self.focus != Focus::Address;
                     self.focus = Focus::Address;
+                    if came {
+                        return operation::select_all(ADDRESS_ID);
+                    }
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
-                    self.suggestions = None;
+                    // A press that began in the panel keeps it until it is over.
+                    if !self.suggestions_held {
+                        self.close_panel_of_field();
+                    }
                 }
                 Task::none()
             },
@@ -1046,11 +1224,17 @@ impl App {
                 }
                 Task::none()
             },
-            Message::Width(width) => {
-                // Only the toolbar depends on it (the three buttons to the window's own pages
-                // move to a row of their own in a narrow window), and Iced draws it again.
+            Message::Width(width, height) => {
+                // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
-                Task::none()
+                self.window_height = height;
+                // The buttons of the title bar stand at the right edge: their places in the
+                // tree are looked for again.
+                if self.chrome.is_some() && self.access.attached {
+                    Task::batch([self.ask_maximised(), self.survey()])
+                } else {
+                    self.ask_maximised()
+                }
             },
             Message::Screenshot(screenshot) => {
                 if let Some(bench) = self.bench.take() {
@@ -1071,7 +1255,17 @@ impl App {
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
-                window::run(id, |window| bridge::install(window)).map(Message::AccessAttached)
+                limit::step("attaching the accessibility adapter");
+                let own_title_bar = self.chrome.is_some();
+                window::run(id, move |window| {
+                    // AccessKit's adapter first: it must be attached before the window is shown.
+                    let attached = bridge::install(window);
+                    if own_title_bar && let Err(error) = frame::install(window) {
+                        eprintln!("preck-shell: the title bar: {error}");
+                    }
+                    attached
+                })
+                .map(Message::AccessAttached)
             },
             Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
@@ -1087,6 +1281,7 @@ impl App {
                     eprintln!("preck-shell: AccessKit's adapter is attached to the window");
                 }
                 // The window was opened hidden for the adapter's sake. Show it now.
+                limit::step("showing the window");
                 let show = match self.access.window {
                     Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
                         window::set_mode(id, window::Mode::Windowed)
@@ -1130,9 +1325,15 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast) => {
+            Message::SystemContrast(contrast, cues) => {
                 self.system.contrast = contrast;
+                self.keyboard_cues = cues;
                 self.restyle();
+                let facts = self.settings_facts();
+                if let Some(page) = self.settings.as_mut() {
+                    page.facts = facts;
+                }
+                self.refresh_settings();
                 Task::none()
             },
         }

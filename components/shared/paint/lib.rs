@@ -42,7 +42,7 @@ use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
     ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceKey, FontInstanceOptions,
-    FontKey, ImageData, ImageDescriptor, ImageKey, NativeFontHandle,
+    FontKey, ImageData, ImageDescriptor, ImageFormat, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId,
 };
 
@@ -134,6 +134,19 @@ pub enum PaintMessage {
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
         /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
         display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+    },
+    /// A [`PaintMessage::SendDisplayList`] with its data in the place of the channels: what the
+    /// first process makes of one that a content process sent, once it has read the data, so
+    /// that the thread that paints waits for no content process. Only the first process sends it.
+    DisplayListReceived {
+        /// The [`WebViewId`] that this display list belongs to.
+        webview_id: WebViewId,
+        /// A descriptor of this display list used to construct this display list from raw data.
+        display_list_descriptor: BuiltDisplayListDescriptor,
+        /// The information about the display list.
+        display_list_info: Box<PaintDisplayListInfo>,
+        /// The serialized `DisplayListPayload`.
+        display_list_data: SerializableDisplayListPayload,
     },
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
@@ -636,6 +649,8 @@ pub struct WebRenderExternalImageHandlers {
     /// This is shared with the WebGL, WebGPU, and hardware-accelerated media threads and
     /// all other instances of [`WebRenderExternalImageHandlers`] -- one per WebRender instance.
     id_manager: WebRenderExternalImageIdManager,
+    /// The images that WebRender has locked and not unlocked yet, one entry for each lock.
+    locked_images: Vec<(ExternalImageId, WebRenderImageHandlerType)>,
 }
 
 impl WebRenderExternalImageHandlers {
@@ -645,6 +660,7 @@ impl WebRenderExternalImageHandlers {
             media_handler: Default::default(),
             webgpu_handler: Default::default(),
             id_manager,
+            locked_images: Default::default(),
         }
     }
 
@@ -670,63 +686,101 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
     /// image content.
     /// The WR client should not change the image content until the
     /// unlock() call.
+    ///
+    /// An image that nobody has made, or that is gone, is [`ExternalImageSource::Invalid`]:
+    /// WebRender draws the frame without it.
     fn lock(
         &mut self,
         key: ExternalImageId,
         _channel_index: u8,
         _is_composited: bool,
     ) -> ExternalImage<'_> {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
-        match handler_type {
-            WebRenderImageHandlerType::WebGl => {
-                let (source, size) = self.webgl_handler.as_mut().unwrap().lock(key.0);
-                let texture_id = match source {
-                    ExternalImageSource::NativeTexture(b) => b,
-                    _ => panic!("Wrong type"),
-                };
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source: ExternalImageSource::NativeTexture(texture_id),
-                }
-            },
-            WebRenderImageHandlerType::Media => {
-                let (source, size) = self.media_handler.as_mut().unwrap().lock(key.0);
-                let texture_id = match source {
-                    ExternalImageSource::NativeTexture(b) => b,
-                    _ => panic!("Wrong type"),
-                };
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source: ExternalImageSource::NativeTexture(texture_id),
-                }
-            },
-            WebRenderImageHandlerType::WebGpu => {
-                let (source, size) = self.webgpu_handler.as_mut().unwrap().lock(key.0);
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source,
-                }
-            },
+        let handler_type = self.id_manager.get(&key);
+        let handler = match handler_type {
+            Some(WebRenderImageHandlerType::WebGl) => self.webgl_handler.as_mut(),
+            Some(WebRenderImageHandlerType::Media) => self.media_handler.as_mut(),
+            Some(WebRenderImageHandlerType::WebGpu) => self.webgpu_handler.as_mut(),
+            None => None,
+        };
+        let (Some(handler_type), Some(handler)) = (handler_type, handler) else {
+            warn!("Leaving out an external image that is not known: {key:?}");
+            return ExternalImage {
+                uv: TexelRect::new(0.0, 0.0, 0.0, 0.0),
+                source: ExternalImageSource::Invalid,
+            };
+        };
+        self.locked_images.push((key, handler_type));
+        let (source, size) = handler.lock(key.0);
+        ExternalImage {
+            uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
+            source,
         }
     }
 
     /// Unlock the external image. The WR should not read the image
     /// content after this call.
+    ///
+    /// This goes by what was locked and not by the images that there are now: one may have been
+    /// removed since, and its handler still has to let go of it.
     fn unlock(&mut self, key: ExternalImageId, _channel_index: u8) {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
-        match handler_type {
-            WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut().unwrap().unlock(key.0),
-            WebRenderImageHandlerType::Media => self.media_handler.as_mut().unwrap().unlock(key.0),
-            WebRenderImageHandlerType::WebGpu => {
-                self.webgpu_handler.as_mut().unwrap().unlock(key.0)
-            },
+        let Some(index) = self
+            .locked_images
+            .iter()
+            .position(|(locked, _)| *locked == key)
+        else {
+            return;
         };
+        let (_, handler_type) = self.locked_images.swap_remove(index);
+        let handler = match handler_type {
+            WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut(),
+            WebRenderImageHandlerType::Media => self.media_handler.as_mut(),
+            WebRenderImageHandlerType::WebGpu => self.webgpu_handler.as_mut(),
+        };
+        if let Some(handler) = handler {
+            handler.unlock(key.0);
+        }
+    }
+}
+
+/// Whether an image that `descriptor` describes lies within `length` bytes of pixels, in a format
+/// that the engine makes images in. If not, the error says why.
+///
+/// WebRender takes the descriptor's word for all of this, so it is compared before WebRender is
+/// given an image of a process that is not trusted.
+pub fn check_image_descriptor(
+    descriptor: &ImageDescriptor,
+    length: usize,
+) -> Result<(), &'static str> {
+    let bytes_per_pixel = match descriptor.format {
+        ImageFormat::R8 | ImageFormat::BGRA8 | ImageFormat::RGBA8 => {
+            i64::from(descriptor.format.bytes_per_pixel())
+        },
+        ImageFormat::R16 |
+        ImageFormat::RG8 |
+        ImageFormat::RG16 |
+        ImageFormat::RGBAF32 |
+        ImageFormat::RGBAI32 => return Err("its format is not one of the engine's"),
+    };
+    let width = i64::from(descriptor.size.width);
+    let height = i64::from(descriptor.size.height);
+    if width <= 0 || height <= 0 {
+        return Err("it has no pixels");
+    }
+    if descriptor.offset < 0 {
+        return Err("it begins before its data");
+    }
+    let row = width * bytes_per_pixel;
+    let stride = descriptor.stride.map_or(row, i64::from);
+    if stride < row {
+        return Err("its rows overlap");
+    }
+    // The last row needs no more than its pixels. WebRender counts these bytes in an `i32`.
+    let end = (height - 1)
+        .checked_mul(stride)
+        .and_then(|rows| rows.checked_add(row + i64::from(descriptor.offset)));
+    match end {
+        Some(end) if end <= i64::from(i32::MAX) && end as usize <= length => Ok(()),
+        _ => Err("it is larger than its data"),
     }
 }
 
@@ -740,6 +794,8 @@ pub enum ImageUpdate {
         SerializableImageData,
         bool, /* is_animated_image */
     ),
+    /// Register many new images at once.
+    AddImages(ImageBundle),
     /// Delete a previously registered image registration.
     DeleteImage(ImageKey),
     /// Update an existing image registration.
@@ -763,6 +819,10 @@ impl Debug for ImageUpdate {
                 .field(image_desc)
                 .field(is_animated_image)
                 .finish(),
+            Self::AddImages(bundle) => f
+                .debug_tuple("AddImages")
+                .field(&bundle.images.len())
+                .finish(),
             Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
             Self::UpdateImage(image_key, image_desc, _, epoch) => f
                 .debug_tuple("UpdateImage")
@@ -776,6 +836,48 @@ impl Debug for ImageUpdate {
                 .field(image_desc)
                 .finish(),
         }
+    }
+}
+
+/// New images whose pixels share one piece of memory.
+///
+/// Between processes every [`GenericSharedMemory`] takes a file descriptor, and the receiving
+/// process holds it until the message is handled. A message cannot have more than 64 of them,
+/// and a process often not more than 1024, so many small images must not take one each.
+#[derive(Deserialize, Serialize)]
+pub struct ImageBundle {
+    /// The images with the number of their bytes, in the order in which these are in `bytes`.
+    images: Vec<(ImageKey, ImageDescriptor, usize)>,
+    bytes: GenericSharedMemory,
+}
+
+impl ImageBundle {
+    pub fn new(images: Vec<(ImageKey, ImageDescriptor, Vec<u8>)>) -> Self {
+        let mut bytes = Vec::with_capacity(images.iter().map(|(.., data)| data.len()).sum());
+        let images = images
+            .into_iter()
+            .map(|(key, descriptor, data)| {
+                bytes.extend_from_slice(&data);
+                (key, descriptor, data.len())
+            })
+            .collect();
+        Self {
+            images,
+            bytes: GenericSharedMemory::from_vec(bytes),
+        }
+    }
+
+    /// The images with their pixels. This ends early if there are fewer bytes than the sender
+    /// says, which may be a process that is not trusted.
+    pub fn iter(&self) -> impl Iterator<Item = (ImageKey, ImageDescriptor, &[u8])> {
+        let mut remaining_bytes = &self.bytes[..];
+        self.images
+            .iter()
+            .map_while(move |(key, descriptor, length)| {
+                let (data, rest) = remaining_bytes.split_at_checked(*length)?;
+                remaining_bytes = rest;
+                Some((*key, *descriptor, data))
+            })
     }
 }
 
@@ -846,5 +948,182 @@ impl PinchZoomInfos {
             zoom_factor: Scale::identity(),
             rect: Rect::from_size(size),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use webrender_api::units::DeviceIntSize;
+    use webrender_api::{IdNamespace, ImageDescriptorFlags};
+
+    use super::*;
+
+    fn image(id: u32, data: &[u8]) -> (ImageKey, ImageDescriptor, Vec<u8>) {
+        let descriptor = ImageDescriptor::new(
+            data.len() as i32,
+            1,
+            ImageFormat::R8,
+            ImageDescriptorFlags::empty(),
+        );
+        (ImageKey::new(IdNamespace(1), id), descriptor, data.to_vec())
+    }
+
+    fn contents(bundle: &ImageBundle) -> Vec<(u32, i32, Vec<u8>)> {
+        bundle
+            .iter()
+            .map(|(key, descriptor, data)| (key.1, descriptor.size.width, data.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn bundled_images_keep_their_pixels() {
+        let bundle = ImageBundle::new(vec![
+            image(1, &[1, 2, 3]),
+            image(2, &[4]),
+            image(3, &[5, 6]),
+        ]);
+        assert_eq!(
+            contents(&bundle),
+            [(1, 3, vec![1, 2, 3]), (2, 1, vec![4]), (3, 2, vec![5, 6])]
+        );
+        assert!(contents(&ImageBundle::new(vec![])).is_empty());
+    }
+
+    #[test]
+    fn bundle_with_too_few_bytes_ends_early() {
+        let mut bundle = ImageBundle::new(vec![image(1, &[1, 2]), image(2, &[3]), image(3, &[4])]);
+        bundle.images[1].2 = usize::MAX;
+        assert_eq!(contents(&bundle), [(1, 2, vec![1, 2])]);
+    }
+
+    /// 4 by 3 pixels of 4 bytes, one after the other.
+    fn small() -> ImageDescriptor {
+        ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
+    }
+
+    #[test]
+    fn a_descriptor_whose_data_holds_the_image_is_accepted() {
+        assert_eq!(check_image_descriptor(&small(), 48), Ok(()));
+        assert_eq!(check_image_descriptor(&small(), 1000), Ok(()));
+        for (format, length) in [(ImageFormat::R8, 12), (ImageFormat::RGBA8, 48)] {
+            let descriptor = ImageDescriptor { format, ..small() };
+            assert_eq!(check_image_descriptor(&descriptor, length), Ok(()));
+        }
+        // The last row needs no more than its pixels.
+        let descriptor = ImageDescriptor {
+            stride: Some(20),
+            offset: 8,
+            ..small()
+        };
+        assert_eq!(check_image_descriptor(&descriptor, 8 + 2 * 20 + 16), Ok(()));
+    }
+
+    #[test]
+    fn a_descriptor_whose_data_does_not_hold_the_image_is_refused() {
+        const LARGER: &str = "it is larger than its data";
+        let refused = |descriptor: ImageDescriptor, length: usize| {
+            check_image_descriptor(&descriptor, length).expect_err("refused")
+        };
+        assert_eq!(refused(small(), 47), LARGER);
+
+        let offset = |offset| ImageDescriptor { offset, ..small() };
+        assert_eq!(refused(offset(1), 48), LARGER);
+        assert_eq!(refused(offset(i32::MAX), 48), LARGER);
+        assert_eq!(refused(offset(-1), 48), "it begins before its data");
+
+        let stride = |stride| ImageDescriptor {
+            stride: Some(stride),
+            ..small()
+        };
+        assert_eq!(refused(stride(17), 49), LARGER);
+        assert_eq!(refused(stride(i32::MAX), 48), LARGER);
+        for short in [15, 0, -16, i32::MIN] {
+            assert_eq!(refused(stride(short), 48), "its rows overlap");
+        }
+
+        let size = |width, height| ImageDescriptor {
+            size: DeviceIntSize::new(width, height),
+            ..small()
+        };
+        for (width, height) in [(0, 3), (4, 0), (-4, 3), (4, -3), (-4, -3)] {
+            assert_eq!(refused(size(width, height), 48), "it has no pixels");
+        }
+        // 2^32 bytes, which are 0 in 32 bits.
+        assert_eq!(refused(size(1 << 15, 1 << 15), 48), LARGER);
+        // More than an `i64` holds.
+        assert_eq!(refused(size(i32::MAX, i32::MAX), 48), LARGER);
+        // 2^31 bytes: one more than WebRender can count, however long the data is.
+        assert_eq!(refused(size(1 << 15, 1 << 14), usize::MAX), LARGER);
+
+        for format in [
+            ImageFormat::R16,
+            ImageFormat::RG8,
+            ImageFormat::RG16,
+            ImageFormat::RGBAF32,
+            ImageFormat::RGBAI32,
+        ] {
+            assert_eq!(
+                refused(ImageDescriptor { format, ..small() }, 1 << 20),
+                "its format is not one of the engine's"
+            );
+        }
+    }
+
+    /// Has a texture for each image, and writes down what it is asked.
+    struct Textures(Arc<Mutex<Vec<(&'static str, u64)>>>);
+
+    impl WebRenderExternalImageApi for Textures {
+        fn lock(&mut self, id: u64) -> (ExternalImageSource<'_>, UntypedSize2D<i32>) {
+            self.0.lock().unwrap().push(("lock", id));
+            (
+                ExternalImageSource::NativeTexture(7),
+                UntypedSize2D::new(4, 3),
+            )
+        }
+
+        fn unlock(&mut self, id: u64) {
+            self.0.lock().unwrap().push(("unlock", id));
+        }
+    }
+
+    #[test]
+    fn an_external_image_that_is_not_known_is_left_out() {
+        let mut id_manager = WebRenderExternalImageIdManager::default();
+        let mut handlers = WebRenderExternalImageHandlers::new(id_manager.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        handlers.set_handler(
+            Box::new(Textures(asked.clone())),
+            WebRenderImageHandlerType::Media,
+        );
+        let is_left_out = |handlers: &mut WebRenderExternalImageHandlers, id| {
+            let left_out = matches!(
+                handlers.lock(id, 0, false).source,
+                ExternalImageSource::Invalid
+            );
+            handlers.unlock(id, 0);
+            left_out
+        };
+
+        assert!(is_left_out(&mut handlers, ExternalImageId(1000)));
+        // A kind of image that nothing in this window answers for.
+        let without_handler = id_manager.next_id(WebRenderImageHandlerType::WebGl);
+        assert!(is_left_out(&mut handlers, without_handler));
+
+        let known = id_manager.next_id(WebRenderImageHandlerType::Media);
+        let image = handlers.lock(known, 0, false);
+        assert!(matches!(
+            image.source,
+            ExternalImageSource::NativeTexture(7)
+        ));
+        assert_eq!(image.uv, TexelRect::new(0.0, 3.0, 4.0, 0.0));
+
+        // It is removed while it is locked: its handler is still told of the end of the lock.
+        id_manager.remove(&known);
+        handlers.unlock(known, 0);
+        assert!(is_left_out(&mut handlers, known), "it is gone");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [("lock", known.0), ("unlock", known.0)]
+        );
     }
 }

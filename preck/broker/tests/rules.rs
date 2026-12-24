@@ -21,11 +21,13 @@ use embedder_traits::{
     ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
 };
 use hyper_serde::Serde;
+use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer, RequestBuilder,
-    RequestClient, RequestMode,
+    BodySource, Destination, InsecureRequestsPolicy, Origin, PreloadId, PreloadKey,
+    PreloadedResources, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestClient,
+    RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -67,10 +69,13 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
     url.origin()
 }
 
-/// A process that holds one site and nothing else.
+/// A process that holds one site: the pages that the tests navigate, in one tab.
 fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    for page in [PAGE, pipeline(2), pipeline(3), pipeline(4)] {
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
+    }
     record
 }
 
@@ -442,6 +447,34 @@ fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
     );
 }
 
+/// Check 2, the handle of a cache: `cache_api_is_on` in `src/storage.rs`. What is sent through the
+/// handle does not come past a gate, so no process is given one while the Cache API is off, not
+/// even for its own origin and a bottle of its own.
+#[test]
+fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let record = holding_one_site();
+    record.grant_bottle(41);
+    let (callback, _answers) = GenericCallback::new_blocking().expect("a callback");
+    let open = CacheStorageThreadMessage::OpenCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: proxy(41),
+        origin: origin(&own()),
+    };
+    let refused = storage::check_cache_storage(&record, &open).expect_err("the Cache API is off");
+    assert_eq!(refused.message, "OpenCache");
+    assert!(
+        refused.reason.contains("the Cache API is off"),
+        "{}",
+        refused.reason
+    );
+    // The gate's rule drops it and counts it.
+    assert!(storage::cache_storage_rule(&record, open).is_none());
+    assert_eq!(record.refused(), 1);
+}
+
 /// Check 3, bottles: `bottle_of` in `src/storage.rs`.
 #[test]
 fn check_3_a_bottle_that_the_first_process_did_not_give_is_refused() {
@@ -566,6 +599,105 @@ fn check_4_a_file_request_from_a_page_that_is_not_a_file_page_is_refused() {
     assert!(resource::check(&record, &fetch("file:///home/user/picture.png")).is_ok());
 }
 
+/// Check 40, the browser's own addresses: `no_address_of_the_browser` in `src/resource.rs`.
+///
+/// A process that has been taken over asks for `chrome:allowcert` with a body that it never
+/// writes. The request is not passed on, so the network never asks for the body.
+#[test]
+fn check_40_a_content_process_cannot_ask_for_the_address_that_allows_a_certificate() {
+    let record = holding_one_site();
+    // It does not matter what else the process holds.
+    record.hold_url(&url("file:///home/user/page.html"));
+
+    let builder = |at: &str| {
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url(at)).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(origin(&own()))
+        // A mode with which the network would run the handler.
+        .mode(RequestMode::NoCors)
+    };
+    let callback = || {
+        let (sender, receiver) = mpsc::channel();
+        let callback = GenericCallback::new(move |message| {
+            let _ = sender.send(message.expect("an answer that reads"));
+        })
+        .expect("a callback");
+        (callback, receiver)
+    };
+
+    for at in [
+        "chrome:allowcert",
+        "chrome://allowcert",
+        "chrome:allowcert?a#b",
+    ] {
+        let (body_sender, body_receiver) = ipc::channel().expect("a channel");
+        let (callback, received) = callback();
+        let request = builder(at).body(Some(RequestBody::new(
+            body_sender,
+            BodySource::Object,
+            None,
+        )));
+        let passed = resource::rule(
+            &record,
+            CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback)),
+        );
+        assert!(passed.is_none(), "{at} was passed on to the network");
+        let answer = received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the process is answered");
+        assert!(
+            matches!(
+                &answer,
+                FetchResponseMsg::ProcessResponse(_, Err(NetworkError::ResourceLoadError(reason)))
+                    if reason.contains("refused by the broker") &&
+                        reason.contains("not for a content process")
+            ),
+            "{at}: {answer:?}"
+        );
+        assert!(
+            body_receiver.try_recv().is_err(),
+            "{at}: the first process asked for the body"
+        );
+    }
+
+    // The network fetches the last address of the list, not `url`.
+    let listed = CoreResourceMsg::Fetch(
+        builder("http://www.own.example/").url_list(vec![
+            UrlWithBlobClaim::for_url(url("chrome:allowcert")).expect("not a blob address"),
+        ]),
+        FetchChannels::Prefetch,
+    );
+    let refused = resource::check(&record, &listed).expect_err("chrome: in the address list");
+    assert!(
+        refused.reason.contains("chrome:allowcert"),
+        "{}",
+        refused.reason
+    );
+
+    // The request of a redirect.
+    let (callback, _received) = callback();
+    let redirect = CoreResourceMsg::FetchRedirect(
+        builder("chrome:allowcert"),
+        net_traits::response::ResponseInit {
+            url: url("http://www.own.example/"),
+            headers: http::HeaderMap::new(),
+            status_code: 302,
+            referrer: None,
+            location_url: None,
+        },
+        callback,
+    );
+    let refused = resource::check(&record, &redirect).expect_err("a redirect of a chrome: request");
+    assert!(
+        refused.reason.contains("not for a content process"),
+        "{}",
+        refused.reason
+    );
+}
+
 /// Check 7, on whose behalf a request is made: `made_for_a_held_origin` in `src/resource.rs`.
 #[test]
 fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refused() {
@@ -667,6 +799,11 @@ fn check_7_a_request_made_for_an_origin_that_the_process_does_not_hold_is_refuse
     // hold another.
     let by_ip = ProcessRecord::quiet("test");
     by_ip.hold_url(&url("http://127.0.0.1:8000/page.html"));
+    by_ip.hold_pipeline(
+        PAGE,
+        TEST_WEBVIEW_ID,
+        &url("http://127.0.0.1:8000/page.html"),
+    );
     assert!(
         resource::check(&by_ip, &fetch(request_for(&url("http://127.0.0.1:9000/")))).is_ok(),
         "the same host on another port is the same site"
@@ -1299,7 +1436,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     // The redirect that was followed is not followed again.
     let (again, answered) = redirect_to(
         "http://www.own.example/redirect.html",
-        Some(Ok(elsewhere.clone())),
+        Some(Ok(elsewhere)),
         RequestMode::Navigate,
     );
     assert!(resource::rule(&record, again).is_none());
@@ -1337,6 +1474,9 @@ fn check_8_a_redirect_to_a_file_address_gives_no_file_page() {
 fn process_of_a_frame_of_another_site() -> std::sync::Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("frame");
     record.hold_url(&other());
+    for page in [PAGE, pipeline(2)] {
+        record.hold_pipeline_as(page, TEST_WEBVIEW_ID, &other(), true, true);
+    }
     record.name_page(PAGE, &other());
     record
 }
@@ -1358,7 +1498,9 @@ fn frame_request(
     .pipeline_id(Some(pipeline))
     .redirect_mode(RedirectMode::Manual);
     let builder = if as_client {
-        builder.client(client_of(Origin::Origin(origin(for_origin))))
+        let mut client = client_of(Origin::Origin(origin(for_origin)));
+        client.is_nested_browsing_context = true;
+        builder.client(client)
     } else {
         builder.origin(origin(for_origin))
     };
@@ -1654,6 +1796,261 @@ fn check_12_a_cookie_bearing_cross_site_answer_that_is_opaque_reaches_the_proces
         .send(FetchResponseMsg::ProcessResponseChunk(id, body.into()))
         .expect("the body");
     assert_eq!(received.try_iter().count(), 2);
+}
+
+/// Check 12, whichever mode the request names, and whether or not its client names an answer that
+/// was kept: `watch` in `src/resource.rs`. The network answers a request whose client names a kept
+/// answer (a preload) with that answer, opaque if the request that it was kept for was `no-cors`,
+/// and does not compare the modes; a service worker could answer opaquely as well.
+#[test]
+fn check_12_an_opaque_answer_is_filtered_for_a_request_of_any_mode() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let kept_at = "https://shop.other.example/account.json";
+    let body: &'static [u8] = b"{\"name\":\"Ada\",\"balance\":100}";
+    let asked = |mode: RequestMode, names_a_kept_answer: bool| {
+        let (message, received) = watched_fetch(kept_at, mode);
+        let CoreResourceMsg::Fetch(builder, channels) = message else {
+            unreachable!("a fetch")
+        };
+        let mut client = client_of(Origin::Origin(origin(&own())));
+        if names_a_kept_answer {
+            let kept = PreloadId::default();
+            record.keep_answer(&kept);
+            client
+                .preloaded_resources
+                .insert(PreloadKey::new(&builder), kept);
+        }
+        let message = CoreResourceMsg::Fetch(builder.client(client), channels);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        (network, received)
+    };
+    let answer = |network: &GenericCallback<FetchResponseMsg>, metadata: FetchMetadata| {
+        for message in [
+            FetchResponseMsg::ProcessResponse(id, Ok(metadata)),
+            FetchResponseMsg::ProcessResponseChunk(id, body.into()),
+            FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ),
+        ] {
+            network.send(message).expect("the answer");
+        }
+    };
+    let json = || {
+        let mut metadata = Metadata::default(url(kept_at));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata
+    };
+    for (mode, names_one) in [
+        (RequestMode::SameOrigin, true),
+        (RequestMode::CorsMode, true),
+        (RequestMode::NoCors, true),
+        (RequestMode::SameOrigin, false),
+        (RequestMode::CorsMode, false),
+        (RequestMode::NoCors, false),
+    ] {
+        // Another site's opaque answer: nothing of it goes on.
+        let (network, received) = asked(mode.clone(), names_one);
+        answer(
+            &network,
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Opaque,
+                unsafe_: json(),
+            },
+        );
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        assert!(
+            matches!(
+                all[..],
+                [
+                    FetchResponseMsg::ProcessResponse(_, Err(_)),
+                    FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)
+                ]
+            ),
+            "{mode:?}, {names_one}: {all:?}"
+        );
+        // An answer of the page's own site or allowed by CORS, an ordinary preload among them, is
+        // the page's to read, and goes on whole.
+        let exposed = || net_traits::ExposedMetadata::from(json());
+        for readable in [
+            FetchMetadata::Unfiltered(json()),
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Basic(exposed()),
+                unsafe_: json(),
+            },
+            FetchMetadata::Filtered {
+                filtered: FilteredMetadata::Cors(exposed()),
+                unsafe_: json(),
+            },
+        ] {
+            let said = format!("{readable:?}");
+            let (network, received) = asked(mode.clone(), names_one);
+            answer(&network, readable);
+            let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+            let [
+                FetchResponseMsg::ProcessResponse(_, Ok(metadata)),
+                FetchResponseMsg::ProcessResponseChunk(_, chunk),
+                FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _),
+            ] = &all[..]
+            else {
+                panic!("{mode:?}: {all:?}")
+            };
+            assert_eq!(format!("{metadata:?}"), said, "{mode:?}");
+            assert_eq!(chunk[..], *body, "{mode:?}");
+        }
+    }
+}
+
+/// Check 12, the ways to send a request whose answer is not filtered: a navigation, and the
+/// redirect of one, name no kept answer (`a_navigation_names_no_kept_answer` in
+/// `src/resource.rs`).
+#[test]
+fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
+    let next = url("http://www.own.example/next.html");
+    let navigation = || {
+        watched_navigation(
+            own().as_str(),
+            RequestMode::Navigate,
+            PAGE,
+            RedirectMode::Manual,
+        )
+    };
+    let redirect = || {
+        redirect_to(
+            own().as_str(),
+            Some(Ok(next.clone())),
+            RequestMode::Navigate,
+        )
+    };
+    let with_client = |message: CoreResourceMsg, names_one: bool| {
+        let client = |builder: &RequestBuilder| {
+            let mut client = client_of(Origin::Origin(origin(&own())));
+            if names_one {
+                client
+                    .preloaded_resources
+                    .insert(PreloadKey::new(builder), PreloadId::default());
+            }
+            client
+        };
+        match message {
+            CoreResourceMsg::Fetch(builder, channels) => {
+                let client = client(&builder);
+                CoreResourceMsg::Fetch(builder.client(client), channels)
+            },
+            CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
+                let client = client(&builder);
+                CoreResourceMsg::FetchRedirect(builder.client(client), answer, callback)
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+    };
+    for (name, (message, received), (honest, _honest_received)) in [
+        ("Fetch", navigation(), navigation()),
+        ("FetchRedirect", redirect(), redirect()),
+    ] {
+        let record = holding_one_site();
+        record.name_page(PAGE, &own());
+        record.hold_answer(PAGE, &own(), Some(&next));
+        assert!(
+            resource::rule(&record, with_client(message, true)).is_none(),
+            "{name}"
+        );
+        assert!(answered_with_an_error(&received), "{name}");
+        let refusals = record.refusals();
+        assert!(
+            refusals
+                .last()
+                .is_some_and(|refusal| refusal.reason.contains("named an answer that the network")),
+            "{name}: {refusals:?}"
+        );
+        // The refusal used nothing up, and the same navigation that names none is passed on.
+        assert!(
+            resource::rule(&record, with_client(honest, false)).is_some(),
+            "{name}: {:?}",
+            record.refusals()
+        );
+    }
+}
+
+/// Check 12, a video of another site seeks (issue #940): after the gate has seen the start of the
+/// file sniff as video, a part from its middle goes on. A part of an HTML or JSON answer does
+/// not, although the request says that it is a media element's.
+#[test]
+fn check_12_a_video_of_another_site_seeks_and_nothing_else_is_read_in_parts() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let part = |at: &str, content_type: &str, range: &str, body: &'static [u8]| {
+        let (message, received) = watched_fetch(at, RequestMode::NoCors);
+        let CoreResourceMsg::Fetch(builder, channels) = message else {
+            unreachable!("a fetch")
+        };
+        let message = CoreResourceMsg::Fetch(builder.destination(Destination::Video), channels);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        let mut metadata = Metadata::default(url(at));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_str(content_type).expect("a header value"),
+        );
+        headers.insert(
+            http::header::CONTENT_RANGE,
+            http::HeaderValue::from_str(range).expect("a header value"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata.status = net_traits::http_status::HttpStatus::new_raw(206, Vec::new());
+        for message in [
+            FetchResponseMsg::ProcessResponse(
+                id,
+                Ok(FetchMetadata::Filtered {
+                    filtered: FilteredMetadata::Opaque,
+                    unsafe_: metadata,
+                }),
+            ),
+            FetchResponseMsg::ProcessResponseChunk(id, body.into()),
+            FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ),
+        ] {
+            network.send(message).expect("the answer");
+        }
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        matches!(
+            all[..],
+            [
+                FetchResponseMsg::ProcessResponse(_, Ok(_)),
+                FetchResponseMsg::ProcessResponseChunk(..),
+                FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
+            ]
+        )
+    };
+    let clip = "https://shop.other.example/clip.mp4";
+    let start: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+    let later = "bytes 5000-5999/9000";
+
+    // Nothing is known of the address yet: the middle of it is refused.
+    assert!(!part(clip, "video/mp4", later, b"frames"));
+    assert!(part(clip, "video/mp4", "bytes 0-23/9000", start));
+    assert!(part(clip, "video/mp4", later, b"frames"));
+    for (at, content_type, body) in [
+        ("account.html", "text/html", &b"<html>balance 100"[..]),
+        ("account.json", "application/json", b"{\"balance\":100}"),
+    ] {
+        let at = format!("https://shop.other.example/{at}");
+        for range in ["bytes 0-16/17", later] {
+            assert!(!part(&at, content_type, range, body), "{at} {range}");
+        }
+        // Also from the address that began as video.
+        assert!(!part(clip, content_type, later, body), "{content_type}");
+    }
 }
 
 /// Check 12, the step that needs a JavaScript parser: `orb::judge` (`Verdict::Empty`) and

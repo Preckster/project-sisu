@@ -150,7 +150,7 @@ pub(crate) struct SharedWorkerGlobalScope {
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
     #[no_trace]
-    browsing_context: Option<BrowsingContextId>,
+    browsing_context_id: BrowsingContextId,
     pending_connect: DomRefCell<VecDeque<Dom<MessagePort>>>,
     #[no_trace]
     control_receiver: Receiver<SharedWorkerControlMsg>,
@@ -214,8 +214,9 @@ impl SharedWorkerGlobalScope {
         own_sender: Sender<SharedWorkerScriptMsg>,
         receiver: Receiver<SharedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
-        browsing_context: Option<BrowsingContextId>,
+        browsing_context_id: BrowsingContextId,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         control_receiver: Receiver<SharedWorkerControlMsg>,
         insecure_requests_policy: InsecureRequestsPolicy,
@@ -232,18 +233,20 @@ impl SharedWorkerGlobalScope {
                 runtime,
                 from_devtools_receiver,
                 closing,
+                told_to_end,
                 #[cfg(feature = "webgpu")]
                 gpu_id_hub,
                 insecure_requests_policy,
                 font_context,
                 Some(ScriptEventLoopSender::SharedWorker(own_sender.clone())),
+                image_cache.codec(),
             ),
             webview_id,
             task_queue: TaskQueue::new(receiver),
             own_sender,
             events,
             image_cache,
-            browsing_context,
+            browsing_context_id,
             pending_connect: DomRefCell::new(VecDeque::new()),
             control_receiver,
             #[cfg(feature = "devtools")]
@@ -288,7 +291,7 @@ impl SharedWorkerGlobalScope {
                 .clone(),
             has_trustworthy_ancestor_origin: creation.has_trustworthy_ancestor_origin,
             network_partition_key: creation.top_level_site,
-            top_level_url: None,
+            top_level_url: init.top_level_url.clone(),
         };
         // <https://html.spec.whatwg.org/multipage/#set-up-a-worker-environment-settings-object>
         // Step 3. Let origin be a unique opaque origin if worker global scope's url's scheme is "data"; otherwise outside settings's origin.
@@ -347,8 +350,9 @@ impl SharedWorkerGlobalScope {
             own_sender,
             receiver,
             control.closing(),
+            control.told_to_end(),
             image_cache,
-            Some(creation.browsing_context_id),
+            creation.browsing_context_id,
             #[cfg(feature = "webgpu")]
             gpu_id_hub,
             control_receiver,
@@ -456,8 +460,8 @@ impl SharedWorkerGlobalScope {
         self.image_cache.clone()
     }
 
-    pub(crate) fn browsing_context(&self) -> Option<BrowsingContextId> {
-        self.browsing_context
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
     }
 
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {

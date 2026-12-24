@@ -46,18 +46,20 @@ use std::cell::OnceCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-use boa_engine::Context;
 use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::realm::Realm;
 use boa_engine::value::JsValue;
+use boa_engine::{Context, js_string};
 use boa_gc::{Finalize, Trace, Tracer};
 
 use super::handle::{Dom, DomRoot};
 use super::live;
 use super::proxy::{make_proxy, proxy_target};
 use super::reflector::{DomObject, HasPrototype, PAGE_WORLD, PrototypeInitializer, ReflectorBase};
-use super::window_proxy::{ThisRequest, install_window_this};
+use super::window_proxy::{
+    existing_window_this, install_window_this, is_unreachable_window_proxy, new_window_this,
+};
 use super::world::{ContextAccess, WorldData, downcast_base, world_number};
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
@@ -318,6 +320,19 @@ pub fn unwrap_dom_value<T: DomObject>(value: &JsValue) -> Option<DomRoot<T>> {
     unwrap_dom(&object)
 }
 
+/// [`unwrap_dom`] of an object that script gave to the host, as an argument of an interface type: a window proxy is
+/// followed to its `Window` only if the realm that is current may reach that window, and otherwise it is no `T`,
+/// with no exception left pending (SpiderMonkey's `CheckedUnwrap`). `unwrap_dom` itself asks nothing.
+pub fn unwrap_dom_of_script<T: DomObject>(
+    cx: &mut impl ContextAccess,
+    object: &JsObject,
+) -> Option<DomRoot<T>> {
+    if is_unreachable_window_proxy(cx.boa_context(), object) {
+        return None;
+    }
+    unwrap_dom(object)
+}
+
 /// The number of the world that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_world(object: &JsObject) -> Option<u32> {
     with_wrapper_data(object, |data| data.world)
@@ -326,6 +341,11 @@ pub fn wrapper_world(object: &JsObject) -> Option<u32> {
 /// The realm that `object` was made a wrapper in, if it is a wrapper (or the proxy of one).
 pub fn wrapper_realm(object: &JsObject) -> Option<Realm> {
     with_wrapper_data(object, |data| data.realm.0.get().cloned()).flatten()
+}
+
+/// [`wrapper_realm`] of a wrapper itself, never of a proxy's target.
+pub(super) fn own_wrapper_realm(object: &JsObject) -> Option<Realm> {
+    object.downcast_ref::<WrapperData>()?.realm.0.get().cloned()
 }
 
 /// A DOM object that has been put into the collector and may not have a wrapper yet. Servo's
@@ -518,14 +538,22 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             // `ReflectorBase`, and the allocation is traced as what it was made as.
             unsafe { Dom::cast_unchecked::<ReflectorBase>(handle) }
         };
-        let hooks = crate::boa::jobs::host_hooks(ctx)
+        let hooks = crate::boa::jobs::hooks_of(ctx)
             .expect("the context is a runtime's, whose host hooks make a global object");
+        let mut window_this = None;
         *hooks.pending_global.borrow_mut() = Some(PendingGlobal {
             base: base.clone(),
             world,
         });
         if window_proxy {
-            *hooks.window_this.borrow_mut() = ThisRequest::Wanted;
+            let this = hooks
+                .reused_window_this
+                .borrow_mut()
+                .take()
+                .and_then(existing_window_this)
+                .unwrap_or_else(|| new_window_this(ctx));
+            *hooks.window_this.borrow_mut() = Some(this.proxy.clone());
+            window_this = Some(this);
         }
         let created = ctx.create_realm();
         let unused = hooks.pending_global.borrow_mut().take();
@@ -533,11 +561,10 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             unused.is_none(),
             "the engine did not ask the host for the global object"
         );
-        let this = match std::mem::take(&mut *hooks.window_this.borrow_mut()) {
-            ThisRequest::Wanted => panic!("the engine did not ask the host for the realm's this"),
-            ThisRequest::Made(this) => Some(this),
-            ThisRequest::Unwanted => None,
-        };
+        assert!(
+            hooks.window_this.borrow_mut().take().is_none(),
+            "the engine did not ask the host for the realm's this"
+        );
         let realm = created.expect("the engine makes a realm");
         let before = ctx.enter_realm(realm.clone());
         let global = ctx.global_object();
@@ -551,7 +578,8 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
             );
         }
         register_realm(ctx, &global, &realm);
-        if let Some(this) = this {
+        remove_shared_memory(ctx, &global);
+        if let Some(this) = window_this {
             install_window_this(ctx, this, &global);
         }
         super::world::install_world(ctx, world);
@@ -560,6 +588,18 @@ impl<T: DomObject> MaybeUnreflectedDom<T> {
         base.set_wrapper(world, object_to_raw(&global));
         self.dom.reflector().count_memory(&*self.dom);
         (self.dom.into(), global)
+    }
+}
+
+/// Takes `SharedArrayBuffer` and `Atomics` off the global object of a new realm, which must be the current one. A page
+/// has no shared memory: on SpiderMonkey `create_global_object` makes the realm without it
+/// (`sharedMemoryAndAtomics_ = false`), and both names are absent. `Atomics.waitAsync` also needs jobs that wait,
+/// which the page's job queue does not run (`js::jobs`).
+fn remove_shared_memory(ctx: &mut Context, global: &JsObject) {
+    for name in [js_string!("SharedArrayBuffer"), js_string!("Atomics")] {
+        global
+            .delete_property_or_throw(name, ctx)
+            .expect("the name of a built-in of a new realm can be deleted");
     }
 }
 

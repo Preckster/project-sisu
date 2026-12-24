@@ -134,6 +134,7 @@ pub mod interface;
 mod live;
 mod macros;
 mod mutable;
+mod named_properties;
 pub mod observable_array;
 pub mod proxy;
 mod reflector;
@@ -151,6 +152,7 @@ pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
 pub use self::live::{live_objects, live_wrappers};
 pub use self::mutable::{DomOnceCell, MutDom, MutNullableDom, UnrootedDom};
+pub use self::named_properties::{WindowNamedGetter, new_named_properties_object};
 pub use self::reflector::{
     AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,
@@ -167,9 +169,14 @@ pub use self::trusted::{Trusted, destruct_trusted, sweep_trusted, trusted_entrie
 pub use self::weak::{
     DOMTracker, MutableWeakRef, WeakRef, WeakRefEntry, WeakRefVec, WeakReferenceable,
 };
+pub(crate) use self::window_proxy::outer_object;
+pub use self::window_proxy::{
+    WindowAccessCheck, check_window_access, is_window_proxy, new_window_proxy_object,
+    reuse_window_proxy, set_window_access_check, set_window_proxy_target, window_proxy_object,
+    window_proxy_target,
+};
 #[cfg(target_pointer_width = "64")]
-pub(crate) use self::window_proxy::{ThisRequest, make_window_this};
-pub use self::window_proxy::{set_window_proxy_target, window_proxy_object, window_proxy_target};
+pub(crate) use self::window_proxy::{is_unreachable_window_proxy, proxied_global};
 pub use self::world::{
     ContextAccess, install_world, set_world_document, set_world_exposure,
     set_world_interface_object, set_world_principals, set_world_prototype,
@@ -178,8 +185,8 @@ pub use self::world::{
 };
 pub use self::wrap::{
     MaybeUnreflectedDom, existing_wrapper, reflect_dom_object, reflect_dom_object_with_proto,
-    unwrap_dom, unwrap_dom_value, wrap, wrap_object, wrap_object_with_proto, wrap_with_proto,
-    wrapper_realm, wrapper_world,
+    unwrap_dom, unwrap_dom_of_script, unwrap_dom_value, wrap, wrap_object, wrap_object_with_proto,
+    wrap_with_proto, wrapper_realm, wrapper_world,
 };
 #[cfg(target_pointer_width = "64")]
 pub(crate) use self::wrap::{PendingGlobal, global_object};

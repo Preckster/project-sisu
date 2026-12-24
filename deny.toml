@@ -16,19 +16,22 @@ feature-depth = 1
 # We don't want to deny yanked crates, since it creates incentives to update
 # quickly, which could be abused by supply-chain attacks that yank old versions.
 yanked = "allow"
+# Advisories of the kind "unsound" for every crate that is built. The default, "workspace", looks
+# only at the crates that our own packages name themselves, and most of ours come through others.
+unsound = "all"
+# Not on the list, because the check leaves out packages that no feature turns on, and an entry
+# that matches nothing is a warning: RUSTSEC-2026-0253, `lru` 0.16.4, a use after free if the
+# `Drop` of a key panics in `pop()`. If the check ever reports it, the GPU renderer has been
+# turned on. It does not concern us:
+# - Only `cryoglyph` uses `lru`, only `iced_wgpu` uses `cryoglyph`, and `iced_wgpu` is Iced's GPU
+#   renderer, which is turned off (preck/shell/Cargo.toml). They are in Cargo.lock and in no program.
+# - With that renderer on it could not happen either: the key (`CacheKey` of `cosmic-text`) is
+#   `Copy`, so it has no `Drop`, and `cryoglyph` does not call `pop()`.
+# It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for 0.16.
+# Look again when Iced is raised or its GPU renderer is turned on.
 ignore = [
     # The crate `paste` is no longer maintained.
     "RUSTSEC-2024-0436",
-    # The crate `unic-char-range` is unmaintained.
-    "RUSTSEC-2025-0075",
-    # The crate `unic-common` is unmaintained.
-    "RUSTSEC-2025-0080",
-    # The crate `unic-char-property` is unmaintained.
-    "RUSTSEC-2025-0081",
-    # The crate `unic-ucd-version` is unmaintained.
-    "RUSTSEC-2025-0098",
-    # The crate `unic-ucd-ident` is unmaintained.
-    "RUSTSEC-2025-0100",
     # The crate `bincode` is unmaintained. This crate is now pinned in Servo.
     # See the comment above `bincode` entry in Cargo.toml.
     "RUSTSEC-2025-0141",
@@ -198,6 +201,7 @@ skip = [
 
     # Duplicated by wgpu/egui+dependencies
     "objc2-ui-kit",
+    # Our WebRender fork (docs/design/fonts-skrifa.md) is still on vello_cpu 0.2, and the canvas on 0.4.
     "read-fonts",
     "skrifa",
     "vello_common",
@@ -205,7 +209,6 @@ skip = [
     "fearless_simd",
 
     # Duplicated by resvg/image
-    "roxmltree",
     "tiny-skia",
     "tiny-skia-path",
 
@@ -276,11 +279,13 @@ github = [
 # so explicitly allow unused allow-org entries to avoid errors.
 [sources]
 unused-allowed-org = "allow"
-# Our forks of Boa, ipc-channel and WebRender. See
-# docs/decisions/0003-boa-and-wasmtime.md, docs/decisions/0004-windows-transport.md
-# and docs/design/fonts-skrifa.md.
+# Our forks of Boa, ipc-channel, cssparser, Stylo and WebRender. See
+# docs/decisions/0003-boa-and-wasmtime.md, docs/decisions/0004-windows-transport.md,
+# docs/decisions/0001-servo-fork-layout.md and docs/design/fonts-skrifa.md.
 allow-git = [
     "https://github.com/Preckster/boa",
     "https://github.com/Preckster/ipc-channel",
+    "https://github.com/Preckster/rust-cssparser",
+    "https://github.com/Preckster/stylo",
     "https://github.com/Preckster/webrender",
 ]

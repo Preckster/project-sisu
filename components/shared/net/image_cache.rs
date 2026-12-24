@@ -8,7 +8,7 @@ use log::debug;
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::CrossProcessPaintApi;
-use pixels::{CorsStatus, ImageMetadata, RasterImage};
+use pixels::{CorsStatus, DecodedRasterImage, ImageCodec, ImageMetadata, RasterImage};
 use profile_traits::mem::Report;
 use resvg::usvg::{Font, fontdb};
 use serde::{Deserialize, Serialize};
@@ -58,9 +58,23 @@ pub enum Image {
 pub struct VectorImage {
     pub id: VectorImageId,
     pub svg_id: Option<Uuid>,
+    /// The size that is used when the image has to have one. If the image does not specify
+    /// its size, this is a guess: see [`Self::natural_size`].
     pub metadata: ImageMetadata,
+    pub natural_size: VectorImageNaturalSize,
     pub cors_status: CorsStatus,
     pub load_time: Option<CrossProcessInstant>,
+}
+
+/// The natural dimensions of a vector image in CSS pixels. Any of them can be missing, for
+/// example the width and the height of an SVG image that only has a `viewBox`.
+///
+/// <https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS>
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct VectorImageNaturalSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub ratio: Option<f32>,
 }
 
 impl Image {
@@ -139,12 +153,18 @@ impl ImageLoadListener {
     }
 
     pub fn respond(&self, response: ImageResponse) {
+        self.respond_with_refusal(response, None);
+    }
+
+    /// Respond, and say why we refuse to show the image if we do.
+    pub fn respond_with_refusal(&self, response: ImageResponse, refusal: Option<String>) {
         debug!("Notifying listener");
         (self.callback)(ImageCacheResponseMessage::NotifyPendingImageLoadStatus(
             PendingImageResponse {
                 pipeline_id: self.pipeline_id,
                 response,
                 id: self.id,
+                refusal,
             },
         ));
     }
@@ -170,6 +190,8 @@ pub struct PendingImageResponse {
     pub pipeline_id: PipelineId,
     pub response: ImageResponse,
     pub id: PendingImageId,
+    /// A message for the page's console, if the image is beyond one of our limits.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -263,16 +285,15 @@ pub trait ImageCache: Sync + Send {
         callback: ImageCacheResponseCallback,
     );
 
-    /// Removes the rasterized image from the image_cache, identified by the id of the SVG
-    fn evict_rasterized_image(&self, svg_id: &Uuid);
-
-    /// Removes the completed image from the image_cache, identified by url, origin, and cors
-    fn evict_completed_image(
+    /// Tells the cache that the inline SVG with the given id no longer shows the picture at `url`.
+    /// Inline SVGs with the same source share one picture. It is removed, with everything that was
+    /// rasterized from it, once none of them shows it. Returns whether it was removed.
+    fn evict_inline_svg_picture(
         &self,
         url: &ServoUrl,
         origin: &ImmutableOrigin,
-        cors_setting: &Option<CorsSettings>,
-    );
+        svg_id: &Uuid,
+    ) -> bool;
 
     /// Synchronously get the broken image icon for this [`ImageCache`]. This will
     /// allocate space for this icon and upload it to WebRender.
@@ -290,4 +311,10 @@ pub trait ImageCache: Sync + Send {
 
     /// Clear the image cache.
     fn clear(&self);
+
+    /// Takes an encoded image as a buffer of bytes and returns a decoded [`DecodedImage`].
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage>;
+
+    /// Returns the ImageCodec directly.
+    fn codec(&self) -> Arc<dyn ImageCodec>;
 }

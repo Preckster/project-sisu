@@ -18,8 +18,8 @@
 
 | Question | Answer |
 | --- | --- |
-| What is it? | `preck_process::LinuxLockdown`, in `preck/process/src/linux.rs`: a system call filter that a content process or worker process applies to itself, in `Lockdown::enter`, before it receives any channel, option or preference. It is what `servoshell --multiprocess --sandbox` starts the child with on Linux (x86-64 and aarch64). |
-| What does it refuse? | Opening a file (`open`, `openat`, `openat2`, `creat`, `open_by_handle_at`, `open_tree`), making a socket (`socket`, any family) and starting a program (`execve`, `execveat`); also `io_uring_setup`, which opens files another way. Every other system call, `socketpair` and `memfd_create` among them, is allowed, because the channels between processes are made with them. Two more things are answered so that a program is refused with an error and not killed: `clone3` returns `ENOSYS`, and setting the action for `SIGSYS` does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)). |
+| What is it? | `preck_process::LinuxLockdown`, in `preck/process/src/linux.rs`: a rule over paths and a system call filter that a content process or worker process applies to itself, in `Lockdown::enter`, before it receives any channel, option or preference. It is what `servoshell --multiprocess --sandbox` starts the child with on Linux (x86-64 and aarch64). |
+| What does it refuse? | Opening a file (`open`, `openat`, `openat2`, `creat`, `open_by_handle_at`, `open_tree`, `open_tree_attr`; on x86-64 every call of the x32 interface), making a socket (`socket`, any family) and starting a program (`execve`, `execveat`); also `io_uring_setup`, which opens files another way; and, since [#621](https://github.com/Preckster/project-sisu/issues/621), changing a file's mode, owner, size by its path, times or attributes (the `chmod`, `chown`, `utime` and `xattr` families, `truncate` and `file_setattr`; [2.5](#25-the-rule-over-paths)). Every other system call, `socketpair` and `memfd_create` among them, is allowed, because the channels between processes are made with them. Two more things are answered so that a program is refused with an error and not killed: `clone3` returns `ENOSYS`, and setting the action for `SIGSYS` does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)). |
 | How does it refuse? | The call returns `EPERM`; the program sees `PermissionDenied`. **Nothing is killed.** |
 | How does the log say what was asked for? | The filter answers the refused calls with `SECCOMP_RET_TRAP`. The kernel then sends `SIGSYS` to the thread that made the call, and a handler writes one line to the child's standard error, which is servoshell's log, and sets the call's result to `-EPERM`. The line names the path, the socket family or the program: `preck-lockdown: content process 4242: openat("/etc/fonts/fonts.conf") was refused (EPERM)`. It is written the first time a process asks for that thing, and not again ([2.7](#27-what-a-panic-reads-and-why-a-refusal-is-written-once)). |
 | And new machine code? | `prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN)`: from Linux 6.3 the kernel refuses to map memory that is writable and executable, and to make writable memory executable. It is the ban of the test of #40 (`preck/js/tests/no_new_machine_code.rs`). It is on **only where the engine allows it**: a build whose engine makes machine code at run time (SpiderMonkey with `js_jit`, which is servoshell's default) cannot run under it, so there it is off, and the log says so. |
@@ -45,10 +45,11 @@
 1. remembers the kind of the child, for the log;
 2. installs the handler of `SIGSYS`;
 3. bans new machine code, if it was asked to;
-4. builds the filter and applies it to **every thread** of the process (`SECCOMP_FILTER_FLAG_TSYNC`). `PR_SET_NO_NEW_PRIVS` is set by the crate, so no privilege is needed;
-5. writes one line saying that it is on, and whether new machine code is banned.
+4. holds the process to a short list of paths, read-only, with a mount namespace or with Landlock (issue #621, [2.5](#25-the-rule-over-paths)), and then opens `/` for [2.6](#26-the-files-that-describe-the-machine);
+5. builds the filter and applies it to **every thread** of the process (`SECCOMP_FILTER_FLAG_TSYNC`). `PR_SET_NO_NEW_PRIVS` is set by then, so no privilege is needed;
+6. writes one line saying that it is on, and whether new machine code is banned.
 
-Nothing is done in the launcher (`prepare` and `adopt` keep their defaults): a system call filter can only be the process's own, and what the launcher could add (namespaces, a control group) is not part of a test tool.
+Nothing is done in the launcher (`prepare` and `adopt` keep their defaults): a system call filter can only be the process's own, and what the launcher could add (a control group) is not part of a test tool. The namespaces of the rule over paths are made by the child itself.
 
 ### 2.2 Refusing, and saying so
 
@@ -59,21 +60,21 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 - builds one line in a buffer on the stack and, if this process has not been refused the same thing before ([2.7](#27-what-a-panic-reads-and-why-a-refusal-is-written-once)), writes it to standard error with one `write` (it allocates nothing and takes no lock, as a signal handler must; the filter lets `write`, `getpid` and `process_vm_readv` through);
 - sets the register that holds the call's result to `-EPERM`, so that the program continues after the call with an error.
 
-**What the line says.** `openat("/path")` (also `open`, `openat2`, `creat`, `open_tree`, `execve` and `execveat`, each with its path), `socket(family AF_INET)` (the family by name for `AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK`, `AF_PACKET` and `AF_VSOCK`, and by number for any other), `open_by_handle_at()` and `io_uring_setup()`. The line begins with `preck-lockdown:`, then the kind and the process number, and ends `was refused (EPERM)`.
+**What the line says.** `openat("/path")` (also `open`, `openat2`, `creat`, `open_tree`, `open_tree_attr`, `execve` and `execveat`, each with its path), `socket(family AF_INET)` (the family by name for `AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK`, `AF_PACKET` and `AF_VSOCK`, and by number for any other), `open_by_handle_at()` and `io_uring_setup()`; and each call that changes a file by its name, with its path (`chmod("/path")`) or, when it works on a descriptor, without (`fchmod()`). The line begins with `preck-lockdown:`, then the kind and the process number, and ends `was refused (EPERM)`.
 
 **What a page can do to the log.** The path is a string that a page can influence, and it is written to a log that people read. Every byte that is not printable ASCII is written as `\xNN`, and `"` and `\` get a backslash, so a path cannot add a line or a terminal escape sequence (a test holds this). A path longer than 512 bytes is cut and ends in `...`. A call that is refused a second time in one process is not written again, and after 5,000 lines (5,000 different things asked for) the handler says so once and writes no more, so that a loop cannot fill the disk; the refusals go on.
 
-**Where it goes.** To standard error, which a content process inherits from servoshell: it is the same stream as servoshell's own log, and `preck-headless` keeps it in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
+**Where it goes.** To standard error, which in a child is a pipe to servoshell. servoshell passes each line on to its own standard error with the process before it, `[content 4242] preck-lockdown: ...` ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), and `preck-headless` keeps that in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
 
-**Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell and its content processes inherit it), every refusal is written, also one that the process was refused before, and each is followed by the stack of the call, one frame to a line as `module(symbol+offset)[address]` (glibc puts a space before the bracket in newer versions), written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
+**Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell inherits it, and its content processes do in a developer build, [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child)), every refusal is written, also one that the process was refused before, and each is followed by the stack of the call, one frame to a line as `module(symbol+offset)[address]` (glibc puts a space before the bracket in newer versions), written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
 
 **What it does not catch.**
 
 - A program that blocks `SIGSYS` gets the kernel's default for the signal, which kills the process. Servo and SpiderMonkey do not. A call that *sets* the action of `SIGSYS` is answered with success and does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)), so a program cannot lose the handler that way.
-- A call made by `int 0x80` or in the x32 interface is the wrong architecture for the filter, and `seccompiler` ends the process for it. Nothing in the engine makes one.
-- The list is not complete as a ban on the disk or the network: `connect` to a socket that already exists, `bind`, `mkdir`, `unlink`, `rename`, `chdir`, `inotify_init` and `memfd_create` all work. They are not what #93 and #94 fix, and a lockdown that is a security boundary needs an allow list instead.
+- A call made by `int 0x80` is the wrong architecture for the filter, and `seccompiler` ends the process for it. A call of the x32 interface has the architecture of x86-64 and bit 30 set in its number, which a list of exact numbers does not match; so on x86-64 one more filter traps every number from `0x40000000` up, and the call is refused with `EPERM` and logged as `system call` and the number, whether or not the kernel has x32. Nothing in the engine makes either kind.
+- The list is not complete as a ban on the disk or the network: the filter lets `connect` on a socket that already exists, `bind`, `mkdir`, `unlink`, `rename`, `chdir`, `inotify_init` and `memfd_create` through. Since [#621](https://github.com/Preckster/project-sisu/issues/621) the rule over paths keeps `mkdir`, `unlink` and `rename` from the user's files: in a namespace they are not there or are read-only, and Landlock refuses the change. The others are not what #93 and #94 fix, and a lockdown that is a security boundary needs an allow list instead ([2.5](#25-the-rule-over-paths) lists what stays open).
 - Since #94 a short list of read-only files that describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more) is opened for the child by the handler, not refused: [section 2.6](#26-the-files-that-describe-the-machine).
-- **The descriptor of `/` is a way round the list.** For those files the lockdown keeps a descriptor of `/` in the child and the filter lets every `openat` through whose first argument is that descriptor, whatever the path and the flags; the handler never sees such a call. A process that finds the descriptor's number (512 or above) can `openat(fd, "/any/path", O_WRONLY)` and open or create any file that the user may. The refusals of paths and of writes bind the calls that reach the handler only. See [section 2.6](#26-the-files-that-describe-the-machine) and [process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine).
+- **The descriptor of `/` is a way round the filter.** For those files the lockdown keeps a descriptor of `/` in the child and the filter lets every `openat` through whose first argument is that descriptor, whatever the path and the flags; the handler never sees such a call, and it is not logged. A process that finds the descriptor's number (512 or above) is held by the rule over paths only ([2.5](#25-the-rule-over-paths)): of the files that it names that way it can open those on the list, and only to read. Until issue #621 it could open or create any file that the user may. See [section 2.6](#26-the-files-that-describe-the-machine) and [process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine).
 - `socketpair` is allowed and `socket(AF_UNIX)` is not. The channels between processes are `socketpair`s, so a content process that makes a new channel works; it cannot connect to a name, which is how it first connected, before it was locked down.
 
 ### 2.3 Starting programs, and the library that does it
@@ -102,11 +103,30 @@ The cost is that a program under the lockdown cannot change what happens at `SIG
 
 When the Boa swap has landed, the feature is the one thing to take out of `js_jit`'s list, and every locked-down content process bans new machine code. [Section 5](#5-the-work-list-for-93-and-94) says what a SpiderMonkey build without its JIT does under the ban.
 
+### 2.5 The rule over paths
+
+Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
+
+- **A new user, mount and network namespace**, with an empty root that holds the listed paths, read-only. Nothing else exists: not `/proc` of any other process, not the user's files.
+- **Landlock** where the system refuses that (Ubuntu's AppArmor does, to an ordinary program). The paths exist and are refused. It also refuses the parts of another process's `/proc` that the kernel guards as it guards a debugger.
+- **Where neither works the child is not started**, as for the media process: a `--sandbox` under which the first process can still be read would mislead.
+- **The list** is the files of 2.6 and `/proc/self/task`. The files with a number or a group in their name are worked out before the rule is set and listed one by one: `cpu<N>/cpu_capacity` of each core, and, of the process's own control group and every group above it, `cpu.max` (or `cpu.cfs_quota_us` and `cpu.cfs_period_us`), with the own group's `cgroup.controllers`, by which Rust's standard library tells the version. No directory of `/sys` is on it, so the processes of the control groups (`cgroup.procs`), what the cores are doing (`cpuidle`, `cpufreq`) and `vulnerabilities` cannot be opened. A process that is moved to another control group later, a core that appears later, or a first-version control group hierarchy mounted somewhere else than `/sys/fs/cgroup/cpu` or `cpu,cpuacct`, is read as one with no limit or capacity.
+- **What changes for a program** that asks about a path without opening it (`stat`, `readlink`), which the filter lets through: in a namespace a path that is not listed, `/proc/self/exe` among them, is not there.
+- **The calls that change a file's mode, owner, size, times or attributes are refused by the filter**, under either rule, because Landlock does not hold them (`truncate` only from its third version): `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `chown`, `lchown`, `fchown`, `fchownat`, `truncate`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`, `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat`, `file_setattr`, `utime`, `utimes`, `utimensat` and `futimesat`. `ftruncate` stays, for the shared memory of the channels; it needs a descriptor that is open to write.
+
+**What stays open until there is an allow list.** Under either rule a process that has been taken over can still:
+
+- send a signal (`kill`) to every process of the user, the first process included;
+- make another user namespace, with every capability in it, and reach the parts of the kernel that only such capabilities open;
+- use the standard output and error, which are kept. Since issue #936 they are pipes of the process's own ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), not the terminal, a log file or another child's, so what the process can do with them is to write lines that the first process passes on with its mark.
+
+Under Landlock it can also `stat` and `readlink` every path, so that the numbers and owners of the processes under `/proc` can be read, and `/proc/self/mountinfo` is the system's whole table of mounts, with the home directory and the names of mounted disks in it.
+
 ### 2.6 The files that describe the machine
 
-Added by #94 ([process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine)). The C library, the JavaScript engine and Rust's standard library read a few files of `/proc` and `/sys` in every content process, in code that Servo does not own, so the lockdown does not refuse them: `MACHINE_INFORMATION` in `preck/process/src/linux.rs` is a list of exact paths, with the time zone database's directories and three patterns (the `stat` file of a thread of the process, a control group's `cpu.max`, a core's `cpu_capacity`), and the handler opens a path on it, to read only, itself. Before the filter is applied the lockdown holds a descriptor of `/` (`O_PATH`, numbered 512 or above); the filter lets an `openat` through whose directory is that descriptor and traps every other, and the handler calls `openat(root, "proc/stat", O_RDONLY)`. Everything else, and any open that writes, is refused and logged as before. A path with `..` or `//` is never on the list.
+Added by #94 ([process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine)). The C library, the JavaScript engine and Rust's standard library read a few files of `/proc` and `/sys` in every content process, in code that Servo does not own, so the lockdown does not refuse them: `MACHINE_INFORMATION` in `preck/process/src/linux.rs` is a list of exact paths, with the time zone database's directories and three patterns (the `stat` file of a thread of the process, a control group's `cpu.max` and `cgroup.controllers`, a core's `cpu_capacity`), and the handler opens a path on it, to read only, itself. Before the filter is applied the lockdown holds a descriptor of `/` (`O_PATH`, numbered 512 or above); the filter lets an `openat` through whose directory is that descriptor and traps every other, and the handler calls `openat(root, "proc/stat", O_RDONLY)`. Everything else, and any open that writes, is refused and logged as before. A path with `..` or `//` is never on the list.
 
-**What this does not do.** "Any open that writes is refused" is true of a call that reaches the handler. The filter lets an `openat` through on its first argument alone, so `openat(root_fd, "/etc/passwd", O_WRONLY)` is not refused and not logged, with an absolute path or a relative one: the descriptor is a way round, listed in [section 2.2](#22-refusing-and-saying-so). A lockdown that is a boundary does not leave such a descriptor in the child.
+**What this does not do.** The filter lets an `openat` through on its first argument alone, so a call through the descriptor is not seen by the handler and not logged: the descriptor is a way round the filter, listed in [section 2.2](#22-refusing-and-saying-so). The rule over paths of [2.5](#25-the-rule-over-paths) holds it: `openat(root_fd, "/etc/passwd", O_WRONLY)` fails. A lockdown that is a boundary does not leave such a descriptor in the child.
 
 ### 2.7 What a panic reads, and why a refusal is written once
 
@@ -122,6 +142,48 @@ Added by [#456](https://github.com/Preckster/project-sisu/issues/456), after the
 - Two different lines with the same number count as one, and the second is not written. A process that wants a refusal kept out of the log can look for such a pair; the first of the two is then in the log. The log is a tool for finding what the engine asks for, as the whole lockdown is, and not a record for an audit.
 - When the 256 places are taken, a call that has none is written each time, up to the 5,000 lines.
 - A child made with `fork` starts with a copy of the places; its lines have its own process number, so its first refusal of each thing is written.
+
+### 2.8 Logging what an allow list would refuse
+
+Issue [#935](https://github.com/preck-dev/project-sisu/issues/935). The list of system calls that a content process needs is measured, not guessed. A developer's build has a mode for it, switched on by a variable in the environment of the first process, with `--sandbox`:
+
+| `PRECK_LOCKDOWN_LOG` | What is written |
+| --- | --- |
+| `unlisted` | each call that is **not** on the list; the call then goes on |
+| `all` | every call, listed or not, to find entries of the list that nothing uses |
+| not set | nothing; the lockdown is as before |
+
+Any other value starts no child. A line names the kind of the process, its number, the call and the arguments that matter (flags, commands, families; no address and no path; for `prlimit64` also `new=none` or `new=set`, whether a limit is read or set), and goes to the standard error of the first process:
+
+```
+preck-lockdown-log: content process 4242: prctl(option=0x3) is not on the list
+```
+
+Each call is written **once for each process and each set of those arguments**, not each time it is made, and at most 10,000 lines for a process: a log of every single call would fill a disk within one page load, and which calls are made is what the list needs. `preck-headless smoke --sandbox` shows the lines with the other lines of the lockdown.
+
+**The list** that calls are measured against is that of the media process's lockdown ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
+
+**What the log cannot see.**
+
+- A call that the lockdown's own filters answer first with an error code is never written, not even with `all`: `clone3` (`ENOSYS`, after which the C library calls `clone`) and `rt_sigaction` that sets the action for `SIGSYS`. So an entry of the list that `all` never shows is not necessarily unused. `clone3` in particular stays on the list of [#937](https://github.com/preck-dev/project-sisu/issues/937): a trap goes before an error code, so a list without it would trap the call, and no thread could be made.
+- Calls made before the mode's filter is installed, among them the lockdown's own steps.
+- A process made with `fork` has no lines of its own: its calls are written under the number of the first process, each once for the whole tree, and `pid=own` means that first process.
+
+**One thread.** The mode's filter is put on one thread, the only one: a process that has a second thread does not start, because the lockdown counts the threads before any filter (`media_lockdown::hold_paths`).
+
+**How it works.** After the filters of the lockdown the child installs one more, which answers a call that is to be written with `SECCOMP_RET_USER_NOTIF`, and sends the filter's listener to the process that started it over a socket pair that the launcher made. A thread of the first process, one for each child, reads each notification, writes the line and answers "continue". The kernel takes the strictest answer of all filters, so **what the lockdown refuses stays refused** (and is logged by the handler of 2.2 as before); such a call is not in this log.
+
+**The probe.** `SECCOMP_RET_USER_NOTIF` with "continue" does what is needed: it needs no rights beyond `no_new_privs`, which the child has; the process that started the child can read it; and it sees calls that are made while signals are blocked, where a `SECCOMP_RET_TRAP` would end the process. The tests of `preck/process/tests/lockdown_log.rs` hold these on Linux 7.0 and on the runner of the checks. No other way was needed.
+
+**What it needs and what it does not do.**
+
+- Linux 5.5 for "continue". From 5.19 a signal does not interrupt a call that waits for its answer (`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`); on an older kernel a call can be started again or end with `EINTR` because of it.
+- The first process's thread for a child ends with that child only from Linux 5.8. On 5.5 to 5.7 one thread and one listener stay behind for every child.
+- A process can have one listener. Where something around the browser already has one, the child does not start and says why.
+- It is slow with `all`: each system call waits for the first process. Time limits of a test run may need to be longer.
+- It is no boundary. "Continue" must not be used to decide whether a call is allowed: a second thread can change what an argument points to.
+- **A release build does not contain it:** the code is compiled only with debug assertions. `cargo test -p preck-process --release --test lockdown_log`, a check, looks for it in a program that has the whole lockdown. To measure with optimised code, use the profile `checked-release`, which has debug assertions.
+- Only with glibc. Not the media process, which has its allow list and logs its refusals.
 
 ## 3. The crate
 
@@ -144,6 +206,7 @@ Added by [#456](https://github.com/Preckster/project-sisu/issues/456), after the
 | `a_path_with_a_line_break_in_it_stays_on_one_line_of_the_log` | A path with a line break, quotes and an escape character is written escaped, on one line. |
 | `the_child_says_that_it_is_locked_down` | The line that says which calls are refused. |
 | `with_stacks_asked_for_each_refusal_is_followed_by_the_calling_code` | With `PRECK_LOCKDOWN_STACKS` the log has the frames of the child after a refusal; without it, none. |
+| `a_content_process_cannot_read_the_first_process_through_proc` | Issue #621. A copy of the test program, with a made-up secret in its environment, command line, working directory, an open file and a mapping, starts the children. With no lockdown a child finds the secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`; with the lockdown it finds it in none, under a mount namespace and under Landlock, also through the descriptor of `/`. Through that descriptor `cgroup.procs`, `cpuidle` and `vulnerabilities` cannot be opened either, and each call that changes a file fails with `EPERM`, is named in the log and leaves the file's mode, size, times and attribute as they were. |
 | `new_machine_code_is_banned_when_the_build_asks_for_it` | Memory that is writable and executable at once, and writable memory made executable, fail with `EPERM`. Skipped, with a message, on a kernel older than 6.3. |
 | `new_machine_code_is_not_banned_when_the_engine_makes_it` | With the ban off, both work, and the log says why the ban is off. |
 
@@ -223,7 +286,7 @@ Nothing was refused that is not on one of the three lists above. In particular *
 
 | Not done | Why |
 | --- | --- |
-| An allow list | It is a test tool. Everything that is not on the list of section 2.2 works as before, `connect` and `mkdir` and `unlink` among it. The sandbox of the roadmap is a different piece of work. |
+| An allow list | It is a test tool. The filter lets every call that is not on the list of section 2.2 through, `connect` and `mkdir` and `unlink` among it; what the rule over paths does not hold of that is listed in [2.5](#25-the-rule-over-paths). The sandbox of the roadmap is a different piece of work. |
 | The launcher's side (namespaces, a control group, no new privileges for the launcher) | The hook has `prepare` and `adopt` for it, and `LinuxLockdown` leaves them as they are. |
 | Windows | #96. |
 | macOS and other Unix systems | The crate has no lockdown there, and `--sandbox` is refused with a message ([process-launch.md, 5](process-launch.md#5-what---sandbox-does)). |

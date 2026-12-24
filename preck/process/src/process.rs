@@ -10,6 +10,7 @@ use std::process::{Child, Command, ExitStatus};
 use log::warn;
 
 use crate::kind::ChildKind;
+use crate::output::{DRAIN, Output};
 
 /// A child that has started. Every kind of child is looked at, ended and collected the same way.
 /// Dropping it neither ends nor collects the child.
@@ -17,6 +18,8 @@ use crate::kind::ChildKind;
 pub struct ChildProcess {
     child: Started,
     kind: ChildKind,
+    /// The readers of the child's pipes, if the launcher made any.
+    output: Option<Output>,
 }
 
 /// How the child came to be.
@@ -37,6 +40,7 @@ impl ChildProcess {
         Ok(ChildProcess {
             child: Started::ByRust(command.spawn()?),
             kind,
+            output: None,
         })
     }
 
@@ -45,6 +49,7 @@ impl ChildProcess {
         ChildProcess {
             child: Started::ByTheLockdown(process),
             kind,
+            output: None,
         }
     }
 
@@ -54,6 +59,17 @@ impl ChildProcess {
         match &self.child {
             Started::ByRust(_) => None,
             Started::ByTheLockdown(process) => Some(process.first_thread()),
+        }
+    }
+
+    pub(crate) fn set_output(&mut self, output: Output) {
+        self.output = Some(output);
+    }
+
+    /// For a child that has ended: wait, not for long, until what it wrote has been passed on.
+    fn pass_on_the_rest(&self) {
+        if let Some(output) = &self.output {
+            output.wait(DRAIN);
         }
     }
 
@@ -78,6 +94,34 @@ impl ChildProcess {
         }
     }
 
+    /// Whether the child has ended, **without collecting it**: its number stays its own until
+    /// [`wait`](Self::wait) or [`kill`](Self::kill), and on Windows until this is dropped.
+    pub fn has_ended(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: a `siginfo_t` of zeros is a valid value.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: `waitid` writes only into `info`, which lives through the call.
+            let returned = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            // An error: there is no child of this number to wait for. Otherwise the number in
+            // `info` stays zero while the child runs.
+            // SAFETY: `waitid` filled `info` in, or it is still all zeros.
+            returned != 0 || unsafe { info.si_pid() } != 0
+        }
+        // On Windows the handle keeps the number, whether or not the end has been read.
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.exit_status().is_some()
+        }
+    }
+
     /// End a child that was started and did not come up, and collect it.
     pub fn kill(&mut self) {
         // An error here means that the child has ended already.
@@ -92,6 +136,7 @@ impl ChildProcess {
                 let _ = process.wait();
             },
         }
+        self.pass_on_the_rest();
     }
 
     /// Wait for the child to end, and collect it. Returns how it ended, if that could be read.
@@ -101,6 +146,7 @@ impl ChildProcess {
             #[cfg(windows)]
             Started::ByTheLockdown(process) => process.wait(),
         };
+        self.pass_on_the_rest();
         match waited {
             Ok(status) => Some(status),
             Err(error) => {

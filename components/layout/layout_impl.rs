@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::fmt::Debug;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
@@ -23,18 +24,20 @@ use fonts_traits::{StylesheetWebFontLoadFinishedCallback, WebFontSetDifference};
 use icu_locale_core::subtags::Language;
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes, Layout,
-    LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
-    OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
-    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
-    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
-    with_layout_state,
+    ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes,
+    LCPCandidate, Layout, LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode,
+    NodeRenderingType, OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun,
+    ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult,
+    ReflowStatistics, ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity,
+    TrustedNodeAddress, node_id_from_scroll_id, with_layout_state,
 };
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
 use net_traits::image_cache::ImageCache;
-use paint_api::CrossProcessPaintApi;
-use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::display_list::{
+    AxesScrollSensitivity, PaintDisplayListInfo, ScrollType, SpatialTreeNodeInfo,
+};
+use paint_api::{CrossProcessPaintApi, ImageUpdate};
 use parking_lot::{Mutex, RwLock};
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::time::{
@@ -91,7 +94,8 @@ use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, PaintTimingHandler, StackingContextTree, TopLayerContents,
+    DisplayListBuilder, HitTest, MaskImages, PaintTimingHandler, StackingContextTree,
+    TopLayerContents,
 };
 use crate::dom::NodeExt;
 use crate::query::{
@@ -213,6 +217,10 @@ pub struct LayoutThread {
     // image data, or an error if the image cache failed to load/decode the image.
     resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
 
+    /// The images made for `mask-image`, which the renderer keeps for as long as the
+    /// current display list uses them.
+    mask_images: RefCell<MaskImages>,
+
     /// The executors for paint worklets.
     registered_painters: RegisteredPaintersImpl,
 
@@ -241,6 +249,10 @@ pub struct LayoutThread {
     /// Paint receives only their [`servo_base::id::ContainerTimingID`]s, via the display
     /// list, and hands them back once it knows the frame's real paint time.
     pending_container_timing_records: RefCell<Vec<ContainerTimingRecord>>,
+
+    /// The new Largest Contentful Paint candidate of the display list that was just built. It
+    /// goes to script once, with the result of that reflow.
+    pending_lcp_candidate: RefCell<Option<LCPCandidate>>,
 
     /// Whether accessibility is active for this Layout.
     accessibility_active: Cell<bool>,
@@ -277,7 +289,10 @@ impl Drop for LayoutThread {
             .font_context
             .collect_unused_webrender_resources(true /* all */);
         self.paint_api
-            .remove_unused_font_resources(self.webview_id.into(), keys, instance_keys)
+            .remove_unused_font_resources(self.webview_id.into(), keys, instance_keys);
+        // Every image counts as unused after the last display list was sent.
+        let mask_image_updates = self.mask_images.borrow_mut().remove_unused();
+        self.send_image_updates(mask_image_updates);
     }
 }
 
@@ -816,7 +831,7 @@ impl Layout for LayoutThread {
         &mut self.stylist
     }
 
-    fn set_accessibility_active(&self, active: bool, epoch: Epoch) {
+    fn set_accessibility_active(&self, active: bool, embedder_epoch: Option<Epoch>) {
         self.accessibility_active.set(active);
         if !active {
             self.accessibility_tree.replace(None);
@@ -826,8 +841,15 @@ impl Layout for LayoutThread {
 
         self.set_force_accessibility_update_if_active();
         let mut accessibility_tree = self.accessibility_tree.borrow_mut();
-        if accessibility_tree.is_none() {
-            *accessibility_tree = Some(AccessibilityTree::new(self.id.into(), epoch));
+        match accessibility_tree.as_mut() {
+            Some(accessibility_tree) => {
+                if let Some(embedder_epoch) = embedder_epoch {
+                    accessibility_tree.set_embedder_epoch_if_none(embedder_epoch);
+                }
+            },
+            None => {
+                *accessibility_tree = Some(AccessibilityTree::new(self.id.into(), embedder_epoch))
+            },
         }
     }
 
@@ -854,6 +876,14 @@ impl Layout for LayoutThread {
     }
 
     fn handle_accessibility_action(&self, action_request: ActionRequest) {
+        // There is no tree while accessibility is off, as it is in a page that has been left.
+        if !self.accessibility_active() {
+            warn!(
+                "Ignoring accessibility action {:?} for a tree that is gone: {:?}",
+                action_request.action, action_request.target_tree
+            );
+            return;
+        }
         self.pending_accessibility_actions
             .borrow_mut()
             .push(action_request);
@@ -913,6 +943,7 @@ impl LayoutThread {
         LayoutThread {
             id: config.id,
             webview_id: config.webview_id,
+            mask_images: RefCell::new(MaskImages::new(config.url.clone())),
             url: config.url,
             is_iframe: config.is_iframe,
             time_profiler_chan: config.time_profiler_chan,
@@ -938,6 +969,7 @@ impl LayoutThread {
             top_layer: Default::default(),
             paint_timing_handler: Default::default(),
             pending_container_timing_records: Default::default(),
+            pending_lcp_candidate: Default::default(),
             user_stylesheets: config.user_stylesheets,
             accessibility_active: Cell::new(false),
             accessibility_tree: Default::default(),
@@ -1084,7 +1116,9 @@ impl LayoutThread {
             action_requests,
             accessibility_context,
         );
-        if let Some(tree_update) = tree_update {
+        if let Some(tree_update) = tree_update &&
+            let Some(embedder_epoch) = accessibility_tree.embedder_epoch()
+        {
             // FIXME: Handle send error. Could have a method on accessibility tree to
             // finalise after sending, removing accessibility damage? On fail, retain damage
             // for next reflow, as well as retaining document.needs_accessibility_update.
@@ -1093,7 +1127,7 @@ impl LayoutThread {
                 .send(EmbedderMsg::AccessibilityTreeUpdate(
                     self.webview_id,
                     tree_update,
-                    accessibility_tree.embedder_epoch(),
+                    embedder_epoch,
                 ));
         }
 
@@ -1187,21 +1221,19 @@ impl LayoutThread {
             let pending_svg_elements_for_serialization =
                 std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
 
-            let lcp_candidate = self
-                .paint_timing_handler
-                .borrow()
-                .as_ref()
-                .map(|handler| handler.largest_contentful_paint_candidate())
-                .unwrap_or_default();
+            let scroll_box_nodes = reflow_phases_run
+                .contains(ReflowPhasesRun::BuiltDisplayList)
+                .then(|| self.scroll_box_nodes());
 
             Some(ReflowResult {
                 reflow_phases_run,
+                scroll_box_nodes,
                 pending_images,
                 pending_rasterization_images,
                 pending_svg_elements_for_serialization,
                 iframe_sizes: Some(iframe_sizes),
                 changed_web_fonts,
-                lcp_candidate,
+                lcp_candidate: self.pending_lcp_candidate.take(),
                 container_timing_records: std::mem::take(
                     &mut *self.pending_container_timing_records.borrow_mut(),
                 ),
@@ -1234,6 +1266,27 @@ impl LayoutThread {
         }
 
         reflow_result
+    }
+
+    /// The nodes that have a scroll box in the current stacking context tree.
+    fn scroll_box_nodes(&self) -> Vec<UntrustedNodeAddress> {
+        let stacking_context_tree = self.stacking_context_tree.borrow();
+        let Some(stacking_context_tree) = stacking_context_tree.as_ref() else {
+            return Vec::new();
+        };
+        stacking_context_tree
+            .paint_info
+            .scroll_tree
+            .nodes
+            .iter()
+            .filter_map(|node| match node.info {
+                SpatialTreeNodeInfo::Scroll(ref info) if !info.external_id.is_root() => {
+                    let node_id = node_id_from_scroll_id(info.external_id.0 as usize);
+                    Some(UntrustedNodeAddress(node_id as *const c_void))
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -1637,6 +1690,13 @@ impl LayoutThread {
         true
     }
 
+    fn send_image_updates(&self, updates: Vec<ImageUpdate>) {
+        if !updates.is_empty() {
+            self.paint_api
+                .update_images(self.webview_id.into(), updates.into());
+        }
+    }
+
     /// Build the display list for the current layout and send it to the renderer. If no display
     /// list is built, returns false.
     #[servo_tracing::instrument(name = "Display List Construction", skip_all)]
@@ -1685,10 +1745,12 @@ impl LayoutThread {
             },
         };
 
+        let mut mask_images = self.mask_images.borrow_mut();
         let built_display_list = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
+            &mut mask_images,
             self.device().device_pixel_ratio(),
             reflow_request.highlighted_dom_node,
             &self.debug,
@@ -1709,6 +1771,7 @@ impl LayoutThread {
         } else {
             stacking_context_tree.paint_info.lcp_candidate = None;
         }
+        *self.pending_lcp_candidate.borrow_mut() = lcp_candidate;
 
         // Paint only needs the IDs in order to attach a paint time to them; the records
         // themselves go to script on the `ReflowResult`.
@@ -1719,11 +1782,13 @@ impl LayoutThread {
             .collect();
         *self.pending_container_timing_records.borrow_mut() = container_timing_records;
 
+        self.send_image_updates(mask_images.take_new_images());
         self.paint_api.send_display_list(
             self.webview_id,
             &stacking_context_tree.paint_info,
             built_display_list,
         );
+        self.send_image_updates(mask_images.remove_unused());
 
         let (keys, instance_keys) = self
             .font_context
@@ -1836,6 +1901,8 @@ impl LayoutThread {
 
         Some(ReflowResult {
             reflow_phases_run: ReflowPhasesRun::BuiltDisplayList,
+            // The display list is empty, so no node has a scroll box now.
+            scroll_box_nodes: Some(Vec::new()),
             ..Default::default()
         })
     }

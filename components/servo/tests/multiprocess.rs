@@ -15,13 +15,23 @@
 
 mod common;
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
-use servo::{JSValue, WebViewBuilder, run_content_process};
+use base64::Engine;
+use common::{
+    ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
+};
+use servo::profile_traits::mem::MemoryReportResult;
+use servo::{
+    ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
+};
+use servo_base::generic_channel::GenericCallback;
 use servo_config::{opts, prefs};
 use url::Url;
 
@@ -32,6 +42,26 @@ const TESTS: &[(&str, fn())] = &[
         test_multiprocess_preference_observer,
     ),
     ("test_notify_crashed", test_notify_crashed),
+    (
+        "test_multiprocess_webrtc_follows_the_proxy",
+        test_multiprocess_webrtc_follows_the_proxy,
+    ),
+    (
+        "test_frame_with_cancelled_load_in_one_process",
+        test_frame_with_cancelled_load_in_one_process,
+    ),
+    (
+        "test_frame_with_cancelled_load_in_several_processes",
+        test_frame_with_cancelled_load_in_several_processes,
+    ),
+    (
+        "test_fonts_of_pages_that_go_in_one_process",
+        test_fonts_of_pages_that_go_in_one_process,
+    ),
+    (
+        "test_fonts_of_pages_that_go_in_several_processes",
+        test_fonts_of_pages_that_go_in_several_processes,
+    ),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -63,6 +93,82 @@ fn test_multiprocess_preference_observer() {
 
     let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
     assert!(matches!(result, Ok(JSValue::Object(..))));
+}
+
+/// Rule XP12 of `docs/design/proxy.md`: every content process that is there learns that a proxy
+/// was set, one that starts afterwards too. A build without WebRTC cannot open a connection, and
+/// then only the refusal is looked at.
+fn test_multiprocess_webrtc_follows_the_proxy() {
+    const MAKE: &str = "try { window.made = new RTCPeerConnection(); 'made' } \
+                        catch (e) { e.name + ': ' + e.message }";
+    const STATE: &str = "window.made.signalingState";
+    const OFF: &str = "NotSupportedError: WebRTC is off while a proxy is set";
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        let mut preferences = servo::Preferences::default();
+        preferences.dom_webrtc_enabled = true;
+        builder.opts(opts).preferences(preferences)
+    });
+    let open = |title: &str| {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(page(title))
+            .delegate(delegate)
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+    let answers = |webview: &servo::WebView, script: &str, wanted: &str| {
+        let start = Instant::now();
+        loop {
+            let answer = evaluate_javascript(&servo_test, webview.clone(), script);
+            if answer == Ok(JSValue::String(wanted.into())) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{script}: {answer:?}, not {wanted}"
+            );
+            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
+        }
+    };
+    let set_proxy = |mode: &str| {
+        let mut preferences = prefs::get().clone();
+        preferences.network_proxy_mode = mode.into();
+        preferences.network_proxy_url = "http://127.0.0.1:1".into();
+        prefs::set(preferences);
+    };
+
+    let tabs = [open("first"), open("second")];
+    // "made", or why this build has no WebRTC.
+    let before = evaluate_javascript(&servo_test, tabs[0].clone(), MAKE);
+    let Ok(JSValue::String(before)) = before else {
+        panic!("{before:?}");
+    };
+    assert_ne!(before, OFF);
+    let made = before == "made";
+    for tab in &tabs {
+        answers(tab, MAKE, &before);
+        if made {
+            answers(tab, STATE, "stable");
+        }
+    }
+
+    set_proxy("manual");
+    for tab in &tabs {
+        if made {
+            answers(tab, STATE, "closed");
+        }
+        answers(tab, MAKE, OFF);
+    }
+    answers(&open("third"), MAKE, OFF);
+
+    set_proxy("none");
+    for tab in &tabs {
+        answers(tab, MAKE, &before);
+    }
 }
 
 /// The process ids that the content processes started so far have written down (see
@@ -208,6 +314,252 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     false
 }
 
+/// The host whose loads [`CancellingDelegate`] cancels. It does not exist.
+const CANCELLED_HOST: &str = "cancelled.invalid";
+
+/// Cancels every load from [`CANCELLED_HOST`], as a content blocker does.
+#[derive(Default)]
+struct CancellingDelegate {
+    /// The paths of the loads that were cancelled.
+    cancelled: RefCell<Vec<String>>,
+}
+
+impl WebViewDelegate for CancellingDelegate {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
+        let url = load.request.url.clone().into_url();
+        if url.host_str() == Some(CANCELLED_HOST) {
+            self.cancelled.borrow_mut().push(url.path().to_owned());
+            load.intercept(WebResourceResponse::new(url)).cancel();
+        }
+    }
+}
+
+/// Issue #853: a page with a frame whose load the embedder cancels finishes loading and gets its
+/// `load` event, whoever sent the frame there.
+fn test_frame_with_cancelled_load(multiprocess: bool) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    });
+
+    for (path, frame) in [
+        // The address that the frame has from the start.
+        (
+            "/from-the-start",
+            "<iframe src='http://cancelled.invalid/from-the-start'></iframe>",
+        ),
+        // The page sends its frame on before it has finished loading.
+        (
+            "/by-the-page",
+            "<iframe srcdoc='<p>a frame</p>'></iframe><script>\
+             const frame = document.querySelector('iframe');\
+             frame.removeAttribute('srcdoc');\
+             frame.src = 'http://cancelled.invalid/by-the-page';</script>",
+        ),
+        // The frame goes on by itself: by a script, and by a link.
+        (
+            "/by-its-script",
+            "<iframe srcdoc=\"<script>\
+             location.href = 'http://cancelled.invalid/by-its-script';</script>\"></iframe>",
+        ),
+        (
+            "/by-its-link",
+            "<iframe srcdoc=\"<a href='http://cancelled.invalid/by-its-link'>a link</a>\
+             <script>document.querySelector('a').click();</script>\"></iframe>",
+        ),
+    ] {
+        let delegate = Rc::new(CancellingDelegate::default());
+        let page = format!(
+            "data:text/html,<!DOCTYPE html><title>loading</title>\
+             <body onload=\"document.title = 'loaded'\">{frame}</body>"
+        );
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(Url::parse(&page).expect("The URL of the page should be valid"))
+            .delegate(delegate.clone())
+            .build();
+        let finished = !spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+            webview.load_status() != LoadStatus::Complete || delegate.cancelled.borrow().is_empty()
+        });
+        assert_eq!(*delegate.cancelled.borrow(), [path]);
+        assert!(
+            finished,
+            "{path}: the page with the frame did not finish loading"
+        );
+        assert!(
+            wait_for_title(&servo_test, &webview, "loaded"),
+            "{path}: the page got no `load` event"
+        );
+
+        // Nothing of the cancelled load is left behind: a picture of the page waits until no load
+        // is on its way in the tab.
+        let taken = Rc::new(Cell::new(false));
+        webview.take_screenshot(None, {
+            let taken = taken.clone();
+            move |result| taken.set(result.is_ok())
+        });
+        let pictured = !spin_for_at_most(&servo_test, Duration::from_secs(10), || !taken.get());
+        assert!(
+            pictured,
+            "{path}: no picture of the page could be taken after its load"
+        );
+    }
+}
+
+fn test_frame_with_cancelled_load_in_one_process() {
+    test_frame_with_cancelled_load(false);
+}
+
+fn test_frame_with_cancelled_load_in_several_processes() {
+    test_frame_with_cancelled_load(true);
+}
+
+/// A web font, and so one whose bytes WebRender holds and counts.
+const AHEM: &[u8] = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
+
+/// The rule that gives the family `name` to [`AHEM`]. `kind` is part of the font's address, so
+/// that two rules with another `kind` name two fonts.
+fn font_face(name: &str, kind: &str) -> String {
+    let font = base64::engine::general_purpose::STANDARD.encode(AHEM);
+    format!("@font-face {{ font-family: {name}; src: url(data:font/{kind};base64,{font}) }}")
+}
+
+/// A page whose title is `title` and whose text is in a web font.
+fn page_with_a_web_font(title: &str) -> Url {
+    let rule = font_face("first", "ttf");
+    Url::parse(&format!(
+        "data:text/html,<!DOCTYPE html><title>{title}</title><style>{rule}</style>\
+         <body style='font: 32px first'>{title}</body>"
+    ))
+    .expect("The URL of the page should be valid")
+}
+
+/// The bytes of the fonts that WebRender holds.
+fn font_bytes(servo_test: &ServoTest) -> usize {
+    let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
+    let report_from_callback = report.clone();
+    let callback = GenericCallback::new(move |result| {
+        if let Ok(result) = result {
+            *report_from_callback.lock().unwrap() = Some(result);
+        }
+    })
+    .expect("Should be able to create a memory report callback");
+    servo_test.servo().create_memory_report(callback);
+    let waiting = report.clone();
+    servo_test.spin(move || waiting.lock().unwrap().is_none());
+
+    let result = report.lock().unwrap().take().expect("a memory report");
+    result
+        .results
+        .iter()
+        .flat_map(|process| process.reports.iter())
+        .filter(|report| report.path == ["webrender", "fonts"])
+        .map(|report| report.size)
+        .sum()
+}
+
+/// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
+/// fonts, and takes them back, in its own time.
+fn wait_for_font_bytes(servo_test: &ServoTest, what: &str, wanted: impl Fn(usize) -> bool) {
+    let start = Instant::now();
+    loop {
+        let bytes = font_bytes(servo_test);
+        if wanted(bytes) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{what}: WebRender holds {bytes} bytes of fonts"
+        );
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
+    }
+}
+
+/// Counts the times that the embedder is told that nothing is drawn any more.
+#[derive(Default)]
+struct DrawingStopped(Cell<usize>);
+
+impl ServoDelegate for DrawingStopped {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+}
+
+/// Issue #969: a web font is replaced, a tab goes to another page and tabs are closed. The
+/// drawing goes on, and WebRender does not keep the fonts of what is gone.
+fn test_fonts_of_pages_that_go(multiprocess: bool) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    });
+    let stopped = Rc::new(DrawingStopped::default());
+    servo_test.servo().set_delegate(stopped.clone());
+    let open = |url: Url, title: &str| {
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(url)
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+
+    // A tab that stays: WebRender is not started anew for the tabs that follow.
+    let staying = open(page("staying"), "staying");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    let before = font_bytes(&servo_test);
+    let one_more = |bytes: usize| bytes >= before + AHEM.len() && bytes < before + 2 * AHEM.len();
+
+    let tab = open(page_with_a_web_font("replaced"), "replaced");
+    wait_for_font_bytes(&servo_test, "a page with a web font", one_more);
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+
+    // The web font is replaced by another one.
+    let rule = font_face("second", "otf");
+    let replace = format!(
+        "document.querySelector('style').textContent = '{rule}'; \
+         document.body.style.fontFamily = 'second';"
+    );
+    evaluate_javascript(&servo_test, tab.clone(), replace).expect("the font is replaced");
+    evaluate_javascript(&servo_test, tab.clone(), "document.body.offsetWidth")
+        .expect("the page is laid out");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+    wait_for_font_bytes(&servo_test, "the web font was replaced", one_more);
+
+    // The tab goes to another page. The one it leaves may be kept for the way back.
+    tab.load(page("elsewhere"));
+    assert!(wait_for_title(&servo_test, &tab, "elsewhere"));
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+    drop(tab);
+    wait_for_font_bytes(&servo_test, "the tab was closed", |bytes| bytes <= before);
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+
+    for round in 0..5 {
+        let title = format!("page {round}");
+        let tab = open(page_with_a_web_font(&title), &title);
+        wait_for_font_bytes(&servo_test, &title, one_more);
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+        drop(tab);
+        wait_for_font_bytes(&servo_test, &title, |bytes| bytes <= before);
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    }
+    assert_eq!(stopped.0.get(), 0, "the drawing stopped");
+}
+
+fn test_fonts_of_pages_that_go_in_one_process() {
+    test_fonts_of_pages_that_go(false);
+}
+
+fn test_fonts_of_pages_that_go_in_several_processes() {
+    test_fonts_of_pages_that_go(true);
+}
+
 /// What a content process does first: write its process id into the list that the test program
 /// that started it keeps, so that the test can tell which process is which.
 fn write_down_content_process() {
@@ -232,7 +584,7 @@ fn main() {
 
     if let Some(token) = token {
         write_down_content_process();
-        return run_content_process(token);
+        return run_content_process(token, ContentProcessParameters::default());
     }
 
     // See nextest custom test harness requirements:

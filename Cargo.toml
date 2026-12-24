@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "components/media/examples",
     "components/svg",
+    "components/vedro/backends/sqlite",
+    "components/vedro/sql",
     "components/xpath",
     "ffi/capi",
     "ports/servoshell",
@@ -28,7 +30,7 @@ publish = true
 # Please also note, that the **default** Rust version in rust-toolchain.toml may be
 # bumped freely.
 # Skip 1.90 which causes mis-compilation: https://github.com/rust-lang/rust/issues/147265
-rust-version = "1.88.0"
+rust-version = "1.89.0"
 
 [workspace.dependencies]
 accesskit = { version = "0.25", features = ["serde"] }
@@ -53,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "fd00d5bd14906c37ac8b6e04bbe4ed6e3d65bf55", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "fd00d5bd14906c37ac8b6e04bbe4ed6e3d65bf55", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "ceed37c6aacf83433221b9874d5cadfb4a50e42a", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "ceed37c6aacf83433221b9874d5cadfb4a50e42a", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -143,7 +145,8 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "dd1cb11512b88b3834ffc2491c3ad34d975176ee" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "86cc9e5c83b68bb4eafc745f47d12e9be7f079a9" }
+ipnet = "2"
 itertools = "0.15"
 jiff = "1.0.0"
 jni = "0.22"
@@ -153,7 +156,7 @@ keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
 kurbo = { version = "0.13.1", features = ["euclid"] }
 libc = "0.2"
 log = "0.4.32"
-mach2 = "0.7"
+mach2 = "0.8"
 malloc_size_of_derive = "0.1"
 markup5ever = "0.40"
 memmap2 = "0.9.10"
@@ -219,6 +222,7 @@ preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, fe
 preck-broker = { version = "=0.1.0", path = "preck/broker" }
 # The one crate through which Servo's constellation starts child processes (issue #90).
 preck-process = { version = "=0.1.0", path = "preck/process" }
+precis-profiles = "0.2.0"
 prettyplease = "0.2.32"
 proc-macro2 = "1"
 psl = "2"
@@ -238,42 +242,46 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 rustc-demangle = "0.1"
 rustc-hash = "2.1.2"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
+rustls-native-certs = "0.8"
 rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
 signal-hook-registry = "1.4.8"
+simplecss = "0.2.2"
 skrifa = "0.49.0"
 smallvec = { version = "1.15", features = ["serde", "union"] }
 speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
-stylo_atoms = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
-stylo_dom = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
-stylo_malloc_size_of = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
-stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
-stylo_traits = { git = "https://github.com/servo/stylo", rev = "f8f9c17694db43ca9fa87c167ff2b0e482ddc846" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
 syn = { version = "2", default-features = false, features = ["clone-impls", "derive", "parsing"] }
 synstructure = "0.13"
 sys-locale = "0.3"
-taffy = { version = "0.16.1", default-features = false, features = ["calc", "grid", "std"] }
+taffy = { version = "0.17.0", default-features = false, features = ["calc", "grid", "std"] }
 tempfile = "3"
 tendril = { version = "0.5", features = ["encoding_rs"] }
 tikv-jemalloc-sys = "0.8"
@@ -295,9 +303,9 @@ unicode-script = "0.5"
 unicode-segmentation = "1.13.3"
 unicode_categories = "0.1.1"
 url = "2.5"
-urlpattern = "0.3"
+urlpattern = "0.6"
 uuid = { version = "1.23.3", features = ["v4", "v5"] }
-vello_cpu = { version = "0.2.0", features = ["multithreading"] }
+vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "multithreading", "text", "u8_pipeline"] }
 walkdir = "2.5"
 warp = "0.4.2"
 wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "pulley", "runtime", "std"] }
@@ -399,6 +407,8 @@ speech_traits = { package = "servo-speech-traits", version = "=0.9.0", path = "c
 storage_traits = { package = "servo-storage-traits", version = "=0.9.0", path = "components/shared/storage" }
 timers = { package = "servo-timers", version = "=0.9.0", path = "components/timers" }
 vedro = { version = "=0.9.0", path = "components/vedro/vedro" }
+vedro-sql = { version = "=0.9.0", path = "components/vedro/sql" }
+vedro-sqlite = { version = "=0.9.0", path = "components/vedro/backends/sqlite" }
 vedro-types = { version = "=0.9.0", path = "components/vedro/types" }
 webdriver_server = { package = "servo-webdriver-server", version = "=0.9.0", path = "components/webdriver_server" }
 webgl = { package = "servo-webgl", version = "=0.9.0", path = "components/webgl", default-features = false }
@@ -456,11 +466,20 @@ opt-level = 3
 [profile.dev.package.tikv-jemalloc-sys]
 opt-level = 1
 
+# The build that people get: the whole program is optimised as one (issue #751;
+# docs/design/boa-speed.md, "Step 4"). It takes longer to build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # An optimized build for CI, to improve test runtime, but with debug assertions turned on.
+# It keeps Cargo's own two settings for a release build, so that it builds as fast as before.
 [profile.checked-release]
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+lto = false
+codegen-units = 16
 
 # Disk-space is limited in CI, so we disabled features that are not needed for code coverage.
 # Locally using the default `dev` profile is perfectly fine.
@@ -496,14 +515,19 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Our fork of cssparser, pinned by full revision: 0.38.0, its newest release, with one
+# correction of Servo's that no release has yet (PRECK.md there). A patch, so that Stylo gets
+# the same copy. It goes away with the first release that has the correction. See
+# docs/decisions/0001-servo-fork-layout.md, "Our other forks have to move along".
+cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b30f5f851e172349cb97b34fff98aaf31590" }
 # Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
@@ -531,7 +555,7 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f00
 #
 # Or for Stylo:
 #
-# [patch."https://github.com/servo/stylo"]
+# [patch."https://github.com/Preckster/stylo"]
 # selectors = { path = "../stylo/selectors" }
 # servo_arc = { path = "../stylo/servo_arc" }
 # stylo = { path = "../stylo/style" }

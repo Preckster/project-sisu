@@ -4,7 +4,7 @@
 
 use glow::{self as gl, Context as Gl, HasContext};
 use num_traits::AsPrimitive;
-use servo_canvas_traits::webgl::{GLLimits, WebGLVersion};
+use servo_canvas_traits::webgl::{GLLimits, MAX_CLIENT_WAIT_TIMEOUT_WEBGL, WebGLVersion};
 type GLenum = u32;
 
 pub trait GLLimitsDetect {
@@ -21,9 +21,6 @@ impl GLLimitsDetect for GLLimits {
         let max_renderbuffer_size = gl.get_integer(gl::MAX_RENDERBUFFER_SIZE);
         let max_texture_image_units = gl.get_integer(gl::MAX_TEXTURE_IMAGE_UNITS);
         let max_vertex_texture_image_units = gl.get_integer(gl::MAX_VERTEX_TEXTURE_IMAGE_UNITS);
-
-        // TODO: better value for this?
-        let max_client_wait_timeout_webgl = std::time::Duration::new(1, 0);
 
         // Based on:
         // https://searchfox.org/mozilla-central/rev/5a744713370ec47969595e369fd5125f123e6d24/dom/canvas/WebGLContextValidate.cpp#523-558
@@ -171,7 +168,7 @@ impl GLLimitsDetect for GLLimits {
             max_varying_vectors,
             max_vertex_texture_image_units,
             max_vertex_uniform_vectors,
-            max_client_wait_timeout_webgl,
+            max_client_wait_timeout_webgl: MAX_CLIENT_WAIT_TIMEOUT_WEBGL,
             max_transform_feedback_separate_attribs,
             max_vertex_output_vectors,
             max_fragment_input_vectors,

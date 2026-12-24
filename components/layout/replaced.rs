@@ -106,6 +106,17 @@ impl NaturalSizes {
         }
     }
 
+    /// Unlike [`Image::metadata`], which has a size for every image, this leaves out the
+    /// dimensions that the image does not specify.
+    pub(crate) fn from_vector_image(image: &VectorImage) -> Self {
+        let natural_size = &image.natural_size;
+        Self {
+            width: natural_size.width.map(Au::from_f32_px),
+            height: natural_size.height.map(Au::from_f32_px),
+            ratio: natural_size.ratio,
+        }
+    }
+
     pub(crate) fn from_natural_size_in_dots(natural_size_in_dots: PhysicalSize<f64>) -> Self {
         // FIXME: should 'image-resolution' (when implemented) be used *instead* of
         // `script::dom::htmlimageelement::ImageRequest::current_pixel_density`?
@@ -159,6 +170,10 @@ pub(crate) enum ReplacedContentKind {
     Video(VideoInfo),
     SVGElement {
         vector_image: Option<VectorImage>,
+        /// What the element showed before a change of style, for as long as `vector_image` is not
+        /// ready to be shown.
+        /// Boxed because it is rarely there, to keep the enum small.
+        previous_vector_image: Option<Box<VectorImage>>,
         has_viewbox: bool,
     },
     Audio,
@@ -312,17 +327,23 @@ impl ReplacedContents {
                 .ok()
         });
 
-        let vector_image = cached_image.map(|image| match image {
+        let to_vector_image = |image| match image {
             Image::Vector(mut vector_image) => {
                 vector_image.svg_id = Some(svg_data.svg_id);
                 vector_image
             },
             _ => unreachable!("SVG element can't contain a raster image."),
-        });
+        };
+        let vector_image = cached_image.map(to_vector_image);
+        let previous_vector_image = svg_data
+            .previous_source
+            .and_then(|url| context.image_resolver.get_loaded_image_for_url(url))
+            .map(|image| Box::new(to_vector_image(image)));
 
         (
             ReplacedContentKind::SVGElement {
                 vector_image,
+                previous_vector_image,
                 has_viewbox: svg_data.view_box_ratio.is_some(),
             },
             natural_size,
@@ -635,9 +656,11 @@ impl ReplacedContents {
             },
             ReplacedContentKind::SVGElement {
                 vector_image,
+                previous_vector_image,
                 has_viewbox,
             } => {
-                let Some(vector_image) = vector_image else {
+                let Some(vector_image) = vector_image.as_ref().or(previous_vector_image.as_deref())
+                else {
                     return vec![];
                 };
 
@@ -672,6 +695,11 @@ impl ReplacedContents {
                         tag.node,
                         vector_image.svg_id,
                     )
+                    .or_else(|| {
+                        layout_context
+                            .image_resolver
+                            .rasterized_vector_image(previous_vector_image.as_ref()?, raster_size)
+                    })
                     .and_then(|image| image.id)
                     .map(|image_key| {
                         FragmentAndLogicalRect::new(

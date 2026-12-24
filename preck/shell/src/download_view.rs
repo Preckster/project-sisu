@@ -15,14 +15,15 @@
 //! it, as for every other control of the window.
 
 use iced::advanced::widget::Id;
-use iced::font::Weight;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
-use iced::{Element, Fill, Font, Length};
+use iced::widget::{Space, Stack, button, column, container, row, scrollable, text};
+use iced::{Element, Fill, Length};
 
 use crate::download_page::{Bar, Screen, Stop};
-use crate::look;
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::strings::downloads as words;
+use crate::{fonts, look, sidebar_view, tap};
 
 /// The ids that the survey finds the places of the button, the panel and the page by.
 pub const BUTTON_ID: &str = "downloads-button";
@@ -30,21 +31,17 @@ pub const PANEL_ID: &str = "downloads-panel";
 pub const PAGE_ID: &str = "downloads-page";
 
 /// How wide the panel is, in logical pixels.
-const PANEL_WIDTH: f32 = 380.0;
-/// How wide the button is: room for "Downloads 100%" and the line under it.
-const BUTTON_WIDTH: f32 = 128.0;
+const PANEL_WIDTH: f32 = look::PANEL_WIDTH;
 /// How tall the line of progress is.
-const LINE_HEIGHT: f32 = 3.0;
-
-const BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..Font::DEFAULT
-};
+const LINE_HEIGHT: f32 = look::DOWNLOADS_LINE_HEIGHT;
 
 /// The id of the stop with this number of the panel.
 pub fn panel_stop_id(index: usize) -> Id {
     Id::from(format!("downloads-panel-stop-{index}"))
 }
+
+/// The id of the part of the page `about:downloads` that scrolls.
+pub const MAIN_ID: &str = "downloads-main";
 
 /// The id of the stop with this number of the page.
 pub fn page_stop_id(index: usize) -> Id {
@@ -104,39 +101,80 @@ fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
     row(parts).width(Fill).into()
 }
 
-/// The downloads button, after the address field: its words and, under them, the line.
-pub fn button_of<'a, M: Clone + 'a>(
+/// What the button shows in a narrow window, where its words go first (rule D12 of the address
+/// field): the share, or "…" for a file of unknown size, and "!" when the last to end did not
+/// finish. `None` when there is neither, and the button shows its icon.
+pub fn narrow_words(bar: &Bar) -> Option<String> {
+    let words = button_words(bar);
+    let rest = words.strip_prefix(words::BUTTON).unwrap_or(&words).trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// The room that the line takes under the words. Without a line there is none, and the words
+/// stand in the middle of the button.
+fn line_room(bar: &Bar) -> f32 {
+    if bar.running {
+        look::DOWNLOADS_LINE_BOTTOM + LINE_HEIGHT
+    } else {
+        0.0
+    }
+}
+
+/// The downloads button, after the address field: its words and, near its lower edge, the line
+/// that fills. `narrow` leaves the words out.
+pub fn button_of<'a, M: Clone + 'static>(
     paint: Paint,
     bar: &Bar,
+    narrow: bool,
+    scale: f32,
     focused: bool,
     press: M,
 ) -> Element<'a, M> {
-    ring(
-        paint,
-        container(
-            button(
-                column![
-                    text(button_words(bar)).size(look::SMALL_TEXT),
-                    line(paint, bar.fraction.filter(|_| bar.running)),
-                ]
-                .spacing(2.0)
-                .width(Fill)
-                .align_x(iced::Center),
-            )
-            .width(BUTTON_WIDTH)
-            .height(look::TARGET)
-            .style(paint.button())
-            .on_press(press),
-        )
-        .id(Id::new(BUTTON_ID)),
-        focused,
-    )
-    .into()
+    let words = if narrow {
+        narrow_words(bar)
+    } else {
+        Some(button_words(bar))
+    };
+    let face: Element<'a, M> = match words {
+        Some(words) => text(words)
+            .size(look::SMALL_TEXT)
+            .height(Fill)
+            .align_y(iced::Center)
+            .into(),
+        None => container(Picture::new(Icon::Downloads, look::ICON_DOWNLOAD, scale))
+            .center_y(Fill)
+            .into(),
+    };
+    let face = button(face)
+        .height(look::TARGET)
+        .padding(iced::Padding {
+            left: look::DOWNLOADS_PADDING,
+            right: look::DOWNLOADS_PADDING,
+            bottom: line_room(bar),
+            top: 0.0,
+        })
+        .style(paint.button())
+        .on_press(press);
+    let mut stack = Stack::new().push(face);
+    if bar.running {
+        stack = stack.push(
+            container(line(paint, bar.fraction))
+                .height(Fill)
+                .align_bottom(Fill)
+                .padding(iced::Padding {
+                    left: look::DOWNLOADS_LINE_INSET,
+                    right: look::DOWNLOADS_LINE_INSET,
+                    bottom: look::DOWNLOADS_LINE_BOTTOM,
+                    top: 0.0,
+                }),
+        );
+    }
+    ring(paint, container(stack).id(Id::new(BUTTON_ID)), focused).into()
 }
 
 /// The buttons of one row, each with its ring if it has the keyboard. `first` is the number of
 /// the row's first button among the screen's stops.
-fn row_buttons<'a, M: Clone + 'a>(
+fn row_buttons<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     row_at: usize,
@@ -153,6 +191,7 @@ fn row_buttons<'a, M: Clone + 'a>(
             container(
                 button(text(action.label()).size(look::SMALL_TEXT))
                     .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                     .style(paint.button())
                     .on_press(press(stop)),
             )
@@ -167,7 +206,7 @@ fn row_buttons<'a, M: Clone + 'a>(
 }
 
 /// The rows of a list of downloads and the buttons after them.
-fn list<'a, M: Clone + 'a>(
+fn list<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
@@ -181,10 +220,10 @@ fn list<'a, M: Clone + 'a>(
     let mut first = 0;
     for (row_at, view) in screen.rows.iter().enumerate() {
         let mut entry = column![
-            text(view.name.clone()).size(look::TEXT).font(BOLD),
+            text(view.name.clone()).size(look::TEXT).font(fonts::BOLD),
             text(view.description()).size(look::SMALL_TEXT),
         ]
-        .spacing(2.0)
+        .spacing(look::LINE_GAP)
         .width(Fill);
         if let Some(fraction) = view.fraction {
             entry = entry.push(line(paint, Some(fraction)));
@@ -210,6 +249,7 @@ fn list<'a, M: Clone + 'a>(
                     .size(look::SMALL_TEXT),
                 )
                 .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
                 .style(paint.button())
                 .on_press(press(at)),
             )
@@ -217,11 +257,11 @@ fn list<'a, M: Clone + 'a>(
             focus == Some(at),
         )));
     }
-    body.push(row(foot).spacing(look::GAP).wrap()).into()
+    tap::area(body.push(row(foot).spacing(look::GAP).wrap()), None).into()
 }
 
 /// The panel that hangs from the button: the last five and the way to all of them (rule DL6).
-pub fn panel<'a, M: Clone + 'a>(
+pub fn panel<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
@@ -230,7 +270,7 @@ pub fn panel<'a, M: Clone + 'a>(
     container(
         scrollable(
             column![
-                text(screen.heading()).size(look::TEXT).font(BOLD),
+                text(screen.heading()).size(look::TEXT).font(fonts::BOLD),
                 list(paint, screen, focus, press, panel_stop_id),
             ]
             .spacing(look::GAP * 2.0)
@@ -240,7 +280,7 @@ pub fn panel<'a, M: Clone + 'a>(
     )
     .padding(look::PANEL_PADDING)
     .width(PANEL_WIDTH)
-    .max_height(460.0)
+    .max_height(look::PANEL_MAX_HEIGHT)
     .style(paint.panel())
     .id(Id::new(PANEL_ID))
     .into()
@@ -248,22 +288,33 @@ pub fn panel<'a, M: Clone + 'a>(
 
 /// The page `about:downloads` (rule DL7): every row, with the same buttons, and a note under
 /// "Clear the list" that says what it does not do.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
     press: fn(usize) -> M,
+    rows: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut body = column![
-        text(screen.heading()).size(look::HEADING).font(BOLD),
+        text(screen.heading()).size(look::HEADING).font(fonts::BOLD),
         list(paint, screen, focus, press, page_stop_id),
     ]
     .spacing(look::GAP * 2.0);
     if !screen.rows.is_empty() {
         body = body.push(text(words::CLEAR_NOTE).size(look::SMALL_TEXT));
     }
+    if let Some(rows) = rows {
+        let page = container(
+            container(body)
+                .max_width(look::PAGE_COLUMN)
+                .id(Id::new(PAGE_ID)),
+        )
+        .padding(look::PAGE_PADDING)
+        .width(Fill);
+        return sidebar_view::narrow_page(MAIN_ID, rows, page);
+    }
     container(
-        container(scrollable(body))
+        container(repainted(scrollable(body).id(MAIN_ID)))
             .max_width(look::PAGE_COLUMN)
             .id(Id::new(PAGE_ID)),
     )
@@ -293,4 +344,44 @@ pub fn wanted(state: &crate::access::State) -> Vec<(Id, crate::access::Part)> {
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(running: bool, failed: bool, fraction: Option<f32>) -> Bar {
+        Bar {
+            name: String::new(),
+            fraction,
+            failed,
+            running,
+            panel: None,
+        }
+    }
+
+    #[test]
+    fn only_a_running_download_keeps_room_for_the_line() {
+        assert_eq!(line_room(&bar(false, false, None)), 0.0);
+        assert_eq!(line_room(&bar(false, true, None)), 0.0);
+        assert!(line_room(&bar(true, false, None)) > 0.0);
+    }
+
+    /// Rule D12 of the address field: in a narrow window the words of the button go first, and
+    /// the share and the mark of a failure stay.
+    #[test]
+    fn a_narrow_button_keeps_the_share_and_the_mark() {
+        for (running, failed, fraction, words) in [
+            (true, false, Some(0.45), Some("45%")),
+            (true, false, None, Some("…")),
+            (false, true, None, Some("!")),
+            (true, true, Some(0.45), Some("45%")),
+            (false, false, None, None),
+        ] {
+            assert_eq!(
+                narrow_words(&bar(running, failed, fraction)).as_deref(),
+                words
+            );
+        }
+    }
 }

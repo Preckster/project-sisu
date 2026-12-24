@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The min-content size of a flex row is the sum of the smallest sizes of its items</title>
+<link rel="help" href="https://drafts.csswg.org/css-flexbox/#intrinsic-main-sizes-compat">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .row { display: flex; width: min-content; }
+  .icon { flex: none; width: 24px; height: 24px; }
+  /* A text of four words, each 50px wide. */
+  .word { display: inline-block; width: 50px; height: 10px; }
+  .panel { display: flex; width: 100px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; width: 200px; }
+</style>
+
+<div class="row" id="alone"><div class="text"></div></div>
+<div class="row" id="icon-first"><div class="icon"></div><div class="text"></div></div>
+<div class="row" id="icon-last"><div class="text"></div><div class="icon"></div></div>
+<div class="row" id="empty"><div class="text"></div><div></div></div>
+<div class="row" id="gap" style="gap: 10px"><div class="icon"></div><div class="text"></div></div>
+<div class="row" id="growing"><div style="flex: 1 1 0; min-width: 30px"></div><div class="text"></div></div>
+<div class="row" id="grows-to-content"><div style="flex: 1 1 0"><div style="width: 30px"></div></div><div class="text"></div></div>
+<div class="row" id="basis"><div style="flex: 0 0 80px; width: 10px"></div><div class="text"></div></div>
+<div class="row" id="wrap" style="flex-wrap: wrap"><div class="icon"></div><div class="text"></div></div>
+
+<div class="panel"><div id="in-panel"><div style="display: flex"><div class="icon"></div><div class="text"></div></div></div></div>
+<div class="grid">
+  <div id="in-grid" style="display: flex"><div class="text"></div><div class="icon"></div></div>
+  <div></div>
+</div>
+
+<script>
+for (const text of document.querySelectorAll(".text"))
+  text.innerHTML = Array(4).fill('<span class="word"></span>').join("<wbr>");
+
+for (const [id, width, what] of [
+  ["alone", 50, "a text alone"],
+  ["icon-first", 74, "an icon that cannot shrink, then a text"],
+  ["icon-last", 74, "a text, then an icon that cannot shrink"],
+  ["empty", 50, "a text and an empty item"],
+  ["gap", 84, "the gap is added"],
+  ["growing", 80, "a text beside an item that grows to its min-width"],
+  ["grows-to-content", 80, "a text beside an item that grows to its content"],
+  ["basis", 130, "an item that cannot shrink counts with its flex-basis"],
+  ["wrap", 50, "a container with several lines takes its largest item"],
+  ["in-panel", 100, "a row in a flex item does not widen the item"],
+  ["in-grid", 100, "a row in a grid does not widen its column"],
+]) {
+  test(() => assert_equals(document.getElementById(id).getBoundingClientRect().width, width), what);
+}
+</script>

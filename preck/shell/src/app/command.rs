@@ -11,6 +11,7 @@ use super::*;
 impl App {
     /// Does what a command says. Buttons, keys and the self-check all come here.
     pub(super) fn run(&mut self, command: Command) -> Task<Message> {
+        self.menu_gives_way(command);
         match command {
             Command::Back => {
                 // On the report page, Back leaves it for the page it was opened from, and asks
@@ -52,11 +53,19 @@ impl App {
                 }
                 // These move the keyboard. Where it goes is `focus.rs`' to say.
                 if let Some(next) = focus::after(command, &self.access_state()) {
+                    if command == Command::NextControl &&
+                        matches!(self.focus, Focus::Side(_)) &&
+                        next == Focus::Page
+                    {
+                        let shown = self.start_page_from_sidebar();
+                        return Task::batch([self.set_focus(next), shown]);
+                    }
                     return self.set_focus(next);
                 }
             },
             Command::PressFocused => match self.access_state().focus {
                 Focus::Tab(index) => return self.show_tab(index),
+                Focus::Group(id) => return self.toggle_group(id),
                 Focus::Button(button) => return self.press(button),
                 Focus::Stop(index) => return self.activate(index),
                 Focus::Line(index) => return self.line_press(index),
@@ -65,7 +74,9 @@ impl App {
                 Focus::Panel(control) => return self.panel_press(control),
                 Focus::Blocked => return self.blocked_press(),
                 Focus::Notification => return self.close_notification(),
+                Focus::Side(entry) => return self.press_side(entry),
                 Focus::Downloads => return self.toggle_downloads(),
+                Focus::MenuButton => return self.toggle_menu(true),
                 Focus::Download(index) => return self.downloads_panel_press(index),
                 Focus::Question(QuestionStop::Answer(answer)) => {
                     return self.answer_question(answer);
@@ -104,7 +115,8 @@ impl App {
             },
             Command::Cancel => {
                 // Escape closes the suggestions first, and keeps what was typed (rule G3).
-                if self.suggestions.take().is_some() {
+                if self.suggestions.is_some() {
+                    self.close_panel_of_field();
                     return Task::none();
                 }
                 // Escape while a tab is dragged puts it back where it was picked up (rule TB7).

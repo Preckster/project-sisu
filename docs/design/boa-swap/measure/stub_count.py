@@ -38,7 +38,9 @@ All four fall as the issues of the milestone are done; the milestone ends with n
 counts the stubs of the scripting crates and of the stand-in: every `js::boa_stub!("<what>", "<marker>")` (or
 `crate::boa_stub!`, as `preck/js` writes it) in the `.rs` files of `components/script`, `components/script_webcrypto`,
 `components/script_webgpu` and `preck/js/src` of the checkout that this script is in (or `--checkout <directory>`),
-by marker. A line that begins with `//` is not read, and neither are the directories `tests` and `target`. Decision D3
+by marker. A stub that script can reach throws and does not panic (decision D6 of `milestone-5.md`); it is written
+`js::boa_stub_message!("<what>", "<marker>")` and counted the same.
+A line that begins with `//` is not read, and neither are the directories `tests` and `target`. Decision D3
 of the document allows only the markers of a milestone that ports the path: `5`, `6a` to `6e`, `7`, `8` and `9`, and
 **never an issue of milestone 4** (`issue 4`, say); a stub with any other marker is listed, and the script then exits
 with status 1. The output directory is not needed with the option. The count of issue 19 is the plan's starting
@@ -55,7 +57,10 @@ import sys
 
 STUB = re.compile(r'js::boa_stub!\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)')
 # The same call as the scripting crates and the stand-in write it: `crate::boa_stub!` is the stand-in's own.
-SCRIPTING_STUB = re.compile(r'\b(?:js|crate)::boa_stub!\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)')
+# `boa_stub_message!` is the message of a stub that throws (decision D6 of milestone 5) and does not panic.
+SCRIPTING_STUB = re.compile(
+    r'\b(?:js|crate)::boa_stub(?:_message)?!\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)'
+)
 NOTE = re.compile(r"^\s*// boa: not yet written: (.*) \(([^()]*)\)\s*$", re.MULTILINE)
 # `// not yet ported: issue 9`, or `// not yet ported: 6e`; the text may go on after the issue.
 PORTED = re.compile(r"// not yet ported: (issue \d+|6[ae])\b")
@@ -203,6 +208,8 @@ def self_test() -> int:
         ),
         # Counted: the stand-in's own spelling, over two lines.
         "preck/js/src/boa/buffers.rs": 'fn c() {\n    crate::boa_stub!("foreign memory",\n        "6a")\n}\n',
+        # Counted: a stub that throws.
+        "components/script/dom/b.rs": 'fn e() -> Error { error(js::boa_stub_message!("a clone", "6d")) }\n',
         # Not counted: a comment, a doc comment, a test directory, a file that is not Rust, and another crate.
         "components/script_webgpu/lib.rs": '// js::boa_stub!("no", "5")\n/// js::boa_stub!("no", "6e")\n',
         "components/script/tests/t.rs": 'fn t() { js::boa_stub!("no", "7") }\n',
@@ -217,12 +224,16 @@ def self_test() -> int:
             with open(path, "w", encoding="utf-8") as file:
                 file.write(content)
         stubs, by_file, read = count_scripting(directory)
-    if dict(stubs) != {"5": 1, "issue 4": 1, "6a": 1}:
-        wrong.append(f"the stubs by marker are {dict(stubs)}, not 5, issue 4 and 6a once each")
-    if sorted(by_file) != ["components/script/dom/a.rs", "preck/js/src/boa/buffers.rs"]:
+    if dict(stubs) != {"5": 1, "issue 4": 1, "6a": 1, "6d": 1}:
+        wrong.append(f"the stubs by marker are {dict(stubs)}, not 5, issue 4, 6a and 6d once each")
+    if sorted(by_file) != [
+        "components/script/dom/a.rs",
+        "components/script/dom/b.rs",
+        "preck/js/src/boa/buffers.rs",
+    ]:
         wrong.append(f"the files with a stub are {sorted(by_file)}")
-    if read != 3:
-        wrong.append(f"{read} .rs files were read, not 3")
+    if read != 4:
+        wrong.append(f"{read} .rs files were read, not 4")
     if wrong:
         print("stub_count.py --self-test: " + "; ".join(wrong))
         return 1

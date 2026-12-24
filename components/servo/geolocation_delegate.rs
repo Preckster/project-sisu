@@ -13,6 +13,16 @@ use crate::WebView;
 #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
 use crate::geoclue::Geoclue;
 
+/// What `ask` answers, which is only called while the connection is direct. An answer that
+/// comes when a proxy has been set in the meantime is dropped. The system's location
+/// service sends on its own, around any proxy, so everything that asks it comes through here
+/// (rule XP15 of `docs/design/proxy.md`).
+pub fn unless_proxied<T>(ask: impl FnOnce() -> T) -> Option<T> {
+    net::door::configured_as_direct()
+        .then(ask)
+        .filter(|_| net::door::configured_as_direct())
+}
+
 /// A request for a single geolocation fix, corresponding to one call to
 /// navigator.geolocation.getCurrentPosition()
 pub struct PositionRequest {
@@ -209,7 +219,12 @@ impl DefaultGeolocationDelegate {
             return None;
         }
 
-        Geoclue::singleton()
+        unless_proxied(Geoclue::singleton).flatten()
+    }
+
+    /// What a watch is stopped with: a task that is there already, whatever the proxy is now.
+    fn backend_to_stop(&self) -> Option<&Geoclue> {
+        Geoclue::running()
     }
 }
 
@@ -238,8 +253,63 @@ impl GeolocationDelegate for DefaultGeolocationDelegate {
 
     fn stop_watch(&self, _webview: WebView, _id: &GeolocationWatchId) {
         #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
-        if let Some(geoclue) = self.backend() {
+        if let Some(geoclue) = self.backend_to_stop() {
             geoclue.stop_watch(_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_config::prefs::{self, Preferences};
+
+    use super::*;
+
+    /// One test, since the preferences belong to the whole process.
+    #[test]
+    fn the_system_is_not_asked_for_a_place_while_a_proxy_is_set() {
+        let before = prefs::get().clone();
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "manual".into();
+        preferences.network_proxy_url = "http://proxy.invalid:3128".into();
+        prefs::set(preferences.clone());
+        // Without a runtime there is no GeoClue backend at all, and the check below would say
+        // nothing.
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        let _runtime = (!net::async_runtime::async_runtime_initialized())
+            .then(net::async_runtime::init_async_runtime);
+
+        assert_eq!(
+            unless_proxied(|| panic!("the system was asked")),
+            None::<()>
+        );
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        assert!(DefaultGeolocationDelegate::default().backend().is_none());
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        crate::geoclue::tests::a_proxy_ends_what_is_under_way();
+
+        preferences.network_proxy_mode = "none".into();
+        prefs::set(preferences.clone());
+        assert_eq!(unless_proxied(|| 1), Some(1));
+        // A proxy that is set while the system is being asked: the answer is dropped.
+        let mut proxied = preferences.clone();
+        proxied.network_proxy_mode = "manual".into();
+        assert_eq!(unless_proxied(|| prefs::set(proxied)), None);
+        prefs::set(preferences);
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        assert!(DefaultGeolocationDelegate::default().backend().is_some());
+        // A watch that began before the proxy was set can still be stopped.
+        #[cfg(all(feature = "geolocation", target_os = "linux", not(target_env = "ohos")))]
+        {
+            let mut proxied = prefs::get().clone();
+            proxied.network_proxy_mode = "refuse".into();
+            prefs::set(proxied);
+            assert!(
+                DefaultGeolocationDelegate::default()
+                    .backend_to_stop()
+                    .is_some()
+            );
+        }
+        prefs::set(before);
     }
 }
