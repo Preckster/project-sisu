@@ -10,6 +10,7 @@ use malloc_size_of::malloc_size_of_is_0;
 use net_traits::ReferrerPolicy;
 use net_traits::request::Referrer;
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
+use servo_url::ServoUrl;
 use style::str::HTML_SPACE_CHARACTERS;
 
 use crate::dom::bindings::inheritance::Castable;
@@ -377,6 +378,13 @@ pub(crate) fn get_element_target(
     target
 }
 
+/// Whether a new `WebView` can be opened at `url`. A `javascript:` address is a script of the page
+/// that holds it, and `about:srcdoc` is the text of one of its frames: a new `WebView` has neither.
+/// A load of the first without its page, and of the second without its frame, ends in a panic.
+pub(crate) fn can_open_in_new_webview(url: &ServoUrl) -> bool {
+    !(url.scheme() == "javascript" || (url.scheme() == "about" && url.path() == "srcdoc"))
+}
+
 /// <https://html.spec.whatwg.org/multipage/#following-hyperlinks-2>
 pub(crate) fn follow_hyperlink(
     cx: &mut JSContext,
@@ -398,11 +406,21 @@ pub(crate) fn follow_hyperlink(
     // Also allow the user to open links in a new WebView by pressing either the meta or
     // control key (depending on the platform).
     let document = subject.owner_document();
+    let in_new_webview = document
+        .event_handler()
+        .alternate_action_keyboard_modifier_active();
+    // Such a click on an address that a new WebView cannot have does nothing, as in other
+    // browsers.
+    if in_new_webview &&
+        subject
+            .as_maybe_hyperlink()
+            .and_then(|hyperlink| hyperlink.full_href_url_for_user_interface())
+            .is_some_and(|url| !can_open_in_new_webview(&url))
+    {
+        return;
+    }
     let target_attribute_value = subject.as_maybe_hyperlink().and_then(|_| {
-        if document
-            .event_handler()
-            .alternate_action_keyboard_modifier_active()
-        {
+        if in_new_webview {
             Some(DOMString::from_static("_blank"))
         } else {
             get_element_target(subject, None)
