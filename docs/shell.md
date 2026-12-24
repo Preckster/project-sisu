@@ -308,6 +308,14 @@ The check sends the same commands that the address bar's Enter key, the three bu
 
 The automated checks run it, in the Linux job in a virtual display.
 
+### How smooth it is (issue #1220)
+
+On your own computer, from the folder of a download or build, run `.\preck-shell.exe --check-smooth` (on Linux `preck-shell --check-smooth`; an address after it scrolls that page instead) and leave the window in front for half a minute.
+It scrolls a page for ten seconds with the wheel's steps, opens and closes a tab and the menu twenty times each, prints a report and ends.
+Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws, the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
+
+What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
+
 ### The content blocker (issue #248)
 
 ```sh

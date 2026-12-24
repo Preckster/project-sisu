@@ -61,7 +61,11 @@ impl App {
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
             self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
             self.frames += 1;
-            self.stats.record(timing, started.elapsed(), width, height);
+            let image = started.elapsed();
+            self.stats.record(timing, image, width, height);
+            if let Some(run) = self.smooth.as_deref_mut() {
+                run.page((width, height), timing.paint, timing.read_back + image);
+            }
         }
 
         let page = engine.page();
