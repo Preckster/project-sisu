@@ -23,10 +23,12 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
-use paint_api::{CrossProcessPaintApi, PaintMessage};
+use paint_api::{
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+};
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::ImageKey;
+use webrender_api::{ImageDescriptor, ImageKey};
 
 use crate::Refused;
 use crate::gpu::interpose;
@@ -109,6 +111,49 @@ fn painter(
     ))
 }
 
+/// Whether painting may be given an image that a content process describes with `descriptor`,
+/// with `length` bytes of pixels.
+fn image_of(descriptor: &ImageDescriptor, length: usize) -> Result<(), Refused> {
+    check_image_descriptor(descriptor, length).map_err(|reason| {
+        Refused::new(
+            "UpdateImages",
+            format!("of an image, {descriptor:?} with {length} bytes: {reason}"),
+        )
+    })
+}
+
+/// The same for an image in either of the forms that a message carries it in. An external image
+/// is a number for something that a thread of the first process owns. Only the first process makes
+/// these numbers and uses them: the images of WebGL and WebGPU are given to painting by their
+/// threads, and a content process draws its video from raw frames (check 35).
+fn image(descriptor: &ImageDescriptor, data: &SerializableImageData) -> Result<(), Refused> {
+    match data {
+        SerializableImageData::Raw(pixels) => image_of(descriptor, pixels.len()),
+        SerializableImageData::External(external) => Err(Refused::new(
+            "UpdateImages",
+            format!(
+                "it named the external image {}, and only the first process may",
+                external.id.0
+            ),
+        )),
+    }
+}
+
+/// **Check 18, the images.** The keys are not looked at (F19 (b)).
+fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
+    match update {
+        ImageUpdate::AddImage(_, descriptor, data, _) => image(descriptor, data),
+        ImageUpdate::UpdateImage(_, descriptor, data, _) => image(descriptor, data),
+        // An image whose pixels are not all there ends the bundle, for painting as well.
+        ImageUpdate::AddImages(bundle) => bundle
+            .iter()
+            .try_for_each(|(_, descriptor, pixels)| image_of(&descriptor, pixels.len())),
+        // It describes a part of an image that painting has already. The painter compares the two.
+        ImageUpdate::UpdateImageForAnimation(..) => Ok(()),
+        ImageUpdate::DeleteImage(_) => Ok(()),
+    }
+}
+
 /// Whether the process that `record` stands for may send `message`.
 pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
     match message {
@@ -168,7 +213,10 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             }
             Ok(())
         },
-        PaintMessage::UpdateImages(named, _) => painter(record, "UpdateImages", *named),
+        PaintMessage::UpdateImages(named, updates) => {
+            painter(record, "UpdateImages", *named)?;
+            updates.iter().try_for_each(image_update)
+        },
         PaintMessage::GenerateFontKeys(_, _, _, named) => {
             painter(record, "GenerateFontKeys", *named)
         },
