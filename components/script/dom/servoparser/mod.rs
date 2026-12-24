@@ -1057,6 +1057,15 @@ impl ParserContext {
         self.parent_info
     }
 
+    /// Whether what is still to come of the response is thrown away. Only meaningful once the
+    /// document exists.
+    pub(crate) fn discards_body(&self) -> bool {
+        self.is_synthesized_document ||
+            self.parser
+                .as_ref()
+                .is_none_or(|parser| parser.root().aborted.get())
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#creating-a-policy-container-from-a-fetch-response>
     fn create_policy_container_from_fetch_response(metadata: &Metadata) -> PolicyContainer {
         // TODO Step 1. If response's URL's scheme is "blob", then return a clone of response's
