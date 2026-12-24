@@ -9841,6 +9841,7 @@ dependencies = [
  "cookie 0.18.3",
  "crossbeam-channel",
  "euclid",
+ "http",
  "ipc-channel",
  "keyboard-types",
  "log",

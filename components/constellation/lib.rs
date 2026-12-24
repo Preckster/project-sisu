@@ -35,6 +35,8 @@ mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
 #[cfg(feature = "multiprocess")]
+mod redirect;
+#[cfg(feature = "multiprocess")]
 mod sandboxing;
 mod screenshot_readiness_request;
 mod serviceworker;

@@ -1,0 +1,355 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A redirect to another site starts the page in another process (issue #941). The two sites are
+//! one server, by its two names: `localhost` and `127.0.0.1`.
+
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use servo::{CreateNewWebViewRequest, RenderingContext, WebView, WebViewBuilder, WebViewDelegate};
+use servo_config::opts;
+use url::Url;
+
+use crate::common::{ServoTest, evaluate_javascript};
+use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, spin_for_at_most, wait_for_title};
+
+tests![
+    test_a_redirect_to_another_site_moves_the_page_to_another_process,
+    test_a_redirected_post_of_307_or_308_keeps_its_body_in_the_other_process,
+    test_a_redirected_post_of_302_or_303_loses_its_body_in_the_other_process,
+    test_a_redirect_to_another_site_and_back_is_followed,
+    test_a_page_that_was_redirected_to_another_site_is_in_the_history,
+    test_a_redirect_while_history_loads_a_page_again_is_followed,
+    test_a_window_that_a_page_opens_is_redirected_to_another_site,
+    test_a_frame_is_redirected_to_another_site,
+    test_a_form_that_posts_into_a_frame_is_redirected_to_another_site,
+];
+
+/// What the server answers to `target`, a path with its query: a status, the other header lines
+/// and the body. `port` is its own, `once` counts the visits of `/once`.
+fn answer(
+    method: &str,
+    target: &str,
+    body: &str,
+    port: u16,
+    once: &AtomicUsize,
+) -> (u16, String, String) {
+    let redirect = |status, to: &str| (status, format!("Location: {to}\r\n"), String::new());
+    let other = format!("http://127.0.0.1:{port}");
+    let page = |body: String| {
+        (
+            200,
+            "Content-Type: text/html\r\n".to_owned(),
+            format!("<!DOCTYPE html>{body}"),
+        )
+    };
+    let path = target.split('?').next().unwrap_or_default();
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "r", status] => redirect(status.parse().unwrap_or(302), &format!("{other}/land")),
+        // To the other site and from there back.
+        ["", "there-and-back"] => redirect(307, &format!("{other}/back")),
+        ["", "back"] => redirect(307, &format!("http://localhost:{port}/land")),
+        ["", "once"] => {
+            if once.fetch_add(1, Ordering::SeqCst) == 0 {
+                page("<title>once</title>".to_owned())
+            } else {
+                redirect(302, &format!("{other}/land"))
+            }
+        },
+        ["", "land"] => page(format!(
+            "<title>landed {method} {body}</title><script>\
+             if (parent !== window) parent.postMessage(location.hostname + ' ' + \
+             document.title, '*');</script>"
+        )),
+        ["", "form", status, to] => page(format!(
+            "<title>form</title><form method=post action='/r/{status}' target='{to}'>\
+             <input name=a value=1></form><iframe name=frame></iframe><script>\
+             onmessage = (event) => document.title = event.data;</script>"
+        )),
+        ["", "post", action @ ..] => page(format!(
+            "<title>post</title><form method=post action='/{}'><input name=a value=1></form>",
+            action.join("/")
+        )),
+        ["", "framed", status] => page(format!(
+            "<title>framed</title><script>let said; onmessage = (event) => said = event.data;\
+             </script><iframe src='/r/{status}' onload=\"setTimeout(() => \
+             document.title = 'loaded ' + said, 100)\"></iframe>"
+        )),
+        _ => page("<title>start</title><a href='/r/302'>on</a>".to_owned()),
+    }
+}
+
+fn serve(stream: TcpStream, port: u16, once: &AtomicUsize) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap_or_default().to_owned();
+    let target = words.next().unwrap_or_default().to_owned();
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') &&
+            name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let (status, headers, answer) = answer(&method, &target, &body, port, once);
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status} x\r\n{headers}Cache-Control: no-store\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n{answer}",
+        answer.len()
+    )
+}
+
+/// A browser with several processes, and the server.
+struct RedirectTest {
+    servo_test: ServoTest,
+    port: u16,
+}
+
+impl RedirectTest {
+    fn new(history_length: Option<i64>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let once = Arc::new(AtomicUsize::new(0));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let once = once.clone();
+                thread::spawn(move || {
+                    let _ = serve(stream, port, &once);
+                });
+            }
+        });
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = true;
+            let mut preferences = servo::Preferences::default();
+            preferences.network_proxy_mode = "none".into();
+            if let Some(length) = history_length {
+                preferences.session_history_max_length = length;
+            }
+            builder.opts(opts).preferences(preferences)
+        });
+        Self { servo_test, port }
+    }
+
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("http://localhost:{}{path}", self.port)).expect("an address")
+    }
+
+    fn open(&self, path: &str) -> WebView {
+        WebViewBuilder::new(
+            self.servo_test.servo(),
+            self.servo_test.rendering_context.clone(),
+        )
+        .url(self.url(path))
+        .build()
+    }
+
+    fn assert_title(&self, webview: &WebView, title: &str) {
+        assert!(
+            wait_for_title(&self.servo_test, webview, title),
+            "expected {title:?}, at {:?} with title {:?}",
+            webview.url(),
+            evaluate_javascript(&self.servo_test, webview.clone(), "document.title")
+        );
+    }
+
+    fn run(&self, webview: &WebView, script: &str) {
+        evaluate_javascript(
+            &self.servo_test,
+            webview.clone(),
+            format!("{script}; 'run'"),
+        )
+        .expect("the script runs");
+    }
+
+    /// Fill in nothing and send the form of the page.
+    fn submit(&self, webview: &WebView) {
+        self.run(webview, "document.forms[0].submit()");
+    }
+
+    fn assert_at_the_other_site(&self, webview: &WebView) {
+        let host = webview
+            .url()
+            .and_then(|url| url.host_str().map(str::to_owned));
+        assert_eq!(host.as_deref(), Some("127.0.0.1"));
+    }
+}
+
+/// How many content processes have been started.
+fn processes() -> usize {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of processes"),
+    );
+    content_processes(&list).len()
+}
+
+fn test_a_redirect_to_another_site_moves_the_page_to_another_process() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/r/302");
+    test.assert_title(&webview, "landed GET");
+    test.assert_at_the_other_site(&webview);
+    // The first site's process, which was given the page, and the other site's, which has it.
+    assert_eq!(processes(), 2);
+}
+
+fn test_a_redirected_post_of_307_or_308_keeps_its_body_in_the_other_process() {
+    let test = RedirectTest::new(None);
+    for status in [307, 308] {
+        let webview = test.open(&format!("/post/r/{status}"));
+        test.assert_title(&webview, "post");
+        test.submit(&webview);
+        test.assert_title(&webview, "landed POST a=1");
+        test.assert_at_the_other_site(&webview);
+    }
+}
+
+fn test_a_redirected_post_of_302_or_303_loses_its_body_in_the_other_process() {
+    let test = RedirectTest::new(None);
+    for status in [302, 303] {
+        let webview = test.open(&format!("/post/r/{status}"));
+        test.assert_title(&webview, "post");
+        test.submit(&webview);
+        test.assert_title(&webview, "landed GET");
+    }
+}
+
+fn test_a_redirect_to_another_site_and_back_is_followed() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/post/there-and-back");
+    test.assert_title(&webview, "post");
+    test.submit(&webview);
+    test.assert_title(&webview, "landed POST a=1");
+    assert_eq!(
+        webview
+            .url()
+            .and_then(|url| url.host_str().map(str::to_owned)),
+        Some("localhost".to_owned())
+    );
+}
+
+fn test_a_page_that_was_redirected_to_another_site_is_in_the_history() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/start");
+    test.assert_title(&webview, "start");
+    test.run(&webview, "document.querySelector('a').click()");
+    test.assert_title(&webview, "landed GET");
+    test.assert_at_the_other_site(&webview);
+    webview.go_back(1);
+    test.assert_title(&webview, "start");
+    webview.go_forward(1);
+    test.assert_title(&webview, "landed GET");
+    test.assert_at_the_other_site(&webview);
+    assert_eq!(
+        evaluate_javascript(&test.servo_test, webview.clone(), "history.length"),
+        Ok(servo::JSValue::Number(2.0))
+    );
+}
+
+fn test_a_redirect_while_history_loads_a_page_again_is_followed() {
+    // No page that was left is kept, so going back loads it again.
+    let test = RedirectTest::new(Some(0));
+    let webview = test.open("/once");
+    test.assert_title(&webview, "once");
+    webview.load(test.url("/start"));
+    test.assert_title(&webview, "start");
+    webview.go_back(1);
+    test.assert_title(&webview, "landed GET");
+    test.assert_at_the_other_site(&webview);
+    // The new page took the old one's place in the history, and did not add to it.
+    webview.go_forward(1);
+    test.assert_title(&webview, "start");
+}
+
+/// Keeps the window that a page asks for.
+struct Popup {
+    rendering_context: Rc<dyn RenderingContext>,
+    opened: RefCell<Option<WebView>>,
+}
+
+impl WebViewDelegate for Popup {
+    fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+        let webview = request
+            .builder(self.rendering_context.clone())
+            .delegate(parent_webview.delegate())
+            .build();
+        self.opened.borrow_mut().replace(webview);
+    }
+}
+
+fn test_a_window_that_a_page_opens_is_redirected_to_another_site() {
+    let test = RedirectTest::new(None);
+    let delegate = Rc::new(Popup {
+        rendering_context: test.servo_test.rendering_context.clone(),
+        opened: None.into(),
+    });
+    let opener = WebViewBuilder::new(
+        test.servo_test.servo(),
+        test.servo_test.rendering_context.clone(),
+    )
+    .delegate(delegate.clone())
+    .url(test.url("/start"))
+    .build();
+    test.assert_title(&opener, "start");
+    test.run(&opener, "window.open('/r/302')");
+    let waiting = delegate.clone();
+    test.servo_test
+        .spin(move || waiting.opened.borrow().is_none());
+    let popup = delegate.opened.borrow().clone().expect("a window");
+    // Its first page is `about:blank`, so the title is waited for and not the end of a load.
+    test.assert_title(&popup, "landed GET");
+    test.assert_at_the_other_site(&popup);
+    assert_eq!(processes(), 2);
+}
+
+/// The title of the page that holds the frame comes to be `title`.
+fn assert_frame_says(test: &RedirectTest, webview: &WebView, title: &str) {
+    let start = Instant::now();
+    while !wait_for_title(&test.servo_test, webview, title) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            evaluate_javascript(&test.servo_test, webview.clone(), "document.title")
+        );
+        spin_for_at_most(&test.servo_test, Duration::from_millis(100), || true);
+    }
+}
+
+fn test_a_frame_is_redirected_to_another_site() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/framed/302");
+    // The frame's `load` event, after the page of the other site has spoken.
+    assert_frame_says(&test, &webview, "loaded 127.0.0.1 landed GET");
+    assert_eq!(processes(), 2);
+}
+
+fn test_a_form_that_posts_into_a_frame_is_redirected_to_another_site() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/form/307/frame");
+    test.assert_title(&webview, "form");
+    test.submit(&webview);
+    assert_frame_says(&test, &webview, "127.0.0.1 landed POST a=1");
+}

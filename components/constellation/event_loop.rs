@@ -18,6 +18,7 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+use net_traits::response::PendingRedirect;
 #[cfg(feature = "multiprocess")]
 use preck_broker::trail::Step;
 #[cfg(feature = "multiprocess")]
@@ -136,6 +137,14 @@ impl EventLoop {
             // the constellation puts into it, and for the pipeline numbers of its own namespace.
             admitted.record.set_own_namespace(pipeline_namespace_id);
             admitted.record.set_event_loop(event_loop_id);
+            // A navigation that is redirected to another site is the constellation's to take
+            // over (#941).
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_to_another_site(move |pipeline, redirect| {
+                    let _ = redirects.send((pipeline, redirect));
+                });
             let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
                 &admitted.record,
                 constellation.script_sender.clone(),
@@ -641,6 +650,23 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation puts the page of `pipeline` into this event loop to follow `redirect`,
+    /// which led another process's navigation to this site (#941): its process may follow it,
+    /// once. This must happen before the pipeline is sent to the process.
+    pub(crate) fn name_redirect(
+        &self,
+        pipeline: PipelineId,
+        load_data: &LoadData,
+        redirect: &PendingRedirect,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_redirect(pipeline, load_data, &redirect.response.url, &load_data.url);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, load_data, redirect);
     }
 
     /// The constellation is about to ask this event loop for a new page for the iframe
