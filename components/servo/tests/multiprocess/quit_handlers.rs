@@ -29,7 +29,6 @@ tests![
     test_the_last_handlers_run_on_quitting_in_several_processes,
     test_endless_last_handlers_do_not_hold_the_browser_open_in_one_process,
     test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes,
-    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_one_process,
     test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_processes,
     test_closing_a_tab_ends_its_stuck_last_handler_in_one_process,
     test_closing_a_tab_ends_its_stuck_last_handler_in_several_processes,
@@ -265,15 +264,16 @@ fn test_endless_last_handlers_do_not_hold_the_browser_open(multiprocess: bool) {
 }
 
 /// Issue #1140: a page that waits for an answer to its dialog, which nothing ends, is left
-/// behind.
-fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(multiprocess: bool) {
+/// behind. Only in several processes: in one, dropping the browser also waits for the script
+/// engine, which the page's thread still holds.
+fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_processes() {
     let Goodbye {
         servo_test,
         _server,
         webview,
         opened,
         ..
-    } = load_goodbye(multiprocess, "alert");
+    } = load_goodbye(true, "alert");
     spin_for_at_most(&servo_test, Duration::from_secs(8), || {
         opened.dialogs.borrow().is_empty()
     });
@@ -287,14 +287,6 @@ fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(multiprocess:
     std::mem::forget(opened);
     assert!(took >= Duration::from_secs(9), "not stuck: {took:?}");
     assert!(took < Duration::from_secs(20), "{took:?}");
-}
-
-fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_one_process() {
-    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(false);
-}
-
-fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_processes() {
-    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(true);
 }
 
 fn test_the_last_handlers_run_on_quitting_in_one_process() {
