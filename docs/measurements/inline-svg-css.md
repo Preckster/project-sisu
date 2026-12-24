@@ -54,11 +54,11 @@ The first drawing costs about 0.03 s more for 500 icons, which is within the spr
 
 | What changes | Before | After |
 | --- | --- | --- |
-| The color of a paragraph | 0.13 to 0.19 | 0.13 to 0.21 |
-| The color of an SVG that no icon uses | 0.78 to 0.96 | 0.69 to 0.99 |
-| The color of the 5 symbols | 0.93 to 1.03 | 36 to 51 |
+| The color of a paragraph | 0.09 to 0.11 | 0.09 to 0.14 |
+| The color of an SVG that no icon uses | 0.51 to 0.72 | 0.53 to 0.78 |
+| The color of the 5 symbols | 0.71 to 0.93 | 29 to 44 |
 
-A change that has nothing to do with the icons costs what it did, within the spread of the runs. If the symbols change, all 1,000 icons get a new source, and that takes 36 to 51 ms. Before, it was free because the icons kept their old color. Other work ran on the same machine here too.
+A change that has nothing to do with the icons costs about what it did: the ranges overlap, and the highest values, 0.14 and 0.78, are both from the first run. If the symbols change, all 1,000 icons get a new source, and that takes 29 to 44 ms. Before, it was free because the icons kept their old color. Other work ran on the same machine here too.
 
 ## Beside Firefox
 

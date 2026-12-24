@@ -175,7 +175,7 @@ fn test_change_during_the_wait_for_an_image_shows_without_another_change() {
     load.finish();
 
     let start = Instant::now();
-    servo_test.spin(|| last_color() != Some(BLUE) && start.elapsed() < Duration::from_secs(20));
+    servo_test.spin(|| last_color() != Some(BLUE) && start.elapsed() < Duration::from_secs(15));
     assert_eq!(
         last_color(),
         Some(BLUE),
