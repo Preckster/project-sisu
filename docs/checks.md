@@ -962,7 +962,7 @@ The engine loads an empty page from a server on the loopback address, and the te
 It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
 An element inside an inline SVG counts as shown while its `<svg>` is (issue #849).
 A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
-200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
+200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay and the others must be collected.
 It needs no display.
 If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
 

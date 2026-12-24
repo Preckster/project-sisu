@@ -340,10 +340,12 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
     // A thousand filled animations on one element do not stay.
     read(
         &engine,
-        "(function () { window.e = make(); \
+        "(function () { window.e = make(); window.replaced = []; \
          for (var i = 1; i <= 1000; i++) { \
-           e.animate({ width: i + 'px' }, { duration: 1000, fill: 'forwards' }).finish(); \
-         } return ''; })()",
+           var a = e.animate({ width: i + 'px' }, { duration: 1000, fill: 'forwards' }); \
+           a.finish(); \
+           replaced.push(new WeakRef(a)); \
+         } a = null; return ''; })()",
     );
     let rests = comes_to_rest(&engine);
     let left = read(
@@ -353,6 +355,25 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
     report.check(
         rests && left == "1 1000px",
         format!("1000 filled animations: left and width {left:?}, comes to rest: {rests}"),
+    );
+
+    // Those that were replaced are collected: their memory does not stay either (issue #849).
+    let count = "(function () { \
+        for (var i = 0, keep = []; i < 300; i++) { keep.push(new ArrayBuffer(1 << 20)); } \
+        for (var j = 0; j < 200; j++) { new Array(50000).fill({}); } \
+        return String(replaced.filter((r) => r.deref()).length); })()";
+    let started = Instant::now();
+    let mut alive: usize;
+    loop {
+        alive = read(&engine, count).parse().expect("a number");
+        if alive < 20 || started.elapsed() > Duration::from_secs(60) {
+            break;
+        }
+        spin_for(&engine, Duration::from_millis(100));
+    }
+    report.check(
+        alive < 20,
+        format!("alive of 1000 filled animations, all but one replaced: {alive}"),
     );
 
     assert!(report.0.is_empty(), "{:#?}", report.0);
