@@ -17,7 +17,7 @@ Part of [The first process checks what a content process asks for](../process-br
 3. The constellation starts the pending page again in the process of the other site (`Constellation::handle_redirect_to_another_site`). The new page takes the old one's place in the pending change, so the history and the window are what they would have been. For a frame the parent's process makes the number of the new page, as for any load of a frame.
 4. The new process follows the redirect as the engine follows any (`FetchRedirect`), so the network applies the rules of the Fetch Standard: method and body, `Origin`, `SameSite` cookies, `Sec-Fetch-Site` and the limit of 20 redirects. It is named that one redirect (`ProcessRecord::name_redirect`), and not the address.
 
-**What the new process is given** is what the request carries. A body that the redirect drops (301 and 302 after a `POST`, 303) is taken out of the load, with its headers, before the load is sent, and so is `Authorization`.
+**What the new process is given** is the load without what the redirect drops; the referrer in it is the one the load began with, not yet cut down by the referrer policy. A body that the redirect drops (301 and 302 after a `POST`, 303) is taken out of the load, with its headers, before the load is sent, and so is `Authorization`.
 
 **A redirect within a site** is the process's to follow, as before.
 

@@ -5181,6 +5181,19 @@ where
             return;
         };
 
+        // A resize that came since the load began was sent to the old page only, and is kept
+        // where `replace_first_page` finds it.
+        change.viewport_details = self
+            .browsing_contexts
+            .get(&change.browsing_context_id)
+            .map(|context| context.viewport_details)
+            .or_else(|| {
+                self.webviews
+                    .get_mut(&webview_id)?
+                    .take_pending_viewport_details(&change.browsing_context_id)
+            })
+            .unwrap_or(change.viewport_details);
+
         self.new_pipeline(
             new_pipeline_id,
             change.browsing_context_id,

@@ -13,10 +13,11 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dpi::PhysicalSize;
 use servo::{CreateNewWebViewRequest, RenderingContext, WebView, WebViewBuilder, WebViewDelegate};
 use servo_config::opts;
 use url::Url;
@@ -34,16 +35,27 @@ tests![
     test_a_window_that_a_page_opens_is_redirected_to_another_site,
     test_a_frame_is_redirected_to_another_site,
     test_a_form_that_posts_into_a_frame_is_redirected_to_another_site,
+    test_a_resize_before_the_redirect_reaches_the_page_in_the_other_process,
 ];
 
+/// What the server remembers.
+#[derive(Default)]
+struct ServerState {
+    /// The visits of `/once`.
+    once: AtomicUsize,
+    /// The requests for `/held`, which is answered when `released` is set.
+    held: AtomicUsize,
+    released: AtomicBool,
+}
+
 /// What the server answers to `target`, a path with its query: a status, the other header lines
-/// and the body. `port` is its own, `once` counts the visits of `/once`.
+/// and the body. `port` is its own.
 fn answer(
     method: &str,
     target: &str,
     body: &str,
     port: u16,
-    once: &AtomicUsize,
+    state: &ServerState,
 ) -> (u16, String, String) {
     let redirect = |status, to: &str| (status, format!("Location: {to}\r\n"), String::new());
     let other = format!("http://127.0.0.1:{port}");
@@ -61,11 +73,18 @@ fn answer(
         ["", "there-and-back"] => redirect(307, &format!("{other}/back")),
         ["", "back"] => redirect(307, &format!("http://localhost:{port}/land")),
         ["", "once"] => {
-            if once.fetch_add(1, Ordering::SeqCst) == 0 {
+            if state.once.fetch_add(1, Ordering::SeqCst) == 0 {
                 page("<title>once</title>".to_owned())
             } else {
                 redirect(302, &format!("{other}/land"))
             }
+        },
+        ["", "held"] => {
+            state.held.fetch_add(1, Ordering::SeqCst);
+            while !state.released.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            redirect(302, &format!("{other}/land"))
         },
         ["", "land"] => page(format!(
             "<title>landed {method} {body}</title><script>\
@@ -90,7 +109,7 @@ fn answer(
     }
 }
 
-fn serve(stream: TcpStream, port: u16, once: &AtomicUsize) -> std::io::Result<()> {
+fn serve(stream: TcpStream, port: u16, state: &ServerState) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -113,7 +132,7 @@ fn serve(stream: TcpStream, port: u16, once: &AtomicUsize) -> std::io::Result<()
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let body = String::from_utf8_lossy(&body).into_owned();
-    let (status, headers, answer) = answer(&method, &target, &body, port, once);
+    let (status, headers, answer) = answer(&method, &target, &body, port, state);
     write!(
         reader.get_mut(),
         "HTTP/1.1 {status} x\r\n{headers}Cache-Control: no-store\r\nConnection: close\r\n\
@@ -126,18 +145,20 @@ fn serve(stream: TcpStream, port: u16, once: &AtomicUsize) -> std::io::Result<()
 struct RedirectTest {
     servo_test: ServoTest,
     port: u16,
+    server: Arc<ServerState>,
 }
 
 impl RedirectTest {
     fn new(history_length: Option<i64>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("an address").port();
-        let once = Arc::new(AtomicUsize::new(0));
+        let server = Arc::new(ServerState::default());
+        let state = server.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let once = once.clone();
+                let state = state.clone();
                 thread::spawn(move || {
-                    let _ = serve(stream, port, &once);
+                    let _ = serve(stream, port, &state);
                 });
             }
         });
@@ -151,7 +172,11 @@ impl RedirectTest {
             }
             builder.opts(opts).preferences(preferences)
         });
-        Self { servo_test, port }
+        Self {
+            servo_test,
+            port,
+            server,
+        }
     }
 
     fn url(&self, path: &str) -> Url {
@@ -352,4 +377,35 @@ fn test_a_form_that_posts_into_a_frame_is_redirected_to_another_site() {
     test.assert_title(&webview, "form");
     test.submit(&webview);
     assert_frame_says(&test, &webview, "127.0.0.1 landed POST a=1");
+}
+
+/// Resize `webview` while the server holds back its `count`th redirect, and see that the page of
+/// the other site has the new size.
+fn resize_while_held(test: &RedirectTest, webview: &WebView, count: usize, width: u32) {
+    let server = test.server.clone();
+    test.servo_test
+        .spin(move || server.held.load(Ordering::SeqCst) < count);
+    webview.resize(PhysicalSize::new(width, 300));
+    // The constellation hears of the resize before the redirect.
+    spin_for_at_most(&test.servo_test, Duration::from_millis(500), || true);
+    test.server.released.store(true, Ordering::SeqCst);
+    test.assert_title(webview, "landed GET");
+    assert_eq!(
+        evaluate_javascript(&test.servo_test, webview.clone(), "innerWidth"),
+        Ok(servo::JSValue::Number(width.into()))
+    );
+}
+
+fn test_a_resize_before_the_redirect_reaches_the_page_in_the_other_process() {
+    let test = RedirectTest::new(None);
+    // The first page of a window: there is no browsing context yet.
+    let webview = test.open("/held");
+    resize_while_held(&test, &webview, 1, 320);
+
+    // A later page: the browsing context has the size.
+    test.server.released.store(false, Ordering::SeqCst);
+    webview.load(test.url("/start"));
+    test.assert_title(&webview, "start");
+    test.run(&webview, "location.href = '/held'");
+    resize_while_held(&test, &webview, 2, 340);
 }
