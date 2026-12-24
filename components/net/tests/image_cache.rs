@@ -911,7 +911,10 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "shared clip paths in clip paths",
-            svg(&shared_clip_paths(40, 2), &shape(r#"clip-path="url(#l40)""#)),
+            svg(
+                &shared_clip_paths(40, 2),
+                &shape(r#"clip-path="url(#l40)""#),
+            ),
         ),
         (
             "very deep shared clip paths",

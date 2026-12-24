@@ -179,12 +179,7 @@ pub(crate) fn take_svg_work(document: &Document, max_depth: u32, left: &Cell<u64
 }
 
 /// The same for a picture that is `depth` levels deep inside of others.
-fn take_work_at(
-    document: &Document,
-    depth: u32,
-    max_depth: u32,
-    left: &Cell<u64>,
-) -> Result<Made> {
+fn take_work_at(document: &Document, depth: u32, max_depth: u32, left: &Cell<u64>) -> Result<Made> {
     let texts = style_texts(document);
     let budget = Budget { left };
     budget.take(style_sheet_work(&texts))?;
