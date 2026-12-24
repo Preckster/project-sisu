@@ -3577,7 +3577,6 @@ impl Document {
 
         // The renderer should wait to display the frame until all canvas images are
         // uploaded. This allows canvas image uploading to happen asynchronously.
-        let pipeline_id = self.window().pipeline_id();
         if !image_keys.is_empty() {
             phases.insert(ReflowPhasesRun::UpdatedImageData);
             self.waiting_on_canvas_image_updates.set(true);
