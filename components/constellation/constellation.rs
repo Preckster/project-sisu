@@ -1166,7 +1166,7 @@ where
         // here, because it will be send on an ipc channel,
         // and ipc channels take onership of their data.
         // https://github.com/servo/ipc-channel/issues/138
-        load_data: LoadData,
+        mut load_data: LoadData,
         is_private: bool,
         mut target_snapshot_params: TargetSnapshotParams,
         name: Option<String>,
@@ -1183,6 +1183,22 @@ where
             };
             (webview.hidden(), webview.state())
         };
+
+        // A frame's page has no fewer limits than the page that embeds the frame, whatever
+        // that page's process states. Which page that is, the frame's context says. This comes
+        // before the choice of the event loop, which goes by the flags of the load.
+        if let Some(parent) = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|context| context.parent_pipeline_id)
+        {
+            sandbox_limits::add_to_nested_load(
+                self.sandboxing_flags_of(parent),
+                &mut load_data.creation_sandboxing_flag_set,
+                &mut target_snapshot_params.sandboxing_flags,
+            );
+        }
+        let sandboxing_flags = target_snapshot_params.sandboxing_flags;
 
         let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
             webview_id,
@@ -1222,20 +1238,6 @@ where
             .webviews
             .get(&webview_id)
             .and_then(|webview| webview.user_content_manager_id);
-
-        // A frame's page has no fewer limits than the page that embeds the frame, whatever
-        // that page's process states. Which page that is, the frame's context says.
-        if let Some(parent) = self
-            .browsing_contexts
-            .get(&browsing_context_id)
-            .and_then(|context| context.parent_pipeline_id)
-        {
-            target_snapshot_params.sandboxing_flags = sandbox_limits::of_nested_page(
-                self.sandboxing_flags_of(parent),
-                target_snapshot_params.sandboxing_flags,
-            );
-        }
-        let sandboxing_flags = target_snapshot_params.sandboxing_flags;
 
         let new_pipeline_info = NewPipelineInfo {
             webview_state,
@@ -4917,13 +4919,11 @@ where
         self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
     }
 
-    /// The sandbox flags that are stored for a page: none for a page that is gone.
-    fn sandboxing_flags_of(&self, pipeline_id: PipelineId) -> SandboxingFlagSet {
+    /// The sandbox flags that are stored for a page: `None` for a page without a record.
+    fn sandboxing_flags_of(&self, pipeline_id: PipelineId) -> Option<SandboxingFlagSet> {
         self.pipelines
             .get(&pipeline_id)
-            .map_or(SandboxingFlagSet::empty(), |pipeline| {
-                pipeline.sandboxing_flags
-            })
+            .map(|pipeline| pipeline.sandboxing_flags)
     }
 
     fn set_target_snapshot_params(
