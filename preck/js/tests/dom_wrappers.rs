@@ -12,7 +12,7 @@
 //! the order and with the scripts of the probe: the numbers in the names are the probe's. Checks
 //! 11 to 15, which are about inheritance and the handles, are in `dom_handles.rs`. The rest is
 //! what the issue asks for beside them: three worlds and not two, a wrapper made in a second and
-//! a third world and entered with `AutoRealm`, the 10 MiB of associated memory, and what
+//! a third world and entered with `AutoRealm`, the 20 MiB of associated memory, and what
 //! `get_jsobject` says before and after reflecting.
 //!
 //! The model is the probe's, with `Reflector` where the probe kept its own table: a `Node` that
@@ -1084,9 +1084,10 @@ fn from_box_and_from_rc_move_the_value_into_the_collector() {
 
 // --- Associated memory --------------------------------------------------------------------------
 
-/// Raising the size to 10 MiB makes the next allocation collect; without it, it does not.
+/// Raising the size to 20 MiB (more than the first threshold) makes the next allocation collect;
+/// without it, it does not.
 #[test]
-fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
+fn raising_the_associated_memory_to_20_mib_makes_the_next_allocation_collect() {
     on_a_thread_of_its_own(|_| {
         // This test is about Boa's own rule, a threshold that the associated memory passes. In
         // the mode that collects at every allocation (`gc-stress`, issue 15) every allocation
@@ -1094,7 +1095,7 @@ fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
         collect_at_every_allocation(false);
         let blob = new_blob();
         assert_eq!(blob.reflector().proto_id(), BLOB_ID);
-        let tenth = 10 * 1024 * 1024;
+        let large = 20 * 1024 * 1024;
 
         // Without it, allocations do not collect.
         let before = control::collections();
@@ -1103,9 +1104,9 @@ fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
         assert_eq!(blob.reflector().rust_size(&*blob), 0);
 
         // With it, the next one does, once.
-        blob.reflector().update_memory_size(&*blob, tenth);
-        assert_eq!(blob.reflector().rust_size(&*blob), tenth);
-        assert_eq!(external_memory::bytes(), tenth);
+        blob.reflector().update_memory_size(&*blob, large);
+        assert_eq!(blob.reflector().rust_size(&*blob), large);
+        assert_eq!(external_memory::bytes(), large);
         assert_eq!(
             control::collections(),
             before,
@@ -1119,8 +1120,8 @@ fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
         assert_eq!(control::collections(), before + 1);
 
         // The same size again changes nothing; another size replaces it.
-        blob.reflector().update_memory_size(&*blob, tenth);
-        assert_eq!(external_memory::bytes(), tenth);
+        blob.reflector().update_memory_size(&*blob, large);
+        assert_eq!(external_memory::bytes(), large);
         blob.reflector().update_memory_size(&*blob, 4096);
         assert_eq!(external_memory::bytes(), 4096);
 
@@ -1133,12 +1134,12 @@ fn raising_the_associated_memory_to_10_mib_makes_the_next_allocation_collect() {
 #[test]
 fn the_associated_memory_is_given_back() {
     on_a_thread_of_its_own(|_| {
-        let tenth = 10 * 1024 * 1024;
+        let large = 20 * 1024 * 1024;
 
         // By drop_memory, while the object is alive.
         let blob = new_blob();
-        blob.reflector().update_memory_size(&*blob, tenth);
-        assert_eq!(external_memory::bytes(), tenth);
+        blob.reflector().update_memory_size(&*blob, large);
+        assert_eq!(external_memory::bytes(), large);
         blob.reflector().drop_memory(&*blob);
         assert_eq!(external_memory::bytes(), 0);
         // Calling it again takes nothing more away.
@@ -1148,8 +1149,8 @@ fn the_associated_memory_is_given_back() {
 
         // By the reflector's Drop, when the collector frees the object.
         let blob = new_blob();
-        blob.reflector().update_memory_size(&*blob, tenth);
-        assert_eq!(external_memory::bytes(), tenth);
+        blob.reflector().update_memory_size(&*blob, large);
+        assert_eq!(external_memory::bytes(), large);
         drop(blob);
         force_collect();
         assert_eq!(
