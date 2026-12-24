@@ -237,7 +237,16 @@ impl Compositor {
                         flag.store(true, Ordering::Relaxed);
                     });
 
-                    let engine = Engine::new(
+                    // What a lost device could not make is invalid, and using it is an
+                    // error that would end the program. Any other error still does.
+                    let flag = lost.clone();
+                    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                        if !flag.load(Ordering::Relaxed) {
+                            panic!("wgpu error: {error}\n");
+                        }
+                    }));
+
+                    let mut engine = Engine::new(
                         &adapter,
                         device,
                         queue,
@@ -245,6 +254,7 @@ impl Compositor {
                         settings.antialiasing,
                         shell.clone(),
                     );
+                    engine.lost = lost.clone();
 
                     return Ok(Compositor {
                         instance,

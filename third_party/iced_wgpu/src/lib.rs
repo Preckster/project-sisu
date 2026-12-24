@@ -797,6 +797,12 @@ impl core::image::Renderer for Renderer {
         &self,
         handle: &Self::Handle,
     ) -> Result<core::image::Allocation, core::image::Error> {
+        // Until `present` has made a new renderer, this one still has the lost device,
+        // and a copy to it would end the program.
+        if self.engine.lost.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(core::image::Error::OutOfMemory);
+        }
+
         self.image_cache.borrow_mut().load_image(
             &self.engine.device,
             &self.engine.queue,

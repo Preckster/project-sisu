@@ -21,6 +21,8 @@ pub struct Engine {
     _shell: Shell,
     // How many lost devices this one comes after (`window::compositor`).
     pub(crate) generation: u64,
+    // Whether the device is lost (`window::compositor`).
+    pub(crate) lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Engine {
@@ -58,6 +60,7 @@ impl Engine {
             queue,
             _shell: shell,
             generation: 0,
+            lost: Arc::default(),
         }
     }
 

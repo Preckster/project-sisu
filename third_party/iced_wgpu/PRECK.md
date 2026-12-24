@@ -16,7 +16,8 @@ The published crate notices no lost graphics device (a driver that is updated or
 
 - `src/window/compositor.rs`: the change itself, and `loss`, with which `preck-shell --lose-card` destroys the device to try it.
 - `src/window.rs`: `Surface` is the compositor's own, which knows its device.
-- `src/engine.rs`, `src/lib.rs`: the number of the device.
+- `src/engine.rs`, `src/lib.rs`: the number of the device, and no picture is copied to a lost one (the renderer is replaced only at the next `present`).
+- An error that `wgpu` reports for a lost device is let pass; any other still ends the program.
 
 Iced asks for the new surface with the old one still there, so it is configured at the next `present`: a window can have only one swap chain.
 
