@@ -8,7 +8,6 @@ use std::cmp::min;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::{mem, thread_local};
 
@@ -31,7 +30,8 @@ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use parking_lot::Mutex;
 use pixels::{
     CorsStatus, DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat,
-    RasterImage, load_from_memory, svg_entities_are_within_limit, svg_entity_growth,
+    RasterImage, catch_decoder_panic, is_catching_decoder_panic, load_from_memory,
+    svg_entities_are_within_limit, svg_entity_growth,
 };
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
@@ -58,8 +58,6 @@ const MAX_SVG_DEPTH: u32 = 500;
 const MAX_SVG_SOURCE: usize = 32 * 1024 * 1024;
 
 thread_local! {
-    pub static SUPPRESS_ABORT_IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
-
     /// How much of [`MAX_SVG_SOURCE`] is left to the picture that this thread parses, or `None` once
     /// something in the picture was too large. `usvg` parses the pictures inside of a picture on the
     /// same thread.
@@ -69,11 +67,11 @@ thread_local! {
 /// Returns `true` if embedder's custom panic hook handler should *not* treat the panic
 /// as a fatal error that requires termination of the engine.
 ///
-/// This is needed to catch and silence panics in `resvg` crate. `servoshell
-/// registers a custom panic hook that aborts the process in `hard_fail` mode
-/// even when using `catch_unwind`.
+/// This is needed to catch and silence panics in the decoders of pictures and in the `resvg`
+/// crate. `servoshell` registers a custom panic hook that aborts the process in `hard_fail`
+/// mode even when using `catch_unwind`.
 pub fn should_panic_hook_suppress_termination() -> bool {
-    SUPPRESS_ABORT_IN_PANIC_HOOK.get()
+    is_catching_decoder_panic()
 }
 
 // We bake in rippy.png as a fallback, in case the embedder does not provide a broken
@@ -257,19 +255,23 @@ fn decode_bytes_sync(
         ) == (mime::IMAGE, mime::SVG, Some(mime::XML))
     });
 
-    let image = if is_svg_document {
-        parse_svg_document_in_memory(bytes, usvg_options)
-            .ok()
-            .map(|(svg_tree, natural_size)| {
-                RasterOrVectorImage::Vector(VectorImageData {
-                    natural_size,
-                    svg_tree: Arc::new(svg_tree),
-                    cors_status: cors,
+    // A picture that cannot be decoded is a broken picture, also if the decoder panics.
+    let image = catch_decoder_panic(|| {
+        if is_svg_document {
+            parse_svg_document_in_memory(bytes, usvg_options)
+                .ok()
+                .map(|(svg_tree, natural_size)| {
+                    RasterOrVectorImage::Vector(VectorImageData {
+                        natural_size,
+                        svg_tree: Arc::new(svg_tree),
+                        cors_status: cors,
+                    })
                 })
-            })
-    } else {
-        load_from_memory(image_decoder, bytes, cors).map(RasterOrVectorImage::Raster)
-    };
+        } else {
+            load_from_memory(image_decoder, bytes, cors).map(RasterOrVectorImage::Raster)
+        }
+    })
+    .flatten();
 
     DecoderMsg { key, image }
 }
@@ -1290,15 +1292,13 @@ impl ImageCache for ImageCacheImpl {
             // crash the whole engine for such cases. In case of a panic, the completion listeners
             // added for this request will never get called.
             //
-            // We also need to set `SUPPRESS_ABORT_IN_PANIC_HOOK` for the duration of the call
-            // because servoshell registers a custom hook that intercepts the panic and crashes
-            // the process when run in hard_fail mode.
+            // `catch_decoder_panic` also tells servoshell's custom panic hook not to end the
+            // process, as it would when run in hard_fail mode.
             //
-            // `AssertUnwindSafe` should be safe here since we will remove the `vector_image`
+            // Catching should be safe here since we will remove the `vector_image`
             // from `store.vector_images` and won't use it again. This assumes `resvg::render`
             // doesn't use internal global state that could become invalid after the panic.
-            SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
-            let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let resvg_result = catch_decoder_panic(|| {
                 resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
 
                 let bytes = pixmap.take();
@@ -1323,11 +1323,10 @@ impl ImageCache for ImageCacheImpl {
                     is_opaque: false,
                     loop_count: None,
                 }
-            }));
-            SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
+            });
 
             match resvg_result {
-                Ok(rasterized_image) => {
+                Some(rasterized_image) => {
                     let mut store = store.lock();
                     store.load_image_with_keycache(PendingKey::Svg((
                         image_id,
@@ -1335,7 +1334,7 @@ impl ImageCache for ImageCacheImpl {
                         requested_size,
                     )));
                 },
-                Err(_) => {
+                None => {
                     warn!("resvg panicked while rasterizing SVG image {image_id:?} at {requested_size:?}");
                     let mut store = store.lock();
                     // Clean up data for this rasterization request.

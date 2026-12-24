@@ -23,7 +23,7 @@ use net_traits::{
     ResourceTimingType,
 };
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use pixels::DefaultImageCodec;
+use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
 use resvg::usvg::{Font, fontdb};
 use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
@@ -52,22 +52,25 @@ impl FontResolver for DummyFontResolver {
 }
 
 fn create_test_image_cache() -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
+    create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(DummyFontResolver),
+    )
+}
+
+fn create_test_image_cache_with(
+    image_decoder: Arc<dyn ImageCodec>,
+    font_resolver: Arc<dyn FontResolver>,
+) -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
     let (sender, receiver) = unbounded();
     let paint_api = CrossProcessPaintApi::dummy_with_callback(Some(Box::new(move |msg| {
         if let PaintMessage::GenerateImageKeysForPipeline(_, pipeline_id) = msg {
             let _ = sender.send(pipeline_id);
         }
     })));
-    let dummy_resolver = Arc::new(DummyFontResolver);
-    let image_decoder = Arc::new(DefaultImageCodec::default());
 
     let factory = ImageCacheFactoryImpl::new(image_decoder, ResourceBytes::from_vec(vec![]));
-    let cache = factory.create(
-        TEST_WEBVIEW_ID,
-        TEST_PIPELINE_ID,
-        &paint_api,
-        dummy_resolver.clone(),
-    );
+    let cache = factory.create(TEST_WEBVIEW_ID, TEST_PIPELINE_ID, &paint_api, font_resolver);
     (cache, receiver)
 }
 
@@ -652,7 +655,17 @@ fn gzip(source: &[u8]) -> Vec<u8> {
 /// Whether the SVG is shown. If not, it is broken like a picture that cannot be read.
 fn is_svg_shown(source: &[u8]) -> bool {
     let (cache, key_receiver) = create_test_image_cache();
-    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    is_picture_shown(&cache, &key_receiver, "image.svg", mime::IMAGE_SVG, source)
+}
+
+fn is_picture_shown(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    name: &str,
+    mime_type: mime::Mime,
+    source: &[u8],
+) -> bool {
+    let url = ServoUrl::parse(&format!("http://example.com/{name}")).unwrap();
     let origin = mock_origin();
     let ImageCacheResult::ReadyForRequest(id) =
         cache.get_cached_image_status(url.clone(), &origin, None)
@@ -662,7 +675,7 @@ fn is_svg_shown(source: &[u8]) -> bool {
     for message in [
         FetchResponseMsg::ProcessResponse(
             create_request_id(),
-            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+            Ok(create_test_metadata(Some(mime_type))),
         ),
         FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.to_vec().into()),
         FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
@@ -670,7 +683,7 @@ fn is_svg_shown(source: &[u8]) -> bool {
         cache.notify_pending_response(id, message);
     }
     loop {
-        handle_pending_key_requests(&cache, &key_receiver);
+        handle_pending_key_requests(cache, key_receiver);
         match cache.get_cached_image_status(url.clone(), &origin, None) {
             ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable { .. }) => {
                 return true;
@@ -679,6 +692,64 @@ fn is_svg_shown(source: &[u8]) -> bool {
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+/// Panics for every file but the JPEG of these tests, as a decoder with a fault would.
+struct PanickingCodec;
+
+impl ImageCodec for PanickingCodec {
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+        assert_eq!(buffer, jpeg_image_bytes(), "wanted by the test");
+        DefaultImageCodec::default().decode_image(buffer)
+    }
+}
+
+/// `usvg` asks for a font while it reads an SVG with text.
+#[derive(MallocSizeOf)]
+struct PanickingFontResolver;
+
+impl FontResolver for PanickingFontResolver {
+    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+
+    fn resolve_fallback(
+        &self,
+        _: char,
+        _: &[fontdb::ID],
+        _: &mut Arc<fontdb::Database>,
+    ) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+}
+
+// A picture that cannot be decoded is a broken picture.
+#[test]
+fn test_picture_whose_decoder_panics_is_broken() {
+    let (cache, receiver) =
+        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver));
+    let is_shown = |name, source: &[u8]| {
+        is_picture_shown(&cache, &receiver, name, mime::IMAGE_JPEG, source)
+    };
+    assert!(!is_shown("bad.jpeg", b"a file that makes a decoder panic"));
+    // The next picture is decoded as if nothing had happened.
+    assert!(is_shown("good.jpeg", &jpeg_image_bytes()));
+}
+
+#[test]
+fn test_svg_whose_parser_panics_is_broken() {
+    let (cache, receiver) = create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(PanickingFontResolver),
+    );
+    let is_shown = |name, source: &[u8]| {
+        is_picture_shown(&cache, &receiver, name, mime::IMAGE_SVG, source)
+    };
+    let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+        <text y="9">a</text></svg>"#;
+    assert!(is_svg_shown(text));
+    assert!(!is_shown("bad.svg", text));
+    assert!(is_shown("good.svg", &svg_image_bytes()));
 }
 
 /// An SVG with an entity of `length` bytes that is used `uses` times.
