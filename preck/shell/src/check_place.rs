@@ -489,7 +489,7 @@ mod tests {
             &steps[0],
             &Facts {
                 settings_shown: true,
-                ..start.clone()
+                ..start
             },
             0
         ));
@@ -562,7 +562,7 @@ mod tests {
             },
             Facts {
                 kept: Some("61.4978, 23.7610".to_owned()),
-                ..kept.clone()
+                ..kept
             },
         ] {
             assert!(!holds(&steps[8], &broken, QUIET_REDRAWS), "{broken:?}");
@@ -613,7 +613,7 @@ mod tests {
             },
             Facts {
                 told_to_engine: None,
-                ..typed.clone()
+                ..typed
             },
         ] {
             assert!(!holds(&steps[10], &broken, 0), "{broken:?}");

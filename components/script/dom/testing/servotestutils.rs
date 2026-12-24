@@ -86,6 +86,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
             .handle_embedder_scroll_event(scroll_id);
     }
 
+    fn LcpCandidateCount(global: &GlobalScope) -> u32 {
+        global.as_window().Document().lcp_candidate_count() as u32
+    }
+
     fn EnsureAccessibilityActive(global: &GlobalScope) {
         let window = global.as_window();
         window.layout().set_accessibility_active(true, None);

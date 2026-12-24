@@ -5002,6 +5002,13 @@ impl ScriptThread {
     ) -> DomRoot<Window> {
         let webview_state = self.shared_webview_state(webview_state);
         let webview_id = webview_state.id;
+        // On Boa a realm's `this` is fixed when the realm is made: a browsing context that has a `WindowProxy`
+        // already gives it to the new window's realm.
+        #[cfg(not(feature = "spidermonkey"))]
+        if let Some(window_proxy) = self.window_proxies.find_window_proxy(browsing_context_id) {
+            use crate::DomObject as _;
+            js::dom::reuse_window_proxy(cx, window_proxy.reflector().get_jsobject());
+        }
         let window = Window::new(
             cx,
             webview_state,

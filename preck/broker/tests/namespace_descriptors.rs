@@ -219,6 +219,8 @@ fn check_31_requests_held_for_the_rate_keep_at_most_the_held_few_descriptors() {
     wait_until("the descriptors are let go", || {
         open_handles::count() <= before
     });
+    // Our own way back is held until this count, because `before` counted it.
+    drop(reply);
 
     a_constellation_that_does_not_read();
 }
