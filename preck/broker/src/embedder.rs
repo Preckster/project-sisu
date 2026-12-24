@@ -330,7 +330,7 @@ fn written(
     if record.user_acted_on_webview(webview, WRITE_WINDOW) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it wrote to the clipboard, and the user has done nothing to a page of {webview:?} in the last {} s",
@@ -363,7 +363,7 @@ fn read_of_the_clipboard(
             if record.use_paste(webview, PASTE_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "it asked for the clipboard for the person, and no paste command has been given to a page of {webview:?} in the last {} s that an earlier read has not used",
@@ -381,7 +381,7 @@ fn read_of_the_clipboard(
             if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "the page {:?} asked for the clipboard, and the user has done nothing to that page in the last {} s that an earlier read has not used",
@@ -473,7 +473,7 @@ fn allowed(
     if record.was_allowed(webview, what) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it asked for {words} for the window {webview:?}, and the window has not allowed it to a page of the process"
@@ -574,7 +574,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     format!(
                         "it has {MOST_OPEN_QUESTIONS} questions open that the window has not answered"
@@ -622,7 +622,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 None => record.was_allowed_anywhere(Allowed::Notifications),
             };
             if !allowed_here {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     "it showed a notification, and the window has not allowed notifications to a page of the process".to_owned(),
                 ));
@@ -754,7 +754,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
             other => other,
         }),
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message, &refused.reason);
             None
         },
