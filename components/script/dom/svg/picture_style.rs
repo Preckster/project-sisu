@@ -14,8 +14,8 @@
 //! engine does not read such a `<style>` and so its rules are not part of the computed value. Only
 //! a property that is in the `style` attribute already is written there.
 //!
-//! An inherited property is written only where it differs from the parent's value (or where the
-//! element sets it itself).
+//! An inherited property is written only where it differs from the parent's value, where the element
+//! sets it itself, or where the picture has the element in another place ([`Place`]).
 //!
 //! What a `<use>` shows is a copy with styles of its own, see [`used_copies`].
 //!
@@ -45,6 +45,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::element::Element;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::svg::used_copies::is_reached_by_url;
 
 /// The properties that are written into the picture.
 const PROPERTIES: [&str; 7] = [
@@ -57,11 +58,24 @@ const PROPERTIES: [&str; 7] = [
     "visibility",
 ];
 
-/// Whether an element is the outermost `<svg>` of the picture.
+/// Those of [`PROPERTIES`] that an element inherits.
+const INHERITED: [&str; 5] = [
+    "color",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "visibility",
+];
+
+/// Where an element is in the picture.
 #[derive(Clone, Copy, PartialEq)]
-enum PictureRoot {
-    Yes,
-    No,
+enum Place {
+    /// It is the outermost `<svg>`.
+    Root,
+    /// It is in what a `<use>` shows, and others show it with `url(#id)`. The picture's parser takes
+    /// it from the `<defs>` with the copies then, where it does not inherit from the `<use>`.
+    DefinitionInCopy,
+    Other,
 }
 
 /// What has to be written into one element of the picture.
@@ -95,13 +109,13 @@ impl PictureStyle {
                 }
                 let style = element.style_without_reflow()?;
                 if index == 0 {
-                    return ElementStyle::new(index, element, &style, None, PictureRoot::Yes);
+                    return ElementStyle::new(index, element, &style, None, Place::Root);
                 }
                 let parent_style = node
                     .GetParentElement()
                     .and_then(|parent| parent.style_without_reflow());
                 let parent_style = parent_style.as_deref();
-                ElementStyle::new(index, element, &style, parent_style, PictureRoot::No)
+                ElementStyle::new(index, element, &style, parent_style, Place::Other)
             })
             .collect();
         Self(elements)
@@ -124,12 +138,17 @@ impl PictureStyle {
                 .GetParentNode()
                 .and_then(|parent| styles_of_nodes.get(&parent.to_opaque()).copied())
                 .unwrap_or(use_style);
+            let place = if is_reached_by_url(node) {
+                Place::DefinitionInCopy
+            } else {
+                Place::Other
+            };
             elements.extend(ElementStyle::new(
                 index,
                 element,
                 style,
                 Some(parent_style),
-                PictureRoot::No,
+                place,
             ));
             styles_of_nodes.insert(node.to_opaque(), &**style);
         }
@@ -155,7 +174,7 @@ impl ElementStyle {
         element: &Element,
         style: &ComputedValues,
         parent_style: Option<&ComputedValues>,
-        is_picture_root: PictureRoot,
+        place: Place,
     ) -> Option<Self> {
         let inline_style = element.get_attribute_string_value(&local_name!("style"));
         let (other_declarations, inline_properties) = inline_style
@@ -165,11 +184,12 @@ impl ElementStyle {
 
         let mut attributes = Vec::new();
         let mut inline_style = String::new();
-        for (name, value, needed) in values(style, parent_style, is_picture_root) {
+        for (name, value, needed) in values(style, parent_style, place) {
             if inline_properties.contains(&name) {
                 inline_style.push_str(&format!("{name}:{};", value()));
                 continue;
             }
+            let needed = needed || (place == Place::DefinitionInCopy && INHERITED.contains(&name));
             let name = LocalName::from(name);
             // `inherit` is right as it is, and what it stands for can depend on a `<use>`.
             let attribute = element
@@ -235,7 +255,7 @@ type PropertyValue<'a> = (&'static str, Box<dyn Fn() -> String + 'a>, bool);
 fn values<'a>(
     style: &'a ComputedValues,
     parent: Option<&ComputedValues>,
-    is_picture_root: PictureRoot,
+    place: Place,
 ) -> [PropertyValue<'a>; 7] {
     let svg = style.get_inherited_svg();
     let parent_svg = parent.map(|parent| parent.get_inherited_svg());
@@ -263,7 +283,7 @@ fn values<'a>(
 
     // Layout applies these three to the box of the outermost `<svg>`, so the picture must not have
     // them a second time.
-    let is_root = is_picture_root == PictureRoot::Yes;
+    let is_root = place == Place::Root;
     let (is_displayed, opacity, visibility) = if is_root {
         (true, 1.0, Visibility::Visible)
     } else {

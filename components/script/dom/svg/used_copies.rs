@@ -192,11 +192,17 @@ fn is_in_inner_symbol(node: &Node, root: &Node) -> bool {
 }
 
 /// Whether this is an element with content that others show with `url(#id)`.
-fn is_reached_by_url(node: &Node) -> bool {
+pub(crate) fn is_reached_by_url(node: &Node) -> bool {
     node.downcast::<Element>().is_some_and(|element| {
         matches!(
             &**element.local_name(),
-            "clipPath" | "mask" | "pattern" | "marker"
+            "clipPath" |
+                "filter" |
+                "linearGradient" |
+                "marker" |
+                "mask" |
+                "pattern" |
+                "radialGradient"
         )
     })
 }
