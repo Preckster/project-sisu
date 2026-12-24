@@ -867,15 +867,17 @@ Every child that the launcher started under a token that the lockdown makes held
 
 **Broken versions.** Each row is the tests of `preck-process` on a version with one thing taken out ([`trial/desktop_and_handles.py`](process-lockdown-windows/trial/desktop_and_handles.py), a record; it ran on Windows Server 2022).
 
-| Broken version | Tests that failed |
+The code that this job ran was from before the two entries of Windows Server 2022 were on the written list, and the job put the output of the tests in a file (see below). So the test of the list of handles failed there on the unchanged code too, and it is named in a row only where the broken version added to what it reported. The names are from the list of failures that the test program prints at its end.
+
+| Broken version | Tests that failed because of it |
 | --- | --- |
 MUTANT_ROWS_PART_1
-| No token loses a privilege | `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list`, `what_a_child_can_still_do_under_each_piece` |
-| No token loses a privilege, and nothing asks | `every_handle_of_a_content_process_is_on_the_written_list`, `what_a_child_can_still_do_under_each_piece` |
-| The starting token keeps its privileges | the same two |
-| The starting token keeps its privileges, and nothing asks | the same two |
-| No list of handles is given to Windows | `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` |
-| One handle of the first process more is inherited | `every_handle_of_a_content_process_is_on_the_written_list` |
+| No token loses a privilege | `a_child_on_the_wrong_desktop_does_not_enter`, `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` (the child did not start), `what_a_child_can_still_do_under_each_piece` |
+| No token loses a privilege, and nothing asks | `what_a_child_can_still_do_under_each_piece` |
+| The starting token keeps its privileges | `every_handle_of_a_content_process_is_on_the_written_list` (the child did not start), `what_a_child_can_still_do_under_each_piece` |
+| The starting token keeps its privileges, and nothing asks | `what_a_child_can_still_do_under_each_piece` |
+| No list of handles is given to Windows | `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` (`\Device\Null`) |
+| One handle of the first process more is inherited | `every_handle_of_a_content_process_is_on_the_written_list` (a process handle) |
 
 **The open questions of item 11.**
 
