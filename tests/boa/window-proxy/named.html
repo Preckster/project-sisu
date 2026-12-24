@@ -5,7 +5,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-     Named access on window and on the document on Boa (issue #632). run.py serves this folder on two origins and
+     Named access on window and on the document (issues #632 and #1012), on both engines. run.py serves this folder on two origins and
      loads this page with the address of the second one as its query. Every line "W632 ..." that the page logs must
      say PASS, and the last one DONE. -->
 <meta charset="utf-8">
@@ -17,6 +17,10 @@
 <embed name="anEmbed">
 <object name="anObject"></object>
 <div name="divByName"></div>
+<img id="same" name="same">
+<object id="objectId"></object><embed id="embedId"><img id="loneImage"><img id="imageId" name="itsName">
+<object id="outer" name="both"><embed name="both"></object>
+<object id="ids"></object><object id="ids"></object>
 <svg id="aDrawing"></svg>
 <div id="twice"></div><form name="twice"></form>
 <div id="document"></div><div id="addEventListener"></div><div id="toString"></div>
@@ -99,15 +103,58 @@ tried("an event listener of window is still found", () => {
 tried("the document's names", () =>
   document.aForm === byName("aForm") && document.aPicture === byName("aPicture") &&
   "aForm" in document && document.log === undefined);
-// HTML lets a name hide a member of the document. Servo leaves `[LegacyOverrideBuiltIns]` out of its
-// `Document.webidl`, so with both engines the member wins.
-tried("the document's members win over its names", () => {
-  const form = document.createElement("form");
-  form.name = "getElementById";
-  document.body.appendChild(form);
-  const ok = typeof document.getElementById === "function" && byName("getElementById") === form;
+tried("an img whose id and name are equal is the element", () =>
+  same === byName("same") && document.same === byName("same"));
+tried("embed and object by name on the document", () =>
+  document.anEmbed === byName("anEmbed") && document.anObject === byName("anObject"));
+tried("an object by id on the document, not an embed, and an img only with a name", () =>
+  document.objectId === byId("objectId") && !("embedId" in document) && !("loneImage" in document) &&
+  document.imageId === byId("imageId"));
+tried("an object and an embed of one name are a collection", () =>
+  document.both.length === 2 && document.both[0] === byId("outer") && document.both[1].localName === "embed" &&
+  document.ids.length === 2);
+function added(name, parent = document.body) {
+  const form = parent.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "form");
+  form.setAttribute("name", name);
+  parent.appendChild(form);
+  return form;
+}
+// `[LegacyOverrideBuiltIns]`.
+tried("a name hides a member of the document", () => {
+  const form = added("getElementById");
+  const ok = document.getElementById === form && "getElementById" in document &&
+    Object.getOwnPropertyDescriptor(document, "getElementById").value === form &&
+    Object.prototype.hasOwnProperty.call(document, "getElementById");
   form.remove();
-  return ok;
+  return ok && typeof document.getElementById === "function" &&
+    !Object.prototype.hasOwnProperty.call(document, "getElementById");
+});
+tried("a name hides a member that compiled code has read many times", () => {
+  const read = () => document.compatMode;
+  for (let i = 0; i < 20000; i++) if (read() !== "CSS1Compat") return false;
+  const form = added("compatMode");
+  const there = read() === form;
+  form.remove();
+  return there && read() === "CSS1Compat";
+});
+tried("an own property of the document hides a name", () => {
+  document.mine = 5;
+  const forms = [added("mine"), added("location")];
+  const ok = document.mine === 5 && document.location !== forms[1];
+  delete document.mine;
+  const shown = document.mine === forms[0];
+  forms.forEach(form => form.remove());
+  return ok && shown;
+});
+tried("a name hides a member of another kind of document", () => {
+  const other = document.implementation.createDocument("http://www.w3.org/1999/xhtml", "html");
+  const form = added("getElementById", other.documentElement);
+  return other.getElementById === form;
+});
+tried("a data attribute hides a member of the dataset", () => {
+  const element = document.createElement("div");
+  element.setAttribute("data-to-string", "mine");
+  return element.dataset.toString === "mine";
 });
 tried("two of a name on the document", () => {
   const forms = [document.createElement("form"), document.createElement("form")];
@@ -141,9 +188,25 @@ addEventListener("load", () => {
   foreign.name = "foreign";
   foreign.src = otherOrigin + "other.html?again";
   foreign.addEventListener("load", () => {
-    tried("a frame of another origin by its name is still closed", () => {
+    tried("a frame of another origin is not named by its name", () =>
+      typeof window.foreign === "undefined" && !("foreign" in window));
+    tried("it is, where an element has the name too, and is still closed", () => {
+      const element = document.createElement("div");
+      element.id = "foreign";
+      document.body.appendChild(element);
       const w = window.foreign;
+      element.remove();
       try { w.document; return false; } catch (e) { return w === foreign.contentWindow && e.name === "SecurityError"; }
+    });
+    tried("the first frame of a name decides by its origin", () => {
+      const local = document.createElement("iframe");
+      local.name = "foreign";
+      document.body.appendChild(local);
+      const after = typeof window.foreign;
+      document.body.insertBefore(local, foreign);
+      const before = window.foreign === local.contentWindow;
+      local.remove();
+      return after === "undefined" && before;
     });
     console.log("W632 DONE");
   });

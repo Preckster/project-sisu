@@ -8,7 +8,8 @@
  */
 
 // https://dom.spec.whatwg.org/#interface-document
-[Exposed=Window]
+// `LegacyOverrideBuiltIns` is HTML's, of its partial interface below; the parser wants it here.
+[Exposed=Window, LegacyOverrideBuiltIns]
 interface Document : Node {
   [Throws] constructor();
   [SameObject]
