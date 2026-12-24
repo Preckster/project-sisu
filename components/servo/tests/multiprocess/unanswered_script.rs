@@ -99,8 +99,12 @@ fn test_a_script_of_a_lost_process_is_answered() {
     spin_for_at_most(&servo_test, Duration::from_secs(10), || {
         match receiver.try_recv() {
             Err(TryReceiveError::Empty) => true,
-            other => {
-                *ended.borrow_mut() = Some(format!("{other:?}"));
+            Err(TryReceiveError::ReceiveError(error)) => {
+                *ended.borrow_mut() = Some(format!("{error:?}"));
+                false
+            },
+            Ok(result) => {
+                *ended.borrow_mut() = Some(format!("{result:?}"));
                 false
             },
         }
