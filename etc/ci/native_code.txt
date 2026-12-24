@@ -33,20 +33,26 @@ psm | compiled | boa | One small file of assembly that reads and switches the st
 stacker | compiled | boa | One small file of C on Windows, which reads the limits of the stack. Used by Boa's syntax tree.
 wasmtime | compiled | boa | One function of C on Linux (which unwinder is linked). On Windows its build script compiles nothing.
 
+ash | system | window servoshell boa | The Vulkan loader, opened while the program runs. The feature that would link it (`linked`) is off.
 libudev-sys | system | servoshell/linux boa/linux | The system's libudev, for gamepads.
 openxr-sys | system | window/windows servoshell/windows boa/windows | The OpenXR loader, opened only for WebXR. The feature that would compile it (`static`) is off.
+winapi | system | window/windows servoshell/windows boa/windows | Links Windows' own DLLs by name.
 windows_x86_64_msvc | system | window/windows servoshell/windows boa/windows | Import libraries: the names of functions in Windows' own DLLs, no code.
+x11-dl | system | window/linux servoshell/linux boa/linux | The system's X11 libraries, opened while the program runs. It links only the system's libdl.
 yeslogic-fontconfig-sys | system | window/linux servoshell/linux boa/linux | The system's Fontconfig.
 
 aws-lc-rs | rust | window servoshell boa | The Rust interface of AWS-LC. Its `links` key keeps a second version out.
 encoding_c | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 encoding_c_mem | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+inotify-sys | rust | servoshell/linux boa/linux | Calls of the Linux kernel through libc. It links a library (libinotify) on NetBSD and OpenBSD only.
 mozjs_collator_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 mozjs_locale_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 mozjs_normalizer_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 mozjs_properties_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 mozjs_unicode_bidi_ffi | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
 rayon-core | rust | window servoshell boa | Its `links` key only keeps a second version out.
+rfd | rust | window servoshell boa | It links a library (AppKit) on macOS only.
+rtsan-standalone-sys | rust | window servoshell boa | Does nothing as long as `RTSAN_ENABLE` is not set for the build. If it is, on Linux, its build script downloads clang's RealtimeSanitizer (C++) and links it in: never set it for a published build.
 servo-script-bindings | rust | window servoshell boa | Its `links` key hands paths of the build on to other crates.
 stylo | rust | window servoshell boa | Its `links` key hands paths of the build on to other crates.
 wayland-backend | rust | window/linux servoshell/linux boa/linux | Its two files of C are compiled only with its feature `log`, which is off.

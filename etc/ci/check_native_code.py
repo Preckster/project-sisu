@@ -19,7 +19,8 @@ and at least one of these signs:
 
 * it names a crate that calls a compiler of C or C++ (COMPILERS) as a build dependency;
 * it carries a file of C, C++ or assembly, or a compiled library, outside its tests and examples;
-* it has a `links` key, with which a crate says that it links a native library.
+* it has a `links` key, with which a crate says that it links a native library;
+* its build script can tell the compiler to link a library (LINKS_A_LIBRARY is in its source).
 
 Every such crate has to have a line in `etc/ci/native_code.txt`, with its kind (KINDS) and the
 builds that it is in. The check exits with 1 when a crate has no line, when a line's builds are not
@@ -66,6 +67,8 @@ NATIVE_FILES = {
     *(".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".s", ".asm"),
     *(".a", ".dll", ".dylib", ".lib", ".o", ".obj", ".so"),
 }
+# What a build script prints to have a library linked, `cargo:` or `cargo::` before it.
+LINKS_A_LIBRARY = "rustc-link-lib"
 # Directories at the top of a crate that are not built into what depends on it.
 NOT_BUILT = {".git", "benches", "examples", "target", "test", "tests"}
 
@@ -91,15 +94,30 @@ def crates_in(tree: str) -> set[tuple[str, str]]:
     return crates
 
 
+def build_script(package: dict) -> str | None:
+    """The source of the build script of a package, or None if it has none."""
+    for target in package["targets"]:
+        if "custom-build" in target["kind"]:
+            script = Path(target["src_path"])
+            # A script in a directory of its own (`build/main.rs`) can have its modules beside it.
+            alone = script.parent == Path(package["manifest_path"]).parent
+            files = [script] if alone else sorted(script.parent.rglob("*.rs"))
+            return "\n".join(file.read_text(encoding="utf-8", errors="replace") for file in files)
+    return None
+
+
 def signs_of(package: dict) -> list[str]:
     """Why a package of `cargo metadata` can bring code of another language with it."""
-    if not any("custom-build" in target["kind"] for target in package["targets"]):
+    script = build_script(package)
+    if script is None:
         return []
     signs = []
     if package["links"]:
         signs.append(f"links {package['links']}")
     build = {dependency["name"] for dependency in package["dependencies"] if dependency["kind"] == "build"}
     signs += [f"builds with {name}" for name in sorted(build & COMPILERS)]
+    if LINKS_A_LIBRARY in script:
+        signs.append("its build script links a library")
     directory = os.path.dirname(package["manifest_path"])
     found: dict[str, int] = {}
     for current, directories, names in os.walk(directory):
@@ -194,15 +212,18 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
 
         def package(
-            name: str, files: list[str], build: list[str], links: str | None = None, script: bool = True
+            name: str, files: list[str], build: list[str], links: str | None = None, script: str | None = "build.rs"
         ) -> dict:
-            for file in ["Cargo.toml", *files]:
+            for file in ["Cargo.toml", *files, *([script] if script else [])]:
                 path = Path(tmp) / name / file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
+            targets = [{"kind": ["lib"], "src_path": str(Path(tmp) / name / "src/lib.rs")}]
+            if script:
+                targets.append({"kind": ["custom-build"], "src_path": str(Path(tmp) / name / script)})
             return {
                 "links": links,
-                "targets": [{"kind": ["lib"]}] + ([{"kind": ["custom-build"]}] if script else []),
+                "targets": targets,
                 "dependencies": [{"name": crate, "kind": "build"} for crate in build] + [{"name": "cc", "kind": None}],
                 "manifest_path": str(Path(tmp) / name / "Cargo.toml"),
             }
@@ -215,7 +236,19 @@ def self_test() -> int:
         assert signs_of(package("c", ["src/lib.rs"], [], links="z")) == ["links z"]
         assert signs_of(package("d", ["lib/d.lib"], [])) == ["carries 1 .lib"]
         # Without a build script nothing is compiled, whatever the crate carries.
-        assert signs_of(package("e", ["src/a.c"], ["cc"], script=False)) == []
+        assert signs_of(package("e", ["src/a.c"], ["cc"], script=None)) == []
+        # A build script that links a library, and nothing else to know the crate by.
+        links = 'println!("cargo:rustc-link-lib=static=f");'
+        crate = package("f", ["src/lib.rs"], ["tempfile"])
+        (Path(tmp) / "f/build.rs").write_text(links, encoding="utf-8")
+        assert signs_of(crate) == ["its build script links a library"]
+        # The same in a module of the build script, and in a file that does not belong to it.
+        crate = package("g", ["build/link.rs"], [], script="build/main.rs")
+        (Path(tmp) / "g/build/link.rs").write_text(links, encoding="utf-8")
+        assert signs_of(crate) == ["its build script links a library"]
+        crate = package("h", ["src/lib.rs"], [])
+        (Path(tmp) / "h/src/lib.rs").write_text(links, encoding="utf-8")
+        assert signs_of(crate) == []
 
     both = {(build, system) for build in BUILDS for system in SYSTEMS}
     assert builds_text(both) == "window servoshell boa", builds_text(both)

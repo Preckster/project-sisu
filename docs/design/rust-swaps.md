@@ -66,7 +66,7 @@ One run of 24 December 2026, on a Linux machine of GitHub's:
 | … takes what the C library refuses | 0 | 0 | **9,200** | 0 |
 | … gives other output than the C library | 0 | 0 | **1,805** | 0 |
 | … refuses what the C library takes | 30 | 144,829 | 143,024 | 144,829 |
-| Slowest answer to a damaged frame | 1.1 ms | 1.0 ms | 1.8 ms | 1.0 ms |
+| Slowest damaged frame, the C library and the candidate one after the other | 1.1 ms | 1.0 ms | 1.8 ms | 1.0 ms |
 | Window over 8 MiB | Refused | Refused | Refused | Refused |
 | Memory for a frame of ten bytes that names a window of 8 MiB | 320 KiB | 332 KiB | 328 KiB | 8.3 MiB |
 | Speed, the C library being 100 (six text files, levels 3 and 19) | 80 to 100, **once 15** | 70 to 97 | 17 to 28 | 46 to 90 |
@@ -81,8 +81,8 @@ One run of 24 December 2026, on a Linux machine of GitHub's:
 ## The font check
 
 - **Used by:** `FontData::sanitized` (`components/shared/fonts/lib.rs`), for every font that a page loads. `fontsan` holds the OpenType Sanitiser (OTS), 16,400 lines of C++, and LZ4. WOFF2 is unpacked in Rust already (`wuff`).
-- **A page reaches** all of it. OTS reads every table of the font.
-- **What it protects:** on Linux only Rust reads the font afterwards (Skrifa, HarfRust). **On Windows the font goes to DirectWrite**, Windows' own library, for its measures and its glyphs (`components/fonts/platform/windows/font.rs`, and WebRender's rasteriser for Windows). There the check is the only thing between a page's font and that library, so it cannot simply be left out.
+- **A page reaches** all of it. OTS reads every table that it knows, but for `BASE`: `FontData::sanitized` has that one passed on unread, because only Skrifa was thought to read it.
+- **What it protects:** on Linux only Rust reads the font afterwards (Skrifa, HarfRust). **On Windows the font goes to DirectWrite**, Windows' own library, for its measures and its glyphs (`components/fonts/platform/windows/font.rs`, and WebRender's rasteriser for Windows). There the check is the only thing between a page's font and that library, so it cannot simply be left out. `BASE` gets there unchecked today.
 
 | Candidate | State | Fits? |
 | --- | --- | --- |
