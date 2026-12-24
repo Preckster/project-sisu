@@ -149,8 +149,19 @@ impl Draws for iced::Renderer {
 /// Writes which renderer draws the window, the first time it is called.
 #[cfg(feature = "window")]
 pub fn say(drawer: Drawer) {
-    static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| eprintln!("{}", drawer.line()));
+    SAID.get_or_init(|| {
+        eprintln!("{}", drawer.line());
+        drawer
+    });
+}
+
+#[cfg(feature = "window")]
+static SAID: std::sync::OnceLock<Drawer> = std::sync::OnceLock::new();
+
+/// Which renderer draws the window, once the window has drawn the page.
+#[cfg(feature = "window")]
+pub fn said() -> Option<Drawer> {
+    SAID.get().copied()
 }
 
 /// The processor's renderer, for the tests that lay out and draw widgets with no window.

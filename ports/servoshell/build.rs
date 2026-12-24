@@ -70,6 +70,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             res.set_manifest_file("platform/windows/servoshell.exe.manifest");
             res.compile().unwrap();
         }
+        // As a content process this program is not to load the window system (preck).
+        if target_env == "msvc" {
+            let list = "../../preck/process/window_system_libraries.txt";
+            println!("cargo:rerun-if-changed={list}");
+            for library in std::fs::read_to_string(list)?
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            {
+                println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+            }
+            println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        }
         #[cfg(not(windows))]
         panic!("Cross-compiling to windows is currently not supported");
     } else if target_os == "android" {

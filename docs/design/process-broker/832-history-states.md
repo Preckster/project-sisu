@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Check 52: the history state that a page starts with (#832)
+# Check 54: the history state that a page starts with (#832)
 
 Part of [The first process checks what a content process asks for](../process-broker.md), which has the rule itself in its table of checks.
 
@@ -17,9 +17,9 @@ The constellation also keeps, with each state, the content process whose documen
 
 | Piece taken out or changed | Caught by |
 | --- | --- |
-| 52: the gate does not clear the field, for any of the four messages | `check_52_a_process_cannot_say_which_history_state_a_page_starts_with` |
-| 52: the gate does not look at the number in `PushHistoryState` | the same test |
-| 52: the gate does not look at the number in `ReplaceHistoryState` | the same test |
+| 54: the gate does not clear the field, for any of the four messages | `check_54_a_process_cannot_say_which_history_state_a_page_starts_with` |
+| 54: the gate does not look at the number in `PushHistoryState` | the same test |
+| 54: the gate does not look at the number in `ReplaceHistoryState` | the same test |
 | A reload names the state whichever process the new document is in | the smoke check "frames: history in a frame of same origin" with several processes: the other site's process has its `GetHistoryState` refused |
 | The update after a traversal names the state to any process | the same check: a `GetHistoryState` is refused on the way back to the entry before |
 | The removal of states names them to any process | the same check: a `RemoveHistoryStates` is refused when the frame goes on from there |

@@ -2489,7 +2489,7 @@ fn saved_state() -> SavedHistoryState {
 /// Issue #832: the history state that a page starts with is not the process's to choose, in no
 /// message that carries a load, and a new or replaced history entry names a number that is free.
 #[test]
-fn check_52_a_process_cannot_say_which_history_state_a_page_starts_with() {
+fn check_54_a_process_cannot_say_which_history_state_a_page_starts_with() {
     let world = world();
     let (sender, _receiver) = channel().expect("a channel");
     let forged = || {
@@ -2520,8 +2520,8 @@ fn check_52_a_process_cannot_say_which_history_state_a_page_starts_with() {
             NavigationHistoryBehavior::Push,
             Default::default(),
         ),
-        M::ScriptLoadedURLInIFrame(loaded_iframe),
         M::ScriptNewIFrame(new_iframe),
+        M::ScriptLoadedURLInIFrame(loaded_iframe),
         M::CreateAuxiliaryWebView(
             servo_constellation_traits::AuxiliaryWebViewCreationRequest {
                 load_data: forged(),
