@@ -349,7 +349,10 @@ fn test_unregister_a_service_worker_that_imports_a_script() {
     browser.spin_until("the registration did not arrive", || {
         browser.run(&browser.webview, "!!window.registration") == JSValue::Boolean(true)
     });
-    browser.run(&browser.webview, "window.registration.unregister(); 'ended'");
+    browser.run(
+        &browser.webview,
+        "window.registration.unregister(); 'ended'",
+    );
     browser.wait_until_the_request_is_cancelled();
     browser.shut_down();
 }
