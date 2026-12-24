@@ -14,11 +14,12 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::{
-    ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
+    ClipboardReader, ConsoleLogLevel, EmbedderMsg, PermissionAnswer, PermissionFeature,
+    PermissionSource,
 };
 use hyper_serde::Serde;
 use ipc_channel::ipc;
@@ -34,13 +35,16 @@ use net_traits::{
     FilteredMetadata, Metadata, NetworkError, ResourceThreads,
 };
 use preck_broker::{
-    ProcessRecord, UserInput, admit_worker, embedder, may_start_worker, resource, storage,
-    worker_origin,
+    ProcessRecord, RELEASED_GRACE, UserInput, admit_worker, constellation, embedder,
+    may_start_worker, resource, storage, worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
-    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
-    TEST_WEBVIEW_ID,
+    CookieStoreId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+    TEST_WEBVIEW_ID, WebViewId,
+};
+use servo_constellation_traits::{
+    Job, JobType, ScriptToConstellationMessage, ServiceWorkerAlgorithm,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -52,6 +56,7 @@ use storage_traits::client_storage::{
 use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 use uuid::Uuid;
+use webrender_api::IdNamespace;
 
 fn url(text: &str) -> ServoUrl {
     ServoUrl::parse(text).expect("an address")
@@ -207,6 +212,8 @@ fn fetch(of: &str) -> CoreResourceMsg {
     )
 }
 
+#[path = "support/claim_on.rs"]
+mod claim_on;
 #[path = "support/never_ends.rs"]
 mod never_ends;
 
@@ -288,6 +295,174 @@ fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
     never_ends::never_ends(&record, || {
         assert!(resource::rule(&record, unnamed()).is_none());
     });
+}
+
+/// Check 50, one list at a time: `forget` makes the record forget something, and `refused` is
+/// then not held against the process. Before, it is.
+fn forgotten_does_not_end(forget: impl Fn(&ProcessRecord), refused: impl Fn() -> CoreResourceMsg) {
+    let record = holding_one_site();
+    for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        assert!(resource::rule(&record, refused()).is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+
+    let record = holding_one_site();
+    forget(&record);
+    never_ends::never_ends(&record, || {
+        assert!(resource::rule(&record, refused()).is_none());
+    });
+}
+
+fn unnamed_navigation() -> CoreResourceMsg {
+    navigation_to(
+        "http://www.own.example/never",
+        Some(PAGE),
+        RedirectMode::Manual,
+    )
+}
+
+/// Check 50: a navigation is made for the initiator that the constellation named. When the record
+/// has forgotten the name, the refusal of the navigation does not end the process.
+#[test]
+fn check_50_a_forgotten_initiator_of_a_navigation_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for page in 0..2000 {
+                record.name_initiator(pipeline(100 + page), &origin(&own()));
+            }
+        },
+        || {
+            let mut message = unnamed_navigation();
+            if let CoreResourceMsg::Fetch(request, _) = &mut message {
+                request.origin = Origin::Origin(origin(&other()));
+            }
+            message
+        },
+    );
+}
+
+/// Check 50: an answer of the network that the process has not followed, forgotten.
+#[test]
+fn check_50_a_forgotten_answer_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for number in 0..2000 {
+                let to = url(&format!("http://www.own.example/{number}"));
+                record.hold_answer(PAGE, &own(), Some(&to));
+            }
+        },
+        || {
+            let location = Some(Ok(url("http://www.own.example/never")));
+            redirect_to(own().as_str(), location, RequestMode::Navigate).0
+        },
+    );
+}
+
+/// Check 50: an address that the network's answer gave a page, forgotten.
+#[test]
+fn check_50_a_forgotten_answered_address_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for number in 0..2000 {
+                let at = url(&format!("http://www.own.example/{number}"));
+                record.hold_answer_for_pipeline(PAGE, &at);
+            }
+        },
+        unnamed_navigation,
+    );
+}
+
+/// Check 50: a claim on a `blob` URL with a token that the record has forgotten.
+#[test]
+fn check_50_a_claim_with_a_forgotten_token_does_not_end_a_process() {
+    let blob = url("blob:http://www.own.example/0b8a7c0e-0d0a-4d3e-9a57-6d3e3f1a2b4c");
+    let claim = claim_on::claim_on(&blob, origin(&own()), Uuid::new_v4());
+    forgotten_does_not_end(
+        |record| {
+            for _ in 0..=preck_broker::MOST_FILE_TOKENS {
+                record.grant_token(Uuid::new_v4(), Uuid::new_v4());
+            }
+        },
+        || {
+            let mut message = fetch("http://www.own.example/");
+            if let CoreResourceMsg::Fetch(request, _) = &mut message {
+                request.url = claim.clone();
+                request.url_list = vec![claim.clone()];
+            }
+            message
+        },
+    );
+}
+
+/// Check 50: a service worker keeps the channels of the page that registered it, and speaks in
+/// its name after the page has closed. That is refused, and does not end the page's process.
+#[test]
+fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
+    PipelineNamespace::install(PipelineNamespaceId(9));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (page, stays, never_held) = (pipeline(20), pipeline(21), pipeline(22));
+    let process = |registers: bool| {
+        let record = ProcessRecord::quiet("test");
+        record.hold_url(&own());
+        record.hold_pipeline(page, webview, &own());
+        record.hold_pipeline(stays, TEST_WEBVIEW_ID, &own());
+        if registers {
+            let job = Job::create_job(
+                JobType::Register,
+                own(),
+                own(),
+                GenericCallback::new(|_| {}).expect("a callback"),
+                own(),
+                None,
+                origin(&own()),
+            );
+            let register = ScriptToConstellationMessage::ServiceWorkerAlgorithm(
+                ServiceWorkerAlgorithm::StartRegister(job),
+            );
+            assert!(constellation::rule(&record, (webview, page, register)).is_some());
+        }
+        record.release_pipeline_at(
+            page,
+            Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+        );
+        record
+    };
+    // What the worker says on each channel that names its page: to the constellation, to the
+    // window (its console) and to the network (a `fetch` with `keepalive`).
+    let say = |record: &Arc<ProcessRecord>, on: usize, pipeline| match on {
+        0 => {
+            let message = (webview, pipeline, ScriptToConstellationMessage::ActivateDocument);
+            assert!(constellation::rule(record, message).is_none());
+        },
+        1 => {
+            let message = EmbedderMsg::ShowConsoleApiMessage(
+                Some(webview),
+                ConsoleLogLevel::Log,
+                "from the worker".to_owned(),
+            );
+            assert!(embedder::rule(record, message).is_none());
+        },
+        _ => {
+            let (reply, _answer) = channel().expect("a channel");
+            let message = CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline, reply);
+            assert!(resource::rule(record, message).is_none());
+        },
+    };
+    let ends = |record: &Arc<ProcessRecord>, on, pipeline| {
+        for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+            say(record, on, pipeline);
+        }
+        record.why_to_end(Duration::from_secs(60)).is_some()
+    };
+
+    for on in 0..3 {
+        let record = process(true);
+        never_ends::never_ends(&record, || say(&record, on, page));
+        assert!(ends(&process(false), on, page), "channel {on}");
+    }
+    // A page that the process never held is not a service worker's page.
+    assert!(ends(&process(true), 0, never_held));
+    assert!(ends(&process(true), 2, never_held));
 }
 
 /// Check 1, cookies: `cookies_of` in `src/resource.rs`.

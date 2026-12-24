@@ -32,6 +32,7 @@
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
+    ServiceWorkerAlgorithm,
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -964,6 +965,11 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
+            // The worker goes on to speak for the page after it has closed (check 50).
+            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
+            {
+                record.note_service_worker_registration();
+            }
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
                 &message
@@ -997,7 +1003,7 @@ fn rule_as(
                 CHANNEL,
                 refused.message,
                 refused.reason,
-                breaks_a_rule && refused.counts,
+                breaks_a_rule && refused.counts && !record.service_worker_outlived(message.1),
             );
             answer_refusal(message.2);
             None

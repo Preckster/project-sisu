@@ -206,7 +206,13 @@ fn optional_window_held(
     message: &'static str,
     webview: Option<WebViewId>,
 ) -> Result<(), Refused> {
-    webview.map_or(Ok(()), |webview| window_held(record, message, webview))
+    webview.map_or(Ok(()), |webview| {
+        // A service worker logs and notifies for the window of the page that registered it, for
+        // as long as it runs (check 50).
+        window_held(record, message, webview).map_err(|refused| {
+            refused.asked_by_a_page_if(record.service_worker_outlived_window(webview))
+        })
+    })
 }
 
 /// **Check 26, for a control.** A control of the window (a dialog, a menu, a picker) names the

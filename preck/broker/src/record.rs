@@ -780,6 +780,9 @@ struct Held {
     /// (check 50): see the methods of these names.
     forgot_a_name: bool,
     refused_a_reporter: bool,
+    /// Whether a page of the process has registered a service worker (check 50): the worker
+    /// keeps that page's channels, and speaks in its name also after the page has closed.
+    registered_a_service_worker: bool,
     /// The answers that the network keeps for the process (check 12).
     kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
@@ -1258,6 +1261,26 @@ impl ProcessRecord {
     /// the process may not name it any more.
     pub(crate) fn has_gone(&self, pipeline: PipelineId) -> bool {
         !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
+    }
+
+    /// The constellation's gate passed on the registration of a service worker.
+    pub(crate) fn note_service_worker_registration(&self) {
+        self.held().registered_a_service_worker = true;
+    }
+
+    /// Whether what is said for `pipeline` may be from a service worker that has outlived the
+    /// page: a page of the process registered one, and `pipeline` has gone. It is refused as for
+    /// any closed page, and is not one of the refusals that end a process (check 50).
+    pub(crate) fn service_worker_outlived(&self, pipeline: PipelineId) -> bool {
+        self.held().registered_a_service_worker && self.has_gone(pipeline)
+    }
+
+    /// The same for a message that names a web view and no page: every page that the process
+    /// had in `webview` has gone.
+    pub(crate) fn service_worker_outlived_window(&self, webview: WebViewId) -> bool {
+        self.held().registered_a_service_worker &&
+            !self.holds_webview(webview) &&
+            self.has_held_webview(webview)
     }
 
     /// Since when the process has been told to end, if it has been.

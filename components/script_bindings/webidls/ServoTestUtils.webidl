@@ -21,6 +21,11 @@ namespace ServoTestUtils {
 
   undefined panic();
 
+  // Say `times` over, to the first process, what it refuses as breaking its rules: a message
+  // for a page that this process does not hold (check 50 ends such a process).
+  [Exposed=Window]
+  undefined speakForAnotherPage(unsigned long times);
+
   undefined ensureAccessibilityActive();
 
   [Exposed=Window]
