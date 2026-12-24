@@ -1364,7 +1364,10 @@ fn test_the_password_is_not_carried_from_the_proxy_to_a_direct_destination() {
     assert!(response.get_network_error().is_none(), "{response:?}");
 
     let first = proxy_heads.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(!lines_named(&first, &["proxy-authorization"]).is_empty(), "{first}");
+    assert!(
+        !lines_named(&first, &["proxy-authorization"]).is_empty(),
+        "{first}"
+    );
     let next = site_heads.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(next.starts_with("GET /next "), "{next}");
     assert!(
@@ -1413,11 +1416,20 @@ fn test_the_password_is_not_carried_from_http_to_https() {
     assert!(response.get_network_error().is_none(), "{response:?}");
 
     let first = proxy_heads.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(!lines_named(&first, &["proxy-authorization"]).is_empty(), "{first}");
+    assert!(
+        !lines_named(&first, &["proxy-authorization"]).is_empty(),
+        "{first}"
+    );
     let sent = sent.lock();
     assert_eq!(sent.len(), 1);
-    assert!(!sent[0].contains_key(http::header::PROXY_AUTHORIZATION), "{sent:?}");
-    assert!(!sent[0].contains_key(http::header::AUTHORIZATION), "{sent:?}");
+    assert!(
+        !sent[0].contains_key(http::header::PROXY_AUTHORIZATION),
+        "{sent:?}"
+    );
+    assert!(
+        !sent[0].contains_key(http::header::AUTHORIZATION),
+        "{sent:?}"
+    );
 }
 
 /// The password is for the proxy: a WebSocket that goes past it directly does not say it.
@@ -1458,7 +1470,13 @@ fn test_a_407_of_the_proxy_opens_no_prompt() {
 
         assert_eq!(prompts, 0, "{scheme}");
         assert_eq!(asked.load(Ordering::SeqCst), 0, "{scheme}");
-        assert!(context.state.auth_cache.read().entries.is_empty(), "{scheme}");
-        assert!(response.get_network_error().is_some(), "{scheme}: {response:?}");
+        assert!(
+            context.state.auth_cache.read().entries.is_empty(),
+            "{scheme}"
+        );
+        assert!(
+            response.get_network_error().is_some(),
+            "{scheme}: {response:?}"
+        );
     }
 }

@@ -268,9 +268,7 @@ class Server:
         self.requests.append((host, path))
         self.answer(connection, method, host, path, headers)
 
-    def answer(
-        self, connection: socket.socket, method: str, host: str, path: str, headers: dict[str, str]
-    ) -> None:
+    def answer(self, connection: socket.socket, method: str, host: str, path: str, headers: dict[str, str]) -> None:
         if headers.get("upgrade", "").lower() == "websocket":
             key = headers.get("sec-websocket-key", "") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
@@ -314,7 +312,8 @@ class Server:
         connection.sendall(
             f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len(content)}\r\n"
             "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: x-leak\r\n"
-            f"{more}Connection: close\r\n\r\n".encode() + content
+            f"{more}Connection: close\r\n\r\n".encode()
+            + content
         )
 
 
@@ -438,9 +437,7 @@ def run(
     trace_path = os.path.join(folder, f"{case}.strace")
     output_path = os.path.join(folder, f"{case}.out")
     environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.lower().endswith("_proxy") and key != "HOST_FILE"
+        key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy") and key != "HOST_FILE"
     }
     environment.update(env)
     command = ["strace", "-f", "-qq", "-xx", "-s", "512", "-e", "trace=connect,sendto,sendmsg,sendmmsg"]
@@ -607,8 +604,8 @@ def self_test() -> int:
             "11    <... connect resumed>) = -1 ENETUNREACH (Network is unreachable)\n",
             f"12    connect(7, {{sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), "
             f'inet_pton(AF_INET6, "{far}", &sin6_addr), sin6_scope_id=0}}, 28) = 0\n',
-            f"13    sendmmsg(8, [{{msg_hdr={{msg_name=NULL, msg_iov=[{{iov_base=\"{query('one.invalid')}\", "
-            f"iov_len=30}}]}}}}, {{msg_hdr={{msg_iov=[{{iov_base=\"{query('two.invalid.search')}\"}}]}}}}], 2, 0) = 2\n",
+            f'13    sendmmsg(8, [{{msg_hdr={{msg_name=NULL, msg_iov=[{{iov_base="{query("one.invalid")}", '
+            f'iov_len=30}}]}}}}, {{msg_hdr={{msg_iov=[{{iov_base="{query("two.invalid.search")}"}}]}}}}], 2, 0) = 2\n',
             f'14    sendto(9, "{query("frame.onion")}", 29, 0, {internet("192.0.2.53", 53)}, 16) = 29\n',
             f"15    connect(3, {local('/var/run/nscd/socket')}, 110) = -1 ENOENT (No such file or directory)\n",
             f"16    connect(3, {local('/run/systemd/resolve/io.systemd.Resolve')}, 42) = 0\n",
