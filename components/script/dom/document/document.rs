@@ -1250,6 +1250,11 @@ impl Document {
             media.resume(&client_context_id);
         }
 
+        // Step 4.6.3 of "reactivate a document": update the visibility state to the system
+        // visibility state. This comes before the checks below: a frame is not told that
+        // its page is left, so it is still "showing", and it may not have finished loading.
+        self.system_visibility_state_changed(cx);
+
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
         }
@@ -1270,9 +1275,6 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to document's node
-                // navigable's traversable navigable's system visibility state.
-                document.update_visibility_state(cx, document.system_visibility_state());
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(

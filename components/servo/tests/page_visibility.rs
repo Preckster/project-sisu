@@ -60,11 +60,13 @@ tell('start');
 </script>"#;
 
 /// What a page was told about its position, one entry for each answer.
-const WATCH: &str = "window.told = []; \
-    navigator.geolocation.watchPosition(p => told.push('watch ' + p.coords.latitude)); 'run'";
+const WATCH: &str = "window.told = []; window.stamps = {}; \
+    navigator.geolocation.watchPosition(p => { told.push('watch ' + p.coords.latitude); \
+        stamps[p.coords.latitude] = p.timestamp; }); 'run'";
 const ASK: &str = "navigator.geolocation.getCurrentPosition(\
-    p => told.push('once ' + p.coords.latitude), e => told.push('error ' + e.code), \
-    {timeout: 3000}); 'run'";
+    p => { told.push('once ' + p.coords.latitude); \
+        if (window.stamps) stamps[p.coords.latitude] = p.timestamp; }, \
+    e => told.push('error ' + e.code), {timeout: 3000}); 'run'";
 
 #[derive(Default)]
 struct Delegate {
@@ -299,6 +301,77 @@ fn a_page_loaded_in_a_hidden_tab_is_hidden_from_the_start() {
     tab.wait("document.visibilityState", "visible");
 }
 
+/// The changes that the two frames of [`PAGE`] have told of, in a fixed order.
+const FRAME_CHANGES: &str = "log.filter(line => !line.startsWith('top ')).sort().join(', ')";
+
+#[test]
+fn frames_taken_out_of_the_history_into_a_hidden_tab_are_hidden() {
+    let servo_test = servo_test();
+    let (_server, url, _) = server();
+    let tab = Tab::open(&servo_test, &url);
+    tab.wait_for_frames();
+
+    // The page is left while it is shown.
+    tab.webview.load(url.join("next").unwrap());
+    tab.wait("location.pathname", "/next");
+    tab.webview.hide();
+    tab.wait("document.visibilityState", "hidden");
+
+    tab.webview.go_back(1);
+    tab.wait("location.pathname", "/page");
+    tab.wait("frameStates.same + frameStates.other", "hiddenhidden");
+    settle(&servo_test);
+    assert_eq!(tab.state(), "hidden true");
+    assert_eq!(
+        tab.string(FRAME_CHANGES),
+        "other hidden true, same hidden true"
+    );
+}
+
+#[test]
+fn frames_taken_out_of_the_history_into_a_shown_tab_are_visible() {
+    let servo_test = servo_test();
+    let (_server, url, _) = server();
+    let tab = Tab::open(&servo_test, &url);
+    tab.webview.hide();
+    tab.wait_for_frames();
+    tab.wait("frameStates.same + frameStates.other", "hiddenhidden");
+
+    // The page is left while it is hidden.
+    tab.webview.load(url.join("next").unwrap());
+    tab.wait("location.pathname", "/next");
+    tab.webview.show();
+    tab.wait("document.visibilityState", "visible");
+
+    tab.webview.go_back(1);
+    tab.wait("location.pathname", "/page");
+    tab.wait("frameStates.same + frameStates.other", "visiblevisible");
+    settle(&servo_test);
+    assert_eq!(tab.state(), "visible false");
+    assert_eq!(
+        tab.string(FRAME_CHANGES),
+        "other visible false, same visible false"
+    );
+}
+
+#[test]
+fn a_page_that_had_not_finished_loading_is_told_when_taken_out_of_the_history() {
+    let servo_test = servo_test();
+    let (_server, url, _) = server();
+    let tab = Tab::open(&servo_test, &url.join("next").unwrap());
+    tab.wait("location.pathname + ' ' + document.readyState", "/next complete");
+
+    // A document that is opened and never closed stays "loading".
+    tab.string("document.open(); window.kept = 'yes'; 'run'");
+    tab.webview.load(url.join("last").unwrap());
+    tab.wait("location.pathname", "/last");
+
+    tab.webview.go_back(1);
+    tab.wait("location.pathname + ' ' + window.kept", "/next yes");
+    tab.wait("document.visibilityState", "visible");
+    assert_eq!(tab.string("document.readyState"), "loading");
+}
+
 #[test]
 fn leaving_and_closing_a_page_tell_it_once() {
     let servo_test = servo_test();
@@ -383,6 +456,7 @@ fn a_hidden_page_is_given_no_position_until_it_is_shown() {
     assert_eq!(tab.string("String(told)"), "watch 10");
     assert!(tab.delegate.positions.borrow().is_empty());
 
+    let shown_at = tab.string("String(Date.now())");
     tab.webview.show();
     spin_until(&servo_test, "the request made while hidden", || {
         !tab.delegate.positions.borrow().is_empty()
@@ -394,6 +468,17 @@ fn a_hidden_page_is_given_no_position_until_it_is_shown() {
         .success(position(40.0));
     // The held answers, the newest of the watch only, and then the request made while hidden.
     tab.wait("[...told].sort()", "once 20,once 40,watch 10,watch 31");
+    // A held answer is as old as it is: it came long before the page was shown.
+    assert_eq!(
+        tab.string(&format!(
+            "String([20, 31].map(latitude => {shown_at} - stamps[latitude] > 2000))"
+        )),
+        "true,true"
+    );
+    assert_eq!(
+        tab.string(&format!("String(stamps[40] >= {shown_at})")),
+        "true"
+    );
 }
 
 #[test]

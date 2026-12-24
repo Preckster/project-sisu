@@ -165,10 +165,10 @@ pub struct Geolocation {
     /// resume when it becomes visible again.
     deferred_until_visible: DomRefCell<Vec<RequestId>>,
     /// The newest answer of the embedder for each request that came while the document was
-    /// hidden. It is handled when the document is shown.
+    /// hidden, with the time it came. It is handled when the document is shown.
     #[no_trace]
     #[ignore_malloc_size_of = "A few numbers and an error message"]
-    held_until_visible: DomRefCell<Vec<(RequestId, GeolocationResult)>>,
+    held_until_visible: DomRefCell<Vec<(RequestId, u64, GeolocationResult)>>,
     /// <https://www.w3.org/TR/geolocation/#dfn-cachedposition>
     cached_position: MutNullableDom<GeolocationPosition>,
 }
@@ -608,7 +608,8 @@ impl Geolocation {
                 ))
             });
             task_source.queue(task!(geolocation_position_acquired: move |cx| {
-                this.root().handle_acquisition_result(cx, request_id, result);
+                let acquired_at = now_as_epoch_timestamp();
+                this.root().handle_acquisition_result(cx, request_id, acquired_at, result);
             }));
         })
         .expect("Could not create callback in script.");
@@ -625,10 +626,12 @@ impl Geolocation {
 
     /// Handle one reply from the embedding layer. A one-shot request is finished by the first
     /// reply; for a watch, each further reply is a "significant change of geographic position".
+    /// `acquired_at` is when the reply came, which is before now if it was held.
     fn handle_acquisition_result(
         &self,
         cx: &mut JSContext,
         request_id: RequestId,
+        acquired_at: u64,
         result: GeolocationResult,
     ) {
         let Some((options, watch_id, is_watch)) =
@@ -665,8 +668,8 @@ impl Geolocation {
         if self.document_is_hidden() {
             self.disarm_timeout(request_id);
             let mut held = self.held_until_visible.borrow_mut();
-            held.retain(|(id, _)| *id != request_id);
-            held.push((request_id, result));
+            held.retain(|(id, ..)| *id != request_id);
+            held.push((request_id, acquired_at, result));
             return;
         }
 
@@ -688,7 +691,7 @@ impl Geolocation {
                     cx,
                     &self.global(),
                     &data,
-                    now_as_epoch_timestamp(),
+                    acquired_at,
                     options.enable_high_accuracy,
                 ) {
                     Some(position) => {
@@ -759,13 +762,13 @@ impl Geolocation {
             self.obtain_permission_then_acquire(request_id);
         }
         let held = std::mem::take(&mut *self.held_until_visible.borrow_mut());
-        for (request_id, result) in held {
+        for (request_id, acquired_at, result) in held {
             let this = Trusted::new(self);
             self.global()
                 .task_manager()
                 .geolocation_task_source()
                 .queue(task!(geolocation_held_position: move |cx| {
-                    this.root().handle_acquisition_result(cx, request_id, result);
+                    this.root().handle_acquisition_result(cx, request_id, acquired_at, result);
                 }));
         }
     }
