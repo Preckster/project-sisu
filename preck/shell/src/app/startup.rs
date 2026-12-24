@@ -49,6 +49,9 @@ impl App {
             history_items: Vec::new(),
             history_store,
             suggestions: None,
+            suggestions_held: false,
+            announced: Default::default(),
+            typed_count: 0,
             engine: None,
             problem: None,
             tabs: Tabs::default(),
@@ -60,6 +63,7 @@ impl App {
             redraws: 0,
             scale: 1.0,
             window_width: options.size.0 as f32,
+            window_height: options.size.1 as f32,
             page_size: None,
             access: Access::default(),
             site,
@@ -176,6 +180,17 @@ impl App {
         // The page test of the tabs, or its second half (`check_tabs.rs`).
         if (self.options.check_tabs || self.options.check_tabs_again) &&
             let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of typing in the address field (`check_typing.rs`).
+        if self.options.check_typing &&
+            let Err(error) = self.start_typing_check()
         {
             self.problem = Some(error);
             eprintln!(
