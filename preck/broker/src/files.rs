@@ -360,9 +360,18 @@ pub(crate) fn interpose(
         move |mut answer: GetTokenForFileReply| {
             let record = thread_record;
             // Without its gates the process gets nothing: never the file manager's own senders.
+            let file_manager = answer.revoke_sender.clone();
             let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
                 Ok(gates) => gates,
                 Err(reason) => {
+                    // Nobody else would revoke the token, and the blob would stay in memory.
+                    if let Some(token) = answer.token {
+                        let request = BlobTokenRevocationRequest {
+                            token,
+                            blob_id: blob,
+                        };
+                        let _ = file_manager.send(CoreResourceMsg::RevokeTokenForFile(request));
+                    }
                     record.refuse_asked(TOKEN_CHANNEL, "GetTokenForFile", reason);
                     return;
                 },

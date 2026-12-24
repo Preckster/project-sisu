@@ -217,7 +217,14 @@ where
         return Ok(sender);
     }
     match scope.admit() {
-        Ok(place) => replace(&scope, place, sender, None),
+        // No channel or router for the first process's own sender (it is out of descriptors):
+        // the message is turned away whole, and not held to be one that the process wrote badly.
+        Ok(place) => Ok(
+            replace(&scope, place, sender, None).unwrap_or_else(|(reason, sender)| {
+                note_turned_away(reason);
+                sender
+            }),
+        ),
         Err(reason) => {
             note_turned_away(reason);
             Ok(sender)
@@ -248,7 +255,7 @@ where
         return Err(RECEIVER_REASON.to_owned());
     }
     let place = scope.admit()?;
-    replace(scope, place, sender, None)
+    replace(scope, place, sender, None).map_err(|(reason, _)| reason)
 }
 
 /// How a stream of messages that may carry a plain `IpcReceiver` in a field is counted and
@@ -291,7 +298,7 @@ where
     let place = scope.admit()?;
     let (ours, answers) = ipc::channel::<T>()
         .map_err(|error| format!("the first process could not make a channel: {error}"))?;
-    route(scope, place, answers, sender, Some(stream))?;
+    route(scope, place, answers, sender, Some(stream)).map_err(|(reason, _)| reason)?;
     Ok(ours)
 }
 
@@ -310,7 +317,7 @@ where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     let place = scope.admit()?;
-    route(scope, place, from, to, Some(stream))
+    route(scope, place, from, to, Some(stream)).map_err(|(reason, _)| reason)
 }
 
 /// What a message holds in memory while it waits in a content process's queue: its serialized size,
@@ -346,18 +353,24 @@ pub fn answer_size<T: Serialize>(answer: &T) -> usize {
     size.saturating_add(regions).saturating_add(ANSWER_OVERHEAD)
 }
 
-/// The sender that the first process's threads answer into instead of `sender`.
+/// The sender that the first process's threads answer into instead of `sender`. An error gives
+/// `sender` back.
 fn replace<T>(
     scope: &Arc<dyn AnswerScope>,
     place: AnswerPlace,
     sender: IpcSender<T>,
     stream: Option<StreamOf<T>>,
-) -> Result<IpcSender<T>, String>
+) -> Result<IpcSender<T>, (String, IpcSender<T>)>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
-    let (ours, answers) = ipc::channel::<T>()
-        .map_err(|error| format!("the first process could not make a channel: {error}"))?;
+    let (ours, answers) = match ipc::channel::<T>() {
+        Ok(channel) => channel,
+        Err(error) => {
+            let reason = format!("the first process could not make a channel: {error}");
+            return Err((reason, sender));
+        },
+    };
     route(scope, place, answers, sender, stream)?;
     Ok(ours)
 }
@@ -380,11 +393,14 @@ fn route<T>(
     answers: ipc::IpcReceiver<T>,
     sender: IpcSender<T>,
     stream: Option<StreamOf<T>>,
-) -> Result<(), String>
+) -> Result<(), (String, IpcSender<T>)>
 where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
-    let router = scope.router()?;
+    let router = match scope.router() {
+        Ok(router) => router,
+        Err(reason) => return Err((reason, sender)),
+    };
     let AnswerPlace { keep, outbox } = place;
     // `None` once an answer has been dropped: the stream is closed there (see below). The sender
     // inside is `None` once a write into it has failed.

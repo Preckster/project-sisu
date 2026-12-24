@@ -35,7 +35,7 @@ use storage_traits::client_storage::{
     ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
 use uuid::Uuid;
-use webrender_api::{FontKey, ImageKey};
+use webrender_api::{FontInstanceKey, FontKey, ImageKey};
 
 fn limit() -> libc::rlimit {
     let mut limit = libc::rlimit {
@@ -358,7 +358,12 @@ fn file_token_gates_that_cannot_be_made_are_refused() {
     };
 
     let (to_the_file_manager, answer) = ask();
-    let reply = tokens();
+    let (revoke_sender, revoked) = channel::<CoreResourceMsg>().expect("a channel");
+    let reply = GetTokenForFileReply {
+        revoke_sender,
+        ..tokens()
+    };
+    let token = reply.token;
     // Sending the reply would otherwise close the test's two ends and so make room for two more
     // descriptors, before or after they are received, as the threads happen to run.
     let _kept = (reply.revoke_sender.clone(), reply.refresh_sender.clone());
@@ -370,6 +375,13 @@ fn file_token_gates_that_cannot_be_made_are_refused() {
     set_soft_limit(before);
     drop(held);
     assert!(answer.recv().is_err(), "the process is given nothing");
+    assert!(
+        matches!(
+            revoked.try_recv_timeout(Duration::from_secs(10)),
+            Ok(CoreResourceMsg::RevokeTokenForFile(request)) if Some(request.token) == token
+        ),
+        "the token is revoked"
+    );
 
     let (to_the_file_manager, answer) = ask();
     to_the_file_manager
@@ -408,18 +420,62 @@ fn a_font_key_without_a_channel_is_refused_and_the_gate_goes_on() {
             })
     };
 
+    // Ask with room for `room` descriptors, and wait for the gate to refuse.
+    let refused_with = |room, reply| {
+        let refusals = record.refused();
+        let before = limit().rlim_cur;
+        let held = leave_room_for(room);
+        ask(reply);
+        wait_until("the request to be refused", || record.refused() > refusals);
+        set_soft_limit(before);
+        drop(held);
+        record.refusals().last().expect("a refusal").message
+    };
+    let as_usual = || {
+        let (reply, answers) = channel::<FontKey>().expect("a channel");
+        ask(reply);
+        assert_eq!(answered(&answers), FontKey::new(painter.into(), 7));
+    };
+
+    // The message's sender takes one. None is left for the channel that replaces it: the
+    // message is turned away whole, and is not held to be unreadable.
     let (reply, answers) = channel::<FontKey>().expect("a channel");
+    assert_eq!(refused_with(1, reply), "(turned away)");
+    assert!(answers.try_recv_timeout(Duration::from_secs(10)).is_err());
+
+    // Room for that channel and not for the router, which the first sender makes.
+    let (reply, _answers) = channel::<FontKey>().expect("a channel");
+    assert_eq!(refused_with(3, reply), "(turned away)");
+
+    // What the gate makes once (the router) is made while there are descriptors.
+    as_usual();
+
+    // Room for the sender and the channel that replaces it, and not for the service's channel.
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    assert_eq!(refused_with(3, reply), "a font key");
+    assert_ne!(answered(&answers), FontKey::new(painter.into(), 7));
+    as_usual();
+
+    let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
+    let message = SystemFontServiceMessage::GetFontInstanceKey(painter, reply);
+    let refusals = record.refused();
     let before = limit().rlim_cur;
-    // The reply is one descriptor; a channel needs two.
-    let held = leave_room_for(2);
-    ask(reply);
-    wait_until("the key to be refused", || record.refused() == 1);
+    let held = leave_room_for(3);
+    gated.send(message).expect("the gate takes it");
+    wait_until("the instance key to be refused", || {
+        record.refused() > refusals
+    });
     set_soft_limit(before);
     drop(held);
-    assert_ne!(answered(&answers), FontKey::new(painter.into(), 7));
-
-    let (reply, answers) = channel::<FontKey>().expect("a channel");
-    ask(reply);
-    assert_eq!(answered(&answers), FontKey::new(painter.into(), 7));
-    assert_eq!(record.refused(), 1);
+    assert_eq!(
+        record.refusals().last().expect("a refusal").message,
+        "a font key"
+    );
+    assert!(
+        answers
+            .try_recv_timeout(Duration::from_secs(10))
+            .is_ok()
+    );
+    as_usual();
+    assert_eq!(record.refused(), 4);
 }
