@@ -18,9 +18,9 @@ use js::glue::{
     SetProxyPrivate, SetProxyReservedSlot, UncheckedUnwrapObject,
 };
 use js::jsapi::{
-    DOMProxyShadowsResult, GetObjectRealmOrNull, GetRealmPrincipals, GetStaticPrototype, Heap,
+    DOMProxyShadowsResult, GetObjectRealmOrNull, GetRealmPrincipals, GetStaticPrototype,
     Handle as RawHandle, HandleId as RawHandleId, HandleObject as RawHandleObject,
-    HandleValue as RawHandleValue, HandleValueArray, IsWeakMapObject, IsWindowProxy,
+    HandleValue as RawHandleValue, HandleValueArray, Heap, IsWeakMapObject, IsWindowProxy,
     JS_IsDeadWrapper, JSErrNum, JSFunctionSpec, JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS,
     JSObject, JSPROP_READONLY, JSPropertySpec, JSString,
     MutableHandleIdVector as RawMutableHandleIdVector,
@@ -68,6 +68,7 @@ pub const CROSS_ORIGIN_PROPERTY_HOLDER_WEAK_MAP_SLOT: u32 = 1;
 /// cached read asks whether `generation` is still what it was.
 #[repr(C)]
 #[derive(Default, JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub struct ExpandoAndGeneration {
     /// The expando object, or `undefined`.
     #[ignore_malloc_size_of = "defined in mozjs"]

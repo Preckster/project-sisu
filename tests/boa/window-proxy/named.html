@@ -208,15 +208,20 @@ tried("a member that was not there is found once an element has its name", () =>
   return ok && hot(read, undefined);
 });
 tried("what script put on the document stays through cached reads and collections", () => {
+  // Each step is named, so that a failure says which.
+  const step = (name, ok) => { if (!ok) console.log("W632 step failed: " + name); return ok; };
   document.kept = { value: 7 };
   const read = () => document.kept.value;
-  let ok = hot(() => document.nodeType, 9) && hot(read, 7);
+  let ok = step("a member", hot(() => document.nodeType, 9));
+  ok = step("an own property", hot(read, 7)) && ok;
   for (let i = 0; i < 200000; i++) ({ i, list: [i] });
   document.keptLater = 8;
-  ok = ok && hot(read, 7) && document.keptLater === 8 && typeof document.location.href === "string";
+  ok = step("after collections", hot(read, 7)) && ok;
+  ok = step("a later property", document.keptLater === 8) && ok;
+  ok = step("location", typeof document.location.href === "string") && ok;
   delete document.kept;
   delete document.keptLater;
-  return ok && !("kept" in document);
+  return step("deleted", !("kept" in document)) && ok;
 });
 tried("two of a name on the document", () => {
   const forms = [document.createElement("form"), document.createElement("form")];

@@ -20,6 +20,7 @@ use style::Atom;
 use crate::dom::document::Document;
 
 #[derive(Default, JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct NamedAccessCache {
     /// What the private slot of the document's proxy points at once compiled code has asked.
     expando_and_generation: ExpandoAndGeneration,
