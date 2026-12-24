@@ -39,6 +39,8 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 
 **Layout puts a flat stacking context between a 3D context and a mask or a frame.** Whether the page in a frame has a mask is not in the list that embeds it, so this holds for every frame.
 
+**Where 512 comes from.** WebRender was given pages in each other, on Linux, in a debug and a release build, with the stack that its threads have in the browser. Every kind of stacking context, filter, blend mode and spatial node was still drawn at 768, counted as above; at 896 the first kinds were not. The limit is two thirds of what was drawn. Windows and macOS were not measured.
+
 **A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too, but not as one of those that [end a process](844-ending-a-process.md): a page's script can nest as deeply as it likes, and other pages may share the process.
 
 ## What it costs
