@@ -5,7 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What shows something in a tab, or asks the person something there, comes from a page that the tab
-//! shows now (issue #802, check 44, section 4.1aa of `docs/design/process-broker.md`).
+//! shows now (issue #802, check 44:
+//! `docs/design/process-broker/802-what-a-tab-shows.md`).
 //!
 //! A page that another page took the place of stays in its process, in the session history, and the
 //! tab may show another site. One table has a row for each message that is asked about, on every

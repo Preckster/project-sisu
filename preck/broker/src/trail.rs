@@ -6,7 +6,7 @@
 
 //! What the constellation told the records, in order: for a test of the whole engine.
 //!
-//! The rules on what a web view shows (checks 26 and 42, and section 4.1aa of
+//! The rules on what a web view shows (checks 26, 42 and 44 of
 //! `docs/design/process-broker.md`) hold only if the constellation tells the record of a process
 //! **before** it sends the process what lets a page act on it. No message shows that from outside:
 //! a call in the wrong order is a race that an honest page nearly always wins. So the records, and

@@ -313,8 +313,8 @@ enum InTab {
 }
 
 /// Whether a web view shows a page of the process: what every message is asked that shows
-/// something in a web view, or asks the person something there (`docs/design/process-broker.md`,
-/// section 4.1aa). In the order of how much it allows.
+/// something in a web view, or asks the person something there (check 44:
+/// `docs/design/process-broker/802-what-a-tab-shows.md`). In the order of how much it allows.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Shown {
     /// It shows none, and has not for longer than [`RELEASED_GRACE`].

@@ -731,7 +731,7 @@ fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
         EmbedderMsg::RequestPermission(webview, _, source, _) => {
             record.shown_page(source.pipeline_id, *webview)
         },
-        // What shows nothing in the tab and asks nobody (section 4.1aa), or is checked by more than
+        // What shows nothing in the tab and asks nobody (check 44), or is checked by more than
         // the tab (the accessibility tree, a paste, what follows an "allow").
         EmbedderMsg::AccessibilityTreeUpdate(..) |
         EmbedderMsg::ClearClipboard(..) |
