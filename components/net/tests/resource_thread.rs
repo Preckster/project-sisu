@@ -10,12 +10,15 @@ use std::time::Duration;
 use bytes::Bytes;
 use content_security_policy::Destination;
 use http::Method;
+use http_body_util::combinators::BoxBody;
+use hyper::body::Incoming;
+use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::async_runtime::spawn_task;
 use net::connector::CACertificates;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
 use net::test::parse_hostsfile;
-use net::test_util::{make_frame_body, make_server};
+use net::test_util::{Server, make_body, make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
@@ -376,7 +379,10 @@ fn retire(thread: &CoreResourceThread) {
     thread.send(CoreResourceMsg::EndPrivateSession).unwrap();
     thread.send(CoreResourceMsg::RetirePrivateSession).unwrap();
     let start = std::time::Instant::now();
-    while thread.send(CoreResourceMsg::DeleteCookies(None, None)).is_ok() {
+    while thread
+        .send(CoreResourceMsg::DeleteCookies(None, None))
+        .is_ok()
+    {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the thread still listens"
