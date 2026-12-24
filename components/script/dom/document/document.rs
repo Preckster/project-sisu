@@ -1255,8 +1255,8 @@ impl Document {
         }
 
         // Step 4.6.3 of "reactivate a document": update the visibility state to the system
-        // visibility state. This comes before the checks below: a frame is not told that
-        // its page is left, so it is still "showing", and it may not have finished loading.
+        // visibility state. This comes before the checks below: a document may not have
+        // finished loading.
         self.system_visibility_state_changed(cx);
 
         if self.ready_state.get() != DocumentReadyState::Complete {
@@ -2537,8 +2537,59 @@ impl Document {
         can_unload
     }
 
+    /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
+    /// <https://html.spec.whatwg.org/multipage/#unload-a-document>, for this document and,
+    /// before it, for its frames. The frame stays as it is otherwise, it may come back from the
+    /// history with its page: no `unload` event is fired and nothing is cleaned up.
+    pub(crate) fn hide_page(&self, cx: &mut JSContext) {
+        if self.window_detached() {
+            return;
+        }
+        self.incr_ignore_opens_during_unload_counter();
+        self.hide_frames(cx);
+        self.fire_pagehide(cx);
+        self.decr_ignore_opens_during_unload_counter();
+    }
+
+    /// [`Self::hide_page`] for the frames whose documents this script thread has. The
+    /// constellation tells the others.
+    fn hide_frames(&self, cx: &mut JSContext) {
+        // A handler can change the frames of the page, so they are collected first.
+        let iframes: Vec<_> = self.iframes().iter().collect();
+        for iframe in &iframes {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                document.hide_page(cx);
+            }
+        }
+    }
+
+    /// If the page is showing: fire `pagehide` and make the document hidden.
+    fn fire_pagehide(&self, cx: &mut JSContext) {
+        // Step 3-6 If oldDocument's page showing is true:
+        if !self.page_showing.get() {
+            return;
+        }
+        // Set oldDocument's page showing to false.
+        self.page_showing.set(false);
+        // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
+        // salvageable state.
+        let event = PageTransitionEvent::new(
+            cx,
+            &self.window,
+            atom!("pagehide"),
+            false,                  // bubbles
+            false,                  // cancelable
+            self.salvageable.get(), // persisted
+        );
+        let event = event.upcast::<Event>();
+        event.set_trusted(true);
+        self.window.dispatch_event_with_target_override(cx, event);
+        // Step 6 Update the visibility state of oldDocument to "hidden".
+        self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    pub(crate) fn unload(&self, cx: &mut JSContext, recursive_flag: bool) {
+    pub(crate) fn unload(&self, cx: &mut JSContext) {
         if self.window_detached() {
             return;
         }
@@ -2546,26 +2597,10 @@ impl Document {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
-        // Step 3-6 If oldDocument's page showing is true:
-        if self.page_showing.get() {
-            // Set oldDocument's page showing to false.
-            self.page_showing.set(false);
-            // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
-            // salvageable state.
-            let event = PageTransitionEvent::new(
-                cx,
-                &self.window,
-                atom!("pagehide"),
-                false,                  // bubbles
-                false,                  // cancelable
-                self.salvageable.get(), // persisted
-            );
-            let event = event.upcast::<Event>();
-            event.set_trusted(true);
-            self.window.dispatch_event_with_target_override(cx, event);
-            // Step 6 Update the visibility state of oldDocument to "hidden".
-            self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
-        }
+        // The frames are told first:
+        // <https://html.spec.whatwg.org/multipage/#unload-a-document-and-its-descendants>
+        self.hide_frames(cx);
+        self.fire_pagehide(cx);
         // Step 7
         if !self.fired_unload.get() {
             let event = Event::new(
@@ -2586,21 +2621,6 @@ impl Document {
             }
         }
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
-
-        // Step 13
-        if !recursive_flag {
-            // `unload` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                document.unload(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-            }
-        }
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);

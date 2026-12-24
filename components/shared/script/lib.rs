@@ -193,6 +193,8 @@ pub enum ScriptThreadMessage {
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
+    /// Notifies the script that the page around the frame with this pipeline is left or closed.
+    HidePage(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
     /// Notifies the script that the whole thread should be closed.

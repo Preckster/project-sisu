@@ -2074,6 +2074,7 @@ impl ScriptThread {
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
+            ScriptThreadMessage::HidePage(pipeline_id) => self.handle_hide_page(cx, pipeline_id),
             ScriptThreadMessage::ResizeInactive(id, new_size) => {
                 self.handle_resize_inactive_msg(id, new_size)
             },
@@ -3438,7 +3439,14 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
-            document.unload(cx, false);
+            document.unload(cx);
+        }
+    }
+
+    fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document {
+            document.hide_page(cx);
         }
     }
 

@@ -4253,6 +4253,10 @@ where
         // descendants given document.
 
         // Step 3. Remove browsingContext.
+        // The page hears of its end when its pipeline exits, its frames are told here.
+        if let Some(context) = self.browsing_contexts.get(&browsing_context_id) {
+            self.hide_frames(context.pipeline_id);
+        }
         self.close_browsing_context(webview_id, browsing_context_id);
 
         // Step 4. Remove traversable from the user interface (e.g., close or
@@ -7189,9 +7193,31 @@ where
         }
     }
 
+    /// Tells the frames of a page that is left or closed, on every level, the innermost first.
+    /// Nothing is waited for: a frame whose process does not answer holds nothing up. Between
+    /// processes there is therefore no order.
+    #[servo_tracing::instrument(skip_all)]
+    fn hide_frames(&self, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        for browsing_context_id in &pipeline.children {
+            let Some(context) = self.browsing_contexts.get(browsing_context_id) else {
+                continue;
+            };
+            self.hide_frames(context.pipeline_id);
+            if let Some(frame) = self.pipelines.get(&context.pipeline_id) {
+                let _ = frame
+                    .event_loop
+                    .send(ScriptThreadMessage::HidePage(frame.id));
+            }
+        }
+    }
+
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
+        self.hide_frames(pipeline_id);
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.set_has_active_document(false);
             let _ = pipeline
