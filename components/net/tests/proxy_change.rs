@@ -447,4 +447,44 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     drop(hold);
     socket.failed();
     nothing_happens(&last);
+
+    // A page that has much to send still hears its server, which reads nothing here.
+    set_proxy("none", "", "");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (say, told) = channel::<()>();
+    std::thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        told.recv().unwrap();
+        socket.send(tungstenite::Message::text("hello")).unwrap();
+        // Open until the test ends.
+        let _ = told.recv();
+    });
+    let socket = open_websocket(&thread, &format!("ws://{address}/"));
+    // Held, so that the greeting has arrived and all the messages wait when the loop runs again.
+    let hold = held.write().unwrap();
+    for _ in 0..1000 {
+        let held = held.clone();
+        spawn_task(async move {
+            drop(held.read());
+        });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    say.send(()).unwrap();
+    // Together more than the buffers of the connection hold, so that sending has to wait.
+    for _ in 0..32768 {
+        socket
+            .actions
+            .send(WebSocketDomAction::SendMessage(MessageData::Text(
+                "x".repeat(1024),
+            )))
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    drop(hold);
+    let event = socket.events.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(event, WebSocketNetworkEvent::MessageReceived(_)),
+        "{event:?}"
+    );
 }

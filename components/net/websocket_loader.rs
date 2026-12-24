@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_tungstenite::WebSocketStream;
 use async_tungstenite::tokio::{ClientStream, client_async_tls_with_connector_and_config};
+use futures::future::Either;
 use futures::stream::StreamExt;
 use headers::{
     Authorization, Connection, HeaderMapExt, SecWebsocketKey, SecWebsocketVersion, Upgrade,
@@ -245,14 +246,24 @@ async fn run_ws_loop(
 ) {
     let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
-        select! {
+        // Fair between the two: a page that has much to send must still hear its server.
+        let next = async {
+            select! {
+                dom_msg = dom_receiver.recv() => Either::Left(dom_msg),
+                ws_msg = stream.next() => Either::Right(ws_msg),
+            }
+        };
+        let next = select! {
             // The cancellation goes first: once it can be seen, nothing more is written.
             biased;
             _ = &mut cancelled => {
                 let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
                 break;
             }
-            dom_msg = dom_receiver.recv() => {
+            next = next => next,
+        };
+        match next {
+            Either::Left(dom_msg) => {
                 trace!("processing dom msg: {:?}", dom_msg);
                 let dom_msg = match dom_msg {
                     Some(msg) => msg,
@@ -280,8 +291,8 @@ async fn run_ws_loop(
                         }
                     },
                 }
-            }
-            ws_msg = stream.next() => {
+            },
+            Either::Right(ws_msg) => {
                 trace!("processing WS stream: {:?}", ws_msg);
                 let msg = match ws_msg {
                     Some(Ok(msg)) => msg,
@@ -336,7 +347,7 @@ async fn run_ws_loop(
                         warn!("Unexpected websocket frame message");
                     }
                 }
-            }
+            },
         }
     }
 }
