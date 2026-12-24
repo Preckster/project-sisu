@@ -72,10 +72,9 @@ fn server(on_go: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
                 asked.iter().filter(|other| **other == path).count() - 1
             };
             let body = match path.as_str() {
-                "/page" => PAGE.replace("ON_GO", on_go).replace(
-                    "IMAGE",
-                    if image { "<img src='/image'>" } else { "" },
-                ),
+                "/page" => PAGE
+                    .replace("ON_GO", on_go)
+                    .replace("IMAGE", if image { "<img src='/image'>" } else { "" }),
                 // Only the first answer reloads, or the frame would go on for ever.
                 "/frame" if before == 0 => FRAME.replace("WAIT", &wait.to_string()),
                 // The image holds back the `load` of the page, and ends before the new page
@@ -165,8 +164,8 @@ fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
             .borrow()
             .iter()
             .filter(|path| *path == "/frame")
-            .count() <
-            2
+            .count()
+            < 2
     });
     assert!(!late, "{:?}", navigations.0.borrow());
     webview.stop();
