@@ -146,41 +146,42 @@ The other choices were worse. `load` has fired before the size is known, and ano
 
 ### How good the count is
 
-Measured on a shared build machine (release build, 24 December 2026), in processor time, because other jobs ran beside it. "Counted" is the units as seconds. "Time" is the count and the drawing together, the middle of three passes. "Memory" is the highest use of a process that does only this. The pictures are 1,000 x 1,000 pixels large if nothing else is said, and each case was made to need one kind of work only. A picture that counts more than 4.00 is not drawn by the browser; the probe drew it all the same.
+Measured on a shared build machine (release build, 24 December 2026), in processor time, because other jobs ran beside it. "Counted" is the units as seconds. "Time" is the count and the drawing together, the middle of three passes, or of nine for the cases marked with a star. "Memory" is the highest use of a process that does only this. The pictures are 1,000 x 1,000 pixels large if nothing else is said, and each case was made to need one kind of work only. A picture that counts more than 4.00 is not drawn by the browser; the probe drew it all the same.
 
 | Case | Counted | Time | Memory |
 | --- | --- | --- | --- |
 | 200 half-transparent squares over the whole picture | 0.89 | 0.93 | 8 MB |
 | 30 groups with an opacity | 0.39 | 0.29 | 11 MB |
 | 12 groups with an opacity inside of each other, 5,000 x 5,000 pixels | 3.66 | 3.54 | 195 MB |
-| 3 squares with a mask, 5,000 x 5,000 pixels | 1.91 | 2.18 | 313 MB |
+| 3 squares with a mask, 5,000 x 5,000 pixels | 2.51 | 2.18 | 313 MB |
 | Clip paths in clip paths, twice each, 5 levels | 1.56 | 1.41 | 51 MB |
 | 30 squares with a gradient | 0.31 | 0.27 | 7 MB |
 | 30 squares with a pattern that is not scaled | 2.99 | 0.25 | 11 MB |
 | 30 squares with a pattern that is scaled | 2.63 | 2.41 | 7 MB |
 | 20 images of 50 x 50 pixels over the whole picture | 1.00 | 1.16 | 7 MB |
-| 3 lossless WebP pictures | MEASURE4 |
+| 3 lossless WebP pictures of 2,560 x 1,920 pixels * | 0.41 | 0.51 | 60 MB |
 | A blur, 5,000 x 5,000 pixels | 4.34 | 4.05 | 289 MB |
-| `feConvolveMatrix` of 20 x 20 | 2.25 | 2.15 | 15 MB |
-| `feTurbulence`, 5,000 x 5,000 pixels | MEASURE4 |
+| `feConvolveMatrix` of 20 x 20 | 3.05 | 2.15 | 15 MB |
+| The same with `edgeMode="wrap"` * | 3.04 | 3.86 | 15 MB |
+| `feTurbulence`, 5,000 x 5,000 pixels * | 4.19 | 5.29 | 194 MB |
 | 7 `feFlood` in one filter, 5,000 x 5,000 pixels | 2.97 | 1.03 | 766 MB |
 | 10 `feFlood` in one filter, 5,000 x 5,000 pixels | 4.02 | 1.14 | 1.05 GB |
-| 12 full groups with an opacity inside of each other, 5,000 x 5,000 pixels | MEASURE4 |
-| 12 clip paths, each with the next one, 5,000 x 5,000 pixels | MEASURE4 |
-| 13 masks, each with the next one, 5,000 x 5,000 pixels | MEASURE4 |
-| Pattern with a tile of 17,000 x 17,000 pixels | MEASURE4 |
+| 12 full groups with an opacity inside of each other, 5,000 x 5,000 pixels * | 3.79 | 3.25 | 1.15 GB |
+| 12 clip paths, each with the next one, 5,000 x 5,000 pixels * | 3.91 | 2.93 | 1.27 GB |
+| 13 masks, each with the next one, 5,000 x 5,000 pixels * | 6.87 | 7.35 | 1.36 GB |
+| Pattern with a tile of 17,000 x 17,000 pixels * | 3.60 | 0.72 | 1.11 GB |
 | PNG picture of 17,000 x 17,000 pixels | 3.48 | 1.64 | 1.11 GB |
 | 100,000 round dashes on one line | 79 | 4.28 | 218 MB |
 
-- **Too little** MEASURE4
+- **Too little** by more than 1.5 times is counted for none of the 151 cases. The lowest is a drawing of very long curves, at 0.77 of its time. Masks, `feConvolveMatrix` with `edgeMode="wrap"` and lossless WebP pictures counted 0.56 to 0.58 of their time over nine passes, so their weights were raised afterwards. The figures above have the new weights, calculated from what was counted in the measurement.
 - **Too much** is counted where the count takes an upper bound: lines that lie on top of each other (up to two thousand times, for 20,000 short lines in one place), the box round a shape instead of the shape, and a pattern that is not scaled (about twelve times: a scaled one takes that long). No real drawing was found that this refuses.
 - **More than the time, on purpose:** the parts of a filter, the tile of a pattern and a chain of clip paths. `resvg` keeps the results of all parts of a filter until its end, the whole tile, and a layer for each clip path of the chain. That is quick but takes much memory, so the limit on the work has to bound the memory too.
-- **Memory just below the limit:** MEASURE4
+- **Memory just below the limit:** the most that was measured is 1.27 GB, for the 12 clip paths. A chain of 13 is refused.
 - The count itself takes under 1% of the time of most heavy cases, and at most 0.2 s for the largest file, `SierpinskiCarpet.svg`.
 
 ### Real drawings
 
-The 1,892 SVG files of this repository that `usvg` reads were counted and drawn on the same machine at their own size, with 1,000 pixels on the longer side and with 5,000. No file is refused at its own size. At 1,000 pixels it is two, both tests with tiles far larger than the picture, and at 5,000 pixels eleven, all tests of filters, masks, clip paths, patterns and pictures inside. No real drawing is refused at any of the three sizes.
+The 1,892 SVG files of this repository that `usvg` reads were counted and drawn on the same machine at their own size, with 1,000 pixels on the longer side and with 5,000. No file is refused at its own size. At 1,000 pixels it is two, both tests with tiles far larger than the picture, and at 5,000 pixels eleven, all tests of filters, masks, clip paths, patterns and pictures inside. With the three raised weights, calculated in the same way, it is the same files. No real drawing is refused at any of the three sizes.
 
 These are the slowest of the real drawings, in seconds. The first figure is counted, the second is the time of the count and the drawing, the shorter of two passes. None of them took more than 240 MB:
 
@@ -190,7 +191,7 @@ These are the slowest of the real drawings, in seconds. The first figure is coun
 | `SierpinskiCarpet.svg` (symbols that use symbols) | 0.50 / 0.41 | 0.53 / 0.42 | 2.71 / 1.77 |
 | `DropsOnABlade.svg` | 0.14 / 0.12 | 0.09 / 0.07 | 1.91 / 1.65 |
 | `MtSaintHelens.svg` (a map) | 0.14 / 0.10 | 0.22 / 0.19 | 2.18 / 1.56 |
-| `UnderTheSee.svg` | 0.18 / 0.10 | 0.11 / 0.06 | 2.36 / 1.28 |
+| `UnderTheSee.svg` | 0.18 / 0.10 | 0.11 / 0.06 | 2.40 / 1.28 |
 | `Worldcup.svg` | 0.05 / 0.05 | 0.05 / 0.04 | 0.26 / 0.22 |
 | `WorldIso.svg` (a map) | 0.06 / 0.06 | 0.02 / 0.02 | 0.06 / 0.07 |
 
