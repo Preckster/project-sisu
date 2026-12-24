@@ -101,6 +101,26 @@ fn start(
     rule: &'static str,
     look: Option<Look>,
 ) -> Run {
+    start_with(
+        directory,
+        path,
+        forbid_new_machine_code,
+        stacks,
+        rule,
+        look,
+        false,
+    )
+}
+
+fn start_with(
+    directory: &Path,
+    path: &str,
+    forbid_new_machine_code: bool,
+    stacks: bool,
+    rule: &'static str,
+    look: Option<Look>,
+    allow_list: bool,
+) -> Run {
     let standard_error = directory.join("standard-error");
     let (reply, replies) = ipc::channel::<Vec<String>>().unwrap();
     let tries = Tries {
@@ -109,6 +129,8 @@ fn start(
         program: "/bin/true".to_owned(),
         look,
         unlisted: false,
+        signals_blocked: false,
+        allow_list,
     };
     let mut process = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
@@ -197,10 +219,10 @@ fn making_sockets_and_starting_programs_are_errors_and_the_log_names_them() {
         run.line("socket AF_UNIX:"),
         "socket AF_UNIX: error PermissionDenied (os error 1)"
     );
-    // A program is started in three ways, and each of them fails with an error (not a kill of the
-    // program that was being started): Rust's `Command`, which uses `posix_spawn`; `fork` and
-    // `exec`; and `posix_spawn` itself.
-    for line in ["exec:", "exec by fork:", "posix_spawn:"] {
+    // A program is started in four ways, and each of them fails with an error (not a kill):
+    // Rust's `Command`, which uses `posix_spawn`; `fork` and `exec`; `posix_spawn` itself;
+    // and `execv`. The first three are refused the new process (issue #937).
+    for line in ["exec:", "exec by fork:", "posix_spawn:", "execv:"] {
         let said = run.line(line);
         assert!(
             said.starts_with(&format!("{line} error PermissionDenied")),
@@ -228,8 +250,8 @@ fn making_sockets_and_starting_programs_are_errors_and_the_log_names_them() {
         run.log
             .matches("execve(\"/bin/true\") was refused (EPERM)")
             .count(),
-        3,
-        "the log names the program each time it is asked for:\n{}",
+        1,
+        "the log names the program of the `execv`:\n{}",
         run.log
     );
     // The handler cannot be taken away by a call that sets `SIGSYS`, which a library does before
@@ -240,6 +262,167 @@ fn making_sockets_and_starting_programs_are_errors_and_the_log_names_them() {
         "open after SIGSYS was reset: error PermissionDenied (os error 1)"
     );
     assert!(run.status.success(), "the child ended with {}", run.status);
+}
+
+/// The tries of `try_the_allow_list` in a child that was started with `rule` (`none` for no
+/// lockdown).
+fn try_the_allow_list(directory: &Path, rule: &'static str, forbid_new_machine_code: bool) -> Run {
+    start_with(
+        directory,
+        "",
+        forbid_new_machine_code,
+        false,
+        rule,
+        None,
+        true,
+    )
+}
+
+/// Issue #937: what is not on the list is refused and named, and what the list gives works.
+#[test]
+fn only_what_is_on_the_list_is_let_through() {
+    let directory = tempfile::tempdir().unwrap();
+    let refused = [
+        "kill",
+        "tgkill another",
+        "setns",
+        "unshare",
+        "fallocate",
+        "map a file as code",
+        "make memory writable and executable",
+        "memfd_create without the seal",
+        "ioctl TIOCSTI",
+        "bind",
+        "connect",
+        "getpgid",
+        "set another limit",
+        "pin another",
+        "clone mount",
+        "clone cgroup",
+        "clone uts",
+        "clone ipc",
+        "clone user",
+        "clone pid",
+        "clone net",
+        "send MSG_OOB",
+        "sendmsg MSG_OOB",
+        "recvmsg MSG_OOB",
+        "sendmmsg MSG_OOB",
+        "recvfrom MSG_OOB",
+        "recvmmsg MSG_OOB",
+        "getsockopt SO_TYPE",
+        "getsockopt at another level",
+        "setsockopt SO_ATTACH_FILTER",
+    ];
+    let given = [
+        "tgkill own",
+        "memfd_create",
+        "ftruncate",
+        "map memory as code",
+        "socketpair",
+        "send",
+        "getsockopt SO_SNDBUF",
+        "ioctl FIONREAD",
+        "set the limit on descriptors",
+        "pin itself",
+    ];
+
+    // With no lockdown the kernel answers none of them with `EPERM` for what the list would
+    // be asked about, so the answers below are the filter's.
+    let open = try_the_allow_list(directory.path(), "none", false);
+    for name in refused {
+        // Signal 0 and the affinity of the test are the test's to give, a file may be written.
+        assert!(
+            !open.line(&format!("{name}:")).ends_with("(os error 1)"),
+            "{:?}",
+            open.report
+        );
+    }
+    assert_eq!(
+        open.line("a call of the future:"),
+        format!(
+            "a call of the future: error Unsupported (os error {})",
+            libc::ENOSYS
+        )
+    );
+
+    for rule in rules() {
+        let run = try_the_allow_list(directory.path(), rule, false);
+        for name in refused {
+            assert_eq!(
+                run.line(&format!("{name}:")),
+                format!("{name}: error PermissionDenied (os error 1)"),
+                "{}",
+                run.log
+            );
+        }
+        for name in given {
+            assert_eq!(
+                run.line(&format!("{name}:")),
+                format!("{name}: ok"),
+                "{}",
+                run.log
+            );
+        }
+        // Not `EPERM`: a newer C library is to fall back.
+        assert_eq!(
+            run.line("a call of the future:"),
+            format!(
+                "a call of the future: error Unsupported (os error {})",
+                libc::ENOSYS
+            )
+        );
+        assert_eq!(
+            run.line("write through the held root:"),
+            "write through the held root: error PermissionDenied (os error 1)"
+        );
+        assert_eq!(run.line("most addresses:"), "most addresses: 1099511627776");
+        // Under Landlock the kernel would count the user's other programs too, so the limit on
+        // threads is not lowered there.
+        if run.log.contains("held by a mount namespace") {
+            assert_eq!(run.line("most threads:"), "most threads: 512");
+        } else {
+            assert_eq!(run.line("most threads:"), open.line("most threads:"));
+        }
+        for call in [
+            "kill",
+            "tgkill",
+            "setns",
+            "unshare",
+            "fallocate",
+            "mmap",
+            "mprotect",
+            "memfd_create",
+            "ioctl",
+            "bind",
+            "connect",
+            "getpgid",
+            "prlimit64",
+            "sched_setaffinity",
+            "sendto",
+            "sendmsg",
+            "recvmsg",
+            "sendmmsg",
+            "recvfrom",
+            "recvmmsg",
+            "getsockopt",
+            "setsockopt",
+        ] {
+            assert!(
+                run.log.contains(&format!(": {call}() was refused (EPERM)")),
+                "the log names {call}:\n{}",
+                run.log
+            );
+        }
+        assert!(run.status.success(), "the child ended with {}", run.status);
+    }
+
+    // Where the engine makes no machine code, no memory is mapped as code either.
+    let banned = try_the_allow_list(directory.path(), "", true);
+    assert_eq!(
+        banned.line("map memory as code:"),
+        "map memory as code: error PermissionDenied (os error 1)"
+    );
 }
 
 /// A call that a process is refused again and again is in the log once (issue #456: the backtrace
@@ -398,9 +581,11 @@ fn new_machine_code_is_not_banned_when_the_engine_makes_it() {
         "{}",
         run.log
     );
+    // Writable memory can be made executable, which is how the engine's JIT writes its code.
+    // Memory that is both at once is not on the list (issue #937), ban or no ban.
     assert_eq!(
         run.line("map writable and executable:"),
-        "map writable and executable: ok"
+        "map writable and executable: error PermissionDenied (os error 1)"
     );
     assert_eq!(run.line("make executable:"), "make executable: ok");
 }

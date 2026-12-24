@@ -117,6 +117,9 @@ pub enum Key {
     F4,
     F5,
     F6,
+    /// Shift+F10 and the Menu key open the menu of a tab; they are no command.
+    F10,
+    Menu,
     PageUp,
     PageDown,
     Delete,
@@ -507,6 +510,8 @@ impl Shortcut {
             Key::F4 => "F4".to_string(),
             Key::F5 => "F5".to_string(),
             Key::F6 => "F6".to_string(),
+            Key::F10 => "F10".to_string(),
+            Key::Menu => "Menu".to_string(),
             Key::PageUp => "Page Up".to_string(),
             Key::PageDown => "Page Down".to_string(),
             Key::Delete => "Delete".to_string(),

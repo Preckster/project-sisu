@@ -1311,6 +1311,14 @@ impl Engine {
         self.view().is_loading()
     }
 
+    /// What each page was asked to load, for the page with this number.
+    pub fn requested_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.requested.borrow().clone())
+            .unwrap_or_default()
+    }
+
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
         self.view().shared.requested.borrow().clone()
