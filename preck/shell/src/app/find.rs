@@ -219,6 +219,13 @@ fn find_bar<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     let shape = find_shape(window_width);
+    // Iced does not apply a greatest width to what fills a row, so where the row has the room
+    // the field is given its width. Below that it takes what is left.
+    let field_width = if window_width < look::FIND_FIELD_FULL_FROM {
+        Fill
+    } else {
+        iced::Length::Fixed(FIELD_WIDTH)
+    };
     let field = field_ring(
         paint,
         text_input(strings::find::PLACEHOLDER, &facts.query)
@@ -229,8 +236,7 @@ fn find_bar<'a>(
             .style(paint.field()),
         focus == Focus::Find,
     )
-    .width(Fill)
-    .max_width(FIELD_WIDTH);
+    .width(field_width);
     let count = text(facts.count.clone())
         .size(look::TEXT)
         .width(match shape {

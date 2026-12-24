@@ -26,9 +26,9 @@ use crate::{notice_view, question_view};
 
 /// The widths of the window in logical pixels: 480 pixels of screen with the text at 200%, 150%,
 /// 125% and 100%, then 600 and 1000 the same way, and the widths where a shape changes.
-const WIDTHS: [f32; 16] = [
+const WIDTHS: [f32; 17] = [
     240.0, 300.0, 320.0, 359.0, 360.0, 384.0, 400.0, 479.0, 480.0, 500.0, 600.0, 639.0, 640.0,
-    667.0, 1000.0, 2000.0,
+    667.0, 720.0, 1000.0, 2000.0,
 ];
 
 /// The places of everything that has an id.
@@ -168,6 +168,11 @@ fn seven_above_and_below(row: Rectangle, control: Rectangle, width: f32) {
 #[test]
 fn the_field_gets_narrower_before_the_words_give_way() {
     let field = |width| bar(width).of(Id::new(FIELD_ID)).width;
+    // Sketch 12's field, with the ring round it.
+    let face = look::FIND_FIELD_WIDTH - 2.0 * (look::RING_WIDTH + look::RING_GAP);
+    for width in [720.0, 1000.0, 2000.0] {
+        assert!((field(width) - face).abs() < 0.5, "at {width}: {}", field(width));
+    }
     assert!(field(2000.0) > field(660.0));
     assert!(field(660.0) >= 100.0);
     let sign = |width| bar(width).of(Id::new(Command::FindNext.name())).width;

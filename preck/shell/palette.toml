@@ -152,6 +152,8 @@ panel_max_height = 460.0
 panel_width = 380.0
 question_width = 540.0
 find_field_width = 220.0
+# The window width from which the find bar's row has room for all of that.
+find_field_full_from = 720.0
 find_count_width = 96.0
 # The line under the toolbar and the find bar (sketches 9 and 12): the space above and below what
 # they hold (one figure for both), at the left of both and at the right of the line, less the 4 of
