@@ -2417,7 +2417,7 @@ impl ScriptThread {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_states.scrolled_node);
+            .handle_embedder_scroll_event(scroll_states.scrolled_node, scroll_states.unfinished);
     }
 
     #[cfg(feature = "webgpu")]

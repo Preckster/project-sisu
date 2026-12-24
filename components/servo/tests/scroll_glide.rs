@@ -419,6 +419,21 @@ fn scroll_into_view_stops_a_smooth_scroll_of_the_box() {
     page.assert_at(&top, 0.);
 }
 
+/// The page hears of the end of a smooth scroll once, where it ends. A script may scroll a
+/// box that the person may not.
+#[test]
+fn a_smooth_scroll_ends_where_it_arrives() {
+    let page = Page::open();
+    let top = format!("{INNER_BOX}.scrollTop");
+    page.run(&format!(
+        "const inner = {INNER_BOX}; inner.style.overflow = 'hidden'; window.ended = [];
+         inner.onscrollend = () => ended.push(inner.scrollTop);
+         inner.scrollTo({{ top: 50, behavior: 'smooth' }}); 0"
+    ));
+    page.assert_at(&top, 50.);
+    assert_eq!(page.run("ended.join()"), JSValue::String("50".into()));
+}
+
 #[test]
 fn without_a_glide_a_smooth_scroll_is_there_at_once() {
     let page = Page::open_with(|preferences| preferences.layout_scroll_glide_enabled = false);

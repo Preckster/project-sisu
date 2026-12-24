@@ -314,6 +314,7 @@ impl WebViewRenderer {
                 ScrollStateUpdate {
                     scrolled_node,
                     offsets,
+                    unfinished: self.scroll_glides.is_moving(pipeline_id, scrolled_node),
                 },
             ),
         );

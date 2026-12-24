@@ -287,4 +287,6 @@ pub struct ScrollStateUpdate {
     /// A map containing the scroll offsets of the entire scroll tree. This is necessary,
     /// because scroll events can cause other nodes to scroll due to sticky positioning.
     pub offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
+    /// Whether the node is still on its way, so that its scroll has not ended yet.
+    pub unfinished: bool,
 }

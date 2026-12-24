@@ -216,6 +216,11 @@ impl ScrollGlides {
             .retain(|moving| moving.movement.remaining().dot(delta) >= 0.0);
     }
 
+    /// Whether this node is on its way.
+    pub(crate) fn is_moving(&self, pipeline_id: PipelineId, node: ExternalScrollId) -> bool {
+        self.movement(pipeline_id, node).is_some()
+    }
+
     /// The offset where the person's way of this node ends, if it is on one that has an end.
     pub(crate) fn destination(
         &self,

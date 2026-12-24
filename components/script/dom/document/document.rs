@@ -1863,7 +1863,8 @@ impl Document {
             .borrow()
             .iter()
             .filter_map(|pending_event| {
-                if &*pending_event.event == "scroll" {
+                // A box that is still on its way has not ended its scroll.
+                if &*pending_event.event == "scroll" && !pending_event.unfinished {
                     Some(pending_event.target.as_rooted())
                 } else {
                     None
@@ -1901,6 +1902,7 @@ impl Document {
             pending_scroll_events.push(PendingScrollEvent {
                 target: target.as_traced(),
                 event: "scrollend".into(),
+                unfinished: false,
             });
         }
 
@@ -1958,12 +1960,14 @@ impl Document {
         // Step 3.
         // > If the element is already in doc’s pending scroll event targets, abort these steps.
         let event = "scroll".into();
-        if self
+        if let Some(existing) = self
             .pending_scroll_events
-            .borrow()
-            .iter()
-            .any(|existing| existing.equivalent(event_target, &event))
+            .borrow_mut()
+            .iter_mut()
+            .find(|existing| existing.equivalent(event_target, &event))
         {
+            // The newest report says whether the box has arrived.
+            existing.unfinished = false;
             return;
         }
 
@@ -1974,7 +1978,22 @@ impl Document {
             .push(PendingScrollEvent {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
+                unfinished: false,
             });
+    }
+
+    /// The box of this pending `scroll` event is still on its way: `scrollend` waits for
+    /// the report that it arrived.
+    pub(crate) fn expect_more_scrolling(&self, event_target: &EventTarget) {
+        let event = "scroll".into();
+        if let Some(pending) = self
+            .pending_scroll_events
+            .borrow_mut()
+            .iter_mut()
+            .find(|pending| pending.equivalent(event_target, &event))
+        {
+            pending.unfinished = true;
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>

@@ -2619,7 +2619,11 @@ impl DocumentEventHandler {
     }
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
-    pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+    pub(crate) fn handle_embedder_scroll_event(
+        &self,
+        scrolled_node: ExternalScrollId,
+        unfinished: bool,
+    ) {
         // If it is a viewport scroll.
         let document = self.window.Document();
         if scrolled_node.is_root() {
@@ -2640,6 +2644,11 @@ impl DocumentEventHandler {
             };
 
             element.handle_scroll_event();
+            if unfinished {
+                element
+                    .owner_document()
+                    .expect_more_scrolling(element.upcast());
+            }
         }
     }
 
