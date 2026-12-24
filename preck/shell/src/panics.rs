@@ -86,7 +86,11 @@ mod tests {
     #[test]
     fn other_panics_are_not_known() {
         assert!(!is_known("WRRenderBackend#0", SCENE, true));
-        assert!(!is_known("WRSceneBuilder#0", "webrender/src/scene.rs", true));
+        assert!(!is_known(
+            "WRSceneBuilder#0",
+            "webrender/src/scene.rs",
+            true
+        ));
         assert!(!is_known("Constellation", "constellation.rs", true));
     }
 }
