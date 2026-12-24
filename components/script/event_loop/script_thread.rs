@@ -4724,6 +4724,8 @@ impl ScriptThread {
                 },
                 _ => NetworkError::UnsupportedScheme,
             };
+            // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+            self.end_navigation_fetch(pipeline_id);
             self.handle_fetch_metadata(cx, pipeline_id, Err(error.clone()));
             self.handle_fetch_eof(
                 cx,
@@ -4731,7 +4733,6 @@ impl ScriptThread {
                 Err(error),
                 ResourceFetchTiming::new(ResourceTimingType::Navigation),
             );
-            self.end_discarded_navigation_fetch(pipeline_id);
             return;
         };
 
