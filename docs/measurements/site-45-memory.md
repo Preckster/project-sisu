@@ -139,10 +139,14 @@ other of these pages reached 8.
   endless stream, and a source without byte ranges once it is past its start.
 - An element with `preload="none"` takes no player and fetches nothing until it is told to play.
 - An element that nobody has told to play and that is out of view takes a player only until it has
-  its first picture. When every place is taken it waits, without an error.
+  its first picture. When every place is taken it waits, without an error. Scrolling it into view
+  asks again.
+- No full garbage collection is made for an element that nobody waits to see, or for one that is
+  only asked again after it waited.
 
 The test pages are `media-limit.html`, `media-feed.html`, `media-reclaim.html`,
-`media-reclaim-errors.html` and `media-click.html` in `preck/headless/tests/pages/`.
+`media-reclaim-errors.html`,
+`media-reclaim-waits.html` and `media-click.html` in `preck/headless/tests/pages/`.
 
 Measured with release builds on Linux, software rendering, 23 December 2026.
 

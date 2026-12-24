@@ -1678,7 +1678,7 @@ impl HTMLMediaElement {
             return;
         }
 
-        match self.take_place(cx, false) {
+        match self.take_place(cx, false, false) {
             Place::Taken => self.load_with_player(cx, resource),
             Place::Wait => {
                 self.put_off(resource, PlayerState::Waiting);
@@ -2322,6 +2322,9 @@ impl HTMLMediaElement {
         // Step 17. Queue a media element task given the media element to fire an event named seeked
         // at the element.
         self.queue_media_element_task_to_fire_event(atom!("seeked"));
+
+        // A player that was seeking can be taken back now.
+        self.check_player_use();
     }
 
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
@@ -3617,7 +3620,7 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
         if matches!(
             self.player_use.state.get(),
             PlayerState::Suspended | PlayerState::NotFetched | PlayerState::Waiting
-        ) && !self.need_player(cx, true)
+        ) && !self.need_player(cx, true, false)
         {
             promise.reject_error(
                 cx,
@@ -3751,6 +3754,7 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
             self.default_playback_start_position.set(*time);
         } else {
             self.official_playback_position.set(*time);
+            self.player_use.started.set(true);
             self.seek(*time, /* approximate_for_speed */ false);
         }
     }
@@ -3768,6 +3772,9 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-fastseek>
     fn FastSeek(&self, time: Finite<f64>) {
+        if self.ready_state.get() != ReadyState::HaveNothing {
+            self.player_use.started.set(true);
+        }
         self.seek(*time, /* approximate_for_speed */ true);
     }
 

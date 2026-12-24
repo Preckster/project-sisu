@@ -69,7 +69,9 @@ pub(super) struct PlayerUse {
     /// page gives the address up.
     #[no_trace]
     blob: DomRefCell<Option<(ServoUrl, UrlWithBlobClaim)>>,
-    /// The element was told to play since it last loaded.
+    /// The element was seen in view while it waited for a player.
+    waits_in_view: Cell<bool>,
+    /// The element was told to play or to seek since it last loaded.
     pub(super) started: Cell<bool>,
     last_used: Cell<u64>,
     /// The element is in the script thread's list.
@@ -139,19 +141,29 @@ impl HTMLMediaElement {
     /// Takes a place for a player, if the element does not hold one already. When every place is
     /// taken, a player that is not in use is taken back; then the garbage is collected, because
     /// elements that the page has dropped still hold their players until then.
-    pub(super) fn take_place(&self, cx: &mut JSContext, asked_to_play: bool) -> Place {
+    pub(super) fn take_place(
+        &self,
+        cx: &mut JSContext,
+        asked_to_play: bool,
+        woken: bool,
+    ) -> Place {
         if self.player_use.slot.borrow().is_some() {
             return Place::Taken;
         }
         self.list();
         let kind = self.player_kind();
-        let background = !asked_to_play && self.is_unstarted() && !self.in_view(cx);
+        let background = !asked_to_play && self.is_background(cx);
         let slot = MediaPlayerSlot::take(kind)
             .or_else(|| {
                 self.take_back_a_player(cx, kind, background);
                 MediaPlayerSlot::take(kind)
             })
             .or_else(|| {
+                // A full collection is slow, and many may wait at once: none for what nobody
+                // waits to see, and none for one that is only asked again.
+                if background || woken {
+                    return None;
+                }
                 self.owner_window().gc(cx);
                 MediaPlayerSlot::take(kind)
             })
@@ -166,6 +178,11 @@ impl HTMLMediaElement {
             None if background || self.a_place_will_be_free(kind) => Place::Wait,
             None => Place::Refused,
         }
+    }
+
+    /// Loads or waits without anybody waiting to see it.
+    fn is_background(&self, cx: &mut JSContext) -> bool {
+        self.is_unstarted() && !self.in_view(cx)
     }
 
     /// What a person asks to play is played, however many players are held. One click gives one
@@ -194,13 +211,15 @@ impl HTMLMediaElement {
         elements
     }
 
-    /// Whether a holder is still loading what it does not play: it can give its player up then.
+    /// Whether a holder is still loading or seeking what it does not play: it can give its player
+    /// up when that is done.
     fn a_place_will_be_free(&self, kind: MediaPlayerKind) -> bool {
         self.other_holders(kind).iter().any(|element| {
             element.Paused() &&
                 !element.in_error_state() &&
                 (element.ready_state.get() < ReadyState::HaveCurrentData ||
-                    element.player_use.state.get() == PlayerState::Resuming)
+                    element.player_use.state.get() == PlayerState::Resuming ||
+                    element.seeking.get() && element.can_be_suspended_after_a_seek())
         })
     }
 
@@ -240,11 +259,15 @@ impl HTMLMediaElement {
 
     /// Whether everything that the page can see of the player can be kept and made again.
     fn can_be_suspended(&self) -> bool {
+        !self.seeking.get() && self.can_be_suspended_after_a_seek()
+    }
+
+    /// The same without regard to a seek that is under way.
+    fn can_be_suspended_after_a_seek(&self) -> bool {
         if self.player_use.state.get() != PlayerState::Normal ||
             self.player.borrow().is_none() ||
             !(self.Paused() || self.Ended()) ||
             self.in_error_state() ||
-            self.seeking.get() ||
             self.ready_state.get() < ReadyState::HaveCurrentData ||
             self.eligible_for_autoplay() ||
             !self.pending_play_promises.borrow().is_empty() ||
@@ -395,13 +418,18 @@ impl HTMLMediaElement {
     }
 
     /// Gives the element the player that it needs now. `false` when every player is in use.
-    pub(super) fn need_player(&self, cx: &mut JSContext, asked_to_play: bool) -> bool {
+    pub(super) fn need_player(
+        &self,
+        cx: &mut JSContext,
+        asked_to_play: bool,
+        woken: bool,
+    ) -> bool {
         let state = self.player_use.state.get();
         if matches!(state, PlayerState::Normal | PlayerState::Resuming) {
             self.note_use();
             return true;
         }
-        match self.take_place(cx, asked_to_play) {
+        match self.take_place(cx, asked_to_play, woken) {
             Place::Taken => {},
             Place::Wait => {
                 if state == PlayerState::NotFetched {
@@ -546,34 +574,94 @@ impl HTMLMediaElement {
         }
     }
 
-    pub(super) fn wake_waiting_elements(&self) {
-        let kind = self.player_kind();
+    fn is_waiting(&self) -> bool {
+        self.player_use.state.get() == PlayerState::Waiting || self.player_use.wants_player.get()
+    }
+
+    /// The elements of the kind that wait for a player. Those that were told to play go first,
+    /// then the longest waiting.
+    fn waiting_elements(kind: MediaPlayerKind) -> Vec<DomRoot<HTMLMediaElement>> {
         let mut waiting = ScriptThread::media_elements();
         waiting.retain(|element| {
             element.player_kind() == kind &&
-                (element.player_use.state.get() == PlayerState::Waiting ||
-                    element.player_use.wants_player.get())
+                element.is_waiting() &&
+                element.owner_document().is_fully_active()
         });
-        // Those that were told to play go first, then the longest waiting.
         waiting.sort_by_key(|element| (element.Paused(), element.player_use.last_used.get()));
-        for element in waiting {
-            let this = Trusted::new(&*element);
-            element
-                .owner_global()
-                .task_manager()
-                .media_element_task_source()
-                .queue(task!(take_a_free_player: move |cx| {
-                    this.root().retry_waiting(cx);
-                }));
+        waiting
+    }
+
+    /// Gives the places that are free, or can be made free, to elements that wait, in a task.
+    pub(super) fn wake_waiting_elements(&self) {
+        let Some(first) = Self::waiting_elements(self.player_kind())
+            .into_iter()
+            .next()
+        else {
+            return;
+        };
+        // The task is that of an element that waits, whose document is still there.
+        let this = Trusted::new(&*first);
+        first
+            .owner_global()
+            .task_manager()
+            .media_element_task_source()
+            .queue(task!(give_free_places: move |cx| {
+                this.root().give_free_places(cx);
+            }));
+    }
+
+    /// Asks again for the elements that wait, one after another. Once one of them got no player,
+    /// the others of its sort are not asked: there is nothing for them either.
+    fn give_free_places(&self, cx: &mut JSContext) {
+        let kind = self.player_kind();
+        let (mut none_in_background, mut none_for_others) = (false, false);
+        for element in Self::waiting_elements(kind) {
+            let background = element.is_background(cx);
+            let none = if background {
+                none_in_background
+            } else {
+                none_for_others
+            };
+            // One that is in view and will not get a place at all is still asked: it fails then.
+            if none &&
+                (background ||
+                    element.player_use.wants_player.get() ||
+                    element.a_place_will_be_free(kind))
+            {
+                continue;
+            }
+            let mut realm = enter_auto_realm(cx, &*element);
+            element.retry_waiting(&mut realm);
+            if element.player_use.slot.borrow().is_none() {
+                if background {
+                    none_in_background = true;
+                } else {
+                    none_for_others = true;
+                }
+            }
+        }
+    }
+
+    /// Wakes the elements that wait when one of them has come into view: it may take a player
+    /// that it could not take before. Called when the rendering of a document is updated.
+    pub(crate) fn wake_what_came_into_view(cx: &mut JSContext, document: &Document) {
+        for element in ScriptThread::media_elements() {
+            if !element.is_waiting() || !std::ptr::eq(&*element.owner_document(), document) {
+                continue;
+            }
+            let in_view = element.in_view(cx);
+            if !element.player_use.waits_in_view.replace(in_view) && in_view {
+                element.wake_waiting_elements();
+            }
         }
     }
 
     fn retry_waiting(&self, cx: &mut JSContext) {
         let waiting = self.player_use.state.get() == PlayerState::Waiting;
-        if !waiting && !self.player_use.wants_player.get() {
+        if !self.is_waiting() {
             return;
         }
-        if !self.need_player(cx, false) && waiting {
+        if !self.need_player(cx, false, true) && waiting {
             self.refused_a_player.set(true);
             self.player_use.state.set(PlayerState::Normal);
             *self.player_use.pending.borrow_mut() = None;
@@ -592,7 +680,7 @@ impl HTMLMediaElement {
                 let this = this.root();
                 if generation_id == this.generation_id.get() &&
                     this.player_use.state.get() == PlayerState::NotFetched &&
-                    !this.need_player(cx, false)
+                    !this.need_player(cx, false, false)
                 {
                     this.refused_a_player.set(true);
                     this.player_use.state.set(PlayerState::Normal);
@@ -610,8 +698,12 @@ impl HTMLMediaElement {
             .media_element_task_source()
             .queue(task!(need_player: move |cx| {
                 let this = this.root();
-                if generation_id == this.generation_id.get() && this.seeking.get() {
-                    this.need_player(cx, false);
+                if generation_id == this.generation_id.get() &&
+                    this.seeking.get() &&
+                    !this.need_player(cx, false, false)
+                {
+                    // The seek is answered when there is a player again.
+                    this.player_use.wants_player.set(true);
                 }
             }));
     }

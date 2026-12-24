@@ -1430,6 +1430,8 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            // A media element that waits for a player may have been scrolled into view.
+            HTMLMediaElement::wake_what_came_into_view(cx, &document);
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);

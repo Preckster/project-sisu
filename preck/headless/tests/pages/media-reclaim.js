@@ -59,7 +59,9 @@ function picture(element) {
   var context = canvas.getContext("2d");
   context.drawImage(element, 0, 0, 4, 4);
   var p = context.getImageData(1, 1, 1, 1).data;
-  return p[3] === 0 ? "nothing" : p[0] > 180 && p[1] < 80 && p[2] < 80 ? "red" : "other";
+  if (p[3] === 0) return "nothing";
+  if (p[0] > 180 && p[1] < 80 && p[2] < 80) return "red";
+  return p[2] > 180 && p[0] < 80 && p[1] < 80 ? "blue" : "other";
 }
 
 var EVENTS = ["abort", "canplay", "canplaythrough", "durationchange", "emptied", "ended", "error",
