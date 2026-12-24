@@ -127,6 +127,14 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
+        #[cfg(target_os = "linux")]
+        if !options.load.shell.sandbox {
+            report(check_video_of_another_site_seeks(&server, &options.load));
+            report(check_cached_video_of_another_site_seeks(
+                &server,
+                &options.load,
+            ));
+        }
         report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(target_os = "linux")]
@@ -873,6 +881,113 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
             .push(format!("the first process refused: {refusals:?}"));
     }
     result
+}
+
+/// A video of another site, without `crossorigin`, seeks (issue #940): the part from the middle
+/// of the file that the media element asks for reaches its process, because the first process saw
+/// the start of the file sniff as video. Not under `--sandbox`, where a content process has no
+/// media library, and only on Linux, where the engine is built with one.
+#[cfg(target_os = "linux")]
+fn check_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html",
+        3_000,
+    );
+    // Without a request for a part from the middle the check has tried nothing.
+    if !asked_for_a_part_from_the_middle(server, 3_000, crate::server::CROSS_SITE_VIDEO_PATH) {
+        result
+            .problems
+            .push("the server was not asked for a part from the middle of the video".to_owned());
+    }
+    result
+}
+
+/// The same for a video that the HTTP cache keeps, sought after the whole file has arrived: the
+/// cache cuts the part out of what it stored, and says which part it is.
+#[cfg(target_os = "linux")]
+fn check_cached_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a cached video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html?kept",
+        3_100,
+    );
+    let path = crate::server::CROSS_SITE_CACHED_VIDEO_PATH;
+    if !server
+        .hits()
+        .iter()
+        .any(|hit| hit.run == 3_100 && hit.path == path)
+    {
+        result
+            .problems
+            .push("the server was not asked for the video".to_owned());
+    }
+    // A request that reaches the server for a part says that the cache did not answer it.
+    if asked_for_a_part_from_the_middle(server, 3_100, path) {
+        result
+            .problems
+            .push("the server, not the cache, was asked for the part".to_owned());
+    }
+    result
+}
+
+/// Load the page of the video and see that it played on after the seek.
+#[cfg(target_os = "linux")]
+fn play_and_seek(
+    server: &Server,
+    options: &LoadOptions,
+    result: &mut CheckResult,
+    path: &str,
+    number: usize,
+) {
+    let url = server.url(path);
+    server.set_run(number);
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            if !page.text.contains("video: played on after the seek") {
+                result.problems.push(format!(
+                    "the video did not play on after the seek: the page says {:?}",
+                    page.text.trim()
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn asked_for_a_part_from_the_middle(server: &Server, number: usize, path: &str) -> bool {
+    server.hits().iter().any(|hit| {
+        hit.run == number && hit.path == path && hit.part_from.is_some_and(|start| start > 0)
+    })
 }
 
 /// A page with an iframe of its own site and one of another, each sent a message and sending one

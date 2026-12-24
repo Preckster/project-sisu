@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_tungstenite::WebSocketStream;
-use async_tungstenite::tokio::{ConnectStream, client_async_tls_with_connector_and_config};
+use async_tungstenite::tokio::{ClientStream, client_async_tls_with_connector_and_config};
 use futures::stream::StreamExt;
 use headers::{
     Authorization, Connection, HeaderMapExt, SecWebsocketKey, SecWebsocketVersion, Upgrade,
@@ -37,9 +37,9 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
-use crate::connector::TlsConfig;
+use crate::connector::{Road, TlsConfig};
 use crate::cookie::ServoCookie;
-use crate::door::Door;
+use crate::door::{Door, Guarded};
 use crate::http_loader::HttpState;
 
 /// Create a Request object for the initial HTTP request.
@@ -215,7 +215,7 @@ fn setup_dom_listener(
 async fn run_ws_loop(
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
-    mut stream: WebSocketStream<ConnectStream>,
+    mut stream: WebSocketStream<ClientStream<Guarded>>,
 ) {
     loop {
         select! {
@@ -309,6 +309,7 @@ async fn run_ws_loop(
 /// listening loop will be started.
 pub(crate) async fn start_websocket(
     http_state: Arc<HttpState>,
+    road: &Road,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
     protocols: &[String],
     client: &net_traits::request::Request,
@@ -332,7 +333,7 @@ pub(crate) async fn start_websocket(
     let destination: http::Uri = format!("{}://{host}:{port}/", url.scheme())
         .parse()
         .map_err(|_| Error::Url(UrlError::UnableToConnect("Unreadable address".into())))?;
-    let mut door = Door::new(http_state.proxy.clone());
+    let mut door = Door::new(road.proxy.clone(), road.gate.clone());
 
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
