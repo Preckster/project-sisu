@@ -209,9 +209,7 @@ impl Drop for Pretended {
 }
 
 /// Opens a [`Pretended`] device while `heard` says that there is one.
-fn pretended(
-    heard: Arc<Mutex<Heard>>,
-) -> impl FnMut() -> Result<Box<dyn Device>, String> + Send {
+fn pretended(heard: Arc<Mutex<Heard>>) -> impl FnMut() -> Result<Box<dyn Device>, String> + Send {
     move || {
         let mut told = heard.lock().unwrap();
         if !told.there {
@@ -462,10 +460,13 @@ fn a_player_waits_at_the_pace_of_the_pipe_until_it_is_flushed() {
     });
     thread::sleep(Duration::from_millis(100));
     let stuck = writes.load(Ordering::SeqCst);
+    let waiting = stream.delay();
     stop.store(true, Ordering::SeqCst);
     stream.flush();
     until("a flush ends a write that waits", || thread.is_finished());
     assert_eq!(writes.load(Ordering::SeqCst), stuck + 1);
+    // The two periods of the queue are gone, and what that write held is not put in their place.
+    assert_eq!(stream.delay(), waiting - 2 * PERIOD_FRAMES as u32);
 }
 
 /// The offset between picture and sound with a device that has 200 ms of latency. The media
