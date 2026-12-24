@@ -251,6 +251,26 @@ tried("an element with one value as id and name loses one of them", () => {
   byId_.remove();
   return ok && also && document.keptId === undefined && document.keptName === undefined;
 });
+tried("what was cached for a document that is gone does not answer for a new one", () => {
+  // The new document is often given the memory of the old one. Each round has functions of its own, so that
+  // their caches are fresh.
+  for (let round = 0; round < 100; round++) {
+    const read = new Function("d", "return d.title");
+    const other = new Function("d", "return d.body");
+    let old = document.implementation.createHTMLDocument("old");
+    for (let i = 0; i < 100; i++) read(old);
+    old = null;
+    // Enough memory to make the engine collect.
+    for (let i = 0; i < 16; i++) new ArrayBuffer(4 * 1024 * 1024);
+    const next = document.implementation.createHTMLDocument("new");
+    const img = next.createElement("img");
+    img.name = "title";
+    next.body.appendChild(img);
+    for (let i = 0; i < 100; i++) other(next);
+    if (read(next) !== img) return false;
+  }
+  return true;
+});
 
 addEventListener("load", () => {
   const frames_ = document.getElementsByTagName("iframe");

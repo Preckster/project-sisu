@@ -10,6 +10,7 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use js::context::{JSContext, RawJSContext};
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
@@ -67,7 +68,7 @@ pub const CROSS_ORIGIN_PROPERTY_HOLDER_WEAK_MAP_SLOT: u32 = 1;
 /// compiled code may cache what it reads from the prototype chain, although a name of the object could hide it. A
 /// cached read asks whether `generation` is still what it was.
 #[repr(C)]
-#[derive(Default, JSTraceable, MallocSizeOf)]
+#[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub struct ExpandoAndGeneration {
     /// The expando object, or `undefined`.
@@ -81,9 +82,26 @@ pub struct ExpandoAndGeneration {
 const _: () = assert!(std::mem::offset_of!(ExpandoAndGeneration, expando) == 0);
 const _: () = assert!(std::mem::offset_of!(ExpandoAndGeneration, generation) == 8);
 
+/// A generation that no object of this process has had. Compiled code remembers the address of an
+/// [`ExpandoAndGeneration`] and its generation, and a later document may be given the same address: with a count of
+/// its own for each object, what was cached for the old document could answer for the new one.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Default for ExpandoAndGeneration {
+    fn default() -> Self {
+        Self {
+            expando: Heap::default(),
+            generation: Cell::new(next_generation()),
+        }
+    }
+}
+
 impl ExpandoAndGeneration {
     pub fn invalidate(&self) {
-        self.generation.set(self.generation.get().wrapping_add(1));
+        self.generation.set(next_generation());
     }
 }
 
@@ -1266,4 +1284,28 @@ pub fn is_platform_object_same_origin(realm: &CurrentRealm, obj: HandleObject) -
     );
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExpandoAndGeneration;
+
+    #[test]
+    #[cfg_attr(crown, allow(crown::unrooted_must_root))]
+    fn no_generation_is_given_twice() {
+        let first = ExpandoAndGeneration::default();
+        let start = first.generation.get();
+        first.invalidate();
+        let raised = first.generation.get();
+        assert!(raised > start);
+        drop(first);
+
+        let second = ExpandoAndGeneration::default();
+        let third = ExpandoAndGeneration::default();
+        assert!(second.generation.get() > raised);
+        assert!(third.generation.get() > second.generation.get());
+        second.invalidate();
+        third.invalidate();
+        assert_ne!(second.generation.get(), third.generation.get());
+    }
 }
