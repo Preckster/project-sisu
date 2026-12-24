@@ -860,7 +860,7 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. `
 #### How it is shown
 
 - The smoke test under `--sandbox` loads each of its five pages of text twice, with the pieces that are turned on and under the first shape. The text and the picture must be the same to the byte, the page's own rules must hold under the shape, and every content process of the second run must be at untrusted integrity (`preck-headless smoke --sandbox`, checks "drawn the same under the first shape of the token").
-- Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service. One more, with a font collection of the test's own: a face whose file was deleted is left out and gives no bytes.
+- Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service. One more, with a font collection of the test's own and a maker of faces that fails: such a face is left out and gives no bytes. The failure is the test's: DirectWrite still made the faces of a font whose file had been deleted, so no test reaches the check of DirectWrite's answer itself (`create_face`).
 
 #### What this does not show
 

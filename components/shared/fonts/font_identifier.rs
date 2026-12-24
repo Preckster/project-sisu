@@ -4,6 +4,8 @@
 
 use malloc_size_of_derive::MallocSizeOf;
 pub use platform::LocalFontIdentifier;
+#[cfg(target_os = "windows")]
+pub use platform::create_face;
 use serde::{Deserialize, Serialize};
 use servo_url::ServoUrl;
 use uuid::Uuid;
@@ -216,7 +218,7 @@ mod platform {
     /// font's file is gone or may not be read. `Font::create_font_face` of `dwrote` panics then,
     /// and a panic in the system font service ends all text in the browser.
     #[expect(unsafe_code)]
-    fn create_face(font: &Font) -> Option<FontFace> {
+    pub fn create_face(font: &Font) -> Option<FontFace> {
         let mut face = std::ptr::null_mut();
         // SAFETY: `as_ptr` is the `IDWriteFont` that `font` holds a reference to, and `face` is
         // a place for the one pointer that the call writes.
@@ -233,18 +235,20 @@ mod platform {
         /// cannot be made. This asks DirectWrite for the system's fonts and opens the font's file,
         /// so it is for the process that lists the fonts and not for a content process.
         pub fn new(font_descriptor: FontDescriptor) -> Option<Self> {
-            Self::new_in(&FontCollection::system(), font_descriptor)
+            Self::new_in(&FontCollection::system(), font_descriptor, &create_face)
         }
 
-        /// [`Self::new`] for a font of `collection`, so that a test can bring its own.
+        /// [`Self::new`] for a font of `collection`, made by `make_face`, which is
+        /// [`create_face`] outside tests: a test can bring a face that cannot be made.
         pub fn new_in(
             collection: &FontCollection,
             font_descriptor: FontDescriptor,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
         ) -> Option<Self> {
             // The same way to the face as in `font_data_and_index`, so that the index is that of
             // the file whose bytes are sent.
             let font = collection.font_from_descriptor(&font_descriptor).ok()??;
-            let face_index = create_face(&font)?.get_index();
+            let face_index = make_face(&font)?.get_index();
             Some(Self {
                 font_descriptor: Arc::new(font_descriptor),
                 face_index,
@@ -276,19 +280,20 @@ mod platform {
         }
 
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            self.font_data_and_index_in(&FontCollection::system())
+            self.font_data_and_index_in(&FontCollection::system(), &create_face)
         }
 
-        /// [`Self::font_data_and_index`] for a font of `collection`, so that a test can bring
-        /// its own.
+        /// [`Self::font_data_and_index`] with a collection and a maker of faces, as
+        /// [`Self::new_in`] has them.
         pub fn font_data_and_index_in(
             &self,
             collection: &FontCollection,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
         ) -> Option<FontDataAndIndex> {
             let font = collection
                 .font_from_descriptor(&self.font_descriptor)
                 .ok()??;
-            let face = create_face(&font)?;
+            let face = make_face(&font)?;
             let index = face.get_index();
             let files = face.files().ok()?;
 

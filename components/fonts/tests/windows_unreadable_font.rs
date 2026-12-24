@@ -4,24 +4,35 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A font that Windows lists and whose file cannot be opened is left out, and nothing panics
-//! (issue #943): the system font service makes every face of a family when it lists it.
+//! A face that cannot be made, for example of a font whose file may not be read, is left out, and
+//! nothing panics (issue #943): the system font service makes every face of a family when it
+//! lists it.
 //!
-//! The font is a copy of a test font in a collection of the test's own, and the copy is deleted
-//! before its face is made.
+//! The failure is the test's own: DirectWrite still made the faces of a font whose file had been
+//! deleted, so the test hands in a maker of faces that fails.
 
 #![cfg(target_os = "windows")]
 
-use std::path::{Path, PathBuf};
+use std::cell::Cell;
+use std::path::PathBuf;
 
-use dwrote::{CustomFontCollectionLoaderImpl, FontCollection, FontDescriptor, FontFile};
-use fonts::{LocalFontIdentifier, for_each_variation_in};
+use dwrote::{CustomFontCollectionLoaderImpl, Font, FontCollection, FontFace, FontFile};
+use fonts::{LocalFontIdentifier, create_face, for_each_variation_in};
 
-/// A collection that holds only a copy of the test font at `path`.
-fn collection_of_a_copy(path: &Path) -> (FontCollection, FontDescriptor) {
-    let original = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn faces_listed(
+    collection: &FontCollection,
+    family_name: &str,
+    make_face: &dyn Fn(&Font) -> Option<FontFace>,
+) -> usize {
+    let mut listed = 0;
+    for_each_variation_in(collection, family_name, make_face, |_| listed += 1);
+    listed
+}
+
+#[test]
+fn a_face_that_cannot_be_made_is_left_out() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/support/CSSTest/csstest-basic-regular.ttf");
-    std::fs::copy(original, path).expect("a copy of the test font");
     let file = FontFile::new_from_path(path).expect("a font file");
     let collection = FontCollection::from_loader(CustomFontCollectionLoaderImpl::new(&[file]));
     let descriptor = collection
@@ -30,44 +41,41 @@ fn collection_of_a_copy(path: &Path) -> (FontCollection, FontDescriptor) {
         .font(0)
         .expect("a font")
         .to_descriptor();
-    (collection, descriptor)
-}
+    let family = descriptor.family_name.clone();
+    let cannot_be_made = |_: &Font| None;
 
-fn faces_listed(collection: &FontCollection, family_name: &str) -> usize {
-    let mut listed = 0;
-    for_each_variation_in(collection, family_name, |_| listed += 1);
-    listed
-}
-
-#[test]
-fn a_face_whose_file_cannot_be_opened_is_left_out() {
-    let path = |name: &str| {
-        std::env::temp_dir().join(format!("preck-{name}-font-{}.ttf", std::process::id()))
-    };
-
-    // With its file the font is listed, so that an empty list below is the file's doing.
-    let kept = path("kept");
-    let (collection, descriptor) = collection_of_a_copy(&kept);
     // More than the one face of the file: DirectWrite adds simulated bold and oblique faces.
-    assert_ne!(faces_listed(&collection, &descriptor.family_name), 0);
+    let all = faces_listed(&collection, &family, &create_face);
+    assert!(all > 1, "{all} faces");
 
-    // Another path, so that DirectWrite has nothing of this file that it kept from before.
-    let gone = path("gone");
-    let (collection, descriptor) = collection_of_a_copy(&gone);
-    std::fs::remove_file(&gone).expect("the copy can be deleted");
-    assert!(
-        collection
-            .font_from_descriptor(&descriptor)
-            .expect("no error")
-            .is_some(),
-        "the collection still lists the font"
-    );
-
-    assert_eq!(faces_listed(&collection, &descriptor.family_name), 0);
-    assert!(LocalFontIdentifier::new_in(&collection, descriptor.clone()).is_none());
-    let identifier = LocalFontIdentifier {
-        font_descriptor: descriptor.into(),
-        face_index: 0,
+    // One face that fails takes only itself off the list.
+    let failed = Cell::new(false);
+    let all_but_the_first = |font: &Font| {
+        if failed.replace(true) {
+            create_face(font)
+        } else {
+            None
+        }
     };
-    assert!(identifier.font_data_and_index_in(&collection).is_none());
+    assert_eq!(
+        faces_listed(&collection, &family, &all_but_the_first),
+        all - 1
+    );
+    assert_eq!(faces_listed(&collection, &family, &cannot_be_made), 0);
+
+    assert!(
+        LocalFontIdentifier::new_in(&collection, descriptor.clone(), &cannot_be_made).is_none()
+    );
+    let identifier = LocalFontIdentifier::new_in(&collection, descriptor, &create_face)
+        .expect("a face that can be made");
+    assert!(
+        identifier
+            .font_data_and_index_in(&collection, &create_face)
+            .is_some()
+    );
+    assert!(
+        identifier
+            .font_data_and_index_in(&collection, &cannot_be_made)
+            .is_none()
+    );
 }
