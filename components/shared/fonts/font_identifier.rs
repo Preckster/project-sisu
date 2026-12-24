@@ -61,11 +61,14 @@ mod platform {
             self.named_instance_index as u32
         }
 
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            NativeFontHandle {
+        /// The handle by which WebRender loads the font from its file, or `None` if the file
+        /// cannot be opened any more, for example because the font was uninstalled.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            File::open(Path::new(&*self.path)).ok()?;
+            Some(NativeFontHandle {
                 path: PathBuf::from(&*self.path),
                 index: self.face_index as u32,
-            }
+            })
         }
 
         #[expect(unsafe_code)]
@@ -118,11 +121,14 @@ mod platform {
     }
 
     impl LocalFontIdentifier {
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            NativeFontHandle {
+        /// The handle by which WebRender loads the font, or `None` if its file cannot be
+        /// opened any more.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            File::open(Path::new(&*self.path)).ok()?;
+            Some(NativeFontHandle {
                 name: self.postscript_name.to_string(),
                 path: self.path.to_string(),
-            }
+            })
         }
 
         pub(crate) fn index(&self) -> u32 {
@@ -259,24 +265,31 @@ mod platform {
             self.face_index
         }
 
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            let face = FontCollection::system()
+        /// The handle by which WebRender loads the font from its file, or `None` if the face
+        /// cannot be made or its file cannot be opened any more, for example because the font
+        /// was uninstalled.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            self.native_font_handle_in(&FontCollection::system(), &create_face)
+        }
+
+        /// [`Self::native_font_handle`] with a collection and a maker of faces, as
+        /// [`Self::new_in`] has them.
+        pub fn native_font_handle_in(
+            &self,
+            collection: &FontCollection,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
+        ) -> Option<NativeFontHandle> {
+            let font = collection
                 .font_from_descriptor(&self.font_descriptor)
-                .ok()
-                .flatten()
-                .expect("Could not create Font from FontDescriptor")
-                .create_font_face();
-            let path = face
-                .files()
-                .ok()
-                .and_then(|files| files.first().cloned())
-                .expect("Could not get FontFace files")
-                .font_file_path()
-                .expect("Could not get FontFace files path");
-            NativeFontHandle {
+                .ok()??;
+            let face = make_face(&font)?;
+            let path = face.files().ok()?.first()?.font_file_path().ok()?;
+            // DirectWrite can make the face of a font whose file is gone, so ask the file.
+            std::fs::File::open(&path).ok()?;
+            Some(NativeFontHandle {
                 path,
                 index: face.get_index(),
-            }
+            })
         }
 
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {

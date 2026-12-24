@@ -18,7 +18,7 @@ use embedder_traits::{
 use paint_api::rendering_context::RenderingContext;
 use servo_base::generic_channel::{GenericSender, SendError};
 use servo_base::id::{CursorId, PipelineId};
-use servo_constellation_traits::EmbedderToConstellationMessage;
+use servo_constellation_traits::{EmbedderToConstellationMessage, NavigationRequestNumber};
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
 use tokio::sync::oneshot::Sender;
 use url::Url;
@@ -37,6 +37,8 @@ pub struct NavigationRequest {
     /// frames in it.
     pub is_top_level: bool,
     pub(crate) pipeline_id: PipelineId,
+    /// Which request this is: an answer counts for this one only.
+    pub(crate) number: NavigationRequestNumber,
     pub(crate) constellation_proxy: ConstellationProxy,
     pub(crate) response_sent: bool,
 }
@@ -47,6 +49,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 true,
             ));
         self.response_sent = true;
@@ -57,6 +60,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 false,
             ));
         self.response_sent = true;
@@ -69,6 +73,7 @@ impl Drop for NavigationRequest {
             self.constellation_proxy
                 .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                     self.pipeline_id,
+                    self.number,
                     true,
                 ));
         }
@@ -970,6 +975,8 @@ pub trait WebViewDelegate {
     /// The `LoadStatus` of the currently loading or loaded page in this [`WebView`] has changed. The new
     /// status can accessed via [`WebView::load_status`].
     fn notify_load_status_changed(&self, _webview: WebView, _status: LoadStatus) {}
+    /// The page that the [`WebView`] waits for changed: see [`WebView::pending_load_url`].
+    fn notify_pending_load_changed(&self, _webview: WebView, _url: Option<Url>) {}
     /// The [`Cursor`] of the currently loaded page in this [`WebView`] has changed. The new
     /// cursor can be accessed via [`WebView::cursor`].
     fn notify_cursor_changed(&self, _webview: WebView, _cursor: Cursor) {}

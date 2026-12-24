@@ -133,7 +133,6 @@ fn iframe_load(
             name: None,
         },
         load_data: load_of(at, Some(parent)),
-        old_pipeline_id: None,
         viewport_details: ViewportDetails::default(),
     }
 }
@@ -808,7 +807,6 @@ fn check_16_an_answer_that_leads_to_a_file_or_another_scheme_is_not_a_final_addr
 
 /// What the constellation says of its pages, for [`constellation::check_named`].
 struct Known {
-    pipelines_in_group: HashSet<PipelineId>,
     pipelines_in_process_or_above: HashSet<PipelineId>,
     contexts_in_group: HashSet<BrowsingContextId>,
     iframes_of_the_process: HashSet<BrowsingContextId>,
@@ -816,9 +814,6 @@ struct Known {
 }
 
 impl Pages for Known {
-    fn pipeline_in_group(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
-        Some(self.pipelines_in_group.contains(&pipeline))
-    }
     fn pipeline_in_process_or_above(&self, _: PipelineId, pipeline: PipelineId) -> Option<bool> {
         Some(self.pipelines_in_process_or_above.contains(&pipeline))
     }
@@ -843,9 +838,6 @@ impl Pages for Known {
 struct Closed;
 
 impl Pages for Closed {
-    fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
-        None
-    }
     fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
@@ -871,9 +863,6 @@ impl Pages for Closed {
 struct Stranger;
 
 impl Pages for Stranger {
-    fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
-        None
-    }
     fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         None
     }
@@ -931,7 +920,6 @@ fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
     }
 
     let known = |frames: &[BrowsingContextId]| Known {
-        pipelines_in_group: HashSet::new(),
         pipelines_in_process_or_above: HashSet::new(),
         contexts_in_group: HashSet::new(),
         iframes_of_the_process: frames.iter().copied().collect(),
@@ -945,18 +933,12 @@ fn check_41_a_visible_part_is_a_rectangle_of_a_frame_of_the_process() {
 fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsing_context_group() {
     // `constellation::named` and `constellation::check_named`.
     let world = world();
-    let (info_sender, _info_receiver) =
-        channel::<Option<(BrowsingContextId, Option<PipelineId>)>>().expect("a channel");
     let (count_sender, _count_receiver) = channel::<usize>().expect("a channel");
     let (top_sender, _top_receiver) = channel::<Option<WebViewId>>().expect("a channel");
-    let (active_sender, _active_receiver) = channel::<bool>().expect("a channel");
 
-    let in_group_page = pipeline(1, 10);
     let in_group_context = context(1, 10);
-    let outside_page = pipeline(1, 20);
     let outside_context = context(1, 20);
     let known = Known {
-        pipelines_in_group: HashSet::from([in_group_page, world.page]),
         pipelines_in_process_or_above: HashSet::from([world.page]),
         contexts_in_group: HashSet::from([in_group_context]),
         iframes_of_the_process: HashSet::from([in_group_context]),
@@ -964,40 +946,12 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
     };
     let message = |content| (world.webview, world.page, content);
 
-    // A page named by a pipeline.
-    for (name, inside, outside) in [
-        (
-            "GetBrowsingContextInfo",
-            M::GetBrowsingContextInfo(in_group_page, info_sender.clone()),
-            M::GetBrowsingContextInfo(outside_page, info_sender.clone()),
-        ),
-        (
-            "IsCurrentlyFullyActive",
-            M::IsCurrentlyFullyActive(in_group_page, active_sender.clone()),
-            M::IsCurrentlyFullyActive(outside_page, active_sender),
-        ),
-        (
-            "ForwardKeyboardScroll",
-            M::ForwardKeyboardScroll(in_group_page, KeyboardScroll::Down),
-            M::ForwardKeyboardScroll(outside_page, KeyboardScroll::Down),
-        ),
-    ] {
-        assert!(
-            constellation::check_named(&known, &message(inside)).is_ok(),
-            "{name}"
-        );
-        assert!(
-            constellation::check_named(&known, &message(outside)).is_err(),
-            "{name}"
-        );
-    }
-
     // A page named by a browsing context.
     for (name, inside, outside) in [
         (
             "GetTopForBrowsingContext",
             M::GetTopForBrowsingContext(in_group_context, top_sender.clone()),
-            M::GetTopForBrowsingContext(outside_context, top_sender),
+            M::GetTopForBrowsingContext(outside_context, top_sender.clone()),
         ),
         (
             "GetChildBrowsingContextCount",
@@ -1033,7 +987,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
     }
 
     // An iframe is one that a page of the sender's process embeds.
-    let (removed_sender, _removed_receiver) = channel::<Vec<PipelineId>>().expect("a channel");
+    let (removed_sender, _removed_receiver) = channel::<()>().expect("a channel");
     assert!(
         constellation::check_named(
             &known,
@@ -1049,6 +1003,20 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         .is_err(),
         "an iframe that another process's page embeds"
     );
+
+    // So is an iframe that is loaded into. Which page it shows is not the process's to say, and
+    // the message has no word about it (`components/constellation/frame_load.rs`).
+    let load_into = |frame: BrowsingContextId| {
+        message(M::ScriptLoadedURLInIFrame(iframe_load(
+            world.page,
+            world.webview,
+            PipelineId::new(),
+            frame,
+            other(),
+        )))
+    };
+    assert!(constellation::check_named(&known, &load_into(in_group_context)).is_ok());
+    assert!(constellation::check_named(&known, &load_into(outside_context)).is_err());
 
     // What an iframe's element has is said by the page that embeds it.
     assert!(
@@ -1073,20 +1041,6 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         "an iframe that another process's page embeds"
     );
 
-    // An iframe that is loaded into: its old page is in the group.
-    let mut load = iframe_load(
-        world.page,
-        world.webview,
-        PipelineId::new(),
-        in_group_context,
-        other(),
-    );
-    load.old_pipeline_id = Some(outside_page);
-    assert!(
-        constellation::check_named(&known, &message(M::ScriptLoadedURLInIFrame(load))).is_err(),
-        "an old page of another window"
-    );
-
     // Only the top-level page closes its web view.
     assert!(
         constellation::check_named(&known, &message(M::DiscardTopLevelBrowsingContext)).is_err()
@@ -1101,7 +1055,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
     assert!(
         constellation::check_named(
             &Closed,
-            &message(M::GetBrowsingContextInfo(outside_page, info_sender))
+            &message(M::GetTopForBrowsingContext(outside_context, top_sender))
         )
         .is_ok()
     );
@@ -1118,8 +1072,6 @@ fn check_17_the_origin_of_a_page_is_told_to_its_process_and_to_those_of_the_fram
     let parent = pipeline(1, 10);
     let sibling = pipeline(1, 11);
     let known = Known {
-        // The frame beside the page is in its group, which is enough for the other questions.
-        pipelines_in_group: HashSet::from([world.page, parent, sibling]),
         pipelines_in_process_or_above: HashSet::from([world.page, parent]),
         contexts_in_group: HashSet::new(),
         iframes_of_the_process: HashSet::new(),
@@ -1160,6 +1112,89 @@ fn check_17_the_origin_of_a_page_is_told_to_its_process_and_to_those_of_the_fram
     assert!(matches!(answer.recv(), Ok(None)));
 }
 
+/// The messages that name a page by its pipeline and do not ask for its origin.
+const ABOUT_A_PAGE: [&str; 3] = [
+    "GetBrowsingContextInfo",
+    "IsCurrentlyFullyActive",
+    "ForwardKeyboardScroll",
+];
+
+/// The message `name` of [`ABOUT_A_PAGE`] about the page `named`, put to
+/// [`constellation::rule_named`] for the page of the process: whether it was passed on. If it was
+/// not, what waits for an answer has got the one for a page that nobody knows.
+fn passes_about(world: &World, pages: &impl Pages, name: &str, named: PipelineId) -> bool {
+    let rule = |content: M| {
+        let message = (world.webview, world.page, content);
+        constellation::rule_named(&world.record, pages, message).is_some()
+    };
+    match name {
+        "GetBrowsingContextInfo" => {
+            let (reply, answer) = channel().expect("a channel");
+            let passed = rule(M::GetBrowsingContextInfo(named, reply));
+            assert!(passed || matches!(answer.recv(), Ok(None)), "{name}");
+            passed
+        },
+        "IsCurrentlyFullyActive" => {
+            let (reply, answer) = channel().expect("a channel");
+            let passed = rule(M::IsCurrentlyFullyActive(named, reply));
+            assert!(passed || matches!(answer.recv(), Ok(false)), "{name}");
+            passed
+        },
+        "ForwardKeyboardScroll" => rule(M::ForwardKeyboardScroll(named, KeyboardScroll::Down)),
+        _ => panic!("{name} is not in the list"),
+    }
+}
+
+#[test]
+fn check_17_a_page_is_named_by_its_process_and_by_those_of_the_frames_in_it() {
+    // `constellation::named` (`Named::OwnOrAncestor`) and `constellation::check_named`, for the
+    // messages that do not ask for an origin.
+    let world = world();
+    let parent = pipeline(1, 10);
+    // A frame beside the page, or another window's page: in its browsing context group.
+    let sibling = pipeline(1, 11);
+    let known = Known {
+        pipelines_in_process_or_above: HashSet::from([world.page, parent]),
+        contexts_in_group: HashSet::new(),
+        iframes_of_the_process: HashSet::new(),
+        top_level: false,
+    };
+    for name in ABOUT_A_PAGE {
+        let passes = |named| passes_about(&world, &known, name, named);
+        let before = world.record.refused();
+        assert!(passes(world.page), "{name}: its own");
+        assert!(passes(parent), "{name}: its parent");
+        assert_eq!(world.record.refused(), before, "{name}");
+        assert!(!passes(sibling), "{name}: a sibling");
+        assert_eq!(world.record.refused(), before + 1, "{name}");
+        // A page that has closed: the message has no effect, as before.
+        let passed = passes_about(&world, &Closed, name, sibling);
+        assert!(passed, "{name}: a closed page");
+    }
+}
+
+#[test]
+fn check_17_a_page_that_is_being_closed_may_name_the_page_that_was_above_it() {
+    // `constellation::rule_named`: for every message that names a page by its pipeline, not only
+    // for one that asks for an origin.
+    let world = world();
+    let parent = pipeline(1, 10);
+    for name in ABOUT_A_PAGE {
+        let passes = |pages: &Closing| passes_about(&world, pages, name, parent);
+        let before = world.record.refused();
+        let mut pages = Closing {
+            known: HashSet::from([world.page]),
+            being_closed: HashSet::from([world.page]),
+            own_or_above: false,
+        };
+        assert!(!passes(&pages), "{name} of a page that is being closed");
+        assert_eq!(world.record.refused(), before, "{name} is no refusal");
+        pages.being_closed.clear();
+        assert!(!passes(&pages), "{name} of a page that is there");
+        assert_eq!(world.record.refused(), before + 1, "{name} is a refusal");
+    }
+}
+
 /// What the constellation says while it closes pages, for [`constellation::rule_named`].
 struct Closing {
     known: HashSet<PipelineId>,
@@ -1169,9 +1204,6 @@ struct Closing {
 }
 
 impl Pages for Closing {
-    fn pipeline_in_group(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
-        Some(false)
-    }
     fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
         Some(self.own_or_above)
     }
@@ -1278,10 +1310,10 @@ fn check_17_a_page_that_is_being_closed_is_told_no_origin_and_that_is_no_refusal
         Became::AnsweredNone
     );
 
-    // Any other question of a page that is being closed is refused and counted, as before.
+    // A question about something else than a page above is refused and counted, as before.
     let before = world.record.refused();
     let (reply, answer) = channel().expect("a channel");
-    let question = M::GetBrowsingContextInfo(parent, reply);
+    let question = M::GetTopForBrowsingContext(context(1, 10), reply);
     let message = (world.webview, world.page, question);
     let closing = pages(&[world.page], false);
     assert!(constellation::rule_named(&world.record, &closing, message).is_none());
@@ -1311,15 +1343,23 @@ fn a_refused_query_is_answered_and_not_waited_for() {
     assert!(passed.is_none());
     assert_eq!(receiver.recv().expect("an answer"), None);
     assert_eq!(world.record.refused(), 1);
+
+    // A page whose iframe is not removed waits for the word that it is.
+    let (sender, receiver) = channel::<()>().expect("a channel");
+    let removal = M::RemoveIFrame(context(1, 10), sender);
+    let passed = constellation::rule(
+        &world.record,
+        (world.foreign_webview, world.foreign_page, removal),
+    );
+    assert!(passed.is_none());
+    receiver.recv().expect("an answer");
+    assert_eq!(world.record.refused(), 2);
 }
 
 #[test]
-fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() {
-    // `constellation::rule` (`about_a_page_of_another_process`): the page of an iframe of another
-    // site asks about its parent, in another process, and speaks for the parent in one. The
-    // message is passed on as one of the process's own page of the same web view, so that the
-    // constellation looks for the parent in that page's browsing context group; and a web view
-    // that the process holds no page of does not get this.
+fn check_13_a_page_asks_about_its_parent_in_another_process_for_itself() {
+    // `constellation::rule`: the page of an iframe of another site asks about its parent, in
+    // another process, and says that it is the one that asks. It does not speak for the parent.
     let world = world();
     let parent = world.foreign_page;
     let asked = |webview: WebViewId, sender: PipelineId, named: PipelineId| {
@@ -1329,11 +1369,10 @@ fn check_13_a_page_asks_about_its_parent_in_another_process_as_one_of_its_own() 
             (webview, sender, M::GetBrowsingContextInfo(named, reply)),
         )
     };
-    let (_, sender, _) = asked(world.webview, parent, parent).expect("passed on");
-    assert_eq!(sender, world.page, "it is sent for the page of the process");
-    // Only a query is made one, and only for a web view that the process holds.
-    assert!(asked(world.foreign_webview, parent, parent).is_none());
-    assert!(asked(world.webview, parent, pipeline(1, 501)).is_none());
+    let (_, sender, _) = asked(world.webview, world.page, parent).expect("passed on");
+    assert_eq!(sender, world.page);
+    assert!(asked(world.webview, parent, parent).is_none());
+    assert!(asked(world.foreign_webview, world.page, parent).is_none());
 }
 
 fn painting(world: &World, message: PaintMessage) -> Result<(), String> {
@@ -1532,6 +1571,24 @@ fn check_18_a_font_and_an_instance_are_added_only_under_a_key_that_the_process_w
     assert!(passes(delete(vec![font], Vec::new())));
     assert!(!passes(add_font(painter, font)));
     assert_eq!(record.refused(), 4);
+}
+
+#[test]
+fn check_18_font_keys_are_asked_of_painting_by_the_first_process_only() {
+    // The font service of the first process asks, and a content process gets its keys from it.
+    // The window is the process's own, so that only the sender is what refuses.
+    let world = world();
+    let record = &world.record;
+    let (reply, _answer) = channel().expect("a channel");
+    let message = PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(world.webview));
+    assert!(paint::rule(record, message).is_none(), "not passed on");
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+    let refused = &record.refusals()[0];
+    assert_eq!(refused.message, "GenerateFontKeys");
+    assert!(
+        refused.reason.contains("only the first process"),
+        "{refused:?}"
+    );
 }
 
 #[test]

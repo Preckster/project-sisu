@@ -66,6 +66,7 @@ icons! {
     Back => "arrow-left",
     Forward => "arrow-right",
     Reload => "rotate-cw",
+    Stop => "x",
     Bookmarks => "bookmark",
     Settings => "settings",
     History => "rotate-ccw-clock",
@@ -91,6 +92,9 @@ icons! {
     Folder => "folder",
     NewFolder => "folder-plus",
     Upload => "upload",
+    PreviousMatch => "chevron-up",
+    NextMatch => "chevron-down",
+    CloseFind => "x",
 }
 
 impl From<Shape> for Icon {

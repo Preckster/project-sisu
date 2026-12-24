@@ -84,6 +84,34 @@ const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the checks of the requests and the tasks of documents that go (issue #795).
+const GONE_PAGES: [(&str, &str); 7] = [
+    (
+        "/unending.html",
+        include_str!("../tests/broker/unending.html"),
+    ),
+    (
+        "/unending-tab.html",
+        include_str!("../tests/broker/unending-tab.html"),
+    ),
+    (
+        "/unending-video.html",
+        include_str!("../tests/broker/unending-video.html"),
+    ),
+    (
+        "/unending-keepalive.html",
+        include_str!("../tests/broker/unending-keepalive.html"),
+    ),
+    ("/flood.html", include_str!("../tests/broker/flood.html")),
+    (
+        "/flood-helper.html",
+        include_str!("../tests/broker/flood-helper.html"),
+    ),
+    (
+        "/flood-away.html",
+        include_str!("../tests/broker/flood-away.html"),
+    ),
+];
 /// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
 const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
 const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
@@ -629,6 +657,19 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             BACK_FRAME.as_bytes(),
+        ),
+        _ if path.starts_with("/unending/") => {
+            crate::unending::answer(&mut stream, target, CROSS_SITE_PIXEL)
+        },
+        _ if GONE_PAGES.iter().any(|(page, _)| *page == path) => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GONE_PAGES
+                .iter()
+                .find(|(page, _)| *page == path)
+                .map_or(&[], |(_, text)| text.as_bytes()),
         ),
         "/left-away.html" => respond(
             &mut stream,
