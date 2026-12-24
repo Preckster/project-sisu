@@ -247,8 +247,7 @@ impl Paint {
         }
     }
 
-    /// The ring of what says that it is in use however the keyboard came there: a text field, and
-    /// the row of the suggestions that Enter goes to.
+    /// The ring of what says that it is in use however the keyboard came there: a text field.
     pub fn field_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
         #[cfg(test)]
         if focused {

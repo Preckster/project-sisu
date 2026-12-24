@@ -61,7 +61,8 @@ pub(super) fn page_area<'a, Message: 'a>(
     room: Padding,
     focused: bool,
 ) -> Stack<'a, Message> {
-    let line = container(Space::new().width(Fill).height(Fill)).style(paint.page_ring_line(focused));
+    let line =
+        container(Space::new().width(Fill).height(Fill)).style(paint.page_ring_line(focused));
     let ring = container(line)
         .padding(look::RING_WIDTH)
         .style(paint.ring(focused));
@@ -172,7 +173,10 @@ mod tests {
     fn under_a_row_the_page_begins_after_the_rows_own_room() {
         let size = Size::new(1000.0, 500.0);
         let top = 30.0 + 2.0 * look::GAP;
-        assert_eq!(moved(web(true, false), size, Point::new(0.0, top - 0.5)), None);
+        assert_eq!(
+            moved(web(true, false), size, Point::new(0.0, top - 0.5)),
+            None
+        );
         assert_eq!(
             moved(web(true, false), size, Point::new(0.0, top)),
             Some(PageEvent::Moved(Point::ORIGIN))
