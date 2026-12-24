@@ -220,8 +220,8 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::inline_svg_pictures::InlineSvgPictures;
 use crate::dom::svg::svg_file::SvgFileEntry;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -638,9 +638,7 @@ pub(crate) struct Document {
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
     /// The `<svg>` elements in this document that are drawn from a picture of their own.
-    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
-    /// The version of this document when `inline_svg_pictures` were last looked through.
-    inline_svg_pictures_version: Cell<u64>,
+    inline_svg_pictures: InlineSvgPictures,
     /// The other files that `<use>` elements in this document refer to, by address.
     #[no_trace]
     svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
@@ -4735,7 +4733,6 @@ impl Document {
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
             inline_svg_pictures: Default::default(),
-            inline_svg_pictures_version: Default::default(),
             svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
@@ -5389,48 +5386,12 @@ impl Document {
         shadow_roots.remove(&Dom::from_ref(shadow_root));
     }
 
-    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .insert(Dom::from_ref(svg));
-    }
-
-    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .remove(&Dom::from_ref(svg));
+    pub(crate) fn inline_svg_pictures(&self) -> &InlineSvgPictures {
+        &self.inline_svg_pictures
     }
 
     pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
         &self.svg_files
-    }
-
-    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
-    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
-        for svg in self.inline_svg_pictures.borrow().iter() {
-            if svg.has_picture_with_file(url) {
-                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
-            }
-        }
-    }
-
-    /// The `<svg>` elements whose picture was made from something that has changed since. The
-    /// inline SVGs that the last reflow has styled anew are in `restyled`.
-    pub(crate) fn take_outdated_inline_svg_pictures(
-        &self,
-        no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
-    ) -> Vec<DomRoot<SVGSVGElement>> {
-        let version = self.upcast::<Node>().inclusive_descendants_version();
-        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
-            return Vec::new();
-        }
-        self.inline_svg_pictures
-            .borrow()
-            .iter()
-            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
-            .map(|svg| DomRoot::from_ref(&**svg))
-            .collect()
     }
 
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {

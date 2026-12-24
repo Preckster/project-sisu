@@ -704,9 +704,14 @@ struct OpenerDelegate {
     opened: RefCell<Vec<(WebView, Rc<WebViewDelegateImpl>)>>,
     rendering_context: RefCell<Option<Rc<dyn RenderingContext>>>,
     private: Cell<bool>,
+    crashes: Cell<u32>,
 }
 
 impl WebViewDelegate for OpenerDelegate {
+    fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {
+        self.crashes.set(self.crashes.get() + 1);
+    }
+
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Complete {
             self.loaded.set(true);
@@ -778,13 +783,13 @@ fn test_opened_pages() {
     }
 }
 
-/// The page that replaces a crashed one has its kind, and so has what is loaded after it.
-#[test]
-fn test_crashed_page() {
-    let servo_test = ServoTest::new_with_builder(|builder| {
+/// A browser in which a page can crash itself with `ServoTestUtils.panic()`.
+fn crashing_servo_test(change: fn(&mut servo::Preferences)) -> ServoTest {
+    let servo_test = ServoTest::new_with_builder(move |builder| {
         let mut preferences = servo::Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_servo_helpers_enabled = true;
+        change(&mut preferences);
         let opts = Opts {
             hard_fail: false,
             ..Default::default()
@@ -794,6 +799,13 @@ fn test_crashed_page() {
     servo_test.servo().setup_logging();
     // The panic reaches the constellation through the log.
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+    servo_test
+}
+
+/// The page that replaces a crashed one has its kind, and so has what is loaded after it.
+#[test]
+fn test_crashed_page() {
+    let servo_test = crashing_servo_test(|_| ());
 
     for (from, to) in BOTH_WAYS {
         let (_server, url, seen) = counting_server();
@@ -843,6 +855,88 @@ fn test_crashed_page() {
             "private: {from}"
         );
     }
+}
+
+/// The page that replaces a crashed one is sandboxed, and so it runs apart from the other pages
+/// of its site, also when history brings it back.
+#[test]
+fn test_crashed_page_from_history() {
+    // One step of history is kept, so that going back two makes the page anew.
+    let servo_test = crashing_servo_test(|preferences| preferences.session_history_max_length = 1);
+    let (_server, url) = server();
+    let delegate = Rc::new(OpenerDelegate::default());
+    *delegate.rendering_context.borrow_mut() = Some(servo_test.rendering_context.clone());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.clone())
+        .build();
+    let loaded = |what: &str| {
+        spin(&servo_test, what, || delegate.loaded.get());
+        delegate.loaded.set(false);
+    };
+    loaded("the first page");
+
+    webview.evaluate_javascript("ServoTestUtils.panic()", |_| {});
+    spin(&servo_test, "the crash", || delegate.crashes.get() == 1);
+    loaded("the crash page");
+
+    for path in ["second", "third"] {
+        webview.load(url.join(path).unwrap());
+        loaded(path);
+    }
+    webview.go_back(1);
+    spin(&servo_test, "the second page again", || {
+        webview.url() == url.join("second").ok()
+    });
+
+    // A window that this page opens runs beside it.
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.open(location.href); null",
+    )
+    .unwrap();
+    spin(&servo_test, "the opened page", || {
+        !delegate.opened.borrow().is_empty()
+    });
+    let (opened, _) = delegate.opened.borrow()[0].clone();
+    // A new window first holds `about:blank`, which has loaded too. A script that runs there
+    // is gone with it, so this waits for the page itself.
+    spin(&servo_test, "the opened page to load", || {
+        matches!(
+            evaluate_javascript(
+                &servo_test,
+                opened.clone(),
+                "location.href !== 'about:blank' && document.readyState === 'complete'",
+            ),
+            Ok(JSValue::Boolean(true))
+        )
+    });
+    // How long the tab takes to answer while the opened page is busy.
+    let answer_time = || {
+        evaluate_javascript(
+            &servo_test,
+            opened.clone(),
+            "setTimeout(() => {
+                 const end = Date.now() + 5000;
+                 while (Date.now() < end) {}
+             }, 0); null",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        evaluate_javascript(&servo_test, webview.clone(), "null").unwrap();
+        start.elapsed()
+    };
+    let waited = answer_time();
+    assert!(waited > Duration::from_secs(3), "waited {waited:?}");
+
+    delegate.loaded.set(false);
+    webview.go_back(1);
+    loaded("the crash page from the history");
+    assert_eq!(webview.url(), Some(url.clone()));
+    let waited = answer_time();
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
 }
 
 /// A new service worker is activated when the pages of its origin and its kind have heard of
