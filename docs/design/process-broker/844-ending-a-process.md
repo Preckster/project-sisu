@@ -35,6 +35,12 @@ The number of refusals is looked at by the same thread, so the process is gone w
 
 The tab of a process that was ended shows the page for a crashed tab and can be loaded again, as after any lost process (#88). A shared worker's and a service worker's manager are watched the same way and are ended for refusals too. Their records are not closed while they run, so they are not told to end; they end by themselves.
 
+## Measured (24 December 2026)
+
+* **How long an honest process takes to end.** In the web platform tests `workers`, `webstorage`, `html/browsers/history` and `html/browsers/browsing-the-web/unloading-documents`, run with `--multiprocess` on Linux, 1,286 processes ended after they were told to: median 0.017 s, 99th percentile 0.051 s, longest 0.069 s. None was ended by the first process. These pages do little in `unload`; a page with 10 seconds of it is the engine test below.
+* **Smoke tests** (Linux and Windows): the only refusals are of the `fetch` of a `file:` address that the smoke test makes on purpose.
+* **Heavy sites.** The recorded scripts of 190 sites (8,406 scripts) were loaded into local pages with `--multiprocess` in a release build on Linux, 20 seconds each, with nothing else reachable. 172 pages reached `load`. No process was ended. On 9 pages one content process was refused twice: a refresh and a revocation of a `blob:` URL's file token that the first process has no record of giving it. All 9 pages start a shared worker. The lines match the fault of #788: the gate that read the request for a shared worker dropped its own copy of the claim on the `blob:` URL, which revoked the token that the worker's manager then used through the page's gates. The build of this run did not have the fix (pull request 974). The sites were not counted again with it.
+
 ## What is given back
 
 The process is collected, so its memory and its descriptors or handles go. The first process's gate threads of the process end when their channels close, which they do when the process is gone.
@@ -48,7 +54,7 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | One that asks for ever for what it may not is ended; 999 refusals do not end one | `a_process_that_keeps_asking_for_what_it_may_not_is_ended`, `a_process_that_is_refused_less_often_is_left_to_go_on` |
 | Threads, descriptors and handles of the first process do not grow with ended processes | `what_an_ended_process_held_is_given_back` |
 | The count and its window; which pages make a process told to end | the unit tests `check_44_…` of `preck/broker/src/record.rs` |
-| In the engine: a closed tab whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused in a loop, its crash and its reload | `test_a_content_process_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
+| In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused in a loop, its crash and its reload | `test_a_content_process_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
 
 ## What is left
 
