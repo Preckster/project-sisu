@@ -336,7 +336,13 @@ fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
     if gone_first {
         page_goes();
     }
-    let (callback, responses) = GenericCallback::new_blocking().unwrap();
+    // The test reads the answers only at the end. A callback that waited for it (`new_blocking`
+    // does, from the second answer on) would hold up the thread that closes the connection.
+    let (response_sender, responses) = channel();
+    let callback = GenericCallback::new(move |response| {
+        let _ = response_sender.send(response.unwrap());
+    })
+    .unwrap();
     resource_thread
         .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
         .unwrap();
@@ -351,7 +357,8 @@ fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
     closed.recv_timeout(Duration::from_secs(10)).unwrap();
     // Whoever still listens, such as a shared worker, is told that the fetch is over.
     loop {
-        if let FetchResponseMsg::ProcessResponseEOF(..) = responses.recv().unwrap() {
+        let response = responses.recv_timeout(Duration::from_secs(10)).unwrap();
+        if let FetchResponseMsg::ProcessResponseEOF(..) = response {
             break;
         }
     }
