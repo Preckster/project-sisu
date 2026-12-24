@@ -135,6 +135,7 @@ fn iframe_load(
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),
             name: None,
+            frame_request: None,
         },
         load_data: load_of(at, Some(parent)),
         viewport_details: ViewportDetails::default(),
@@ -578,6 +579,80 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
             "{name}: {refused}"
         );
     }
+}
+
+#[test]
+fn check_15_only_a_load_that_the_constellation_asked_about_is_answered_and_once() {
+    // `constellation::asked_frame_load`, and `use_up_frame_load` in `rule`.
+    let world = world();
+    let frame = context(1, 77);
+    let answer = |context: BrowsingContextId, request: Option<u64>| {
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, own());
+        loaded.info.frame_request = request;
+        M::ScriptLoadedURLInIFrame(loaded)
+    };
+    let passes = |message: M| {
+        constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+    };
+
+    // A load that the page makes itself answers no question.
+    assert!(passes(answer(frame, None)));
+    assert!(!passes(answer(frame, Some(7))), "nobody asked");
+    assert_eq!(world.record.refused(), 1);
+
+    world.record.expect_frame_load(frame, 7);
+    assert!(!passes(answer(frame, Some(8))), "another number");
+    assert!(!passes(answer(context(1, 78), Some(7))), "another frame");
+    assert_eq!(world.record.refused(), 3);
+
+    // The question gives the parent no name to load in: an answer that names another site as
+    // the initiator is refused as any other load, and does not use the question up.
+    let mut named = answer(frame, Some(7));
+    if let M::ScriptLoadedURLInIFrame(loaded) = &mut named {
+        loaded.load_data.load_origin =
+            LoadOrigin::Script(MutableOrigin::new(origin(&other())).snapshot());
+    }
+    assert!(!passes(named));
+    assert_eq!(world.record.refused(), 4);
+
+    assert!(passes(answer(frame, Some(7))));
+    assert!(!passes(answer(frame, Some(7))), "answered already");
+    assert_eq!(world.record.refused(), 5);
+}
+
+#[test]
+fn check_15_a_frame_that_asks_often_costs_no_answer_of_its_parent() {
+    // `ProcessRecord::expect_frame_load`: the parent answers nothing while one frame goes on
+    // asking, and then answers in order.
+    let world = world();
+    let (other_frame, frame) = (context(1, 78), context(1, 77));
+    let passes = |context: BrowsingContextId, request: u64| {
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, own());
+        loaded.info.frame_request = Some(request);
+        let message = M::ScriptLoadedURLInIFrame(loaded);
+        constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+    };
+
+    world.record.expect_frame_load(other_frame, 1);
+    let last = 3000;
+    for request in 2..=last {
+        world.record.expect_frame_load(frame, request);
+    }
+    assert!(passes(other_frame, 1), "asked before all of the other's");
+    for request in 2..=last {
+        assert!(passes(frame, request), "answer {request}");
+    }
+    assert_eq!(world.record.refused(), 0);
+    assert!(!passes(frame, last), "answered already");
+    assert!(!passes(other_frame, 1), "answered already");
+
+    // Also while a newer question of the same iframe is open.
+    world.record.expect_frame_load(frame, last + 1);
+    world.record.expect_frame_load(frame, last + 2);
+    assert!(passes(frame, last + 1));
+    assert!(!passes(frame, last + 1), "answered already");
+    assert!(passes(frame, last + 2));
+    assert_eq!(world.record.refused(), 3);
 }
 
 #[test]

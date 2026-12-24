@@ -9,7 +9,6 @@ use bytes::Bytes;
 use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
 use http::Method as HttpMethod;
-use http::header::{CONTENT_TYPE, HeaderValue};
 use http::method::InvalidMethod;
 use js::context::JSContext;
 use js::gc::HandleValue;
@@ -484,15 +483,9 @@ impl Request {
                     )?;
 
                     // In Servo request.Headers's header list isn't a pointer to the same
-                    // actual list as request.request's, and so we need to append to both lists
-                    // to keep them in sync.
-                    if let Ok(header_value) = HeaderValue::from_bytes(&content_type_header_value) {
-                        request
-                            .request
-                            .borrow_mut()
-                            .headers
-                            .insert(CONTENT_TYPE, header_value);
-                    }
+                    // actual list as request.request's. As after step 33, the request takes the
+                    // list of its Headers object, which keeps only what its guard allows.
+                    request.request.borrow_mut().headers = headers.get_headers_list();
                 }
             }
 
