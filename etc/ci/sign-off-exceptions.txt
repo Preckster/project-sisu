@@ -7,7 +7,7 @@
 # Commits that the Sign-off check accepts without a Signed-off-by line of their
 # own. Read by .github/workflows/sign-off.yml; see "Sign-off" in docs/checks.md.
 #
-# Each of these is a squash merge on dev. Its pull request had one or more
+# The first three are squash merges on dev. Each pull request had one or more
 # commits and every one of them was signed off (the Sign-off check passed on
 # each pull request). For the first two, GitHub wrote the pull request's
 # description as the message of the squash and left the trailers out. For the
@@ -22,7 +22,14 @@
 # that start with # and blank lines are not read. Any other line fails the
 # check, so that a short id or a typing mistake is noticed and not ignored.
 #
-# This list is for these three only. Add to it only if a squash merge loses its
+# The fourth is the merge commit of release 0.1.0, on main only. GitHub wrote it
+# without a sign-off line. The check leaves merge commits out on a push and on a
+# release, but not on a pull request into dev, and the merge of main back into
+# dev after a security release (docs/decisions/0002-dev-and-main.md) brings this
+# commit there. main cannot be rewritten either. The merge commits of the later
+# releases have the line.
+#
+# This list is for these four only. Add to it only if a merge loses its
 # trailers by mistake again, in a pull request of its own that says how it
 # happened (docs/checks.md, "Sign-off"). A squash must keep its trailers:
 # CONTRIBUTING.md, "Merging a pull request into dev". The check reads this
@@ -69,4 +76,8 @@ e2be147edaad4d34a421341ae35cacc4e4d9adb6  pull request #64: A minimal browser wi
 
 3338b1ad231b17a74d02fcd26d29078e52de57b1  pull request #197: Put the licence texts, SOURCE.txt and a licence check into the Windows download (#197)
     d6e9864e95e12c3d3079e20f2f51de071ab2cb3a  Put the licence texts, SOURCE.txt and a licence check into the Windows download
+        Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>
+
+a1e273dee53914940b1d7f93ebdc63592310311c  pull request #57: Release 0.1.0 (merge commit on main, not a squash)
+    The 13 commits that it brought from dev are on dev, and each has this line:
         Signed-off-by: Preckster <6562599+Preckster@users.noreply.github.com>

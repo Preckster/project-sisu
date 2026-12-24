@@ -574,7 +574,7 @@ impl EventLoop {
     }
 
     /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
-    /// its pages (docs/design/process-broker.md, section 4.1x).
+    /// its pages (docs/design/process-broker.md, section 4.1z).
     pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
