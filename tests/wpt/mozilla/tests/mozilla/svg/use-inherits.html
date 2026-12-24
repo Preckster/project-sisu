@@ -21,7 +21,8 @@
 <svg class="sprite">
   <symbol id="variable" viewBox="0 0 10 10"><rect class="by-variable" width="10" height="10"/></symbol>
   <symbol id="nested" viewBox="0 0 10 10"><g class="brand"><use href="#variable"/></g></symbol>
-  <symbol id="open" viewBox="0 0 10 10"><rect fill="currentColor" width="5" height="10"/><rect x="5" width="5" height="10"/></symbol>
+  <symbol id="open" viewBox="0 0 10 10"><rect fill="currentColor" width="5" height="5"/><rect x="5" width="5" height="5"/></symbol>
+  <symbol id="inherit" viewBox="0 0 10 10"><rect style="color: inherit" fill="currentColor" y="5" width="5" height="5"/><rect style="fill: inherit" x="5" y="5" width="5" height="5"/></symbol>
   <symbol id="em" viewBox="0 0 10 10"><path class="em" d="M0 5h10"/></symbol>
 </svg>
 
@@ -34,7 +35,9 @@
 <div class="brand"><svg viewBox="0 0 10 10"><use href="#variable"/></svg></div>
 <!-- An element in the symbol sets something else, and the use element in it passes that on. -->
 <svg class="red-brand" viewBox="0 0 10 10"><use href="#nested"/></svg>
-<!-- The colors. The first copy differs in nothing but its fill, and the second covers it. -->
-<svg style="color: #00aa00; fill: #00aa00" viewBox="0 0 10 10"><use style="fill: red" href="#open"/><use href="#open"/></svg>
+<!-- The colors. In the upper half, the first copy differs in nothing but its fill, and the second covers
+     it. In the lower half, one copy differs in nothing but its color and one in nothing but its fill,
+     and the last covers both. -->
+<svg style="color: #00aa00; fill: #00aa00" viewBox="0 0 10 10"><use style="fill: red" href="#open"/><use href="#open"/><use style="color: red" href="#inherit"/><use style="fill: red" href="#inherit"/><use href="#inherit"/></svg>
 <!-- A length that depends on the font. The first copy differs in nothing but its font size. -->
 <svg style="font-size: 10px" viewBox="0 0 10 10"><use style="font-size: 1px" href="#em"/><use href="#em"/></svg>
