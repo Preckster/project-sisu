@@ -74,6 +74,7 @@ impl App {
                     scale: self.pixel_scale(),
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
+                    hints: tab_menu.is_none(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),

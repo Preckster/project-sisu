@@ -309,6 +309,7 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
                 scale: 1.0,
                 marks: &marks,
                 pointed: None,
+                hints: true,
                 groups: &groups,
                 label_keyboard,
             };
