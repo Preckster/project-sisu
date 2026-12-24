@@ -67,7 +67,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::engine::handle::current_js_engine_handle;
 use crate::messaging::ScriptEventLoopSender;
-use crate::runtime::job_queue::{JobQueue, job_queue_clear};
+use crate::runtime::job_queue::{JobQueue, job_queue_clear, surround_promise_jobs};
 
 /// What `RuntimeCallbackData` of SpiderMonkey's was for, the engine's callbacks that reach the script thread, has no
 /// use on Boa (see the table above): so the runtime is the engine's runtime and the queue's place.
@@ -123,6 +123,8 @@ impl Runtime {
         // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
         // reads them (issue 8, `boa/promise`).
         start_rejection_tracker(cx);
+        // The entry and incumbent settings objects of a promise job.
+        surround_promise_jobs(cx);
         // Modules are milestone 6c's: `import()` rejects.
         js::jobs::refuse_modules_with(cx, refuse_import);
         // `JS_SetSecurityCallbacks`: what `eval` and `Function` may compile.

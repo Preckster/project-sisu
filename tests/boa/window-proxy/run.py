@@ -61,6 +61,10 @@ def main() -> int:
     failed = any("W625 FAIL" in line or "panicked" in line for line in log)
     if done and not failed and passes == PASSES:
         return 0
+    # A panic's message is above a backtrace that is longer than the end of the log that is printed.
+    panic = next((at for at, line in enumerate(log) if "panicked" in line or "ERROR" in line), None)
+    if panic is not None:
+        print("".join(log[panic : panic + 5]))
     print("".join(log[-60:]))
     print(f"window-proxy: done={done} failed={failed} passes={passes}, expected {PASSES}")
     return 1

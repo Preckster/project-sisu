@@ -140,15 +140,19 @@ impl JobExecutor for Jobs {
                 return Ok(());
             };
             match job {
-                Queued::Promise(job) => job.call(context)?,
-                Queued::Generic(job) => job.call(context)?,
+                Queued::Promise(job) => run_promise_job(job, context)?,
+                Queued::Generic(job) => {
+                    job.call(context)?;
+                },
                 // `NoModules` answers at once, so the job ends the first time it is polled.
                 Queued::Import(job) => {
                     let context = RefCell::new(&mut *context);
                     let polled = pin!(job.call(&context))
                         .poll(&mut task::Context::from_waker(Waker::noop()));
                     match polled {
-                        Poll::Ready(result) => result?,
+                        Poll::Ready(result) => {
+                            result?;
+                        },
                         Poll::Pending => {
                             panic!("the job executor of js::jobs runs no job that has to wait")
                         },
@@ -182,6 +186,53 @@ impl ModuleLoader for NoModules {
             .with_message("modules are not supported")
             .into())
     }
+}
+
+/// What the host does around a promise job ([`surround_promise_jobs_with`]).
+#[derive(Clone, Copy)]
+struct PromiseJobScope {
+    enter: fn(&mut JSContext, *mut JSObject),
+    leave: fn(&mut JSContext, *mut JSObject),
+}
+
+/// Has every promise job of the runtime run between `enter` and `leave`, each given the global object of the job's
+/// realm: HostCallJobCallback's "prepare to run script" and "clean up after running script", which a host needs
+/// for its entry and incumbent settings objects. `leave` is called also if the job throws.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn surround_promise_jobs_with(
+    cx: &mut JSContext,
+    enter: fn(&mut JSContext, *mut JSObject),
+    leave: fn(&mut JSContext, *mut JSObject),
+) {
+    runtime_jobs(cx)
+        .promise_scope
+        .set(Some(PromiseJobScope { enter, leave }));
+}
+
+fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
+    let scope = context
+        .get_data::<RuntimeJobs>()
+        .and_then(|jobs| jobs.promise_scope.get());
+    let Some(scope) = scope else {
+        job.call(context)?;
+        return Ok(());
+    };
+    let realm = job
+        .realm()
+        .cloned()
+        .unwrap_or_else(|| context.realm().clone());
+    // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+    let left = context.enter_realm(realm);
+    let global = context.global_object();
+    context.enter_realm(left);
+    let pointer = object_to_raw(&global);
+    in_native_function(context, |cx| (scope.enter)(cx, pointer))?;
+    let result = job.call(context);
+    in_native_function(context, |cx| (scope.leave)(cx, pointer))?;
+    result?;
+    Ok(())
 }
 
 /// Has every `import()` of the runtime reject with the exception that `refuse` leaves pending. `refuse` is called
@@ -497,6 +548,8 @@ pub(crate) struct RuntimeJobs {
     refuse_modules: Cell<Option<fn(&mut JSContext)>>,
     /// What decides what `eval` and the function constructors compile ([`check_compiled_strings_with`]).
     string_checks: Cell<Option<StringChecks>>,
+    /// What runs before and after each promise job ([`surround_promise_jobs_with`]).
+    promise_scope: Cell<Option<PromiseJobScope>>,
 }
 
 impl RuntimeJobs {
@@ -518,6 +571,7 @@ impl RuntimeJobs {
             hooks,
             refuse_modules: Cell::new(None),
             string_checks: Cell::new(None),
+            promise_scope: Cell::new(None),
         });
         context
     }
