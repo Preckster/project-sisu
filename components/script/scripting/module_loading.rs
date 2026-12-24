@@ -22,7 +22,7 @@ use js::jsapi::{
     JSScript, ModuleType, SetFunctionNativeReserved,
 };
 #[cfg(feature = "spidermonkey")]
-use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
+use js::jsval::{JSVal, PrivateValue, UndefinedValue};
 use js::realm::CurrentRealm;
 use js::rust::Handle;
 #[cfg(feature = "spidermonkey")]
@@ -41,7 +41,7 @@ use script_bindings::cell::DomRefCell;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::inheritance::Castable;
 #[cfg(feature = "spidermonkey")]
-use script_bindings::js::check_finished_module_load;
+use script_bindings::js::{check_finished_module_load, settle_with_module_namespace};
 #[cfg(feature = "spidermonkey")]
 use script_bindings::settings_stack::run_a_callback;
 
@@ -336,6 +336,10 @@ fn finish_loading_imported_module(
             return check_finished_module_load(cx, finished);
         }
         let promise = Promise::new_with_js_promise(cx, object.handle());
+        // The engine can have rejected the promise itself and still answer true.
+        if !promise.is_pending() {
+            return;
+        }
         return continue_dynamic_import(cx, promise, ModuleObject::new(module_record));
     }
 
@@ -422,11 +426,11 @@ fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, mod
                 task!(on_fulfilled: |cx, fulfilled_promise: RootedPromise, module: ModuleObject| {
 
                     // i. Let namespace be GetModuleNamespace(module).
-                    rooted!(&in(cx) let rval = unsafe { GetModuleNamespace(cx, module.handle()) });
-                    rooted!(&in(cx) let namespace = ObjectValue(rval.get()));
+                    let namespace = unsafe { GetModuleNamespace(cx, module.handle()) };
 
                     // ii. Perform ! Call(promiseCapability.[[Resolve]], undefined, « namespace »).
-                    fulfilled_promise.resolve(cx, namespace.handle());
+                    // The engine can answer with no namespace: then the promise is rejected.
+                    settle_with_module_namespace(cx, namespace, fulfilled_promise.promise_obj());
 
                     // iii. Return NormalCompletion(undefined).
             })));

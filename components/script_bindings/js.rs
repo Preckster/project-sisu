@@ -338,6 +338,32 @@ pub fn check_finished_module_load(cx: &mut JSContext, finished: bool) {
     unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
 }
 
+/// The end of a dynamic import: `namespace` is what `GetModuleNamespace` answered for the module. Resolves `promise`
+/// with it. A null answer rejects the promise with the pending exception (undefined if none is pending), as the engine
+/// does in its own dynamic import (`DynamicImportResolved`).
+#[cfg(feature = "spidermonkey")]
+pub fn settle_with_module_namespace(
+    cx: &mut JSContext,
+    namespace: *mut JSObject,
+    promise: HandleObject,
+) {
+    js::rooted!(&in(cx) let mut value = js::jsval::UndefinedValue());
+    let settled = if namespace.is_null() {
+        unsafe {
+            // Leaves `value` undefined when there is no exception to take.
+            js::rust::wrappers2::JS_GetPendingException(cx, value.handle_mut());
+            js::rust::wrappers2::JS_ClearPendingException(cx);
+            js::rust::wrappers2::RejectPromise(cx, promise, value.handle())
+        }
+    } else {
+        value.set(js::jsval::ObjectValue(namespace));
+        unsafe { js::rust::wrappers2::ResolvePromise(cx, promise, value.handle()) }
+    };
+    if !settled {
+        unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+    }
+}
+
 /// For the test build's runtime on SpiderMonkey, which makes a DOM global with the generated `Wrap` (its realm
 /// holds the principals that `ServoJSPrincipals` makes): the callback that frees those principals, which `script`'s
 /// `Runtime::new` sets and which the engine calls, through a null pointer if it is not set, when the last
@@ -425,7 +451,8 @@ mod tests {
 
 #[cfg(all(test, feature = "spidermonkey"))]
 mod module_load_tests {
-    use js::jsapi::OnNewGlobalHookOption;
+    use js::jsapi::{OnNewGlobalHookOption, PromiseState};
+    use js::jsval::UndefinedValue;
     use js::realm::AutoRealm;
     use js::rooted;
     use js::rust::{JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS};
@@ -472,5 +499,36 @@ mod module_load_tests {
         }));
         assert!(result.is_err());
         unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+
+        // What the engine answers when asked for a module's namespace. No answer rejects with the pending error.
+        let state = |promise: HandleObject| unsafe { js::rust::wrappers2::GetPromiseState(promise) };
+        rooted!(&in(cx) let executor = ptr::null_mut::<JSObject>());
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        rooted!(&in(cx) let mut error = UndefinedValue());
+
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        js::error::throw_type_error(cx, c"no namespace");
+        assert!(unsafe { js::rust::wrappers2::JS_GetPendingException(cx, error.handle_mut()) });
+        settle_with_module_namespace(cx, ptr::null_mut(), promise.handle());
+        assert!(!pending(cx));
+        assert!(state(promise.handle()) == PromiseState::Rejected);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert!(error.is_object());
+        assert_eq!(result.to_object(), error.to_object());
+
+        // With nothing pending it rejects with undefined.
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        settle_with_module_namespace(cx, ptr::null_mut(), promise.handle());
+        assert!(state(promise.handle()) == PromiseState::Rejected);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert!(result.is_undefined());
+
+        // An answer resolves the promise with that object.
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        rooted!(&in(cx) let namespace = unsafe { js::rust::wrappers2::JS_NewPlainObject(cx) });
+        settle_with_module_namespace(cx, namespace.get(), promise.handle());
+        assert!(state(promise.handle()) == PromiseState::Fulfilled);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert_eq!(result.to_object(), namespace.get());
     }
 }
