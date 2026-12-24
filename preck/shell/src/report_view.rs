@@ -86,10 +86,28 @@ fn stop<'a, M: 'a>(
     body: impl Into<Element<'a, M>>,
     focus: Option<usize>,
 ) -> Element<'a, M> {
-    container(container(body).id(stop_id(index)))
-        .padding(look::RING_WIDTH + look::RING_GAP)
+    stop_box(index, body)
         .style(paint.ring(focus == Some(index)))
         .into()
+}
+
+/// A stop that is a text field: its ring is there after a click too.
+fn field_stop<'a, M: 'a>(
+    paint: Paint,
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+    focus: Option<usize>,
+) -> Element<'a, M> {
+    stop_box(index, body)
+        .style(paint.field_ring(focus == Some(index)))
+        .into()
+}
+
+fn stop_box<'a, M: 'a>(
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+) -> iced::widget::Container<'a, M> {
+    container(container(body).id(stop_id(index))).padding(look::RING_WIDTH + look::RING_GAP)
 }
 
 /// The page: the heading, the sentences, then the parts in the order of doing (NK4): what goes
@@ -149,7 +167,7 @@ pub fn page<'a, M: Clone + 'a>(
                 body = body.push(
                     column![
                         text(words::REP_DESCRIBE).size(look::TEXT).font(fonts::BOLD),
-                        stop(
+                        field_stop(
                             paint,
                             index,
                             text_input("", &screen.description)
@@ -191,7 +209,7 @@ pub fn page<'a, M: Clone + 'a>(
                 body = body.push(
                     column![
                         text(words::REP_TEXT).size(look::TEXT).font(fonts::BOLD),
-                        stop(
+                        field_stop(
                             paint,
                             index,
                             text_editor(report)

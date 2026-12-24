@@ -116,7 +116,10 @@ fn field<'a, M: Clone + 'static>(
         .padding([0.0, look::PANEL_PADDING])
         .width(Fill)
         .style(paint.panel());
-    stop(paint, mouse_area(body).on_press(press), keyboard)
+    container(mouse_area(body).on_press(press))
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.field_ring(keyboard))
+        .into()
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
