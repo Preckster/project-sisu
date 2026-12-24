@@ -183,8 +183,8 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
+            # A push to dev uploads what is in the folder, so it is kept near what one build writes.
+            echo "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '5G' || matrix.group == 'unit' && '2500M' || matrix.group == 'engines' && '3500M' || matrix.group == 'pages' && '1500M' || '2G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 

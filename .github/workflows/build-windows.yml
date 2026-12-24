@@ -175,7 +175,7 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '3500M' }}"
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '3500M' || matrix.group == 'build' && '2G' || '1800M' }}"
           & "$bin\sccache.exe" --version
 
       # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an

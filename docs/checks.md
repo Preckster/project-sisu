@@ -1476,7 +1476,7 @@ Every part of the two build workflows keeps what it compiles in a store of its o
 - **A push to `dev`** fetches the newest store, builds, and uploads the folder again (`retention-days: 14`). `sccache` keeps the folder under `SCCACHE_CACHE_SIZE`. The job `Linux stores, older ones deleted` (or `Windows ...`) then deletes the older stores of its system; the newest complete one stays until the next is complete.
 - **A pull request** fetches the store and uploads nothing.
 - **Who may write it.** A pull request can upload an artefact of any name from its own run, and can change the workflow that does it. So `etc/ci/build_store.py` never looks an artefact up by its name alone: it lists the newest 100 runs of the system's build workflow (`build-linux.yml` or `build-windows.yml`) for pushes to `dev`, passes over the cancelled ones, takes only a run whose event is `push`, whose branch is `dev`, whose repository is this one and whose workflow file is that one, and asks that run for its store. The `Style` check fails if a piece of this is taken away ([above](#style)). The part has `actions: read` and no permission to write; no secret is used.
-- **If the store cannot be had** (none yet, expired, the download fails or stalls), the step warns, leaves no half of a store behind and the part builds without it. A download that fails is tried once more. The script gives up a call of `gh` after 5 minutes (the download took 63 s in the trial); the step's own limit of 12 minutes is the backstop. When no artefact of the name exists at all, one call finds that out.
+- **If the store cannot be had** (none yet, expired, the download fails or stalls), the step warns, leaves no half of a store behind and the part builds without it. A download that fails is tried once more. The script reads GitHub's answers as UTF-8: until 24 December Python on Windows read them as cp1252, a commit title with a character that cp1252 does not have stopped the fetch step, and the Windows Boa part compiled from nothing (seen in the `dev` runs 51581413758 and 51595751514, 0% of the Rust compiles hit). The script gives up a call of `gh` after 5 minutes (the download took 63 s in the trial); the step's own limit of 12 minutes is the backstop. When no artefact of the name exists at all, one call finds that out.
 - **Clearing it.** Delete the artefacts named `sccache-store-<store>` (in the run's page, or `gh api --method DELETE repos/<owner>/<repo>/actions/artifacts/<id>`).
 
 **Measured on Linux** (23 December 2026, on a branch for the trial only: a store made from nothing at commit `eaf180b978`, used to build `1a6559c8d0`, eight commits later; run 51357735583 made it, run 51364367845 built both ways side by side):
@@ -1499,7 +1499,7 @@ The store is 1.77 GB (3,164 files); packing and uploading it took 14 s. With it 
 | `servoshell on Boa` | 804 s, 3% of the Rust compiles hit | 411 s, 95% | 6 min 33 s |
 | `build, smoke tests, crates` | 580 s, 82% | 453 s, 95% | 2 min 7 s |
 
-The Boa part's store was 1.49 GB. The Windows build part has none: it saves less than the three minutes that issue #592 asks of a store, before the time of fetching it.
+The Boa part's store was 1.49 GB. In this trial a store of its own saved the Windows build part less than the three minutes that issue #592 asks, so it got one only when the shared cache went away ([below](#what-each-part-saves)).
 
 **Measured on the Linux build part** (23 December 2026, run 51454760247: each way built `3bbd0f2c06` on one runner, with `target` removed before; the store was made from nothing at `c0c5bb8b04`, a few merges older):
 
@@ -1507,7 +1507,7 @@ The Boa part's store was 1.49 GB. The Windows build part has none: it saves less
 | --- | --- | --- | --- |
 | `build, smoke tests, window` (`crown` and the three builds) | 540 s, 56% of the Rust compiles hit | 344 s, 89% | 3 min 16 s |
 
-The store was 1.75 GB when made and 2.25 GB after the newer commit was built with it; packing took 15 s. The tests of the part were not run in the trial. The part with a store does not restore the build cache (5 GiB), and fetches its store instead.
+The store was 1.75 GB when made and 2.25 GB after the newer commit was built with it; packing took 15 s. The tests of the part were not run in the trial.
 
 **Why 2 GiB on Linux** (24 December 2026). With a limit of 3 GiB the store `linux-boa` grew from 1.77 GB to 3.22 GB, which is that limit, and fetching it took 72, 152 and 178 s in three runs (51492520798, 51476352594 and 51467207665), against 22 to 46 s in most runs at 1.8 GB. In the store of run 51491333641 the build had written or read only 1.77 GB (3,162 of 3,659 files). `sccache` drops the files that were used longest ago first, so a limit of 2 GiB keeps all of those, with about 0.37 GB to spare. That the hits stay the same is worked out from the times of the files; it was not built with the smaller limit. The next build (run 51507380530) bears this out: of the 3.19 GB in its store it had written or read 1.77 GB, and 88.8% of its Rust compiles hit. It added 374 MB, so the room to spare is about what one build adds. In the trial above, the store of the Linux build part was 1.75 GB after one build and 2.25 GB after the newer commit, which is over the new limit of 2.15 GB, so there the files used longest ago are dropped. Its first store on `dev` was 1.75 GB (run 51507380530). A limit of 1.5 GiB would be too small for either.
 
@@ -1522,18 +1522,20 @@ The store was 1.75 GB when made and 2.25 GB after the newer commit was built wit
 
 Before the limit the figures were 88.6% (build) and 88.8 to 89.8% (Boa). The build part is 0.7 points under its figure. The limit is not the cause: with the same old, larger store, the same morning, the jobs on `dev` at `a6ddfeef96` hit 92.6 to 93.0% and those on newer commits about 88%. The drop came with what `dev` gained in between (`eeab42c00e`, which changes `Cargo.lock`, and `b9728bc592`).
 
-**The space.** At their limits the three stores are about 7.5 GB together, twice that for the minutes between an upload and the deleting, under the 40 GB that issue #592 allows them. The Enterprise plan that includes 50 GB of artefact storage ends about 22 January 2027. GitHub's billing page (read on 24 December 2026) gives 500 MB of artefact storage, shared with GitHub Packages, to the Free plans for persons and organisations, and a price of $0.25 per GB and month above the allowance. It describes the allowances under private repositories and says nothing definite about public ones. Look at the first runs after that date. If an upload of a store is refused, its step warns without failing the part, the store expires after 14 days and the part is as slow as before. Other uploads do not forgive this: a refused upload of `windows-programs-staged` fails the Windows build part on `dev`.
+<a id="what-each-part-saves"></a>**What each part saves** (24 December 2026). Under two minutes, a part would get no store. The checks of the pull request that made these stores ran six parts with no compiled crates at all (runs 51608923228 and 51608923226). Beside them are the medians of the same parts with the shared cache, 21 to 23 December. So the difference is what compiled crates of an older commit saved; a store of the part's own is taken to save at least as much, which was not measured. It is one run for each part, and the workflows and `dev` changed between the two sides, so read the minutes as rough.
 
-The other parts still share the one cache. It was 8.8 GB for both systems together on 24 December, so GitHub can still remove the newest one around a save ([above](#the-caches-in-real-runs-issue-592)). The second try does not help against that.
+| Part | With the shared cache (median of jobs) | With nothing (one job) | Difference | Folder after that build | Limit on a push to `dev` |
+| --- | --- | --- | --- | --- | --- |
+| Linux `unit` | 17.7 min (91) | 27.8 min | 10 min | 1.9 GiB | 2500 MiB |
+| Linux `engines` | 17.1 min (41) | 46.6 min | 29 min | 2.7 GiB | 3500 MiB |
+| Linux `pages` | 14.1 min (42) | 25.9 min | 12 min | 1.1 GiB | 1500 MiB |
+| Windows `build` | 26.0 min (92) | 39.1 min | 13 min | 1.5 GiB | 2 GiB |
+| Windows `window` | 16.5 min (94) | 40.5 min | 24 min | 1.3 GiB | 1800 MiB |
+| Windows `unit` | 21.2 min (94) | 29.3 min | 8 min | 1.3 GiB | 1800 MiB |
 
-**Why the shared cache was not made smaller.** Two of each would need one Linux and one Windows cache together under 5 GB. What the logs of the saving jobs of 24 December show:
+All six keep a store. The other limits are 2 GiB for the Linux `build` and `boa` parts (below) and 1800 MiB for the Windows `boa` part (its folder was 1.2 GiB after a build from nothing). A pull request uploads nothing and keeps the wider limits, 5 GiB on Linux and 3500 MiB on Windows. The new limits have not run on `dev` yet: look at the hit rates of the first runs that fetch stores made under them.
 
-| System | Limit | Folder before the trim | A push adds | Files one part read again |
-| --- | --- | --- | --- | --- |
-| Linux | 5 GiB (5.25 GB stored) | 5.93 and 6.18 GB | 0.6 and 0.8 GB | 2,284 to 3,899; the number of files in the cache is not logged |
-| Windows | 3,500 MiB (3.56 GB stored) | 5.05 GB in 3,861 files, 4.99 GB in 3,793 | 1.34 and 1.41 GB | 2,480 to 2,802, of 3,793 to 3,861 |
-
-By the average size of a file, one Windows part read about as much as the whole Windows limit (an estimate: the sizes of those files were not measured). On Linux the 3,162 files that one Boa build used were 1.77 GB ("Why 2 GiB on Linux"), and the three parts that use the cache read up to 3,899 files each. With 3.67 GB for Windows that makes more than 5 GB before anything that a push adds. So by these estimates two of each cannot be had without losing hits, and both limits stay. How much of the 5 GiB on Linux the three parts that still use it need was not measured.
+**The space.** At their limits the nine stores are about 20 GB together. For the minutes between the uploads of one system and the deleting of its older stores there are two of each of that system's, under the 40 GB that issue #592 allows them. The Enterprise plan that includes 50 GB of artefact storage ends about 22 January 2027. GitHub's billing page (read on 24 December 2026) gives 500 MB of artefact storage, shared with GitHub Packages, to the Free plans for persons and organisations, and a price of $0.25 per GB and month above the allowance. It describes the allowances under private repositories and says nothing definite about public ones. Look at the first runs after that date. If an upload of a store is refused, its step warns without failing the part, the store expires after 14 days and the part is as slow as before. Other uploads do not forgive this: a refused upload of `windows-programs-staged` fails the Windows build part on `dev`.
 
 ### The longest part, before and after (issue #592)
 
@@ -1560,7 +1562,7 @@ The longest part did not get shorter: more was added to it than the stores took 
 
 **The three largest steps** of that part, with the store: `./mach build` (336 s), `./mach build -p preck-shell` (198 s) and the headless smoke test (159 s; with `--sandbox` and `--single-process`, which follow it, 452 s).
 
-**What could take five minutes off** (not tried):
+**What could take five minutes off** (as worked out before any of it was tried; the first was done since, and takes 195 and 228 s for the one step on Linux and 246 s on Windows, one Windows run, against about 450 and 527 s):
 
 - Run the three smoke runs side by side in one step. They take 452 s one after another, and the longest is about 160 s, so at most 4.9 minutes less. Most of a check is waiting, and each run looks only for the content processes of its own engine; whether four cores are enough for all three at once has to be measured.
 - Or give the browser window a part of its own (its build, 198 s, and the steps that run it). That needs no change to any test but one more runner for each push. By the figures of eight later runs (51557524602 to 51560501583) it does not pay: the new part would set itself up and compile the engine itself, about 12 minutes on that runner (worked out, not tried: its set-up, plus the time of `./mach build`, plus the window's checks), to take about 5 minutes off the check (median 316 s). It would use about 6 minutes more runner time than the window takes now.

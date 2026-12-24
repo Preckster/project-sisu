@@ -47,7 +47,10 @@ def artifact_name(store: str) -> str:
 
 def gh(arguments: list[str]) -> tuple[int, str, str]:
     try:
-        done = subprocess.run(["gh", *arguments], capture_output=True, text=True, timeout=GH_TIMEOUT)
+        # GitHub answers in UTF-8, with the titles of commits in it. Python on Windows would read cp1252.
+        done = subprocess.run(
+            ["gh", *arguments], capture_output=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT
+        )
     except subprocess.TimeoutExpired:
         return 124, "", f"gh did not finish within {GH_TIMEOUT} s"
     return done.returncode, done.stdout, done.stderr
@@ -334,6 +337,23 @@ def self_test() -> int:
             expect("a download that stalls", (found, time.monotonic() - started < 4), (False, True))
         finally:
             os.environ["PATH"], GH_TIMEOUT = path, limit
+
+    # The real `gh()` on a system whose own encoding is not UTF-8, as on a Windows runner.
+    with tempfile.TemporaryDirectory() as temporary:
+        with open(os.path.join(temporary, "gh"), "w") as file:
+            # The two bytes of U+00CF in UTF-8. cp1252 has no character for the second.
+            file.write('#!/bin/sh\nprintf \'{"title": "\\303\\217"}\'\n')
+        os.chmod(os.path.join(temporary, "gh"), 0o755)
+        path, encoding = os.environ["PATH"], subprocess._text_encoding
+        os.environ["PATH"], subprocess._text_encoding = f"{temporary}{os.pathsep}{path}", lambda: "cp1252"
+        try:
+            try:
+                answer = ask(gh, "any")
+            except (UnicodeDecodeError, TypeError) as error:
+                answer = type(error).__name__
+            expect("an answer in UTF-8 on Windows", answer, {"title": "\u00cf"})
+        finally:
+            os.environ["PATH"], subprocess._text_encoding = path, encoding
 
     def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux", delete_error=""):
         environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
