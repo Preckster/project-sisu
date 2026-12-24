@@ -21,11 +21,11 @@
 //! the fork's topic `function-realm`).
 
 pub mod jsapi {
-    use super::HIDDEN;
     use super::super::context::{RawJSContext, with_thread_context};
     use super::super::jsapi::JSObject;
     use super::super::jsval::Value;
     use super::super::object::object_from_raw;
+    use super::HIDDEN;
 
     /// A list of values to call a function with: SpiderMonkey's `JS::HandleValueArray`. The values must be
     /// rooted for as long as the array is used.

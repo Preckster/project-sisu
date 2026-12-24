@@ -49,8 +49,8 @@ use boa_engine::job::{
     PromiseJob,
 };
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::object::builtins::JsPromise;
-use boa_engine::object::{JsFunction, JsObject};
+use boa_engine::object::JsObject;
+use boa_engine::object::builtins::{JsFunction, JsPromise};
 use boa_engine::realm::Realm;
 use boa_engine::vm::ActiveRunnable;
 use boa_engine::{Context, JsData, JsNativeError, JsResult, JsString, JsValue, Script, Source};
@@ -146,7 +146,9 @@ impl JobExecutor for Jobs {
             };
             match job {
                 Queued::Promise(job) => run_promise_job(job, context)?,
-                Queued::Generic(job) => job.call(context)?,
+                Queued::Generic(job) => {
+                    job.call(context)?;
+                },
                 // `NoModules` answers at once, so the job ends the first time it is polled.
                 Queued::Import(job) => {
                     let context = RefCell::new(&mut *context);
@@ -280,13 +282,15 @@ struct Incumbent(JsObject);
 
 /// Runs a promise job as the host prepares it, if its realm is that of a DOM object's global.
 fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
-    let global = settings_of(context).zip(job.realm().cloned()).and_then(|(settings, realm)| {
-        // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
-        let left = context.enter_realm(realm);
-        let global = context.global_object();
-        context.enter_realm(left);
-        super::dom::wrapper_world(&global).map(|_| (settings, global))
-    });
+    let global = settings_of(context)
+        .zip(job.realm().cloned())
+        .and_then(|(settings, realm)| {
+            // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+            let left = context.enter_realm(realm);
+            let global = context.global_object();
+            context.enter_realm(left);
+            super::dom::wrapper_world(&global).map(|_| (settings, global))
+        });
     let Some((settings, global)) = global else {
         return job.call(context).map(drop);
     };
