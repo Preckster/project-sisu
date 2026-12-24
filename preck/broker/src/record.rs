@@ -20,6 +20,7 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use http::HeaderMap;
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
@@ -430,6 +431,23 @@ struct HeldPipeline {
     pushed_urls: Vec<String>,
 }
 
+/// A page that began as `about:blank` or `about:srcdoc` in a frame or a window that another page
+/// of the process made. That page's `document.open()` gives it that page's address (#1410).
+struct BlankPage {
+    /// The page whose frame it is, or that opened its window.
+    maker: PipelineId,
+    /// The origin of the blank document, if it is one that has an address on the web.
+    origin: ImmutableOrigin,
+    /// The blank address itself.
+    address: String,
+    /// The history entries that were passed on before the constellation put the page into the
+    /// process.
+    pushed_urls: Vec<String>,
+}
+
+/// How many blank pages, one in the other, are followed up to the one that has an address.
+const MOST_BLANK_PAGES_ABOVE: usize = 32;
+
 /// The pages that the constellation made in frames of the process's pages (check 18), by their
 /// numbers. The page in a frame may be another process's.
 ///
@@ -780,6 +798,8 @@ struct Held {
     last_frame: Option<BrowsingContextId>,
     /// The pages that the constellation made in the frames of this process's pages (check 18).
     frames: Frames,
+    /// The blank pages that may take their maker's address by `document.open()` (check 15).
+    blank_pages: HashMap<PipelineId, BlankPage>,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -1348,6 +1368,11 @@ impl ProcessRecord {
         if !held.closed {
             held.told_to_end = None;
         }
+        let pushed_urls = held
+            .blank_pages
+            .get_mut(&pipeline)
+            .map(|blank| std::mem::take(&mut blank.pushed_urls))
+            .unwrap_or_default();
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
@@ -1367,7 +1392,7 @@ impl ProcessRecord {
                 closing: false,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
-                pushed_urls: Vec::new(),
+                pushed_urls,
             });
         drop(held);
         self.note_step(pipeline, Step::Held);
@@ -1385,6 +1410,8 @@ impl ProcessRecord {
         held.inputs.remove(&pipeline);
         held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
+        held.blank_pages
+            .retain(|page, blank| *page != pipeline && blank.maker != pipeline);
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -1666,6 +1693,7 @@ impl ProcessRecord {
             !held.given_away.contains(&pipeline)
         {
             keep_newest(&mut held.given_away, MOST_GIVEN_AWAY_PIPELINES, pipeline);
+            held.blank_pages.remove(&pipeline);
         }
     }
 
@@ -2210,6 +2238,78 @@ impl ProcessRecord {
             .chain(info.pushed_urls.iter())
     }
 
+    /// `page` is made with `load` and `sandboxing`, in a frame of `maker` or as a window that
+    /// `maker` opened. If it begins blank, `maker`'s `document.open()` gives it `maker`'s address,
+    /// and no message says so: the record notes who made it (check 15, #1410). Not for a page
+    /// whose origin is sandboxed (nobody is same-origin with it, so nobody can open it).
+    pub fn note_blank_page(
+        &self,
+        page: PipelineId,
+        maker: PipelineId,
+        load: &LoadData,
+        sandboxing: SandboxingFlagSet,
+    ) {
+        let mut held = self.held();
+        held.blank_pages.remove(&page);
+        let blank = load.url.scheme() == "about" && matches!(load.url.path(), "blank" | "srcdoc");
+        if !blank ||
+            sandboxing.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
+        {
+            return;
+        }
+        let LoadOrigin::Script(origin) = &load.load_origin else {
+            return;
+        };
+        held.blank_pages.insert(
+            page,
+            BlankPage {
+                maker,
+                origin: origin.immutable().clone(),
+                address: navigation_key(&load.url),
+                pushed_urls: Vec::new(),
+            },
+        );
+    }
+
+    /// The addresses of `pipeline`'s page itself. A blank page that the process has just made
+    /// has them before the constellation has put it into the process: its script runs on.
+    fn own_addresses(held: &Held, pipeline: PipelineId) -> Vec<&String> {
+        if let Some(info) = held.pipelines.get(&pipeline) {
+            return Self::addresses_of(info).collect();
+        }
+        held.blank_pages
+            .get(&pipeline)
+            .map(|blank| std::iter::once(&blank.address).chain(&blank.pushed_urls).collect())
+            .unwrap_or_default()
+    }
+
+    /// The addresses that `pipeline`'s page is or was at: its own, and, for a blank page, those
+    /// of the pages above it that are of its origin, which `document.open()` may have given it.
+    /// What is above it, and at which addresses, is the first process's own record.
+    fn addresses_at(held: &Held, pipeline: PipelineId) -> Vec<&String> {
+        let mut found = Self::own_addresses(held, pipeline);
+        let mut origins = Vec::new();
+        let mut page = pipeline;
+        for _ in 0..MOST_BLANK_PAGES_ABOVE {
+            let Some(blank) = held.blank_pages.get(&page) else {
+                break;
+            };
+            origins.push(&blank.origin);
+            page = blank.maker;
+            found.extend(
+                Self::own_addresses(held, page)
+                    .into_iter()
+                    .filter(|address| {
+                        ServoUrl::parse(address).is_ok_and(|url| {
+                            let origin = url.origin();
+                            origins.iter().all(|blank| **blank == origin)
+                        })
+                    }),
+            );
+        }
+        found
+    }
+
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
     /// `ReplaceHistoryState`): the HTML standard allows only an address that is same-origin with
     /// the document's (for a `file:` page, any `file:` address of the same host), or the
@@ -2220,11 +2320,10 @@ impl ProcessRecord {
     /// bank's address.
     pub fn may_change_history_to(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let held = self.held();
-        let Some(info) = held.pipelines.get(&pipeline) else {
-            return false;
-        };
         let key = navigation_key(url);
-        Self::addresses_of(info).any(|known| *known == key || same_origin_for_history(known, url))
+        Self::addresses_at(&held, pipeline)
+            .into_iter()
+            .any(|known| *known == key || same_origin_for_history(known, url))
     }
 
     /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):
@@ -2232,23 +2331,34 @@ impl ProcessRecord {
     pub fn may_navigate_to_fragment_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let key = navigation_key(url);
         let held = self.held();
-        held.pipelines
-            .get(&pipeline)
-            .is_some_and(|info| Self::addresses_of(info).any(|known| *known == key))
+        Self::addresses_at(&held, pipeline)
+            .into_iter()
+            .any(|known| *known == key)
     }
 
     /// A history message of `pipeline`'s page for `url` was passed on: the page is at `url` from
     /// now on, so a navigation to a fragment of it is one of the page's own.
     pub fn note_history_address(&self, pipeline: PipelineId, url: &ServoUrl) {
         let key = navigation_key(url);
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
-            !Self::addresses_of(info).any(|known| *known == key)
-        {
-            if info.pushed_urls.len() >= MOST_PUSHED_PER_PIPELINE {
-                info.pushed_urls.remove(0);
+        let mut held = self.held();
+        let held = &mut *held;
+        let pushed = if let Some(info) = held.pipelines.get_mut(&pipeline) {
+            if Self::addresses_of(info).any(|known| *known == key) {
+                return;
             }
-            info.pushed_urls.push(key);
+            &mut info.pushed_urls
+        } else if let Some(blank) = held.blank_pages.get_mut(&pipeline) {
+            if blank.pushed_urls.contains(&key) {
+                return;
+            }
+            &mut blank.pushed_urls
+        } else {
+            return;
+        };
+        if pushed.len() >= MOST_PUSHED_PER_PIPELINE {
+            pushed.remove(0);
         }
+        pushed.push(key);
     }
 
     /// Whether the constellation named `url` for `pipeline`, and the process has not fetched it
