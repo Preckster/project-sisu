@@ -86,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
-    TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
+    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -820,6 +820,9 @@ async fn obtain_response(
             };
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
             }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.
@@ -2368,6 +2371,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2633,15 +2637,25 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
+        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
+        loop {
+            // Also a body that the server has stopped sending is left at once when cancelled.
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                next = body_stream.try_next() => Some(next?),
+            };
+            if let Some(None) = next {
+                break;
+            }
+            let Some(Some(chunk)) = next else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;

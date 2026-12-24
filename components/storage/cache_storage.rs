@@ -27,6 +27,9 @@ use url::Position;
 trait CacheStorageEngine {
     type Error: Debug;
 
+    /// Drop every cache of every origin.
+    fn forget(&mut self);
+
     /// <https://w3c.github.io/ServiceWorker/#cache-storage-has>
     fn has_cache(
         &self,
@@ -192,6 +195,10 @@ pub struct MemCacheStorageEngine {
 
 impl CacheStorageEngine for MemCacheStorageEngine {
     type Error = ();
+
+    fn forget(&mut self) {
+        self.caches_by_origin.clear();
+    }
 
     /// <https://w3c.github.io/ServiceWorker/#cache-storage-has>
     /// The parallel steps.
@@ -469,6 +476,7 @@ where
                         error!("Failed to send response to script for DeleteCache message.");
                     }
                 },
+                CacheStorageThreadMessage::EndPrivateSession => self.engine.forget(),
                 CacheStorageThreadMessage::Exit(sender) => {
                     let _ = sender.send(());
                     break;

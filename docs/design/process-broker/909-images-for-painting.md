@@ -30,7 +30,7 @@ So no content process sends one honestly, and the gate refuses them all. With ev
 | `stride` | none, or at least a row of pixels |
 | `offset` | not below 0; with the rows, it ends within the data and within 2^31 - 1 bytes, which is what WebRender counts to |
 
-**Not checked:** the image keys, which are numbers of the window and not of the process (F19 (b)); how many images a process has and how much they hold together (#719); the flags of a descriptor (opaque, mipmaps), the `Epoch` of an `UpdateImage` and whether an image is said to be animated, which are the page's to say; and that a bundle holds as many bytes as its images need: `ImageBundle::iter` ends at the first image whose bytes are not all there.
+**Not checked:** how many images a process has and how much they hold together (#719); the flags of a descriptor (opaque, mipmaps), the `Epoch` of an `UpdateImage` and whether an image is said to be animated, which are the page's to say; and that a bundle holds as many bytes as its images need: `ImageBundle::iter` ends at the first image whose bytes are not all there.
 
 **An external image that is not known** (it was never made, it is gone, or nothing in this window answers for its kind) is left out of the frame: `WebRenderExternalImageHandlers::lock` answers `Invalid`, and `unlock` goes by what was locked. An image that is removed between the two is still unlocked at its handler. A GL video player that is gone, or that has no frame, is left out in the same way: each request for a frame has a channel of its own, which closes when the request is dropped (`GLPlayerExternalImages::lock_player`).
 
