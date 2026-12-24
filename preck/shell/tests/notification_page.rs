@@ -29,6 +29,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::notification::{Incoming, Notifications};
@@ -241,6 +244,7 @@ fn a_page_that_was_allowed_shows_a_notification_with_its_origin_and_one_that_was
     let host = format!("127.0.0.1:{port}");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

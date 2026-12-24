@@ -17,6 +17,7 @@
 //! until someone has said which of these it is.
 
 use std::collections::HashSet;
+use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +27,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, UNUSED_KEY_NUMBER,
+    check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
@@ -34,15 +36,19 @@ use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, Imag
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord};
+use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
 
-/// The fonts and font instances that a process has added to painting and not deleted (#968).
-/// [`check`] reads it, and [`rule`] writes it for a message that it passes on.
+/// The font keys that the font service has given a process (#1028), and the fonts and font
+/// instances that it has added to painting under them (#968). A key is forgotten when the process
+/// deletes its font or instance, so each set holds at most as many as the process was given
+/// (`MOST_FONT_KEYS`).
 #[derive(Default)]
 pub(crate) struct Fonts {
+    pub(crate) given_fonts: HashSet<FontKey>,
+    pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
 }
@@ -58,14 +64,30 @@ fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Re
     ))
 }
 
-/// That `held` has `key` already, or room for it.
-fn room<K: Eq + Hash>(message: &'static str, held: &HashSet<K>, key: &K) -> Result<(), Refused> {
-    if held.len() < MOST_FONT_KEYS || held.contains(key) {
+/// That a key which a font or an instance is added under is not the key of none (#1031).
+fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
+    if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
     Err(Refused::new(
         message,
-        format!("it has {MOST_FONT_KEYS} of them already"),
+        "it named the key of no font".to_string(),
+    ))
+}
+
+/// That the font service gave the process the key that it adds a font or an instance under
+/// (#1028): `held` is what it was given.
+fn given<K: Eq + Hash + Debug>(
+    message: &'static str,
+    held: &HashSet<K>,
+    key: &K,
+) -> Result<(), Refused> {
+    if held.contains(key) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named {key:?}, a key that the font service did not give it"),
     ))
 }
 
@@ -259,7 +281,8 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
-            room("AddFont", &record.fonts().fonts, key)
+            not_unused("AddFont", key.1)?;
+            given("AddFont", &record.fonts().given_fonts, key)
         },
         // The handle names a file of the system's fonts, which painting opens: the font service
         // of the first process adds these (check 32).
@@ -270,6 +293,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             painter(record, "AddFontInstance", *named)?;
             of_painter("AddFontInstance", *named, instance.0)?;
             of_painter("AddFontInstance", *named, font.0)?;
+            not_unused("AddFontInstance", instance.1)?;
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
@@ -278,7 +302,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
                         format!("it named {font:?}, a font that it has not added or has deleted"),
                     ));
                 }
-                room("AddFontInstance", &held.instances, instance)?;
+                given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
                 return Err(Refused::new(
@@ -546,6 +570,12 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 let mut held = record.fonts();
                 keys.retain(|key| held.fonts.remove(key));
                 instances.retain(|instance| held.instances.remove(instance));
+                for key in &keys {
+                    held.given_fonts.remove(key);
+                }
+                for instance in &instances {
+                    held.given_instances.remove(instance);
+                }
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {

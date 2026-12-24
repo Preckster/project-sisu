@@ -7,10 +7,10 @@ use std::cell::{Cell, RefCell};
 use app_units::Au;
 use cssparser::Parser;
 use dom_struct::dom_struct;
-use euclid::{Point2D, Rect, SideOffsets2D, Size2D, Vector2D};
+use euclid::{Box2D, Point2D, Rect, SideOffsets2D, Size2D};
 use js::context::{JSContext, NoGC};
 use js::rust::{HandleObject, MutableHandleValue};
-use layout_api::BoxAreaType;
+use layout_api::{BoxAreaType, ContentBoxMapping};
 use script_bindings::callback::{RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
@@ -1165,10 +1165,9 @@ fn compute_the_intersection(
         None => ElementOrDocument::Document(target.owner_document()),
     };
 
-    // Total offsets gained from traversing through multiple navigables. We use this to map the coordinate space.
-    // TODO: We should store the product sum of transformation matrices instead. But this should be enough to handle
-    // scrolling, simple translation, and offset from containing block.
-    let mut total_inter_document_offset = Vector2D::zero();
+    // The navigable containers passed on the way, each with the rectangle that was mapped out
+    // of its page, in the coordinates of that page. Used to map the result back in step 6.
+    let mut frames_passed = Vec::new();
 
     // > 3. While container is not root:
     while container != *root {
@@ -1186,13 +1185,14 @@ fn compute_the_intersection(
 
                     intersection_rect = intersect_rectangle(&intersection_rect, &viewport_rect)?;
 
-                    let current_offset = frame_container
-                        .upcast::<Node>()
-                        .padding_box(cx)?
-                        .origin
-                        .to_vector();
-                    intersection_rect.origin += current_offset;
-                    total_inter_document_offset += current_offset;
+                    // The frame's page is drawn in the content box, with its transforms.
+                    frames_passed.push((frame_container.clone(), intersection_rect));
+                    intersection_rect = frame_container.owner_window().content_box_mapping_query(
+                        cx,
+                        frame_container.upcast(),
+                        intersection_rect,
+                        ContentBoxMapping::ToDocument,
+                    )?;
 
                     frame_container
                 } else {
@@ -1261,8 +1261,24 @@ fn compute_the_intersection(
 
     // Step 6
     // > Map intersectionRect to the coordinate space of the viewport of the document containing target.
-    // Offset the intersectionRect back to the coordinate space of target's document.
-    intersection_rect.origin -= total_inter_document_offset;
+    // Map the intersectionRect back to the coordinate space of target's document.
+    for (frame_container, rect_in_frame) in frames_passed.into_iter().rev() {
+        let mapped = frame_container.owner_window().content_box_mapping_query(
+            cx,
+            frame_container.upcast(),
+            intersection_rect,
+            ContentBoxMapping::FromDocument,
+        )?;
+        // Mapping there and back again can grow the bounding box of a turned frame.
+        // Clamping, unlike intersecting, cannot lose a rectangle of no area to rounding.
+        let bounds = rect_in_frame.to_box2d();
+        let mapped = mapped.to_box2d();
+        intersection_rect = Box2D::new(
+            mapped.min.clamp(bounds.min, bounds.max),
+            mapped.max.clamp(bounds.min, bounds.max),
+        )
+        .to_rect();
+    }
 
     // Step 7
     // > Return intersectionRect.
