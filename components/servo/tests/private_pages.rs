@@ -1269,16 +1269,18 @@ fn test_web_socket_of_an_ended_private_session() {
 /// The next event of a download, or `None` if it ended without saying how.
 fn next_event(servo_test: &ServoTest, download: &FetchedDownload) -> Option<DownloadEvent> {
     let received = RefCell::new(None);
-    spin(servo_test, "the download", || match download.events.try_recv() {
-        Ok(event) => {
-            *received.borrow_mut() = Some(Some(event));
-            true
-        },
-        Err(TryRecvError::Disconnected) => {
-            *received.borrow_mut() = Some(None);
-            true
-        },
-        Err(TryRecvError::Empty) => false,
+    spin(servo_test, "the download", || {
+        match download.events.try_recv() {
+            Ok(event) => {
+                *received.borrow_mut() = Some(Some(event));
+                true
+            },
+            Err(TryRecvError::Disconnected) => {
+                *received.borrow_mut() = Some(None);
+                true
+            },
+            Err(TryRecvError::Empty) => false,
+        }
     });
     received.into_inner().unwrap()
 }

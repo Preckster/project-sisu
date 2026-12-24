@@ -22,8 +22,8 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, FileTokenCheck};
 use net_traits::pub_domains::public_suffix_list_size_of;
 use net_traits::request::{
-    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId,
-    RequestMode, RequestPurpose,
+    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode,
+    RequestPurpose,
 };
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{

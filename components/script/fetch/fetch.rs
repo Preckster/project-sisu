@@ -24,8 +24,7 @@ use net_traits::request::{
 use net_traits::{
     CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg,
     FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
-    limit_fetches_of_gone_page,
-    send_blocking_fetch,
+    limit_fetches_of_gone_page, send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;

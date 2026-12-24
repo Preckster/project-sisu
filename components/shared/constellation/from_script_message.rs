@@ -594,6 +594,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// Whether the chain of those who started the worker ends at a window. If it does not (a
+    /// worker of a shared worker), the worker can outlive the page of `pipeline_id`.
+    pub owned_by_a_page: bool,
     /// The address of the tab's page that the worker was started for, for the requests of the
     /// worker (`RequestClient::top_level_url`).
     pub top_level_url: Option<ServoUrl>,

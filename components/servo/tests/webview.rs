@@ -2276,6 +2276,7 @@ fn test_a_download_that_was_asked_for_again_is_ended_when_dropped() {
         .network_manager()
         .fetch_download(servo::DownloadFetch {
             url,
+            private_session: None,
             referrer: None,
             from_byte: None,
             validator: None,
@@ -3257,4 +3258,101 @@ fn test_a_followed_redirect_of_a_navigation_is_ended() {
     assert!(head.starts_with("POST "), "{head}");
     assert_eq!(body, b"a=b");
     wait_for_signal(&servo_test, &has_ended, "the end of the 307's connection");
+}
+
+/// A dedicated worker that a shared worker started lives on for the other pages of the shared
+/// worker, so its web fonts are not ended with the page that the shared worker came from (#743).
+#[test]
+fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
+    let fonts = TcpListener::bind("127.0.0.1:0").unwrap();
+    let font = format!("http://{}/", fonts.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (answer, may_answer) = channel::<()>();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = fonts.accept().unwrap();
+        read_head(&stream);
+        let _ = asked.send(());
+        let mut reader = stream.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while matches!(reader.read(&mut bytes), Ok(read) if read > 0) {}
+            let _ = ended.send(());
+        });
+        let _ = may_answer.recv();
+        let font = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nAccess-Control-Allow-Origin: *\r\n\
+             Content-Length: {}\r\n\r\n",
+            font.len()
+        );
+        let _ = stream.write_all(font);
+    });
+
+    let (loaded, has_loaded) = channel();
+    let loaded = Mutex::new(loaded);
+    let (_server, url) = make_server(move |request, response| {
+        let (content_type, body) = match request.uri().path() {
+            "/shared.js" => (
+                "text/javascript",
+                "new Worker('/dedicated.js'); onconnect = e => e.ports[0].postMessage('here');"
+                    .to_owned(),
+            ),
+            "/dedicated.js" => (
+                "text/javascript",
+                format!(
+                    "new FontFace('x', 'url({font})').load()\
+                     .then(() => fetch('/loaded'), () => fetch('/failed'));"
+                ),
+            ),
+            path @ ("/loaded" | "/failed") => {
+                let _ = loaded.lock().unwrap().send(path.to_owned());
+                ("text/plain", String::new())
+            },
+            _ => (
+                "text/html",
+                "<!DOCTYPE html><script>new SharedWorker('/shared.js').port.onmessage = \
+                 e => document.title = e.data;</script>"
+                    .to_owned(),
+            ),
+        };
+        response
+            .headers_mut()
+            .insert(http::header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        *response.body_mut() = make_body(body.into_bytes());
+    });
+    let url = url.url().into_url();
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_fontface_enabled = true;
+        builder.preferences(preferences)
+    });
+    let open = || {
+        WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .url(url.clone())
+            .build()
+    };
+    let first = open();
+    wait_for_signal(&servo_test, &was_asked, "the font request");
+    let second = open();
+    spin_for(&servo_test, "the second page at the shared worker", || {
+        second.page_title().as_deref() == Some("here")
+    });
+    drop(first);
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended with the first page");
+
+    answer.send(()).unwrap();
+    let path = RefCell::new(None);
+    spin_for(&servo_test, "the load of the font", || {
+        if let Ok(loaded) = has_loaded.try_recv() {
+            *path.borrow_mut() = Some(loaded);
+        }
+        path.borrow().is_some()
+    });
+    assert_eq!(path.into_inner().as_deref(), Some("/loaded"));
 }
