@@ -165,7 +165,7 @@ fn start_then(
     place: &Place,
     lockdown: MediaLockdown,
     before: &str,
-    threads_when: Option<IpcReceiver<()>>,
+    threads_when: Option<IpcReceiver<usize>>,
     locked_down: impl FnOnce(),
 ) -> Result<Run, (StartError, String)> {
     let standard_error = place.path().join("standard-error");
@@ -490,6 +490,7 @@ fn code_written_into_a_file_in_memory_cannot_be_run() {
             run.says(name, "EPERM");
         }
         run.says("make the file's mapping executable", "EACCES");
+        run.says("shared memory", "ok");
         for name in [
             "memfd_create without the seal",
             "memfd_create of a program",
@@ -533,10 +534,11 @@ impl Drop for OtherProgram {
 
 /// Row "Time and size". The watchdog is the first process's and comes with the process's use.
 ///
-/// Under Landlock the limit on threads counts all threads of the user (section 8.3), so that how
-/// many the child can start depends on what else runs. What is required here does not.
+/// Another program of the user's starts many threads once the child is locked down. In a user
+/// namespace of its own the child's limit counts its own threads only; under Landlock the kernel
+/// would count all of the user's, so no limit is set there and the child starts threads as before.
 #[test]
-fn the_address_space_and_the_threads_are_limited() {
+fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
     let mut inherited = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -553,38 +555,55 @@ fn the_address_space_and_the_threads_are_limited() {
             .lockdown(rule)
             .max_address_space(4 << 30)
             .max_threads(40);
-        // Its threads are there when the child locks itself down and gone when the child starts
-        // its own.
-        let other = OtherProgram::with_threads(200);
         let (go, when) = ipc::channel().unwrap();
-        let run = start_then(&place, lockdown, "", Some(when), move || {
-            drop(other);
-            go.send(()).unwrap();
+        let mut other = None;
+        let run = start_then(&place, lockdown, "", Some(when), || {
+            other = Some(OtherProgram::with_threads(200));
+            go.send(100).unwrap();
         })
         .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        drop(other);
         run.says("map 256 MiB", "ok");
         run.says("map 64 GiB", "ENOMEM");
         let limit = run.number("thread limit");
-        assert_eq!(limit, run.number("hard thread limit"));
-        match rule {
-            // The kernel counts the threads of the child's own user namespace.
-            PathRule::MountNamespaceElseLandlock => assert_eq!(limit, 40),
-            // It counts the user's, so those that there were are added, the other program's
-            // among them.
-            PathRule::Landlock => assert!(
-                limit > 40 + 200 && limit < inherited.rlim_max,
-                "the limit is {limit}; the test's own is {}",
-                inherited.rlim_max
-            ),
-        }
+        let hard_limit = run.number("hard thread limit");
         // SAFETY: `getuid` takes no arguments.
-        if unsafe { libc::getuid() } == 0 {
-            eprintln!("skipped: the kernel does not limit the threads of root");
-        } else {
-            run.says("more threads", "EAGAIN");
-            assert!(run.number("threads started") < limit);
+        let root = unsafe { libc::getuid() } == 0;
+        match rule {
+            PathRule::MountNamespaceElseLandlock => {
+                assert_eq!((limit, hard_limit), (40, 40));
+                if root {
+                    eprintln!("skipped: the kernel does not limit the threads of root");
+                } else {
+                    run.says("more threads", "EAGAIN");
+                    assert!(run.number("threads started") < 40);
+                }
+            },
+            PathRule::Landlock => {
+                assert_eq!(
+                    (limit, hard_limit),
+                    (inherited.rlim_cur, inherited.rlim_max),
+                    "the test's own limits"
+                );
+                if !root {
+                    run.says("more threads", "ok");
+                    assert_eq!(run.number("threads started"), 100);
+                }
+            },
         }
     }
+}
+
+/// A kernel before Linux 6.3, stood for by a filter that answers as it does: `ipc-channel` makes
+/// shared memory without the seal, and the list lets it through there.
+#[test]
+fn on_a_kernel_without_the_seal_shared_memory_is_made_without_it() {
+    under_each_rule("old-kernel", |_, run, _| {
+        run.says("memfd_create without the seal", "ok");
+        run.says("memfd_create of a program", "EPERM");
+        run.says("memfd_create", "ok");
+        run.says("shared memory", "ok");
+    });
 }
 
 /// System calls that are not on the list, and those that are allowed for some arguments only.
