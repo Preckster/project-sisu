@@ -220,7 +220,7 @@ def run_tests(logs, name, tests):
     if os.path.exists(log):
         os.remove(log)
     command = ["./mach", "test-wpt", "--processes", str(PROCESSES), "--log-raw", log, *tests]
-    print(" ".join(command[:6] + [log]) + f" ({len(tests)} paths)", flush=True)
+    print(" ".join(command[:6]) + f" ({len(tests)} paths)", flush=True)
     with open(output, "w") as file:
         code = subprocess.run(command, stdout=file, stderr=subprocess.STDOUT).returncode
     try:
@@ -258,9 +258,13 @@ def run(arguments):
     os.makedirs(logs, exist_ok=True)
     expected = load_list(arguments.expected)
     first = run_tests(logs, "first", list(DIRECTORIES))
-    differed = sorted({test for test, _ in compare(expected, first)})
+    differences = compare(expected, first)
+    differed = sorted({test for test, _ in differences})
     again = None
     if 0 < len(differed) <= RERUN_AT_MOST:
+        # Said now: a second run that does not end leaves no report.
+        for _, message in differences:
+            print(f"first run: {message}")
         print(f"{len(differed)} tests differ from the list; they are run again.", flush=True)
         again = run_tests(logs, "again", differed)
     failed, forgiven = judge(expected, first, again)
