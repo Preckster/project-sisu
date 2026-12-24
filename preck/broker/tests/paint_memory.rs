@@ -39,6 +39,7 @@ fn check_532_a_message_for_painting_holds_no_descriptor() {
     PipelineNamespace::install(PipelineNamespaceId(532));
     let url = ServoUrl::parse("http://own.example/").expect("an address");
     record.hold_pipeline(PipelineId::new(), WebViewId::new(painter), &url);
+    record.hold_image_keys((0..32).map(|index| ImageKey::new(IdNamespace(21), index)));
     let descriptor = ImageDescriptor {
         format: ImageFormat::BGRA8,
         size: DeviceIntSize::new(1, 1),
@@ -64,6 +65,7 @@ fn check_532_a_message_for_painting_holds_no_descriptor() {
     let PaintMessage::UpdateImages(_, updates) = passed else {
         panic!("another message");
     };
+    assert_eq!(updates.len(), 32);
     for (index, update) in updates.into_iter().enumerate() {
         let ImageUpdate::AddImage(_, _, SerializableImageData::Raw(data), _) = update else {
             panic!("another update");

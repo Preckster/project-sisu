@@ -659,7 +659,7 @@ pub fn rule(
                     let mut passes = passes.into_iter();
                     updates.retain(|_| passes.next().unwrap_or(false));
                     record.note_passed(CHANNEL);
-                    Some(PaintMessage::UpdateImages(painter, updates))
+                    Some(release_memory(PaintMessage::UpdateImages(painter, updates)))
                 },
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);

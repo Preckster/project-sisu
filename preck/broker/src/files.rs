@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::Refused;
 use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
-use crate::gate::{gate_late, try_gate_direct_then};
+use crate::gate::try_gate_direct_then;
 use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -316,8 +316,16 @@ pub fn hand_over_claim(
             );
             return false;
         };
+        // Without gates of its own the manager gets no claim (#532), and the page keeps it.
+        let gates = match token_gates(manager, gates.network_revoke, gates.network_refresh) {
+            Ok(gates) => gates,
+            Err(reason) => {
+                page.grant_token(claim.file_id, claim.token);
+                manager.refuse(TOKEN_CHANNEL, "ConnectSharedWorker", reason);
+                return false;
+            },
+        };
         manager.grant_token(claim.file_id, claim.token);
-        let gates = token_gates(manager, gates.network_revoke, gates.network_refresh);
         claim.set_channels(gates.revoke, gates.refresh);
         true
     })
