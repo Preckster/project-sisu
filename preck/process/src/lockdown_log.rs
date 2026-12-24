@@ -526,14 +526,16 @@ fn install(program: &BpfProgram) -> io::Result<OwnedFd> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for, listed};
+    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for};
+    use crate::allow_list;
 
     /// The lockdown answers `clone3` with an error code before this mode can see it, so no
     /// log shows it. It stays on the list: without its entry a list that traps would trap it,
     /// which goes before an error code, and no thread could be made.
     #[test]
     fn clone3_is_on_the_list_though_no_log_shows_it() {
-        assert!(listed().unwrap().contains_key(&libc::SYS_clone3));
+        let listed = allow_list::content_rules(0, false).unwrap();
+        assert!(listed.contains_key(&libc::SYS_clone3));
     }
 
     #[test]
