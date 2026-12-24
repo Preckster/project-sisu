@@ -5540,6 +5540,30 @@ mod tests {
                 0x1234,
             ));
             assert!(!draws(&mut context, draw()), "a BufferData that GL refused");
+
+            // A BufferSubData that GL does not take, as nothing is bound there.
+            let indices = create_buffer(&mut context);
+            let bind = || WebGLCommand::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, Some(indices));
+            context.apply(bind());
+            buffer_data(&mut context, gl::ELEMENT_ARRAY_BUFFER, &[0, 1, 9]);
+            unsafe { context.gl.bind_buffer(gl::ELEMENT_ARRAY_BUFFER, None) };
+            write(&mut context, 2, 2);
+            context.apply(bind());
+            assert!(!draws(&mut context, draw()), "GL still has the 9");
+            write(&mut context, 2, 2);
+            assert!(draws(&mut context, draw()));
+        }
+
+        /// GL is given offsets as signed 32-bit numbers, so a buffer is no longer than they reach.
+        /// The memory is never touched, because the data is refused before GL sees it.
+        #[test]
+        fn check_34_a_buffer_is_no_longer_than_an_offset_reaches() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            assert!(context.allows_a_draw(), "the control");
+            let data = vec![0u8; 1 << 31];
+            let draws = &mut context.state.draws;
+            draws.buffer_data(&context.gl, gl::ARRAY_BUFFER, &data, gl::STATIC_DRAW);
+            assert!(!context.allows_a_draw());
         }
 
         /// A buffer of indices is never bound where GL writes into it, nor other data where GL
@@ -5771,6 +5795,11 @@ mod tests {
             context.buffer(gl::ELEMENT_ARRAY_BUFFER, &[0, 1, 2]);
             let draw = || draw_elements(3, gl::UNSIGNED_BYTE, 0);
             assert!(draws(&mut context, draw()));
+            let bound = |context: &SoftwareContext| unsafe {
+                context.gl.get_parameter_i32(gl::VERTEX_ARRAY_BINDING)
+            };
+            let first = bound(&context);
+            assert_ne!(first, 0, "the thread's own, and not GL's");
 
             let (sender, receiver) = channel().expect("a channel");
             context.apply(WebGLCommand::CreateVertexArray(sender));
@@ -5787,11 +5816,13 @@ mod tests {
             assert!(draws(&mut context, draw()), "the first one is as it was");
 
             context.apply(WebGLCommand::BindVertexArray(Some(id)));
-            context.apply(WebGLCommand::DeleteVertexArray(id));
-            assert!(!draws(&mut context, draw()), "it is gone");
-            context.apply(WebGLCommand::BindVertexArray(Some(id)));
             assert!(!draws(&mut context, draw()));
-            context.apply(WebGLCommand::BindVertexArray(None));
+            assert_ne!(bound(&context), first);
+            context.apply(WebGLCommand::DeleteVertexArray(id));
+            assert_eq!(bound(&context), first, "the first one is bound again");
+            assert!(draws(&mut context, draw()));
+            context.apply(WebGLCommand::BindVertexArray(Some(id)));
+            assert_eq!(bound(&context), first, "the other one is gone");
             assert!(draws(&mut context, draw()));
         }
 

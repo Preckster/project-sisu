@@ -30,7 +30,11 @@ use servo_canvas_traits::webgl::{
 
 /// How many ranges of one index buffer are remembered. A page that draws more of them than this
 /// between two changes of the buffer has them read again.
-const MOST_REMEMBERED_RANGES: usize = 1024;
+const MOST_REMEMBERED_RANGES: usize = 16_384;
+
+/// The longest buffer. GL is given the offsets of a draw as signed 32-bit numbers, so an offset
+/// further on would be another place there than here.
+const MOST_BYTES: usize = i32::MAX as usize;
 
 /// The attributes that a program reads are a set of 64 bits. No driver has as many.
 const MOST_ATTRIBUTES: u32 = 64;
@@ -113,7 +117,7 @@ impl IndexData {
     }
 }
 
-/// One pass with no branches, which the compiler can turn into vector instructions.
+/// One pass over the indices of a range.
 fn read_indices(indices: impl Iterator<Item = u32>, restart: u32) -> IndexRange {
     let (highest, restarts, others) =
         indices.fold((0, false, false), |(highest, restarts, others), index| {
@@ -179,6 +183,25 @@ struct VertexArray {
     attributes: Vec<Attribute>,
 }
 
+/// Whether WebGL has attributes of `type_`. Desktop GL has more, such as matrices of doubles.
+fn is_webgl_attribute_type(type_: u32) -> bool {
+    matches!(
+        type_,
+        gl::FLOAT |
+            gl::FLOAT_VEC2 |
+            gl::FLOAT_VEC3 |
+            gl::FLOAT_VEC4 |
+            gl::INT |
+            gl::INT_VEC2 |
+            gl::INT_VEC3 |
+            gl::INT_VEC4 |
+            gl::UNSIGNED_INT |
+            gl::UNSIGNED_INT_VEC2 |
+            gl::UNSIGNED_INT_VEC3 |
+            gl::UNSIGNED_INT_VEC4
+    ) || attribute_columns(type_) > 1
+}
+
 #[derive(Debug)]
 struct UniformBlock {
     size: u64,
@@ -207,6 +230,11 @@ impl Program {
                 }
                 continue;
             };
+            // How many attributes another type takes is not known here.
+            if !is_webgl_attribute_type(attribute.type_) {
+                attributes = u64::MAX;
+                continue;
+            }
             let columns = attribute_columns(attribute.type_)
                 .saturating_mul(attribute.size.max(1).unsigned_abs());
             for index in location..location.saturating_add(columns).min(MOST_ATTRIBUTES) {
@@ -500,13 +528,15 @@ impl DrawState {
             return;
         };
         let native = buffer.native;
-        let is_taken = unsafe {
-            succeeds(gl, "BufferData", || {
-                // Drivers differ in whether a transform feedback object has a binding of its own.
-                gl.bind_buffer(target, Some(native));
-                gl.buffer_data_u8_slice(target, data, usage)
-            })
-        };
+        let is_taken = data.len() <= MOST_BYTES &&
+            unsafe {
+                succeeds(gl, "BufferData", || {
+                    // Drivers differ in whether a transform feedback object has a binding of its
+                    // own.
+                    gl.bind_buffer(target, Some(native));
+                    gl.buffer_data_u8_slice(target, data, usage)
+                })
+            };
         // Where GL had no memory for it, it does not say what the buffer holds.
         let data = if is_taken { data } else { &[] };
         buffer.len = data.len() as u64;
@@ -532,8 +562,11 @@ impl DrawState {
             );
             return;
         };
-        unsafe { gl.buffer_sub_data_u8_slice(target, place, data) };
-        if buffer.kind == Some(Kind::Indices) {
+        let write = || unsafe { gl.buffer_sub_data_u8_slice(target, place, data) };
+        // Nothing is kept of other data, so GL is not asked about it.
+        if buffer.kind != Some(Kind::Indices) {
+            write();
+        } else if unsafe { succeeds(gl, "BufferSubData", write) } {
             buffer.indices.write(offset.unsigned_abs(), data);
         }
     }
@@ -622,8 +655,9 @@ impl DrawState {
             return;
         }
         unsafe { gl.delete_vertex_array(id.glow()) };
+        // GL would go on with its vertex array 0, which not every context can use.
         if self.vertex_array == native {
-            self.vertex_array = None;
+            self.bind_vertex_array(gl, None);
         }
     }
 
@@ -964,6 +998,8 @@ mod tests {
         assert_eq!(reads("a", gl::FLOAT_MAT3x2, Some(5)), [5, 6, 7]);
         assert_eq!(reads("a", gl::FLOAT_MAT4, Some(62)), [62, 63]);
         assert_eq!(reads("a", gl::FLOAT, Some(u32::MAX)), [0; 0]);
+        assert_eq!(reads("a", gl::UNSIGNED_INT_VEC3, Some(5)), [5]);
+        assert_eq!(reads("a", gl::DOUBLE_MAT4, Some(5)).len(), 64);
         assert_eq!(reads("gl_VertexID", gl::INT, None), [0; 0]);
         assert_eq!(reads("gl_InstanceID", gl::INT, None), [0; 0]);
         assert_eq!(reads("gl_Vertex", gl::FLOAT_VEC4, None).len(), 64);
