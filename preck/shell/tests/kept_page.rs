@@ -31,6 +31,9 @@ const BASE: &str = "PRECK_KEPT_BASE";
 const KEPT: &str = "kept-4471";
 const SESSION: &str = "session-8823";
 const EXPIRING: &str = "expiring-5567";
+/// The seconds that the short-lived cookie lives: enough for a slow machine to end the run
+/// that got it.
+const SHORT_LIFE: u64 = 10;
 /// Written by the run that ends as a killed window does, just before it ends.
 const KILLED: &str = "about-to-be-killed";
 
@@ -60,9 +63,12 @@ fn answer(mut stream: TcpStream) {
             format!("Set-Cookie: kept={KEPT}; Max-Age=3600\r\nSet-Cookie: passing={SESSION}\r\n"),
             page(
                 "localStorage.setItem('kept', 'yes'); sessionStorage.setItem('kept', 'yes');\
-                 document.cookie = 'gone=expiring-5567; max-age=2';\
                  document.title = 'read|set';",
             ),
+        ),
+        "/short" => (
+            format!("Set-Cookie: gone={EXPIRING}; Max-Age={SHORT_LIFE}\r\n"),
+            page("document.title = 'read|set';"),
         ),
         _ => (
             String::new(),
@@ -98,7 +104,9 @@ fn title_of(engine: &Engine) -> String {
 fn one_run(run: &str, folder: &Path, base: &str) {
     let start = match run {
         "set" | "set-and-forget" | "set-and-be-killed" => format!("{base}/set"),
-        "clear" => "about:blank".to_owned(),
+        "short" => format!("{base}/short"),
+        // These two do not visit the site.
+        "clear" | "expired" => "about:blank".to_owned(),
         _ => format!("{base}/show"),
     };
     // What the window does first when it deletes site data on close.
@@ -116,11 +124,9 @@ fn one_run(run: &str, folder: &Path, base: &str) {
     )
     .unwrap_or_else(|error| panic!("{}", error.0));
     match run {
-        "set" => {
-            assert_eq!(title_of(&engine), "set");
-            // Until the short-lived cookie has expired; the site is not asked again.
-            thread::sleep(Duration::from_secs(3));
-        },
+        "set" | "short" => assert_eq!(title_of(&engine), "set"),
+        // Nothing to do: ending is what takes the expired cookie out of the file.
+        "expired" => {},
         "set-and-forget" => {
             assert_eq!(title_of(&engine), "set");
             engine.forget_websites_at_close(true);
@@ -182,17 +188,28 @@ fn what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it() {
         assert!(status_of(run).success(), "the run {run:?} failed");
     };
 
+    let cookie_file = || {
+        std::fs::read_to_string(folder.path().join("cookie_jar.json"))
+            .expect("the cookie file is written when the engine ends")
+    };
+    // A cookie that expires between two runs, of a site that is not visited again.
+    run("short");
+    let cookies = cookie_file();
+    assert!(cookies.contains(EXPIRING), "{cookies}");
+    thread::sleep(Duration::from_secs(SHORT_LIFE + 1));
+    run("expired");
+    let cookies = cookie_file();
+    assert!(
+        !cookies.contains(EXPIRING),
+        "an expired cookie is not written: {cookies}"
+    );
+
     run("set");
-    let cookies = std::fs::read_to_string(folder.path().join("cookie_jar.json"))
-        .expect("the cookie file is written when the engine ends");
+    let cookies = cookie_file();
     assert!(cookies.contains(KEPT), "{cookies}");
     assert!(
         !cookies.contains(SESSION),
         "a cookie with no expiry is not written: {cookies}"
-    );
-    assert!(
-        !cookies.contains(EXPIRING),
-        "an expired cookie is not written: {cookies}"
     );
     assert!(!folder.path().join("auth_cache.json").exists());
     run("after");

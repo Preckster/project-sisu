@@ -65,6 +65,8 @@ This is the list for the privacy notice. All of it stays on this computer.
 
 The window's own lists: history 90 days (and at most 5,000 pages); bookmarks, settings, zoom by site and the list of downloads until the person removes them; answers to sites until removed, and "Always allow" is taken back after 8 weeks without use; the open tabs only with "the tabs from last time", and once after the window stopped drawing ([rule TB12 of the tabs](tabs.md)). Downloaded files are the person's own and stay.
 
+The window also keeps the number of blocked requests for each of the last seven days (`blocked-count.json`), with no address and no name of a site. It is removed when "Show how much was blocked" is switched off. Days older than seven are not counted, but they leave the file only when the next blocked request is counted.
+
 ## 6. Limits
 
 - Cookies and the lists of section 5 that the engine keeps are written when the window is closed. A window that is killed, or a computer that loses power, keeps those of the last orderly close.

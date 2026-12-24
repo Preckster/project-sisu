@@ -12,7 +12,8 @@
 //! **Left out, because the browser does not do what they say yet** (section 5.8 of the
 //! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
-//! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
+//! `site_data.clear_on_close`, `connections.https_only`; of these, deleting on close is carried out
+//! when "Privacy first" turns it on, only its own row is not shown), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
 //! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
