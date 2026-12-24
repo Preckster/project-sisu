@@ -15,8 +15,8 @@
 //! that one page leaves room for the others. A connection counts for the tab that opened it until
 //! it closes, also when hyper hands it to a request of another tab. Some places are kept for the
 //! page of a tab itself, which is held to no share; when even those are taken, a busy connection
-//! is closed for it and the fetches on it are cancelled. Requests of pages that are gone give way
-//! first.
+//! is closed for it and the fetches on it end in a network error. A tab or site can get over its
+//! share through the connections of its pages; what is over may be closed when others wait.
 //!
 //! hyper keeps the idle connections and has no call to close one. So a connection is closed from
 //! below: its next read says that the other end closed, and hyper drops it. Which connections are
@@ -38,14 +38,15 @@ use hyper::Response;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper_util::client::legacy::connect::{CaptureConnection, Connected, Connection};
 use net_traits::pub_domains::reg_suffix;
-use net_traits::request::{Destination, Origin, Request, RequestMode};
+use net_traits::request::{Origin, Request};
 use parking_lot::Mutex;
 use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ImmutableOrigin;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, oneshot};
 
-use crate::fetch::methods::CancellationListener;
+use crate::download::is_navigation_of_a_tab;
+use crate::fetch::methods::{CancellationListener, MOST_GONE_PAGES};
 
 /// The most connections at once, where the system sets no lower limit. Chrome's limit for one of
 /// its pools is the same.
@@ -74,7 +75,7 @@ pub(crate) enum Share {
 /// Who a connection, or a request on one, is for.
 #[derive(Clone, Default)]
 pub(crate) struct Asker {
-    /// `None` is held to no share.
+    /// All those of `None` together are held to one share.
     share: Option<Share>,
     pipeline: Option<PipelineId>,
     /// The page of a tab itself: what the person asked for.
@@ -102,12 +103,18 @@ impl Asker {
         Self {
             share,
             pipeline: request.pipeline_id,
-            // Frames have destinations of their own, so this is the top page only.
-            own_page: request.destination == Destination::Document &&
-                request.mode == RequestMode::Navigate,
+            // The destination alone does not say it: a frame that goes on by a link or its own
+            // script asks for a `Document` too.
+            own_page: is_navigation_of_a_tab(request) && request.target_webview_id.is_some(),
             cancel: Some(cancel),
             admitted: None,
         }
+    }
+
+    fn is_download(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.is_kept_for_download())
     }
 
     /// The one whose task is being polled.
@@ -196,8 +203,6 @@ struct State {
 #[derive(Default)]
 struct Site {
     open: usize,
-    /// Those of the open ones that were told to close.
-    closing: usize,
     /// For each share, in the order they came: ids only grow.
     waiting: HashMap<Option<Share>, BTreeMap<u64, oneshot::Sender<()>>>,
 }
@@ -206,7 +211,6 @@ struct Site {
 #[derive(Default)]
 struct Held {
     open: usize,
-    closing: usize,
     /// The sites that are not full and that this share waits for, by the id of the one of this
     /// share that has waited longest for that site.
     ready: BTreeMap<u64, Arc<str>>,
@@ -216,6 +220,7 @@ struct Held {
 struct Waiting {
     site: Arc<str>,
     share: Option<Share>,
+    since: Instant,
     admitted: oneshot::Sender<()>,
 }
 
@@ -242,14 +247,26 @@ impl Open {
         }
     }
 
-    /// Whether every request on it is of a page that has been gone for a while.
+    /// Whether a file that the person downloads is on it.
+    fn serves_a_download(&self) -> bool {
+        self.requests.iter().any(|(_, asker)| asker.is_download())
+    }
+
+    /// Whether no request is on it any more, though one was, or it was set up.
+    fn is_idle(&self) -> bool {
+        self.requests.is_empty() && self.idle_since.is_some()
+    }
+
+    /// Whether every request on it is of a page that has been gone for a while. A download
+    /// belongs to the person, not to its page.
     fn serves_only_gone_pages(&self, gone: &HashMap<PipelineId, Instant>) -> bool {
         !self.requests.is_empty() &&
             self.requests.iter().all(|(_, asker)| {
-                asker
-                    .pipeline
-                    .and_then(|pipeline| gone.get(&pipeline))
-                    .is_some_and(|since| since.elapsed() >= GONE_GRACE)
+                !asker.is_download() &&
+                    asker
+                        .pipeline
+                        .and_then(|pipeline| gone.get(&pipeline))
+                        .is_some_and(|since| since.elapsed() >= GONE_GRACE)
             })
     }
 }
@@ -281,8 +298,10 @@ struct Plan {
     /// The connections of a site or a share that stay or come.
     sites: HashMap<Arc<str>, usize>,
     shares: HashMap<Option<Share>, usize>,
-    /// Those that may be closed: first those of gone pages, then the idle ones, oldest first.
+    /// Those that may be closed: first the idle ones, oldest first, then those of gone pages.
     spare: Vec<u64>,
+    /// Busy ones, of no page, of a tab or site that is over its share, oldest first.
+    over: Vec<u64>,
     close: Vec<u64>,
     steps: usize,
 }
@@ -343,21 +362,16 @@ impl State {
     }
 
     /// Tell an open connection to end, and cancel what is on it: a response that nobody reads
-    /// would keep hyper from ever seeing the end of the connection.
+    /// would keep hyper from ever seeing the end of the connection. The fetches end in a network
+    /// error, as their pages may still be there.
     fn close(&mut self, id: u64) {
         let open = &self.open[&id];
         for (_, asker) in &open.requests {
             if let Some(cancel) = &asker.cancel {
-                cancel.cancel();
+                cancel.close_for_room();
             }
         }
         open.closer.close();
-        if let Some(site) = self.sites.get_mut(&open.site) {
-            site.closing += 1;
-        }
-        if let Some(held) = self.shares.get_mut(&open.share) {
-            held.closing += 1;
-        }
     }
 }
 
@@ -416,7 +430,17 @@ impl ConnectionLimits {
 
     /// The requests of this page give way first from now on.
     pub fn page_gone(&self, pipeline: PipelineId) {
-        self.state.lock().gone.insert(pipeline, Instant::now());
+        let mut state = self.state.lock();
+        if state.gone.len() >= MOST_GONE_PAGES &&
+            let Some(&oldest) = state
+                .gone
+                .iter()
+                .min_by_key(|&(_, since)| since)
+                .map(|(pipeline, _)| pipeline)
+        {
+            state.gone.remove(&oldest);
+        }
+        state.gone.insert(pipeline, Instant::now());
     }
 
     /// Whether this page was named as gone.
@@ -439,6 +463,7 @@ impl ConnectionLimits {
                 Waiting {
                     site: site.clone(),
                     share,
+                    since: Instant::now(),
                     admitted,
                 },
             );
@@ -527,6 +552,7 @@ impl ConnectionLimits {
             sites: HashMap::new(),
             shares: HashMap::new(),
             spare: Vec::new(),
+            over: Vec::new(),
             close: Vec::new(),
             steps: state.open.len(),
         };
@@ -541,17 +567,30 @@ impl ConnectionLimits {
             *plan.sites.entry(open.site.clone()).or_default() += 1;
             *plan.shares.entry(open.share.clone()).or_default() += 1;
             if open.serves_only_gone_pages(&state.gone) {
-                spare.push((false, Instant::now(), id));
+                spare.push((true, Instant::now(), id));
             } else if let Some(since) = open.idle_since &&
                 open.requests.is_empty() &&
                 since.elapsed() >= LEAST_IDLE
             {
-                spare.push((true, since, id));
+                spare.push((false, since, id));
             }
         }
         spare.sort_unstable();
         plan.spare = spare.into_iter().map(|(.., id)| id).collect();
         plan.free = (self.total - self.for_pages).saturating_sub(plan.live);
+        plan.over = state
+            .open
+            .iter()
+            .filter(|(_, open)| {
+                !open.closer.is_closing() &&
+                    !open.is_idle() &&
+                    !open.serves_a_page() &&
+                    (plan.sites[&open.site] > self.per_site ||
+                        plan.shares[&open.share] > self.per_share)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        plan.over.sort_unstable();
 
         for page in state.pages.values() {
             plan.steps += 1;
@@ -619,15 +658,32 @@ impl ConnectionLimits {
                 *plan.shares.entry(share.clone()).or_default() += 1;
                 return true;
             }
-            let Some(at) = plan.spare.iter().position(|id| {
+            let spare = plan.spare.iter().position(|id| {
                 let open = &state.open[id];
                 (!site_full || open.site == *name) && (!share_full || open.share == *share)
-            }) else {
+            });
+            let id = if let Some(at) = spare {
+                plan.spare.remove(at)
+            } else if !site_full && !share_full {
+                // Only the bound on all holds this one back: what is over a share goes. One that
+                // waits for its own share or a full site cancels nothing that is busy for it.
+                let Some(id) = self.over_a_share(state, plan) else {
+                    return false;
+                };
+                id
+            } else {
                 return false;
             };
-            let id = plan.spare.remove(at);
             self.plan_to_close(state, plan, id);
         }
+    }
+
+    /// The oldest busy connection that is still over a share, as the plan stands.
+    fn over_a_share(&self, state: &State, plan: &Plan) -> Option<u64> {
+        plan.over.iter().copied().find(|id| {
+            let open = &state.open[id];
+            plan.sites[&open.site] > self.per_site || plan.shares[&open.share] > self.per_share
+        })
     }
 
     /// The same for the page of a tab, for which a busy connection is closed if it must be.
@@ -635,17 +691,28 @@ impl ConnectionLimits {
         if plan.live >= self.total {
             let victim = if !plan.spare.is_empty() {
                 Some(plan.spare.remove(0))
-            } else if state.open.values().any(|open| {
-                !open.closer.is_closing() && open.requests.is_empty() && open.idle_since.is_some()
-            }) {
-                // One has only just become idle, and can be closed in a moment.
+            } else if page.since.elapsed() < LEAST_IDLE + LOOK_AGAIN &&
+                state
+                    .open
+                    .values()
+                    .any(|open| !open.closer.is_closing() && open.is_idle())
+            {
+                // One has only just become idle, and can be closed in a moment. Not waited for
+                // longer: there may always be another one like that.
                 None
             } else {
                 state
                     .open
                     .iter()
                     .filter(|(id, open)| !open.closer.is_closing() && !plan.close.contains(id))
-                    .min_by_key(|&(&id, open)| (open.serves_a_page(), id))
+                    .min_by_key(|&(&id, open)| {
+                        (
+                            open.serves_a_page(),
+                            open.is_idle(),
+                            open.serves_a_download(),
+                            id,
+                        )
+                    })
                     .map(|(&id, _)| id)
             };
             let Some(victim) = victim else {
@@ -673,6 +740,7 @@ impl ConnectionLimits {
         if let Some(count) = plan.shares.get_mut(&open.share) {
             *count -= 1;
         }
+        plan.over.retain(|&over| over != id);
         plan.close.push(id);
     }
 
@@ -737,7 +805,6 @@ impl ConnectionLimits {
     fn give_back(&self, id: u64, waits_for: Option<(&Arc<str>, &Option<Share>)>) {
         let mut state = self.state.lock();
         if let Some(open) = state.open.remove(&id) {
-            let closing = usize::from(open.closer.is_closing());
             state.change(
                 &open.site,
                 &open.share,
@@ -745,9 +812,7 @@ impl ConnectionLimits {
                 self.per_share,
                 |site, held| {
                     site.open -= 1;
-                    site.closing -= closing;
                     held.open -= 1;
-                    held.closing -= closing;
                 },
             );
         } else if state.pages.remove(&id).is_none() &&
@@ -1001,6 +1066,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
 
 #[cfg(test)]
 mod tests {
+    use servo_base::id::{PipelineNamespace, PipelineNamespaceId};
+
     use super::*;
 
     fn run(test: impl Future<Output = ()>) {
@@ -1380,7 +1447,160 @@ mod tests {
     }
 
     #[test]
-    fn the_requests_of_a_gone_page_give_way_first() {
+    fn a_page_does_not_wait_for_ever_for_one_to_stay_idle() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(2, 2, 2, 0);
+            let busy = place_of(&limits, "a", of("one")).await.unwrap();
+            let flapping = place_of(&limits, "b", of("one")).await.unwrap();
+            flapping.handle().established();
+            let handle = flapping.handle();
+            let requests = tokio::spawn(async move {
+                loop {
+                    drop(handle.begin_request(of("one")));
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+            let waiting = tokio::spawn(limits.clone().place_for("c".into(), page("two")));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(busy.closer.is_closing());
+            assert!(!flapping.closer.is_closing());
+            requests.abort();
+            waiting.abort();
+        });
+    }
+
+    /// Four connections made for pages of one tab, each with a request on it that is no page.
+    async fn over(limits: &Arc<ConnectionLimits>, sites: [&str; 4]) -> Vec<(Place, RequestOn)> {
+        let mut held = Vec::new();
+        for site in sites {
+            let connection = place_of(limits, site, page("one")).await.unwrap();
+            connection.handle().established();
+            let request = connection.handle().begin_request(of("one"));
+            held.push((connection, request));
+        }
+        held
+    }
+
+    fn closing(held: &[(Place, RequestOn)]) -> Vec<bool> {
+        held.iter()
+            .map(|(place, _)| place.closer.is_closing())
+            .collect()
+    }
+
+    #[test]
+    fn what_is_over_a_share_gives_way_when_others_wait() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(4, 4, 2, 0);
+            let held = over(&limits, ["a", "b", "c", "d"]).await;
+            // The tab's own wait closes nothing that is busy, and nobody else waits.
+            assert!(place_of(&limits, "e", of("one")).await.is_none());
+            assert_eq!(closing(&held), [false; 4]);
+            let waiting = tokio::spawn(limits.clone().place_for("e".into(), of("two")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert_eq!(closing(&held), [true, false, false, false]);
+            waiting.abort();
+
+            // No more than are over, however many wait.
+            let waiting: Vec<_> = ["e", "f", "g"]
+                .map(|site| tokio::spawn(limits.clone().place_for(site.into(), of(site))))
+                .into();
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert_eq!(closing(&held), [true, true, false, false]);
+            waiting.iter().for_each(|wait| wait.abort());
+        });
+    }
+
+    #[test]
+    fn what_is_over_the_share_of_a_site_gives_way_too() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(4, 2, 4, 0);
+            let held = over(&limits, ["a"; 4]).await;
+            // One for the same site cancels nothing: the site stays full.
+            assert!(place_of(&limits, "a", of("two")).await.is_none());
+            assert_eq!(closing(&held), [false; 4]);
+            let waiting = tokio::spawn(limits.clone().place_for("b".into(), of("two")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert_eq!(closing(&held), [true, false, false, false]);
+            waiting.abort();
+        });
+    }
+
+    #[test]
+    fn a_page_is_not_closed_for_being_over_a_share() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(2, 2, 1, 0);
+            let first = place_of(&limits, "a", page("one")).await.unwrap();
+            let second = place_of(&limits, "b", page("one")).await.unwrap();
+            let _requests = [
+                first.handle().begin_request(page("one")),
+                second.handle().begin_request(page("one")),
+            ];
+            assert!(place_of(&limits, "c", of("two")).await.is_none());
+            assert!(!first.closer.is_closing());
+            assert!(!second.closer.is_closing());
+        });
+    }
+
+    /// An asker whose answer became a download.
+    fn download(asker: Asker) -> Asker {
+        let cancel = Arc::new(CancellationListener::default());
+        cancel.keep_for_download();
+        Asker {
+            cancel: Some(cancel),
+            ..asker
+        }
+    }
+
+    #[test]
+    fn a_download_is_no_request_of_a_gone_page() {
+        run(async {
+            let limits = ConnectionLimits::new(1, 1);
+            let pipeline = servo_base::id::TEST_PIPELINE_ID;
+            let connection = place_of(&limits, "a", of("one")).await.unwrap();
+            let _request = connection.handle().begin_request(download(Asker {
+                pipeline: Some(pipeline),
+                ..page("one")
+            }));
+            limits
+                .state
+                .lock()
+                .gone
+                .insert(pipeline, Instant::now() - GONE_GRACE);
+            assert!(place_of(&limits, "b", of("two")).await.is_none());
+            assert!(!connection.closer.is_closing());
+        });
+    }
+
+    #[test]
+    fn a_download_is_the_last_that_a_page_closes() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(2, 2, 2, 0);
+            let older = place_of(&limits, "a", page("one")).await.unwrap();
+            let _download = older.handle().begin_request(download(page("one")));
+            let newer = place_of(&limits, "b", page("one")).await.unwrap();
+            let waiting = tokio::spawn(limits.clone().place_for("c".into(), page("two")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert!(newer.closer.is_closing());
+            assert!(!older.closer.is_closing());
+            waiting.abort();
+        });
+    }
+
+    #[test]
+    fn the_pages_that_are_gone_have_a_bound() {
+        let limits = ConnectionLimits::new(1, 1);
+        PipelineNamespace::install(PipelineNamespaceId(4323));
+        let first = PipelineId::new();
+        limits.page_gone(first);
+        for _ in 0..MOST_GONE_PAGES {
+            limits.page_gone(PipelineId::new());
+        }
+        assert_eq!(limits.state.lock().gone.len(), MOST_GONE_PAGES);
+        assert!(!limits.is_gone(first));
+    }
+
+    #[test]
+    fn idle_connections_give_way_before_the_requests_of_a_gone_page() {
         run(async {
             let limits = ConnectionLimits::new(3, 3);
             let pipeline = servo_base::id::TEST_PIPELINE_ID;
@@ -1405,24 +1625,42 @@ mod tests {
                 .gone
                 .insert(pipeline, Instant::now() - GONE_GRACE);
             tokio::time::sleep(LEAST_IDLE).await;
-            let waiting = tokio::spawn(limits.clone().place("d".into()));
+            let first = tokio::spawn(limits.clone().place("d".into()));
+            tokio::task::yield_now().await;
+            assert!(idle.closer.is_closing());
+            assert!(!gone.closer.is_closing());
+            let second = tokio::spawn(limits.clone().place("e".into()));
             tokio::task::yield_now().await;
             assert!(gone.closer.is_closing());
             assert!(!mixed.closer.is_closing());
-            assert!(!idle.closer.is_closing());
-            waiting.abort();
+            first.abort();
+            second.abort();
         });
     }
 
     #[test]
     fn only_the_top_page_is_the_page_of_a_tab() {
         use net_traits::blob_url_store::UrlWithBlobClaim;
-        use net_traits::request::{Referrer, RequestBuilder};
+        use net_traits::request::{
+            Destination, InsecureRequestsPolicy, Referrer, RequestBuilder, RequestClient,
+            RequestMode,
+        };
         use servo_base::id::TEST_WEBVIEW_ID;
         use servo_url::ServoUrl;
 
         let url = ServoUrl::parse("https://www.example.com/").unwrap();
-        let asker = |tab, destination, mode| {
+        let asker_in = |tab, destination, mode, nested| {
+            let client = RequestClient {
+                preloaded_resources: Default::default(),
+                policy_container: Default::default(),
+                origin: Origin::Origin(url.origin()),
+                is_nested_browsing_context: nested,
+                insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                upgrade_insecure_navigations_set: Default::default(),
+                has_trustworthy_ancestor_origin: false,
+                network_partition_key: None,
+                top_level_url: None,
+            };
             let request = RequestBuilder::new(
                 tab,
                 UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
@@ -1432,14 +1670,19 @@ mod tests {
             .mode(mode)
             .origin(url.origin())
             .policy_container(Default::default())
+            .client(client)
             .build();
             Asker::of(&request, Default::default())
         };
+        let asker = |tab, destination, mode| asker_in(tab, destination, mode, false);
         let tab = Some(TEST_WEBVIEW_ID);
         let page = asker(tab, Destination::Document, RequestMode::Navigate);
         assert!(page.own_page);
         assert_eq!(page.share, Some(Share::Tab(TEST_WEBVIEW_ID)));
         assert!(!asker(tab, Destination::IFrame, RequestMode::Navigate).own_page);
+        // A frame that goes on by a link.
+        assert!(!asker_in(tab, Destination::Document, RequestMode::Navigate, true).own_page);
+        assert!(!asker(None, Destination::Document, RequestMode::Navigate).own_page);
         assert!(!asker(tab, Destination::Document, RequestMode::NoCors).own_page);
         assert_eq!(
             asker(None, Destination::Script, RequestMode::NoCors).share,

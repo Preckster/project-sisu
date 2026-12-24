@@ -2692,9 +2692,12 @@ async fn handle_response_stream(
                 biased;
                 () = &mut cancelled => None,
                 () = &mut discarded => None,
-                chunk = body_stream.try_next() => match chunk? {
-                    Some(chunk) => Some(chunk),
-                    None => break,
+                chunk = body_stream.try_next() => match chunk {
+                    // A connection that was closed to make room ends like one that is done.
+                    _ if cancellation_listener.closed_for_room() => None,
+                    Ok(Some(chunk)) => Some(chunk),
+                    Ok(None) => break,
+                    Err(error) => return Err(error),
                 },
             };
             // `None`: cancelled or discarded while waiting.

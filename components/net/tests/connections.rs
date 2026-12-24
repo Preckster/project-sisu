@@ -21,7 +21,8 @@ use net::door::ProxyConfig;
 use net::fetch::methods::{CancellationListener, WebSocketChannel};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    BodySource, Destination, Referrer, RequestBody, RequestBuilder, RequestMode,
+    BodySource, Destination, InsecureRequestsPolicy, Origin, Referrer, RequestBody, RequestBuilder,
+    RequestClient, RequestMode,
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CoreResourceMsg, NetworkError, WebSocketDomAction, WebSocketNetworkEvent};
@@ -676,6 +677,17 @@ fn fetch_for(
     .pipeline_id(pipeline)
     .origin(mock_origin())
     .policy_container(Default::default())
+    .client(RequestClient {
+        preloaded_resources: Default::default(),
+        policy_container: Default::default(),
+        origin: Origin::Origin(ServoUrl::parse(url).unwrap().origin()),
+        is_nested_browsing_context: false,
+        insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+        upgrade_insecure_navigations_set: Default::default(),
+        has_trustworthy_ancestor_origin: false,
+        network_partition_key: None,
+        top_level_url: None,
+    })
     .build();
     let (report, response) = channel();
     std::thread::spawn(move || {
@@ -770,6 +782,77 @@ fn test_the_page_of_a_tab_gets_a_place_when_all_are_taken() {
     assert_cancelled(&first);
     assert!(second.try_recv().is_err());
     assert!(other_page.try_recv().is_err());
+}
+
+/// A page that is still there never takes half an answer for a whole one: with a length, and
+/// where only the end of the connection ends the body.
+#[test]
+fn test_an_answer_that_is_cut_off_to_make_room_is_a_network_error() {
+    let [first_tab, second_tab, _] = tabs();
+    for head in [
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 100\r\n\r\nhalf",
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nhalf",
+    ] {
+        let (client, _) = client_with(
+            ProxyConfig::direct(),
+            ConnectionLimits::with_shares(1, 1, 1, 0),
+        );
+        let (url, asked) = silent_server(head);
+        let (_, first) = fetch_for(&client, &url, first_tab, false, None);
+        asked.recv_timeout(WAIT).unwrap();
+        // Time for the half to arrive.
+        std::thread::sleep(Duration::from_millis(500));
+        let servers = servers(1);
+        let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, true, None);
+        assert_answered(&response);
+        assert_cancelled(&first);
+    }
+}
+
+/// A server that answers the first request with nothing to show and never answers the second,
+/// on one connection. It says when it has the second one.
+fn server_that_answers_once() -> (String, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (report, asked_again) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let _ = stream.read(&mut [0; 4096]);
+        let _ = report.send(());
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    (url, asked_again)
+}
+
+#[test]
+fn test_navigations_do_not_take_a_tab_past_its_share_for_good() {
+    let [first_tab, second_tab, _] = tabs();
+    let (client, limits) = client_with(
+        ProxyConfig::direct(),
+        ConnectionLimits::with_shares(4, 4, 2, 0),
+    );
+    let held: Vec<_> = (0..4)
+        .map(|_| {
+            let (url, asked_again) = server_that_answers_once();
+            let (_, page) = fetch_for(&client, &url, first_tab, true, None);
+            assert_answered(&page);
+            // Time for the connection to go back to the pool.
+            std::thread::sleep(Duration::from_millis(50));
+            let image = fetch_for(&client, &url, first_tab, false, None);
+            asked_again
+                .recv_timeout(WAIT)
+                .expect("the connection of the page is not used again");
+            image
+        })
+        .collect();
+    wait_for(&limits, (4, 0));
+    let servers = servers(1);
+    let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, false, None);
+    assert_answered(&response);
+    held.iter()
+        .for_each(|(cancellation, _)| cancellation.cancel());
 }
 
 /// A navigation that hangs holds its place only until another tab is asked for a page.
