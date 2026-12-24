@@ -38,13 +38,12 @@ use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 use webrender_api::{FontInstanceKey, FontKey};
 
-use crate::Refused;
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
-use crate::resource;
 use crate::trail::{Step, Told};
+use crate::{Refused, resource};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -1117,8 +1116,7 @@ impl ProcessRecord {
                 from: navigation_key(response),
                 to: navigation_key(to),
             };
-            held.forgot_a_name |=
-                keep_newest(&mut held.answers, MOST_UNFOLLOWED_ANSWERS, answer);
+            held.forgot_a_name |= keep_newest(&mut held.answers, MOST_UNFOLLOWED_ANSWERS, answer);
         }
     }
 
