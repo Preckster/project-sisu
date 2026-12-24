@@ -420,16 +420,24 @@ These are the names that the rulesets of `dev` and `main` are to require. `etc/c
 - In a draft the two `changed files` jobs have the names `... (draft)`, so the required name is missing until the whole run is there, although the parts that a short run leaves out show as skipped. For a moment after a pull request is marked ready, the new `changed files` job can have passed while GitHub has not yet made the checks of the parts and the skipped ones of the short run still stand. `Clippy`, which runs again too and takes minutes, is not green in that moment.
 - Each of the two Linux parts that renders the build-check page hands on its pictures and then looks for the other's, so the later one compares them.
 
-**Changing the rulesets**, for the owner or the orchestrator, once this list has been on `dev` with the jobs of these names. The last jobs stay in the workflows until a later pull request. A pull request whose last run is older than these jobs can lack a required name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; nothing is written before the last line of the loop.
+**Changing the rulesets**, for the owner or the orchestrator, once this list has been on `dev` with the jobs of these names. The last jobs stay in the workflows until a later pull request. A pull request whose last run is older than these jobs can lack a required name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
 
 ```sh
 sed -n '/^### The required checks$/,/^### Linux build and test$/p' docs/checks.md | sed -n 's/^- `\([^`]*\)`$/\1/p' |
   jq -R '{context: ., integration_id: 15368}' | jq -s . > checks.json
+test "$(jq length checks.json)" = 15 || echo 'STOP: the list is not whole'
 for id in 29120974 29118210; do
   gh api repos/preck-dev/project-sisu/rulesets/$id |
     jq '{name, target, enforcement, bypass_actors, conditions, rules}' > before-$id.json
   jq --slurpfile checks checks.json '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) = $checks[0]' before-$id.json > after-$id.json
   diff before-$id.json after-$id.json
+done
+```
+
+Read the two differences: only the list of names may differ. Then, in the same folder (running the block above again after this would overwrite the way back):
+
+```sh
+for id in 29120974 29118210; do
   gh api --method PUT repos/preck-dev/project-sisu/rulesets/$id --input after-$id.json
 done
 ```

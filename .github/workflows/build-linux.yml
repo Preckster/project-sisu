@@ -1274,10 +1274,6 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
-  # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other
-  # job, and no step that compiles, has the permission to delete.
-
   unit:
     name: Linux part (unit tests)
     needs: [changes]
@@ -1318,6 +1314,9 @@ jobs:
     env: *part-env
     steps: *part-steps
 
+  # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
+  # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other
+  # job, and no step that compiles, has the permission to delete.
   linux-store-prune:
     name: Linux stores, older ones deleted
     needs: [build, unit, engines, pages, boa]
@@ -1363,9 +1362,9 @@ jobs:
         run: |
           echo "The first job: $CHANGES, the builds needed: $BUILD"
           test "$CHANGES" = success
-          failed=0
+          failed=0 wanted=0
           while read -r part result; do
-            if [ "$BUILD" != false ] && [[ "$WANTED" == *"\"group\":\"$part\""* ]]; then expected=success; else expected=skipped; fi
+            if [ "$BUILD" != false ] && [[ "$WANTED" == *"\"group\":\"$part\""* ]]; then expected=success wanted=1; else expected=skipped; fi
             echo "Part $part: $result, expected $expected"
             if [ "$result" != "$expected" ]; then failed=1; fi
           done < <(jq -r 'to_entries[] | select(.key != "changes") | "\(.key) \(.value.result)"' <<< "$NEEDS")
@@ -1373,6 +1372,8 @@ jobs:
           if [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; then
             echo "::notice title=Nothing was built::$REASON"
             echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$wanted" = 1
           fi
 
       # The steps below run only when the builds were needed and every part passed, and not in a draft's short

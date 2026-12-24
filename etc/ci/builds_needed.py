@@ -204,6 +204,11 @@ def parts_to_run(system: str, short: bool, changed: list[str], read) -> list[dic
     return [part for part in PARTS[system] if part["group"] in groups]
 
 
+def parts_text(parts: list[dict]) -> str:
+    """The output `parts`. The jobs of the parts look for `"group":"<id>"` in it, so it has no spaces."""
+    return json.dumps(parts, separators=(",", ":"))
+
+
 def git(*arguments: str) -> str:
     return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
@@ -241,7 +246,7 @@ def run_decide() -> int:
     system = os.environ.get("SYSTEM")
     if system:
         parts = parts_to_run(system, short, changed, before_and_after)
-        outputs["parts"] = json.dumps(parts, separators=(",", ":"))
+        outputs["parts"] = parts_text(parts)
         if short and build:
             groups = ", ".join(part["group"] for part in parts) or "none"
             said += f" A draft, so only these parts run: {groups}. Mark it ready, or add the label `{FULL_LABEL}`."
@@ -466,6 +471,10 @@ def self_test() -> int:
     expect("the check of UI Automation", groups("windows", ["preck/uia-check/src/windows.rs"]), ["window", "unit"])
     expect("another crate of ours", groups("windows", ["preck/process/src/windows.rs"]), ["build", "unit"])
     expect("a crate of ours that does not concern Windows", groups("windows", ["preck/x/README.md"]), [])
+    for system, rows in PARTS.items():
+        for row in rows:
+            looked_for = f'"group":"{row["group"]}"'
+            expect(f"{system}: the job of {row['group']} finds itself", looked_for in parts_text(rows), True)
 
     documents = [spec, "docs/design/ux/tabs.md", "docs/a/notes.md"]
 
