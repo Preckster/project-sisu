@@ -18,11 +18,13 @@ After each layout in which something in an inline SVG was styled anew, the compu
 - Inline SVGs with the same source share one picture. It is now removed when the last of them lets go of it; before, one that changed took the picture away from the others.
 - A picture that is removed while it is still being drawn now says so to the elements that wait for it. Before, they waited for ever.
 
-**Changes by a script.** The picture is also made again when the content of the `<svg>` changes, or that of an element elsewhere that it uses: a sprite that is added, replaced or given its `id` later, another `href` on a `<use>`, a new shape, or an attribute that is no style, such as `points`. The engine counts the changes of each part of the page already. After a layout, the counts and the elements are compared with those that the picture was made from (`has_outdated_picture` in `svgsvgelement.rs`), and nothing else is done for a picture that is up to date. A symbol whose style alone changes has the SVGs that use it drawn again too (issue #662).
+**Changes by a script.** The picture is also made again when the content of the `<svg>` changes, or that of an element elsewhere that it uses: a sprite that is added, replaced or given its `id` later, another `href` on a `<use>`, a new shape, or an attribute that is no style, such as `points`. The engine counts the changes of each part of the page already. After a layout, the counts and the elements are compared with those that the picture was made from (`has_outdated_picture` in `svgsvgelement.rs`). Only an SVG in which something has changed, or that uses an element which has, is looked at for that: each id that a `<use>` refers to is looked up once for all the icons that share it (`inline_svg_pictures.rs`, issue #714). A symbol whose style alone changes has the SVGs that use it drawn again too (issue #662).
 
 **The copies for a picture run nothing.** They are made in a document of their own that is not shown, like the content of a `<template>`. So the `onload` of an `<img>` in a `<foreignObject>` is called once and not again for each picture, and a custom element there is made once (`picture-runs-nothing.html`).
 
-**`<use>`** takes `href`, or `xlink:href` where there is none (issue #662). What it brings in from another inline SVG is put into `<defs>`, so that a shape is not drawn a second time where it is written. Symbols that use themselves or each other, and very many levels of them, come to an end: each element is brought in once, and the parser of the picture gives up at 500 levels or a million elements. A drawing with that many is then missing, and the page goes on.
+**`<use>`** takes `href`, or `xlink:href` where there is none (issue #662). What it brings in from another inline SVG is put into `<defs>`, so that a shape is not drawn a second time where it is written. Very many levels of symbols come to an end: each element is brought in once, and the parser of the picture gives up at 500 levels or a million elements. A drawing with that many is then missing, and the page goes on.
+
+**Circles.** Of symbols that use themselves or each other, only the `<use>` that closes the circle shows nothing, as in Firefox (issue #714). The parser of the picture finds only the shortest circles and gives up the whole drawing in others, so it gets a source without them (`components/net/svg_circles.rs`): each `<use>` in a circle has a copy of what it refers to, made for the way that led there. This holds for the symbols of the page, for those of other files and for an SVG file in an `<img>`. A drawing without circles is only looked through once. There is an end at 16 MB for the whole source without circles, and at a million elements around the `<use>` elements of circles. Beyond that the drawing is taken as it is, and one with a longer circle is missing, because the count of its work goes round in the circle until it is too deep. A drawing below these limits is missing too if its symbols use each other in so many ways that the source without circles is more work than a picture may be ([`svg-image-limits.md`](svg-image-limits.md#what-a-picture-grows-to)).
 
 **Other files.** `<use href="icons.svg#home">` takes an element of another file (issue #662, `components/script/dom/svg/svg_file.rs`). The file is fetched like an image of the page: under `img-src` of its Content Security Policy, from the page's own origin or where the server allows it with CORS, and the `load` event of the page waits for it. `data:` addresses are refused, as in the specification. A file is fetched once for each page, whatever the number of icons.
 
@@ -48,6 +50,16 @@ After each layout in which something in an inline SVG was styled anew, the compu
 
 The first drawing costs about 0.03 s more for 500 icons, which is within the spread of the runs. Changing the color of all 500 costs about 0.1 s. Before, that was free because nothing happened: the icons kept their old color. Other work ran on the same machine, so only CPU time is given.
 
+**Many icons with few symbols.** [`inline-svg-css/uses.html`](inline-svg-css/uses.html) has 1,000 icons that use 5 symbols, and measures how long the page is busy with styles and layout after a change. Milliseconds, release build, headless, five runs in turn, lowest and highest of their medians, 24 December 2026. "Before" is the state before issue #662, when an icon did not follow its symbol:
+
+| What changes | Before | After |
+| --- | --- | --- |
+| The color of a paragraph | 0.09 to 0.11 | 0.09 to 0.14 |
+| The color of an SVG that no icon uses | 0.51 to 0.72 | 0.53 to 0.78 |
+| The color of the 5 symbols | 0.71 to 0.93 | 29 to 44 |
+
+A change that has nothing to do with the icons costs about what it did: the ranges overlap, and the highest values, 0.14 and 0.78, are both from the first run. If the symbols change, all 1,000 icons get a new source, and that takes 29 to 44 ms. Before, it was free because the icons kept their old color. Other work ran on the same machine here too.
+
 ## Beside Firefox
 
 The page [`site-looks/pages/svg-page-css.html`](site-looks/pages/svg-page-css.html) shows four green squares, as in Firefox 162.0.2. Before, it showed four black ones and a red one that should be hidden.
@@ -60,7 +72,6 @@ For a second step, in which the engine lays out and paints an SVG itself instead
 - **`vector-effect: non-scaling-stroke`** (no box). The width of a stroke now arrives, but not the wish that it is not scaled. So a stroke from the page's CSS can be too thick where it was missing before. The web platform tests `non-scaling-stroke-006.html` and `non-scaling-stroke-outer-svg-transform.html` passed before only because neither they nor their references had a stroke, and fail now.
 - **A `<style>` inside the SVG** is read by the picture's parser alone. It does not know `:not()` or custom properties, and such a `<style>` does not reach other SVGs of the page.
 - **`<use>`**: the content of a symbol gets the page's styles for the place where it is written, not for the place where it is used, so a custom property set on the `<svg>` that uses it does not arrive. A rule such as `.dark .icon`, with an ancestor outside of the symbol, does arrive but should not: SVG 2 and Firefox match the rules against the copy alone (no box). The `<style>` of another file is not read, and a `<use>` fires no `load` or `error` event.
-- **Symbols that use each other** (no box): a drawing that uses a circle of two or more symbols is missing as a whole, its other shapes too. It does not hang the page. With a symbol that uses itself directly, the other shapes stay.
 - **A sprite with `display: none`**: its content has no computed style, so the page's CSS does not reach the symbols in it.
 - **Transitions** (no box) are drawn in steps, one picture after another, as fast as pictures are made.
 - **No boxes inside**: `elementFromPoint()` finds the `<svg>` and never a shape in it, and there is no `getBBox()`.
