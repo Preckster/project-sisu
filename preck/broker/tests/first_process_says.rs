@@ -134,7 +134,6 @@ fn iframe(world: &World, load: LoadData, new: bool) -> constellation::Message {
             name: None,
         },
         load_data,
-        old_pipeline_id: None,
         viewport_details: ViewportDetails::default(),
     };
     let message = if new {
