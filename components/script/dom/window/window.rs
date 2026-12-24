@@ -398,6 +398,11 @@ pub(crate) struct Window {
     #[ignore_malloc_size_of = "a few numbers"]
     gliding: RefCell<HashSet<ExternalScrollId>>,
 
+    /// How many stops of a glide painting has yet to answer, for each node that has any.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a few numbers"]
+    stops_unanswered: RefCell<FxHashMap<ExternalScrollId, u32>>,
+
     /// A handle for communicating messages to the bluetooth thread.
     #[no_trace]
     #[cfg(feature = "bluetooth")]
@@ -2838,7 +2843,13 @@ impl Window {
         let reflow_phases_run = self.reflow_for_scroll(cx, scroll_id, Vector2D::new(x, y));
         // Painting may have the node on its way somewhere else, also when the offset that
         // script knows did not change.
-        if self.gliding.borrow_mut().remove(&scroll_id) {
+        let was_gliding = self.gliding.borrow_mut().remove(&scroll_id);
+        if was_gliding || self.stops_unanswered.borrow().contains_key(&scroll_id) {
+            *self
+                .stops_unanswered
+                .borrow_mut()
+                .entry(scroll_id)
+                .or_default() += 1;
             self.paint_api().stop_scroll_glide(
                 self.webview_id(),
                 self.pipeline_id(),
@@ -2879,6 +2890,25 @@ impl Window {
                 .generate_frame(vec![self.webview_id().into()]);
         }
         reflow_phases_run
+    }
+
+    /// Whether to take in a report of painting about this node. One that was made before
+    /// painting heard of a stop would put the node back where the glide had it. `stopped`
+    /// says that the report answers a stop.
+    pub(crate) fn hears_scroll_report(&self, scroll_id: ExternalScrollId, stopped: bool) -> bool {
+        let mut unanswered = self.stops_unanswered.borrow_mut();
+        let Some(count) = unanswered.get_mut(&scroll_id) else {
+            return true;
+        };
+        if !stopped {
+            return false;
+        }
+        *count -= 1;
+        if *count > 0 {
+            return false;
+        }
+        unanswered.remove(&scroll_id);
+        true
     }
 
     /// Give painting the page as it is now, before it is asked to move a node of it.
@@ -4714,6 +4744,7 @@ impl Window {
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             gliding: Default::default(),
+            stops_unanswered: Default::default(),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
             current_state: Cell::new(WindowState::Alive),
             #[cfg(feature = "devtools")]

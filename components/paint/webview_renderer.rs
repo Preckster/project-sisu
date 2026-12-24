@@ -298,19 +298,31 @@ impl WebViewRenderer {
         pipeline_id: PipelineId,
         scrolled_node: ExternalScrollId,
     ) {
+        self.send_scroll_report(pipeline_id, scrolled_node, false);
+    }
+
+    /// Tell script where this node is. With `stopped`, this answers its stopping a glide,
+    /// which it waits for, so it is sent also when the node is gone.
+    fn send_scroll_report(
+        &self,
+        pipeline_id: PipelineId,
+        scrolled_node: ExternalScrollId,
+        stopped: bool,
+    ) {
         let Some(details) = self.pipelines.get(&pipeline_id) else {
             return;
         };
 
-        let offsets = details.scroll_tree.scroll_offsets();
+        let mut offsets = details.scroll_tree.scroll_offsets();
 
         // This might be true if we have not received a display list from the layout
         // associated with this pipeline yet. In that case, the layout is not ready to
         // receive scroll offsets anyway, so just save time and prevent other issues by
         // not sending them.
-        if offsets.is_empty() {
+        if offsets.is_empty() && !stopped {
             return;
         }
+        offsets.retain(|&node, _| node == scrolled_node);
 
         let unfinished = self.scroll_glides.is_moving(pipeline_id, scrolled_node);
         let mut told_unfinished = self.told_unfinished.borrow_mut();
@@ -326,6 +338,7 @@ impl WebViewRenderer {
                     scrolled_node,
                     offsets,
                     unfinished,
+                    stopped,
                 },
             ),
         );
@@ -1215,10 +1228,11 @@ impl WebViewRenderer {
             offset,
             ScrollType::Script,
         );
-        let Some(offset) = moved.or_else(|| tree.scroll_offset(node)) else {
+        let offset = moved.or_else(|| tree.scroll_offset(node));
+        self.send_scroll_report(pipeline_id, node, true);
+        let Some(offset) = offset else {
             return vec![];
         };
-        self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, node);
         vec![ScrollResult {
             hit_test_result: PaintHitTestResult {
                 pipeline_id,
@@ -1807,6 +1821,56 @@ mod tests {
         renderer.pipelines[&page]
             .scroll_tree
             .scroll_offset(node(page))
+    }
+
+    /// What each report that was heard since the last call says: the nodes whose offsets it
+    /// holds, and whether it answers a stop.
+    fn told(
+        heard: &crossbeam_channel::Receiver<EmbedderToConstellationMessage>,
+    ) -> Vec<(Vec<ExternalScrollId>, bool)> {
+        heard
+            .try_iter()
+            .filter_map(|message| match message {
+                EmbedderToConstellationMessage::SetScrollStates(_, update) => {
+                    Some((update.offsets.keys().copied().collect(), update.stopped))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_report_holds_only_the_node_that_it_is_for_and_a_stop_is_always_answered() {
+        let (mut renderer, heard) = renderer_and_what_it_says();
+        let other = ExternalScrollId(7, page(1).into());
+        renderer
+            .ensure_pipeline_details(page(1))
+            .scroll_tree
+            .add_scroll_tree_node(
+                None,
+                SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
+                    external_id: other,
+                    content_rect: LayoutSize::new(1000.0, 1000.0).into(),
+                    clip_rect: LayoutSize::new(100.0, 100.0).into(),
+                    scroll_sensitivity: AxesScrollSensitivity {
+                        x: ScrollType::Script | ScrollType::InputEvents,
+                        y: ScrollType::Script | ScrollType::InputEvents,
+                    },
+                    touch_action: TouchAction::Auto,
+                    offset: START,
+                    offset_changed: Cell::new(false),
+                }),
+            );
+
+        renderer.smooth_scroll_node(page(1), node(page(1)), LayoutVector2D::zero());
+        assert_eq!(told(&heard), [(vec![node(page(1))], false)]);
+
+        renderer.stop_scroll_glide(page(1), node(page(1)), START);
+        assert_eq!(told(&heard), [(vec![node(page(1))], true)]);
+
+        let gone = ExternalScrollId(9, page(1).into());
+        renderer.stop_scroll_glide(page(1), gone, START);
+        assert_eq!(told(&heard), [(vec![], true)]);
     }
 
     #[test]

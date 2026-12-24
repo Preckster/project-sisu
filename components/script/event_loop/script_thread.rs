@@ -2401,6 +2401,10 @@ impl ScriptThread {
             return;
         };
 
+        if !window.hears_scroll_report(scroll_states.scrolled_node, scroll_states.stopped) {
+            return;
+        }
+
         self.profile_event(
             ScriptThreadEventCategory::SetScrollState,
             Some(pipeline_id),

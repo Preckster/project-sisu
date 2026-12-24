@@ -282,7 +282,7 @@ impl ScrollingBox {
 
         let size = self.size(cx);
         let current_scroll_position = self.scroll_position(cx);
-        Vector2D::new(
+        let position: LayoutVector2D = Vector2D::new(
             Self::calculate_scroll_position_one_axis(
                 x_scroll_axis_state,
                 adjusted_element_top_left.x,
@@ -299,7 +299,13 @@ impl ScrollingBox {
                 current_scroll_position.y,
                 y_flipped,
             ),
-        )
+        );
+        if !self.is_gliding() {
+            return position;
+        }
+        // A box on its way can be at a part of a pixel, and the rounding above then moves the
+        // destination with it: asked again and again, it would arrive beside its target.
+        position.map(|value| to_pixel(Au::from_f32_px(value)))
     }
 
     /// Step 10 from <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>.
