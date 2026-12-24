@@ -320,6 +320,19 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: python3 etc/ci/check_media_network.py target/debug/servoshell
 
+      # Issue #587, docs/design/proxy.md, XT1 to XT4: the program runs under `strace` with a fake
+      # proxy, and nothing may connect anywhere else or ask a resolver. A control run without a proxy
+      # shows that each thing the page does would be seen. It takes about 4 minutes and writes nothing
+      # to the build cache.
+      - name: Nothing leaves past a proxy (check_proxy_leaks.py, strace)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/check_proxy_leaks.py --self-test
+          python3 etc/ci/check_proxy_leaks.py target/debug/servoshell
+
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
