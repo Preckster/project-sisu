@@ -53,6 +53,10 @@ const TESTS: &[(&str, fn())] = &[
         test_a_content_process_that_ignores_its_end_is_ended,
     ),
     (
+        "test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes",
+        test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes,
+    ),
+    (
         "test_a_content_process_busy_with_unload_ends_by_itself",
         test_a_content_process_busy_with_unload_ends_by_itself,
     ),
@@ -414,6 +418,31 @@ fn test_a_content_process_that_ignores_its_end_is_ended() {
     );
     tabs.tab_b_goes_on();
     assert_eq!(tabs.delegate_a.crashes.get(), 0);
+}
+
+/// Issue #844: the process of a removed frame whose script never returns is ended, and the tab that
+/// had the frame, which stays open, shows no crash page.
+fn test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes() {
+    // A `data:` URL has no site, so the frame has a process of its own, started after the tab's.
+    let tabs = TwoTabs::open(
+        "<iframe src='data:text/html,<script>setTimeout(() => { for (;;) {} }, 500)</script>'>\
+         </iframe><script>setTimeout(() => document.querySelector('iframe').remove(), 2000)\
+         </script>",
+    );
+    let frame_process = tabs.process_a;
+    assert!(
+        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
+            is_running(frame_process)
+        }),
+        "the process of the removed frame is still there"
+    );
+    // The constellation hears of the lost process after it is gone.
+    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
+    assert_eq!(tabs.delegate_a.crashes.get(), 0);
+    let tab_a = tabs.tab_a.clone().expect("tab A is open");
+    let result = evaluate_javascript(&tabs.servo_test, tab_a, "document.title");
+    assert_eq!(result, Ok(JSValue::String("tab A".into())));
+    tabs.tab_b_goes_on();
 }
 
 /// Issue #844: a process whose page is busy with `unload` when its tab is closed is left to end

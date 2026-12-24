@@ -6,10 +6,10 @@ status-level = "leak"
 [profile.ci]
 fail-fast = false
 
-# This test waits for a content process to be ended 30 seconds after it was told to end (#844),
+# These tests wait for a content process to be ended 30 seconds after it was told to end (#844),
 # which is longer than the default allows.
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & test(=test_a_content_process_that_ignores_its_end_is_ended)'
+filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_content_process_that_ignores_its_end_is_ended) | test(=test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes))'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
 [profile.ci.junit]
