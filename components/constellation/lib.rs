@@ -18,6 +18,7 @@ mod constellation_webview;
 mod embedder;
 mod event_loop;
 mod frame_load;
+mod frame_request;
 mod left_page;
 mod logging;
 #[cfg(feature = "multiprocess")]

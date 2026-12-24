@@ -198,12 +198,11 @@ use webgpu_traits::{WebGPU, WebGPURequest};
 use super::embedder::ConstellationToEmbedderMsg;
 use crate::broadcastchannel::BroadcastChannels;
 use crate::browsingcontext::{
-    AllBrowsingContextsIterator, BrowsingContext, FullyActiveBrowsingContextsIterator,
-    NewBrowsingContextInfo,
+    BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
-use crate::frame_load::{FrameLoad, frame_load};
+use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
@@ -217,7 +216,7 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::webdriver_cookies;
+use crate::{frame_load, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     load_data: LoadData,
@@ -1294,18 +1293,6 @@ where
         self.fully_active_descendant_browsing_contexts_iter(BrowsingContextId::from(webview_id))
     }
 
-    /// Get an iterator for the browsing contexts in a subtree.
-    fn all_descendant_browsing_contexts_iter(
-        &self,
-        browsing_context_id: BrowsingContextId,
-    ) -> AllBrowsingContextsIterator<'_> {
-        AllBrowsingContextsIterator {
-            stack: vec![browsing_context_id],
-            pipelines: &self.pipelines,
-            browsing_contexts: &self.browsing_contexts,
-        }
-    }
-
     /// Enumerate the specified browsing context's ancestor pipelines up to
     /// the top-level pipeline.
     fn ancestor_pipelines_of_browsing_context_iter(
@@ -2293,9 +2280,8 @@ where
                 );
             },
             ScriptToConstellationMessage::RemoveIFrame(browsing_context_id, response_sender) => {
-                let removed_pipeline_ids =
-                    self.handle_remove_iframe_msg(webview_id, browsing_context_id);
-                if let Err(e) = response_sender.send(removed_pipeline_ids) {
+                self.close_browsing_context(webview_id, browsing_context_id);
+                if let Err(e) = response_sender.send(()) {
                     warn!("Error replying to remove iframe ({})", e);
                 }
             },
@@ -4753,7 +4739,8 @@ where
             }
             let asked = asked.remove();
             // As when it was asked: a page that the frame has left meanwhile loads nothing.
-            if frame_load(false, self.get_activity(asked.source_id), false) == FrameLoad::Drop {
+            let source = self.get_activity(asked.source_id);
+            if route_frame_load(false, source, false) == FrameLoad::Drop {
                 self.settle_frame(browsing_context_id);
                 return;
             }
@@ -4762,28 +4749,6 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        }
-
-        // If no url is specified, reload.
-        let old_pipeline = load_info
-            .old_pipeline_id
-            .and_then(|id| self.pipelines.get(&id));
-
-        // Replacement enabled also takes into account whether the document is "completely loaded",
-        // see https://html.spec.whatwg.org/multipage/#the-iframe-element:completely-loaded
-        if let Some(old_pipeline) = old_pipeline {
-            if !old_pipeline.completely_loaded {
-                history_handling = NavigationHistoryBehavior::Replace;
-            }
-            debug!(
-                "{:?}: Old pipeline is {}completely loaded",
-                load_info.old_pipeline_id,
-                if old_pipeline.completely_loaded {
-                    ""
-                } else {
-                    "not "
-                }
-            );
         }
 
         // A frame has the kind of its parent, whatever the parent's process says.
@@ -4815,6 +4780,13 @@ where
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
             );
         };
+
+        // The page that the frame shows is the constellation's to say, not the process's
+        // (docs/design/process-broker.md, check 17).
+        let history_handling =
+            frame_load::history_handling(history_handling, browsing_context.pipeline_id, |page| {
+                Some(self.pipelines.get(&page)?.completely_loaded)
+            });
 
         let replace = if history_handling == NavigationHistoryBehavior::Replace {
             Some(NeedsToReload::No(browsing_context.pipeline_id))
@@ -4960,6 +4932,16 @@ where
             parent_upgrade_insecure_navigations_set,
         );
         self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+
+        // The process made the frame as one that is fully active. If the page that it is in was
+        // left meanwhile, the page's own update came before the constellation knew the frame, so
+        // the frame has to be told here. Otherwise Back would be no change for it, and it would
+        // not draw again what was not taken from it while it was out of the tab
+        // (docs/design/process-broker/802-what-a-tab-shows.md).
+        let activity = self.get_activity(new_pipeline_id);
+        if activity != DocumentActivity::FullyActive {
+            self.set_activity(new_pipeline_id, activity);
+        }
     }
 
     fn set_target_snapshot_params(
@@ -5663,7 +5645,7 @@ where
                 let parent_loop = parent_pipeline.event_loop.clone();
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
-                let what = frame_load(
+                let what = route_frame_load(
                     source.event_loop.id() == parent_loop.id(),
                     self.get_activity(source_id),
                     load_data.url.scheme() == "javascript",
@@ -6976,20 +6958,6 @@ where
         for (pipeline_id, error) in send_errors {
             self.handle_send_error(pipeline_id, error);
         }
-    }
-
-    #[servo_tracing::instrument(skip_all)]
-    fn handle_remove_iframe_msg(
-        &mut self,
-        webview_id: WebViewId,
-        browsing_context_id: BrowsingContextId,
-    ) -> Vec<PipelineId> {
-        let result = self
-            .all_descendant_browsing_contexts_iter(browsing_context_id)
-            .flat_map(|browsing_context| browsing_context.pipelines.iter().cloned())
-            .collect();
-        self.close_browsing_context(webview_id, browsing_context_id);
-        result
     }
 
     #[servo_tracing::instrument(skip_all)]
