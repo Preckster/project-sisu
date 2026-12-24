@@ -42,6 +42,7 @@ mod multiprocess {
     pub(crate) mod left_page_frames;
     pub(crate) mod media_process;
     pub(crate) mod notify_crashed;
+    pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
