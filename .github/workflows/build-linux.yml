@@ -13,8 +13,11 @@
 name: Linux build and test
 
 on:
+  # A draft runs only the quick part (docs/checks.md, "Drafts"): `ready_for_review` runs the whole on the same
+  # head, and so does adding the label `full-checks` (`labeled`).
   pull_request:
     branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, dev]
 
@@ -40,6 +43,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      short: ${{ steps.decide.outputs.short }}
+      parts: ${{ steps.decide.outputs.parts }}
       reason: ${{ steps.decide.outputs.reason }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
@@ -56,6 +61,9 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SYSTEM: linux
         run: python3 etc/ci/builds_needed.py decide
 
   # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
@@ -69,7 +77,7 @@ jobs:
   parts:
     name: Linux part ${{ matrix.title }}
     needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' }}
+    if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.parts != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # To read a part's own store, an artifact of an earlier run. Nothing here can write.
@@ -79,17 +87,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: build
-            title: (build, smoke tests, window)
-          - group: unit
-            title: (unit tests)
-          - group: engines
-            title: (engine tests)
-          - group: pages
-            title: (page tests)
-          - group: boa
-            title: (servoshell on Boa)
+        # The list is in etc/ci/builds_needed.py, which leaves parts out for a draft.
+        include: ${{ fromJSON(needs.changes.outputs.parts) }}
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -276,6 +275,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
+      # Named access on window and document (issue #1012) on SpiderMonkey; the Boa part runs the same page.
+      - name: Named access on window and document (tests/boa/window-proxy/run.py)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html
+
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
@@ -418,6 +422,18 @@ jobs:
           profile="$RUNNER_TEMP/preck-downloads-profile"
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
+
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
+          shell --check
+          profile="$RUNNER_TEMP/preck-split-profile"
+          shell --check-tabs --profile "$profile"
+          shell --check-tabs-again --profile "$profile"
+          shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
@@ -931,6 +947,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test kept_page
 
+      # The page test of the setting that asks websites for less motion (issue #852,
+      # docs/checks.md): what a page and its frames are told, with the setting on and off and
+      # changed while they are open. It needs no display.
+      - name: What pages are told of less motion (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test less_motion_page
+
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
       # with no window, the place that it is given and nothing else; a page that watches is told
@@ -1043,6 +1069,16 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # Issue #934: every page test of the window once more, with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 30
+        run: cargo test --locked -p preck-shell --tests --no-fail-fast
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
@@ -1351,7 +1387,8 @@ jobs:
   # job said that the builds are not needed. It runs (and fails) also when a job before it has failed or
   # was cancelled, so that the check is never left waiting and a skipped part never passes for it.
   linux:
-    name: Linux build and test
+    # A draft's short run reports under another name, so it never counts for the required check.
+    name: ${{ needs.changes.outputs.short == 'true' && 'Linux build and test (draft)' || 'Linux build and test' }}
     needs: [changes, parts]
     # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
     # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
@@ -1365,26 +1402,28 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           BUILD: ${{ needs.changes.outputs.build }}
           REASON: ${{ needs.changes.outputs.reason }}
+          WANTED: ${{ needs.changes.outputs.parts }}
           PARTS: ${{ needs.parts.result }}
         run: |
           echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
           test "$CHANGES" = success
-          if [ "$BUILD" = false ] && [ "$PARTS" = skipped ]; then
+          if [ "$PARTS" = skipped ] && { [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; }; then
             echo "::notice title=Nothing was built::$REASON"
             echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
           else
             test "$PARTS" = success
           fi
 
-      # The steps below run only when the builds were needed and every part passed.
+      # The steps below run only when the builds were needed and every part passed, and not in a draft's short
+      # run, which makes no Boa build.
       - name: Check out the code
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Fetch the build-check pictures of the two builds
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: build-check-*
@@ -1392,7 +1431,7 @@ jobs:
           path: ${{ runner.temp }}/build-check
 
       - name: The Boa build renders the build-check page as the SpiderMonkey build does (check-page.sh)
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         run: |
           set -euo pipefail
           check=docs/design/boa-swap/pictures/check-page.sh

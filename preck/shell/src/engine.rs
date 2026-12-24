@@ -20,8 +20,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
@@ -897,6 +897,33 @@ pub struct Engine {
     websites: Option<websites::Websites>,
 }
 
+/// The program that runs the pages, if they are to run in content processes. Unset: they run in
+/// this process.
+static CONTENT_PROCESSES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Has the engine run pages in content processes (`--multiprocess`), each of them `program`
+/// started again, or with `None` the program that is running now. The program must call
+/// [`crate::content_process::run_if_asked`] first in its `main`; the tests name `preck-shell`.
+/// Call it before the engine is started: afterwards it changes nothing.
+pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
+    let _ = CONTENT_PROCESSES.set(program);
+}
+
+/// The engine's options.
+fn options() -> Opts {
+    let Some(program) = CONTENT_PROCESSES.get() else {
+        return Opts::default();
+    };
+    Opts {
+        multiprocess: true,
+        content_process_program: program.clone(),
+        // The default ends the whole program when the process of a page is lost. Without it the
+        // tab shows the page for a crashed tab, and the other tabs go on.
+        hard_fail: false,
+        ..Opts::default()
+    }
+}
+
 impl Engine {
     /// Starts the engine with one page, at `size` physical pixels, showing `url`.
     ///
@@ -908,22 +935,25 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None)
+        Engine::with_blocker(wake, size, scale, url, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it.
+    /// opens at its start is not a way round it. `less_motion` is what
+    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
+    /// start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        less_motion: bool,
     ) -> Result<Self, EngineError> {
-        Engine::with_storage(wake, size, scale, url, blocker, None)
+        Engine::with_storage(wake, size, scale, url, blocker, less_motion, None)
     }
 
     /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
@@ -934,6 +964,7 @@ impl Engine {
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
@@ -956,7 +987,7 @@ impl Engine {
                 storage_directory: websites
                     .as_ref()
                     .map(|websites| websites.folder().to_owned()),
-                ..Opts::default()
+                ..options()
             })
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
@@ -1002,12 +1033,21 @@ impl Engine {
             wake,
             websites,
         };
+        engine.set_less_motion(less_motion);
         limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
         Ok(engine)
+    }
+
+    /// Whether pages are told that the person wants less motion (the setting
+    /// `accessibility.motion_pages`): `prefers-reduced-motion` then answers `reduce` in every
+    /// page and frame, also in the pages that are open. Off, they are told nothing.
+    pub fn set_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
@@ -1359,23 +1399,32 @@ impl Engine {
             .document
             .set(self.view().shared.document.get() + 1);
         *self.view().shared.failure.borrow_mut() = None;
+        self.leave_crash();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
+            self.leave_crash();
             let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
+            self.leave_crash();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
+        self.leave_crash();
         self.view().webview.reload();
+    }
+
+    /// The window asks for a page again: the tab that is shown is no longer one that crashed.
+    fn leave_crash(&self) {
+        *self.view().shared.crashed.borrow_mut() = None;
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.

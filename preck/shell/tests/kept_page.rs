@@ -103,6 +103,7 @@ fn one_run(run: &str, folder: &Path, base: &str) {
         1.0,
         Url::parse(&start).expect("an address"),
         None,
+        false,
         Some(folder.to_owned()),
     )
     .unwrap_or_else(|error| panic!("{}", error.0));

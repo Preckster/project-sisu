@@ -558,6 +558,7 @@ impl GStreamerPlayer {
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android") &&
             self.download_buffering_enabled.load(Ordering::Relaxed) &&
+            !crate::in_media_process() &&
             ensure_download_directory()
         {
             // Set player to perform progressive downloading. This will make the
@@ -597,6 +598,18 @@ impl GStreamerPlayer {
         player
             .set_config(config)
             .map_err(|e| PlayerError::Backend(e.to_string()))?;
+
+        if self.audio_renderer.is_none() && crate::in_media_process() {
+            // The sound is dropped at the clock's pace; the pipe to a process that has the
+            // device is a later step (issue #460).
+            let audio_sink = gstreamer::ElementFactory::make("fakesink")
+                .property("sync", true)
+                .build()
+                .map_err(|error| {
+                    PlayerError::Backend(format!("fakesink creation failed: {error:?}"))
+                })?;
+            pipeline.set_property("audio-sink", &audio_sink);
+        }
 
         if let Some(ref audio_renderer) = self.audio_renderer {
             let audio_sink =

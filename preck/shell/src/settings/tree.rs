@@ -390,14 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn forty_three_things_have_a_place_in_some_build() {
-        // Thirty settings, four lists and ten lines, buttons and pages (section 3.3).
-        assert_eq!(shown_things().count(), 44);
+    fn forty_five_things_have_a_place_in_some_build() {
+        // Thirty-one settings, four lists and ten lines, buttons and pages (section 3.3).
+        assert_eq!(shown_things().count(), 45);
         assert_eq!(
             shown_things()
                 .filter(|thing| thing.kind == Kind::Setting)
                 .count(),
-            30
+            31
         );
         assert_eq!(
             shown_things()
@@ -408,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_things_can_send_something_or_tell_a_site_something() {
-        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 18);
+    fn nineteen_things_can_send_something_or_tell_a_site_something() {
+        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 19);
     }
 
     #[test]

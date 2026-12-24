@@ -49,7 +49,7 @@ This is the list for the privacy notice. All of it stays on this computer.
 | What | Kept | Until | "Clear browsing data" |
 | --- | --- | --- | --- |
 | Cookies with an expiry date | yes | that date, at most 400 days from when the site set them | "Cookies and site data" |
-| Cookies without one (session cookies) | while the window is open | the window closes | the same |
+| Cookies without one (session cookies) | while the window is open | the window closes, also when "the tabs of last time" are opened again | the same |
 | `localStorage` | yes | cleared by the person or the site | the same |
 | `sessionStorage` | while its tab is open | the tab or the window closes | the same |
 | The list of sites that asked for encrypted connections only | yes | the time the site gave | the same: the whole list |

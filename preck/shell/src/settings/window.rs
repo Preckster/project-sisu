@@ -14,7 +14,7 @@
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
-//! search engine, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
 //! shown: it opens the page that `--licences` opens, in the window (issue #179).
@@ -48,6 +48,7 @@ pub const SHOWN: &[&str] = &[
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
     // The system's location service is a choice only where this browser has one to ask (rules LS1
@@ -234,7 +235,7 @@ impl Loaded {
             notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
         }
         Facts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::version::version().to_owned(),
             folder: String::new(),
             data_folder: self.store.as_ref().map(|store| {
                 std::path::absolute(store.directory())
@@ -248,6 +249,7 @@ impl Loaded {
             file_lines: fixed::unread_lines(&self.fixed),
             notices,
             contrast_theme: false,
+            system_less_motion: false,
         }
     }
 }
@@ -282,6 +284,12 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
         .parse()
         .unwrap_or(100.0);
     (percent / 100.0).clamp(1.0, 2.0)
+}
+
+/// Whether web pages are told that the person wants less motion (the setting
+/// `accessibility.motion_pages`).
+pub fn asks_less_motion(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "accessibility.motion_pages") == "on"
 }
 
 /// The zoom of web pages: the setting `accessibility.zoom`, as a factor (rule EY4).
@@ -376,6 +384,13 @@ mod tests {
     use super::*;
     use crate::settings::tree::thing;
 
+    /// Issue #963: About says what `--version` says.
+    #[test]
+    fn about_is_given_the_version_of_this_build() {
+        let loaded = load(None, None, &BTreeSet::new());
+        assert_eq!(loaded.facts().version, crate::version::version());
+    }
+
     #[test]
     fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {
         use crate::settings::page::{OpenAt, Page, Stop};
@@ -399,6 +414,29 @@ mod tests {
         // The press is taken once; the profile is not touched by it.
         assert!(page.take_pressed().is_empty());
         assert_eq!(page.profile, Profile::new(&context));
+    }
+
+    #[test]
+    fn less_motion_is_shown_in_accessibility_and_pressing_it_turns_it_on() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::Accessibility);
+        let switch = Stop::Thing("accessibility.motion_pages");
+        assert!(
+            page.stops().contains(&switch),
+            "Accessibility does not show the switch"
+        );
+        assert!(!asks_less_motion(&page.profile, &context));
+        page.click(switch);
+        assert!(asks_less_motion(&page.profile, &context));
     }
 
     #[test]

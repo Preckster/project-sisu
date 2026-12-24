@@ -154,7 +154,8 @@ impl App {
             .profile
             .as_ref()
             .map(|folder| folder.join(data_folder::WEBSITES));
-        match Engine::with_storage(wake, size, 1.0, start, hook, storage) {
+        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        match Engine::with_storage(wake, size, 1.0, start, hook, less_motion, storage) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);
