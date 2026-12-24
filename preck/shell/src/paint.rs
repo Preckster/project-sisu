@@ -442,11 +442,7 @@ impl Paint {
             let mut style = tool(theme, status);
             style.border = Border {
                 color: self.colour(Role::Ring),
-                width: if focused {
-                    look::RING_WIDTH
-                } else {
-                    0.0
-                },
+                width: if focused { look::RING_WIDTH } else { 0.0 },
                 radius: look::BUTTON_RADIUS.into(),
             };
             style
