@@ -1368,6 +1368,10 @@ impl ScriptThread {
                 // > in the relative high resolution time given frameTimestamp and doc's
                 // > relevant global object as the timestamp.
                 document.run_the_animation_frame_callbacks(cx);
+                // Animations started by the steps above share the time of this frame.
+                document
+                    .script_animations()
+                    .run_pending_tasks(cx, &document);
             }
 
             // Run the resize observer steps. Note that this can cause a reflow
