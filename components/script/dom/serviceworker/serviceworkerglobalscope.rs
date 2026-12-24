@@ -288,6 +288,8 @@ impl ServiceWorkerGlobalScope {
                 worker_url,
                 runtime,
                 from_devtools_receiver,
+                closing.clone(),
+                // Only the drop of its registration sets the flag from outside.
                 closing,
                 #[cfg(feature = "webgpu")]
                 Arc::new(IdentityHub::default()),
