@@ -23,12 +23,12 @@ import sys
 import time
 from pathlib import Path
 
-import measure
+import measure  # type: ignore[import-not-found]
 
 SCRIPTS = {
     "opened": (
         "const inner = frame.contentDocument; inner.open();"
-        "inner.write('<p>written<script>history.replaceState(1, \"\", location.href);"
+        'inner.write(\'<p>written<script>history.replaceState(1, "", location.href);'
         "parent.done(location.href, history.state);<\\/script>'); inner.close();"
     ),
     "fragment": (

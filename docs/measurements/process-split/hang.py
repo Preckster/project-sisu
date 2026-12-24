@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-import measure
+import measure  # type: ignore[import-not-found]
 
 LOAD_MS = 30000
 

@@ -15,23 +15,28 @@ split and the lockdown are off by default; the figures are for deciding when tha
 - **Acceptable is** at most twice the memory of one process with ten tabs of ten sites, and at most 100 ms more
   to the first page.
 - **Memory:** ten target sites are inside the limit on both systems (x 1.35 on Linux, x 1.37 on Windows; with
-  the lockdown x 1.41 and x 1.37). Ten very small pages are just outside it on Windows (x 2.07), where the
-  process of the first `about:blank` weighs most.
+  the lockdown x 1.41 and x 1.37). Ten very small pages are inside it on Linux (x 1.56) and just outside it on
+  Windows (x 2.07), where the process of the first `about:blank` weighs most.
+- **Time:** the first page is inside the limit on both systems: 12 ms more on Linux with the split and 17 ms
+  with the lockdown, and not slower on Windows.
 - **Different sites never share a process**, whatever the number of tabs: that would give up what the split is
   for.
-- **The split becomes the default first**, and not before a tab stops keeping the process of every site that it
-  has left (#1170).
-- **The lockdown follows**, and not before the hang of site 22 (below) is explained.
+- **The split becomes the default first**, when what honest pages need is done, and not before a tab stops
+  keeping the process of every site that it has left (#1170).
+- **The lockdown follows**, when its hardening is done. The hang of site 22 (below) is a fault of its own (#1268)
+  and holds up neither default, unless its cause turns out to be the lockdown.
+
+**Not measured yet:** the web platform tests in the three modes, which issue #942 asks for as well.
 
 ## How it was measured
 
 A release build of `servoshell` without GStreamer, as a published build is, of `dev` at `97fa5edbe2`,
 without a window (`--headless`) and with software rendering. The scripts are in
 [`process-split/`](process-split/): `job.sh` builds and runs, `measure.py` measures, `tables.py` makes the
-tables, `wpt.sh` runs the web platform tests.
+tables. `wpt.sh` is for the web platform tests and has not been run yet.
 
 The modes take turns inside each round and a different one begins each time, so that a slow moment of the
-machine does not fall on one mode only. Each figure is the median, with the smallest and the largest.
+machine does not fall on one mode only. Each figure is the median of the rounds.
 
 | What | How | Rounds |
 | --- | --- | ---: |
@@ -70,6 +75,17 @@ Medians in MiB; the factor compares with one process.
 
 Most of the processes belong to frames: on Linux site 22 alone had 46 and 48 with the split.
 
+**Small pages, Linux** (three rounds):
+
+| | One process | Split | | Split with lockdown | | Processes, split |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 tab | 232 | 258 | x 1.11 | 258 | x 1.11 | 3 |
+| 5 tabs, a site each | 284 | 386 | x 1.36 | 387 | x 1.36 | 11 |
+| 10 tabs, a site each | 340 | 528 | x 1.56 | 530 | x 1.56 | 21 |
+| 20 tabs, a site each | 443 | 813 | x 1.84 | 822 | x 1.86 | 41 |
+| 20 tabs, all on one site | 442 | 817 | x 1.85 | 820 | x 1.86 | 41 |
+| one page, frames of ten sites | 336 | 467 | x 1.39 | 471 | x 1.40 | 13 |
+
 **Small pages, Windows** (three rounds, which differ by 3 MiB at most):
 
 | | One process | Split | | Split with lockdown | | Processes, split |
@@ -85,35 +101,51 @@ Most of the processes belong to frames: on Linux site 22 alone had 46 and 48 wit
 - **Tabs on the same site do not share a process.** Twenty tabs on one site take as many processes as twenty
   sites: the engine looks for a process of the same site only within one tab's group
   (`get_event_loop_for_new_pipeline`), and every tab here was a group of its own.
-- Every tab has a second process, that of its first `about:blank`, of about 10 MiB.
+- Every tab has a second process, that of its first `about:blank`, of about 10 MiB on Windows.
 
-**One tab that goes through ten sites, Windows**, by the number of left pages that the history keeps alive:
+**One tab that goes through ten sites**, by the number of left pages that the history keeps alive:
 
-| Pages kept | One process | Split | | Processes, split |
-| --- | ---: | ---: | ---: | ---: |
-| 20 (today) | 130 | 218 | x 1.67 | 12 |
-| 20, without the first `about:blank` | 128 | 207 | x 1.62 | 11 |
-| 3 | 90 | 118 | x 1.32 | 5 |
-| 0 | 68 | 77 | x 1.13 | 2 |
+| Pages kept | Linux, one process | Linux, split | | Windows, one process | Windows, split | | Processes, split |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 (today) | 305 | 421 | x 1.38 | 130 | 218 | x 1.67 | 12 |
+| 20, without the first `about:blank` | 300 | 409 | x 1.36 | 128 | 207 | x 1.62 | 11 |
+| 3 | 273 | 310 | x 1.14 | 90 | 118 | x 1.32 | 5 |
+| 0 | 251 | 253 | x 1.01 | 68 | 77 | x 1.13 | 2 |
 
-## Time and input, Windows
+## Time
 
-The clock of this run went in steps of about 16 ms, so smaller differences mean nothing. (The script has a
-finer clock since.) Medians in ms:
+Medians in ms. The clock of the Windows run went in steps of about 16 ms, so smaller differences mean nothing
+there. (The script has a finer clock since.)
 
-| | One process | Split | Split with lockdown |
-| --- | ---: | ---: | ---: |
-| Start to first page | 125 | 62 | 47 |
-| New tab | 109 | 109 | 94 |
-| Link to another site | 62 | 47 | 47 |
-| Link to the same site | 47 | 16 | 16 |
+| | Linux, one process | Split | Split with lockdown | Windows, one process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Start to first page | 113 | 125 | 130 | 125 | 62 | 47 |
+| New tab | 52 | 121 | 128 | 109 | 109 | 94 |
+| Link to another site | 25 | 68 | 71 | 62 | 47 | 47 |
+| Link to the same site | 18 | 15 | 16 | 47 | 16 | 16 |
 
-The split is not slower in any of the four. That one process is *slower* was not expected, and its cause is
-not known: its starts took either about 46 or 125 ms, nothing between. This is no promise that the split
-makes pages faster.
+On Linux a page that needs a new process comes about 45 to 75 ms later, and one that stays in its process does
+not. On Windows the split is not slower in any of the four. That one process is *slower* there was not expected,
+and its cause is not known: its starts took either about 46 or 125 ms, nothing between. This is no promise that
+the split makes pages faster.
 
-Scrolling and typing on three heavy sites: the median time of one action differs by 16 ms at most, one step
-of the clock.
+## Scrolling and typing
+
+Medians in ms for one turn of the wheel and for one letter, as WebDriver sees them:
+
+| | Linux, one process | Split | Split with lockdown | Windows, one process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scrolling, site 7 | 75 | 109 | 110 | 109 | 109 | 109 |
+| Typing, site 7 | 121 | **226** | **227** | 203 | 219 | 218 |
+| Scrolling, site 17 | 23 | 24 | 26 | 40 | 32 | 31 |
+| Typing, site 17 | 53 | 52 | 53 | 63 | 63 | 63 |
+| Scrolling, site 45 | 18 | 19 | 19 | 31 | 31 | 31 |
+| Typing, site 45 | 158 | 158 | 158 | 31 | 31 | 31 |
+
+**On Linux a very long page (site 7) reacts more slowly with the split**: a letter takes 105 ms more, and while
+typing the time from one frame to the next grows from 30 to 52 ms. All three rounds agree. The other two sites
+show no difference. On Windows the same page is about as slow in one process as it is on Linux with the split. The
+cause has not been looked for, and no limit was set for it before the measurement.
 
 ## Target sites
 
@@ -135,11 +167,18 @@ answered no script.
 On Windows it came in one process too, so a hang there needs neither the split nor the lockdown. Whether the
 hang on Linux has the same cause is not known, and two visits are too few to say whether the lockdown makes it
 more frequent. As the tenth tab of the memory measurement the same site loaded in every round, in all modes and
-on both systems. The cause is not known; `process-split/hang.py` is there to look for it on Linux.
+on both systems. The cause is looked for in #1268, with `process-split/hang.py`. The script's own web server has
+no part in it: target sites are loaded from the network.
 
 With the split, a single site takes between x 1.04 and x 1.40 the memory of one process on Linux. On Windows it
 is x 0.90 to x 1.40, and x 2.11 for site 12, which has about 40 frames and took 51 and 71 processes there. Its
 two visits with the split differ by almost 400 MiB.
+
+**Refused by the broker.** In 4 of the 288 visits with content processes a message was refused because the
+process did not hold the origin or address that it named: one visit to site 12 and three to site 22. One honest
+case follows from the code: `document.open()` gives a frame at `about:blank` the address of the page that wrote
+it, the first process is not told, and it then refuses the frame's `history.replaceState()`. Whether that is what
+these sites did is not known; `process-split/refusals.py` tries it, and has not run yet.
 
 ## What the figures do not say
 
