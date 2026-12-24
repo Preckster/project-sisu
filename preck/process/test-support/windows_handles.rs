@@ -39,10 +39,14 @@ pub struct Held {
     /// asked. For a thread, whether it is one of the process's own.
     pub name: String,
     pub access: u32,
+    /// Whether the process that asks holds a handle of the same object. `false` also for a
+    /// handle that cannot be copied, of which this cannot be asked.
+    pub shared: bool,
 }
 
 /// An entry of the answer to [`THE_HANDLES_OF_A_PROCESS`].
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Entry {
     value: usize,
     handle_count: usize,
@@ -74,14 +78,36 @@ impl Text {
     }
 }
 
-fn of_ntdll(name: &CStr) -> unsafe extern "system" fn() -> isize {
-    let library: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
-    // SAFETY: the names end in a zero, and `ntdll.dll` is loaded in every process.
+type CompareObjects = unsafe extern "system" fn(RawHandle, RawHandle) -> i32;
+
+/// A function of a library that is loaded in every process. The library's name ends in a zero.
+fn of_a_library(library: &str, name: &CStr) -> unsafe extern "system" fn() -> isize {
+    assert!(library.ends_with('\0'));
+    let library: Vec<u16> = library.encode_utf16().collect();
+    // SAFETY: the names end in a zero, and the library is loaded in every process.
     #[allow(unsafe_code)]
     unsafe {
         GetProcAddress(GetModuleHandleW(library.as_ptr()), name.as_ptr().cast())
-            .expect("a function of ntdll.dll")
+            .expect("a function of a library of Windows")
     }
+}
+
+/// The handles of `process`, as Windows lists them.
+fn entries(process: RawHandle, query_process: QueryProcess) -> io::Result<Vec<Entry>> {
+    let answer = ask(|buffer, size, needed| {
+        // SAFETY: `process` is a process handle and `buffer` is writable for `size` bytes.
+        #[allow(unsafe_code)]
+        unsafe {
+            query_process(process, THE_HANDLES_OF_A_PROCESS, buffer, size, needed)
+        }
+    })?;
+    // SAFETY: the answer is a count, a word that is not used, and that many entries.
+    #[allow(unsafe_code)]
+    let entries = unsafe {
+        let base = answer.as_ptr().cast::<usize>();
+        slice::from_raw_parts(base.add(2).cast::<Entry>(), *base)
+    };
+    Ok(entries.to_vec())
 }
 
 /// Ask until the buffer is long enough. Words of 64 bits, so that it is aligned for the
@@ -169,31 +195,34 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
     #[allow(unsafe_code)]
     let (query_process, query_object) = unsafe {
         (
-            mem::transmute::<unsafe extern "system" fn() -> isize, QueryProcess>(of_ntdll(
+            mem::transmute::<unsafe extern "system" fn() -> isize, QueryProcess>(of_a_library(
+                "ntdll.dll\0",
                 c"NtQueryInformationProcess",
             )),
-            mem::transmute::<unsafe extern "system" fn() -> isize, QueryObject>(of_ntdll(
+            mem::transmute::<unsafe extern "system" fn() -> isize, QueryObject>(of_a_library(
+                "ntdll.dll\0",
                 c"NtQueryObject",
             )),
         )
     };
     let types = types(query_object)?;
-    let answer = ask(|buffer, size, needed| {
-        // SAFETY: `process` is a process handle and `buffer` is writable for `size` bytes.
-        #[allow(unsafe_code)]
-        unsafe {
-            query_process(process, THE_HANDLES_OF_A_PROCESS, buffer, size, needed)
-        }
-    })?;
-    // SAFETY: the answer is a count, a word that is not used, and that many entries.
+    // SAFETY: the function has this signature.
     #[allow(unsafe_code)]
-    let entries = unsafe {
-        let base = answer.as_ptr().cast::<usize>();
-        slice::from_raw_parts(base.add(2).cast::<Entry>(), *base)
+    let same_object = unsafe {
+        mem::transmute::<unsafe extern "system" fn() -> isize, CompareObjects>(of_a_library(
+            "kernelbase.dll\0",
+            c"CompareObjectHandles",
+        ))
     };
+    // What this process holds itself, listed before any handle of the other one is copied
+    // here.
+    // SAFETY: a plain call.
+    #[allow(unsafe_code)]
+    let this_process = unsafe { GetCurrentProcess() };
+    let own = entries(this_process, query_process)?;
 
     let mut held = Vec::new();
-    for entry in entries {
+    for entry in entries(process, query_process)? {
         let kind = types
             .iter()
             .find(|(index, _)| *index == entry.type_index)
@@ -215,12 +244,23 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
                 DUPLICATE_SAME_ACCESS,
             )
         };
+        let mut shared = false;
         let name = if copied == 0 {
             "(cannot be copied)".to_owned()
         } else {
             // SAFETY: the call above made this handle for this process.
             #[allow(unsafe_code)]
             let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+            // A number of the list that the copy has now was closed since the list was made.
+            shared = own.iter().any(|mine| {
+                let mine = mine.value as RawHandle;
+                // SAFETY: the call compares two handles; a number that is no handle any more
+                // gives "not the same".
+                #[allow(unsafe_code)]
+                let same = mine != copy.as_raw_handle() &&
+                    unsafe { same_object(mine, copy.as_raw_handle()) } != 0;
+                same
+            });
             if kind == "Thread" {
                 // SAFETY: the handle is that of a thread.
                 #[allow(unsafe_code)]
@@ -238,6 +278,7 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
             kind,
             name,
             access: entry.access,
+            shared,
         });
     }
     Ok(held)

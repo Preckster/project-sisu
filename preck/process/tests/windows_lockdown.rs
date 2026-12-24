@@ -55,10 +55,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::windows_lockdown_probe::{
-    A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE, A_MESSAGE_TO_THE_FIRST_PROCESS,
-    A_TOKEN, Answer, CHANNELS_ASKED_FOR, CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF,
-    CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, HOLD,
-    NO_CHANNELS, NO_TOKEN, Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
+    A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE,
+    A_MESSAGE_FROM_THE_USERS_DESKTOP, A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer,
+    CHANNELS_ASKED_FOR, CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF, CHANNELS_TIMED, DONE,
+    FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, HOLD, NO_CHANNELS, NO_TOKEN, Probe,
+    Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
     THE_PRIVILEGES_OF_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
     THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
 };
@@ -1201,6 +1202,22 @@ fn not_as_required_of_the_desktop_and_the_privileges(
                 },
                 _ => {},
             }
+            // The way back: a child that may move a thread to the user's desktop posts from
+            // there. Under `low` it is there already, which shows that the question is asked;
+            // under `--sandbox` it has to be refused. What `low,desktop` answers is printed
+            // and written in section 5.13 of the design.
+            let back = finding(findings, A_MESSAGE_FROM_THE_USERS_DESKTOP);
+            let as_required = match *description {
+                "low" => back == Some("works"),
+                AS_SANDBOX => back.is_some_and(|answer| answer.starts_with("refused")),
+                _ => true,
+            };
+            if !as_required {
+                wrong.lines.push(format!(
+                    "desktop and privileges|{how}, under {description} a message from the \
+                     user's desktop is {back:?}"
+                ));
+            }
         }
     }
     if desktops.len() != 1 {
@@ -1436,6 +1453,19 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
     ("File", "(the working directory)"),
 ];
 
+/// What a child may hold that the first process holds too: the object itself, and not one like
+/// it. The directories are Windows' own, which every process opens; the files that cannot be
+/// named are standard output and standard error; and of the pipes, those of the launcher.
+/// Everything else on the list above has to be the child's own: an entry there is a type and a
+/// name, which an object of the first process can have as well.
+const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
+    ("Directory", r"\KnownDlls"),
+    ("Directory", r"\Sessions\N\BaseNamedObjects"),
+    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    ("File", "(cannot be asked)"),
+    ("File", "(no answer)"),
+];
+
 /// Standard output and standard error, which are pipes of the test's own: the question for
 /// their names is not answered. Such an answer says nothing about the file, so these are
 /// counted, and a child holds no more than the two.
@@ -1504,10 +1534,19 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
 
         for handle in &held {
             println!(
-                "handle|{description}|{}|{}|{:#x}",
-                handle.kind, handle.name, handle.access
+                "handle|{description}|{}|{}|{:#x}|{}",
+                handle.kind,
+                handle.name,
+                handle.access,
+                if handle.shared { "shared" } else { "own" }
             );
         }
+        // The question after the same object works: the child has the standard output of this
+        // process, or a directory that both have open.
+        assert!(
+            held.iter().any(|handle| handle.shared),
+            "no handle under {description} is of an object that this process holds too"
+        );
         // The question works: the child holds its pipes, and events of its start-up.
         for kind in ["File", "Event"] {
             assert!(
@@ -1518,6 +1557,16 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
         let mut not_named = 0;
         for handle in held {
             let name = as_written(&handle.name);
+            if handle.shared &&
+                !SHARED_WITH_THE_FIRST_PROCESS
+                    .iter()
+                    .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
+            {
+                not_listed.push(format!(
+                    "{description}: {} {name:?} is an object of the first process",
+                    handle.kind
+                ));
+            }
             if handle.kind == "File" && ["(cannot be asked)", "(no answer)"].contains(&&*name) {
                 not_named += 1;
                 continue;

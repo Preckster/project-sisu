@@ -84,11 +84,12 @@ mod windows {
 
     use crate::windows_lockdown_probe::{
         A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE,
-        A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer, CHANNELS_AT_STEP_TWO, CHANNELS_TIMED,
-        DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HOLD, NO_TOKEN, Probe, Report,
-        STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP, THE_PRIVILEGES_OF_THE_STARTING_TOKEN,
-        THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK,
-        THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
+        A_MESSAGE_FROM_THE_USERS_DESKTOP, A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer,
+        CHANNELS_AT_STEP_TWO, CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS,
+        FromChild, HOLD, NO_TOKEN, Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
+        THE_PRIVILEGES_OF_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
+        THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, THE_USERS_DESKTOP, Targets, WAITING,
+        many_bytes,
     };
 
     pub(crate) fn main() {
@@ -943,6 +944,48 @@ mod windows {
             THE_DESKTOP.to_owned(),
             name_of_the_desktop().unwrap_or_else(|error| outcome::<()>(Err(error))),
         );
+        // And last, the way back, on a thread of its own, which ends on the desktop that it
+        // moved to. So nothing else is asked from there.
+        let window = targets.window;
+        let (moved, posted) = thread::spawn(move || match to_the_users_desktop() {
+            Ok(()) => (
+                outcome(Ok(())),
+                outcome(post_a_message(window)),
+            ),
+            Err(error) => {
+                let refused = outcome::<()>(Err(error));
+                (refused.clone(), refused)
+            },
+        })
+        .join()
+        .unwrap_or_else(|_| ("panicked".to_owned(), "panicked".to_owned()));
+        found(THE_USERS_DESKTOP.to_owned(), moved);
+        found(A_MESSAGE_FROM_THE_USERS_DESKTOP.to_owned(), posted);
+    }
+
+    /// Open the desktop `Default`, which is the user's, and move this thread there. The handle
+    /// is left to the end of the process: a desktop that a thread is on cannot be closed.
+    fn to_the_users_desktop() -> io::Result<()> {
+        type Open = unsafe extern "system" fn(*const u16, u32, i32, u32) -> *mut c_void;
+        type Move = unsafe extern "system" fn(*mut c_void) -> i32;
+        /// `DESKTOP_READOBJECTS`, `DESKTOP_CREATEWINDOW` and `DESKTOP_WRITEOBJECTS`.
+        const RIGHTS: u32 = 0x0001 | 0x0002 | 0x0080;
+        let open = of_the_window_system(c"OpenDesktopW")?;
+        let move_to = of_the_window_system(c"SetThreadDesktop")?;
+        // SAFETY: `OpenDesktopW` and `SetThreadDesktop` have these signatures, and the name
+        // ends in a zero.
+        #[allow(unsafe_code)]
+        unsafe {
+            let open = mem::transmute::<Found, Open>(open);
+            let desktop = open(wide("Default").as_ptr(), 0, 0, RIGHTS);
+            if desktop.is_null() {
+                return last_error();
+            }
+            if mem::transmute::<Found, Move>(move_to)(desktop) == 0 {
+                return last_error();
+            }
+        }
+        Ok(())
     }
 
     /// Post a message to `window`.
