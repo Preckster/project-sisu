@@ -13,12 +13,9 @@
 mod common;
 
 use std::cell::RefCell;
-use std::io::Cursor;
 use std::path::Path;
 use std::rc::Rc;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use servo::WebViewBuilder;
 use url::Url;
 
@@ -52,8 +49,10 @@ fn emoji_are_drawn_in_colour() {
             Some(true),
         ),
     ];
+    // The background is the root's: the helper below colours the body's, which has no height
+    // here and, beside a root's background, does not paint the whole picture.
     let mut page = String::from(
-        "<!DOCTYPE html><meta charset=\"utf-8\"><style>body { margin: 0; background: white; \
+        "<!DOCTYPE html><meta charset=\"utf-8\"><style>html { background: white; } body { margin: 0; \
          color: black; font-size: 96px; } div { position: absolute; width: 160px; height: 160px; \
          line-height: 160px; text-align: center; white-space: nowrap; }</style>",
     );
@@ -103,20 +102,6 @@ fn emoji_are_drawn_in_colour() {
         if coloured.is_some_and(|coloured| coloured != (count > COLOURED)) {
             wrong.push(format!("{what}: {count} coloured pixels"));
         }
-    }
-    if !wrong.is_empty() {
-        // The picture, to be read from the log of a failed run.
-        let mut png = Cursor::new(Vec::new());
-        image
-            .write_to(&mut png, image::ImageFormat::Png)
-            .expect("the picture should be encoded");
-        println!(
-            "{}x{}, corner pixel {:?}, picture: {}",
-            image.width(),
-            image.height(),
-            image.get_pixel(image.width() - 1, image.height() - 1),
-            BASE64_STANDARD.encode(png.into_inner())
-        );
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }

@@ -299,7 +299,9 @@ impl PlatformFontMethods for PlatformFont {
 
         // For a font of layered colour glyphs (Segoe UI Emoji) this flag leaves rotations and
         // skews to WebRender's shader: a colour glyph cannot be rasterized already rotated.
-        if self.table_for_tag(Tag::new(b"COLR")).is_some() {
+        if self.table_for_tag(Tag::new(b"COLR")).is_some() &&
+            self.table_for_tag(Tag::new(b"CPAL")).is_some()
+        {
             flags |= FontInstanceFlags::EMBEDDED_BITMAPS;
         }
 
