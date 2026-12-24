@@ -7871,13 +7871,13 @@ where
         })
     }
 
-    /// Whether `pipeline_id` gives its process its web view (docs/design/process-broker.md, check
-    /// 42).
     /// The address of the tab that `pipeline_id` is in (check 45).
     pub(crate) fn tab_page_of(&self, pipeline_id: PipelineId) -> Option<TabPage> {
         self.pipelines.get(&pipeline_id)?.tab_page.clone()
     }
 
+    /// Whether `pipeline_id` gives its process its web view (docs/design/process-broker.md, check
+    /// 42).
     fn belongs_to_its_tab(&self, pipeline_id: PipelineId) -> bool {
         belongs_to_its_tab(pipeline_id, |page| self.place_in_tab(page))
     }
