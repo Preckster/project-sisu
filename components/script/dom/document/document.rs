@@ -1273,6 +1273,8 @@ impl Document {
         // finished loading.
         self.system_visibility_state_changed(cx);
 
+        self.notify_embedder_of_load_status_on_reactivation();
+
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
         }
@@ -1683,6 +1685,30 @@ impl Document {
             ));
             self.maybe_fetch_fallback_favicon();
         }
+    }
+
+    /// Say how far the load of a page is that is shown again from the history. The embedder
+    /// still holds what was said of the page it takes the place of. That one may have been left
+    /// while it loaded, and then it says nothing more, because its tasks wait while it is away
+    /// (issue #1370).
+    fn notify_embedder_of_load_status_on_reactivation(&self) {
+        if !self.window().is_top_level() {
+            return;
+        }
+        // A page that `document.open()` was called on after its load is "loading" for good.
+        let status = if self.completely_loaded() ||
+            self.ready_state.get() == DocumentReadyState::Complete
+        {
+            LoadStatus::Complete
+        } else if self.loader().aborted() {
+            LoadStatus::Stopped
+        } else {
+            LoadStatus::Started
+        };
+        self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+            self.webview_id(),
+            status,
+        ));
     }
 
     /// Set the `readyState` of this [`Document`] to `loading` for the purposes of the
