@@ -59,6 +59,24 @@ impl ConstellationProxy {
     }
 }
 
+/// Tells the content processes, through the constellation, whether the connection is still
+/// direct when the proxy preferences change (rule XP12 of `docs/design/proxy.md`).
+pub(crate) struct ProxyPreferences(pub(crate) ConstellationProxy);
+
+impl PreferencesObserver for ProxyPreferences {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        if changes
+            .iter()
+            .any(|(name, _)| name.starts_with("network_proxy_"))
+        {
+            self.0
+                .send(EmbedderToConstellationMessage::SetConnectionIsDirect(
+                    net::door::configured_as_direct(),
+                ));
+        }
+    }
+}
+
 impl PreferencesObserver for ConstellationProxy {
     fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
         self.send(EmbedderToConstellationMessage::PreferencesUpdated(

@@ -28,7 +28,7 @@ use style::bloom::each_relevant_element_hash;
 use style::context::SharedStyleContext;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::dom::{LayoutIterator, TDocument, TElement, TNode, TShadowRoot};
-use style::properties::{ComputedValues, PropertyDeclarationBlock};
+use style::properties::{ComputedValues, Importance, PropertyDeclarationBlock};
 use style::selector_parser::{
     AttrValue as SelectorAttrValue, Lang, NonTSPseudoClass, PseudoElement, RestyleDamage,
     SelectorImpl, extended_filtering,
@@ -193,11 +193,28 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
     ) -> Option<Arc<StyleLocked<PropertyDeclarationBlock>>> {
         let node = self.as_node();
         let document = node.owner_doc();
-        context.animations.get_animation_declarations(
+        let css_animations = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(node.opaque()),
             context.current_time_for_animations,
             &document.shared_style_locks().author,
-        )
+        );
+        let Some(script) = self.element.script_animation_values() else {
+            return css_animations;
+        };
+        let Some(css_animations) = css_animations else {
+            return Some(script.clone());
+        };
+        // The values of script animations go on top of the ones of CSS animations.
+        let lock = &document.shared_style_locks().author;
+        let block = {
+            let guard = lock.read();
+            let mut block = css_animations.read_with(&guard).clone();
+            for declaration in script.read_with(&guard).declarations() {
+                block.push(declaration.clone(), Importance::Normal);
+            }
+            block
+        };
+        Some(Arc::new(lock.wrap(block)))
     }
 
     fn transition_rule(
@@ -380,9 +397,10 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         // This is not used for pseudo elements currently so we can use the non-pseudo key.
         let key = AnimationSetKey::new_for_non_pseudo(self.as_node().opaque());
         self.may_have_animations() &&
-            context
-                .animations
-                .has_active_animations_or_transitions(&key)
+            (self.element.script_animation_values().is_some() ||
+                context
+                    .animations
+                    .has_active_animations_or_transitions(&key))
     }
 
     fn has_css_animations(

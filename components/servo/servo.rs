@@ -85,7 +85,7 @@ use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectReq
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
 use crate::javascript_evaluator::JavaScriptEvaluator;
 use crate::network_manager::NetworkManager;
-use crate::proxies::ConstellationProxy;
+use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
@@ -381,6 +381,11 @@ impl ServoInner {
         }
 
         self.paint.borrow_mut().perform_updates();
+        if self.paint.borrow().take_drawing_stopped() {
+            self.delegate
+                .borrow()
+                .notify_error(ServoError::DrawingStopped);
+        }
         self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
@@ -1155,6 +1160,8 @@ impl Servo {
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
 
+        prefs::add_observer(Box::new(ProxyPreferences(constellation_proxy.clone())));
+
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             prefs::add_observer(Box::new(constellation_proxy.clone()));
@@ -1219,6 +1226,15 @@ impl Servo {
     ///   - Maybe update the rendered `Paint` output, but *without* swapping buffers.
     pub fn spin_event_loop(&self) {
         self.0.spin_event_loop();
+    }
+
+    /// Ends the drawing thread that draws `webview`, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_thread_for_testing(&self, webview: &WebView) {
+        self.0
+            .paint
+            .borrow()
+            .break_drawing_thread_for_testing(webview.id());
     }
 
     /// Runs the conformance checks of the SQL implementation used for storage on a

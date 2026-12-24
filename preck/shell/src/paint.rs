@@ -18,6 +18,7 @@ use iced::widget::{button, checkbox, container, radio, text_editor, text_input, 
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
+use crate::tab::group::Colour;
 
 #[cfg(test)]
 thread_local! {
@@ -30,11 +31,27 @@ thread_local! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Paint {
     colours: Colours,
+    /// Whether the ring of the keyboard is drawn (`focus::led_by_keyboard`).
+    rings: bool,
 }
 
 impl Paint {
     pub fn new(colours: Colours) -> Paint {
-        Paint { colours }
+        Paint {
+            colours,
+            rings: true,
+        }
+    }
+
+    /// The same colours, with the ring of the keyboard drawn or not.
+    #[must_use]
+    pub fn with_rings(self, rings: bool) -> Paint {
+        Paint { rings, ..self }
+    }
+
+    /// Whether the ring of the keyboard is drawn.
+    pub fn rings(&self) -> bool {
+        self.rings
     }
 
     pub fn colour(&self, role: Role) -> Color {
@@ -158,6 +175,50 @@ impl Paint {
         }
     }
 
+    /// The band of an open group of tabs, in the group's pale colour. In high contrast there is
+    /// no colour: the group has an edge round it (rule GR12).
+    pub fn group_band(self, colour: Colour) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style::default();
+            if self.colours.high_contrast() {
+                style.border = self.edge(Role::Edge, look::GROUP_RADIUS);
+            } else {
+                style.background = Some(Background::Color(self.group_colour(colour, 1)));
+                style.border.radius = look::GROUP_RADIUS.into();
+            }
+            style
+        }
+    }
+
+    /// The label of a group: its name in the strong colour. A folded one has the pale colour
+    /// behind it, as it has no band. In high contrast the name is in the text's colour.
+    pub fn group_label(self, colour: Colour, folded: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style {
+                text_color: Some(self.colour(Role::Text)),
+                border: Border {
+                    radius: look::BUTTON_RADIUS.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            };
+            if !self.colours.high_contrast() {
+                style.text_color = Some(self.group_colour(colour, 0));
+                if folded {
+                    style.background = Some(Background::Color(self.group_colour(colour, 1)));
+                }
+            } else if folded {
+                style.border = self.edge(Role::Edge, look::BUTTON_RADIUS);
+            }
+            style
+        }
+    }
+
+    fn group_colour(&self, colour: Colour, which: usize) -> Color {
+        let [red, green, blue, opaque] = self.colours.group(colour as usize)[which];
+        Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
+    }
+
     /// A tab of the row. The one that is shown is raised out of the band, in the colour of the
     /// window with a soft shadow, and its name is bold, so that it is not told by a colour alone;
     /// the others are flat on the band. In high contrast every tab has its line and its face, and
@@ -206,8 +267,15 @@ impl Paint {
     }
 
     /// The ring that shows which control has the keyboard. It is there, transparent, when the
-    /// control does not have it, so that nothing moves when it does.
+    /// control does not have it, so that nothing moves when it does, and also when the pointer
+    /// put the keyboard there (issue #730).
     pub fn ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        self.field_ring(focused && self.rings)
+    }
+
+    /// The ring of what says that it is in use however the keyboard came there: a text field, and
+    /// the row of the suggestions that Enter goes to.
+    pub fn field_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
         #[cfg(test)]
         if focused {
             LIT.set(LIT.get() + 1);
@@ -286,7 +354,7 @@ impl Paint {
         let ring = self.ring(focused);
         move |theme| {
             let mut style = ring(theme);
-            if focused && !self.colours.high_contrast() {
+            if focused && self.rings && !self.colours.high_contrast() {
                 style.border.color = self.colour(self.bar_colours().1);
             }
             style
@@ -326,6 +394,15 @@ impl Paint {
                 border: self.edge(edge, radius),
                 ..button::Style::default()
             }
+        }
+    }
+
+    /// A link among words: no face and no line, in the colour of the text.
+    pub fn link(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, _| button::Style {
+            background: None,
+            text_color: self.colour(Role::Text),
+            ..button::Style::default()
         }
     }
 
@@ -403,6 +480,7 @@ impl Paint {
     /// rows stand as close as the design draws them; in high contrast too it has no other line,
     /// which the ring could be taken for.
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let focused = focused && self.rings;
         #[cfg(test)]
         if focused {
             LIT.set(LIT.get() + 1);
@@ -703,6 +781,30 @@ mod tests {
             high.category(true)(&theme, at_rest).background,
             Some(Background::Color(high.colour(Role::Button)))
         );
+    }
+
+    #[test]
+    fn without_the_keyboard_only_a_field_keeps_its_ring() {
+        for variant in Variant::ALL {
+            let clicked = paint(variant).with_rings(false);
+            let typed = paint(variant).with_rings(true);
+            let theme = typed.theme();
+            let ring = typed.colour(Role::Ring);
+            assert_eq!(clicked.ring(true)(&theme).border.color, Color::TRANSPARENT);
+            assert_eq!(typed.ring(true)(&theme).border.color, ring);
+            assert_eq!(clicked.field_ring(true)(&theme).border.color, ring);
+            assert_eq!(
+                clicked.field_ring(false)(&theme).border.color,
+                Color::TRANSPARENT
+            );
+            // A row of the menu has a line of its own for its ring.
+            let at_rest = button::Status::Active;
+            assert_eq!(clicked.menu_row(true)(&theme, at_rest).border.width, 0.0);
+            assert_eq!(
+                typed.menu_row(true)(&theme, at_rest).border.width,
+                look::RING_WIDTH
+            );
+        }
     }
 
     #[test]
