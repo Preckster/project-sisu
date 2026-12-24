@@ -117,6 +117,8 @@ mod page_area;
 mod page_input;
 mod permissions;
 mod pump;
+#[cfg(test)]
+mod question_tests;
 mod report;
 mod reveal;
 mod settings_page;
@@ -237,6 +239,8 @@ struct Survey {
     narrow: bool,
     /// The same for the row of tabs, which scrolls sideways when they do not fit.
     tab_scroll: f32,
+    /// The same for a site's question, which scrolls in a low window.
+    question_scroll: f32,
 }
 
 impl Survey {
@@ -266,6 +270,10 @@ impl Survey {
                     Some(Scrolls::Column) => self.side_scroll,
                     Some(Scrolls::Page) => self.scroll,
                     None => 0.0,
+                };
+                let moved = match part {
+                    Part::QuestionSentence | Part::QuestionAnswer(_) => self.question_scroll,
+                    _ => moved,
                 };
                 let moved_x = match part {
                     Part::Tab(_) | Part::Group(_) => self.tab_scroll,
@@ -312,6 +320,9 @@ impl Operation<Surveyed> for Survey {
         }
         if id == Some(&widget::Id::new(sidebar_view::SIDE_ID)) {
             self.side_scroll = translation.y;
+        }
+        if id == Some(&widget::Id::new(question_view::SCROLL_ID)) {
+            self.question_scroll = translation.y;
         }
         if id == Some(&tab_view::scroll_id()) {
             self.tab_scroll = translation.x;
@@ -846,6 +857,7 @@ pub fn run(options: Options) -> iced::Result {
         .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
+            min_size: Some(Size::from(crate::toolbar::MIN_WINDOW)),
             // AccessKit's adapter must be attached before the window is first shown, so on a
             // system that has one the window is opened hidden and shown once it is attached.
             visible: !bridge::HIDE_UNTIL_INSTALLED,
@@ -1252,12 +1264,14 @@ impl App {
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 self.window_height = height;
+                // The keyboard's place in a question stays in view.
+                let shown = self.reveal_question();
                 // The buttons of the title bar stand at the right edge: their places in the
                 // tree are looked for again.
                 if self.chrome.is_some() && self.access.attached {
-                    Task::batch([self.ask_maximised(), self.survey()])
+                    Task::batch([shown, self.ask_maximised(), self.survey()])
                 } else {
-                    self.ask_maximised()
+                    Task::batch([shown, self.ask_maximised()])
                 }
             },
             Message::Screenshot(screenshot) => {

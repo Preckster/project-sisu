@@ -88,6 +88,40 @@ pub(super) fn below<'a, Message: 'a>(
     column![rows, page].width(Fill).height(Fill)
 }
 
+/// Puts a site's question in its place: over the page, or, in a window that is `low`, given back
+/// to be put over everything below the toolbar ([`under_toolbar`]).
+pub(super) fn question<'a, Message: 'a>(
+    page: Stack<'a, Message>,
+    card: Element<'a, Message>,
+    low: bool,
+    inset: Padding,
+) -> (Stack<'a, Message>, Option<Element<'a, Message>>) {
+    let card = container(card)
+        .padding(look::GAP)
+        .align_left(Fill)
+        .align_top(Fill);
+    if low {
+        // Over the rows, it keeps the room that it has from the toolbar when there are none.
+        (page, Some(hung(card, self::inset(false))))
+    } else {
+        (page.push(hung(card, inset)), None)
+    }
+}
+
+/// What is below the toolbar's line, with `over` on top of the rows and the page: a site's
+/// question in a low window. The stack is there with and without it, so that what is under it
+/// keeps its state.
+pub(super) fn under_toolbar<'a, Message: 'a>(
+    below: impl Into<Element<'a, Message>>,
+    over: Option<Element<'a, Message>>,
+) -> Stack<'a, Message> {
+    let under = Stack::new().push(below).width(Fill).height(Fill);
+    match over {
+        Some(over) => under.push(over),
+        None => under,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iced::advanced::image::{self, Handle};

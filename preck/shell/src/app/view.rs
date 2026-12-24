@@ -125,6 +125,8 @@ impl App {
         .align_y(iced::Center);
         // Beside the site button, the question in a few words while one is open (rule PQ5), or
         // the label after a blocked request (rule PA6).
+        // In a narrow window the whole of a label gives way to its picture.
+        let width = self.window_width;
         if let Some(question) = &state.question {
             field = field.push(watch(
                 question_view::label(
@@ -133,6 +135,7 @@ impl App {
                     false,
                     question_view::QUESTION_LABEL_ID,
                     Message::QuestionLabel,
+                    question_view::picture(question.label, width, scale),
                 ),
                 close_menu.clone(),
             ));
@@ -144,6 +147,7 @@ impl App {
                     focus == Focus::Blocked,
                     question_view::BLOCKED_ID,
                     Message::BlockedLabel,
+                    question_view::picture(blocked, width, scale),
                 ),
                 close_menu.clone(),
             ));
@@ -196,16 +200,7 @@ impl App {
             ),
             outside.clone(),
         ));
-        let field = container(field)
-            .height(look::FIELD_HEIGHT)
-            .width(Fill)
-            .padding(look::EDGE_WIDTH)
-            .style(paint.address_box(focus == Focus::Address));
-        // The ring of the whole field, when the keyboard is in its text.
-        let field = container(field)
-            .width(Fill)
-            .padding(look::RING_WIDTH)
-            .style(paint.field_ring(focus == Focus::Address));
+        let field = address_box(paint, field, focus == Focus::Address);
 
         let toolbar = row![
             history(Command::Back, Icon::Back, look::ICON_HISTORY),
@@ -243,11 +238,7 @@ impl App {
             ),
             outside.filter(|message| !matches!(message, Message::CloseMenu)),
         ));
-        let toolbar: Element<'_, Message> = container(toolbar)
-            .id(widget::Id::new(TOOLBAR_ID))
-            .padding(look::TOOLBAR_PADDING)
-            .width(Fill)
-            .into();
+        let toolbar = toolbar_box(toolbar);
         // The line that moves along the toolbar's lower edge while a page loads, over the
         // toolbar and taking no room (NG1, NG2).
         let toolbar: Element<'_, Message> = if self.load.shows_the_line() {
@@ -481,22 +472,21 @@ impl App {
                 inset,
             ));
         }
+        // In a low window the question hangs over the rows under the toolbar too, unless the
+        // menu is open, which stands over the question.
+        let low = crate::toolbar::is_low(self.window_height) && state.menu.is_none();
+        let mut over_rows = None;
         if let Some(question) = &state.question {
             // The question hangs from the site button, under the toolbar, and does not stop the
             // page: a click outside it reaches the page (rule PK9).
-            page = page.push(page_area::hung(
-                container(question_view::card(
-                    paint,
-                    question,
-                    focus,
-                    Message::QuestionAnswer,
-                    crate::toolbar::rows_are_stacked(self.window_width),
-                ))
-                .padding(look::GAP)
-                .align_left(Fill)
-                .align_top(Fill),
-                inset,
-            ));
+            let card = question_view::card(
+                paint,
+                question,
+                focus,
+                Message::QuestionAnswer,
+                crate::toolbar::rows_are_stacked(self.window_width),
+            );
+            (page, over_rows) = page_area::question(page, card, low, inset);
         }
         if let Some(status) = state.status {
             // The refusal of an address that was typed stands under the address field, where
@@ -639,7 +629,7 @@ impl App {
         if let Some(bar) = find_bar {
             rows.push(watch(bar, close_menu));
         }
-        let below = page_area::below(rows, page.into());
+        let below = page_area::under_toolbar(page_area::below(rows, page.into()), over_rows);
         let rule = container(Space::new())
             .width(Fill)
             .height(look::EDGE_WIDTH)
@@ -709,6 +699,33 @@ impl App {
                 .into(),
         )
     }
+}
+
+/// The address field: what is in it, in its box, and the ring round the whole of it.
+pub(super) fn address_box<'a>(
+    paint: Paint,
+    parts: impl Into<Element<'a, Message>>,
+    focused: bool,
+) -> iced::widget::Container<'a, Message> {
+    let field = container(parts)
+        .height(look::FIELD_HEIGHT)
+        .width(Fill)
+        .padding(look::EDGE_WIDTH)
+        .style(paint.address_box(focused));
+    // The ring of the whole field, when the keyboard is in its text.
+    container(field)
+        .width(Fill)
+        .padding(look::RING_WIDTH)
+        .style(paint.field_ring(focused))
+}
+
+/// The toolbar round its row.
+pub(super) fn toolbar_box<'a>(row: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(row)
+        .id(widget::Id::new(TOOLBAR_ID))
+        .padding(look::TOOLBAR_PADDING)
+        .width(Fill)
+        .into()
 }
 
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its

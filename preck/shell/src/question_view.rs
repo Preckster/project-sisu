@@ -14,17 +14,21 @@
 //! until the keyboard is put there (rule PK5).
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, column, container, mouse_area, row, text, tooltip};
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::{button, center, column, container, mouse_area, row, scrollable, text, tooltip};
 use iced::{Element, Fill, Length, alignment};
 
 use crate::access::{Part, State};
 use crate::focus::{Focus, QuestionStop};
+use crate::icons::{Icon, Picture};
 use crate::look;
 use crate::paint::Paint;
 use crate::permission::{Answer, Question};
 
 /// The ids that the survey finds the places of the question and of the label by.
 pub const QUESTION_ID: &str = "question";
+/// The part of the question that scrolls in a window that is too low for all of it.
+pub const SCROLL_ID: &str = "question-scroll";
 pub const SENTENCE_ID: &str = "question-sentence";
 pub const BLOCKED_ID: &str = "blocked-label";
 pub const QUESTION_LABEL_ID: &str = "question-label";
@@ -63,34 +67,70 @@ fn ring<'a, M: 'a>(
         .style(paint.ring(focused))
 }
 
+/// The picture that stands for the words of a label where there is no room for them, chosen by
+/// what the words are about: "Use your location?", "Location blocked", "No place chosen",
+/// "Show notifications?", "Read your clipboard?". The camera's picture is for what is left.
+pub fn sign(words: &str) -> Icon {
+    let words = words.to_lowercase();
+    if words.contains("location") || words.contains("place") {
+        Icon::Place
+    } else if words.contains("notification") {
+        Icon::Notifications
+    } else if words.contains("clipboard") {
+        Icon::Clipboard
+    } else {
+        Icon::Camera
+    }
+}
+
+/// The picture of a label in a window of this width (in logical pixels): none where there is room
+/// for the words.
+pub fn picture(words: &str, window_width: f32, scale: f32) -> Option<Picture> {
+    (!crate::toolbar::has_label_words(window_width))
+        .then(|| Picture::new(sign(words), look::ICON_SITE, scale))
+}
+
 /// The label that stands beside the site button: the question in three or four words while it is
 /// open (rule PQ5), and after a blocked request that followed a click, "Location blocked" (rule
 /// PA6). A press on either goes to what it is about: into the question, or into the panel.
+///
+/// Where the window has no room for the words, the whole of them gives way to `picture`, and the
+/// words are its tooltip (issue #1188). The accessibility tree has the words in either case.
 pub fn label<'a, M: Clone + 'a>(
     paint: Paint,
     words: &str,
     focused: bool,
     id: &'static str,
     press: M,
+    picture: Option<Picture>,
 ) -> Element<'a, M> {
-    ring(
-        paint,
-        container(
-            button(
-                text(words.to_owned())
-                    .size(look::SMALL_TEXT)
-                    .height(Fill)
-                    .align_y(iced::Center),
-            )
-            .height(look::FIELD_BUTTON)
-            .padding([0.0, look::ZOOM_PADDING])
-            .style(paint.button())
-            .on_press(press),
+    let face: Element<'a, M> = match picture {
+        Some(picture) => tooltip(
+            button(center(picture))
+                .width(look::FIELD_BUTTON)
+                .height(look::FIELD_BUTTON)
+                .padding(0)
+                .style(paint.button())
+                .on_press(press),
+            container(text(words.to_owned()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(paint.panel()),
+            tooltip::Position::Bottom,
         )
-        .id(Id::new(id)),
-        focused,
-    )
-    .into()
+        .into(),
+        None => button(
+            text(words.to_owned())
+                .size(look::SMALL_TEXT)
+                .height(Fill)
+                .align_y(iced::Center),
+        )
+        .height(look::FIELD_BUTTON)
+        .padding([0.0, look::ZOOM_PADDING])
+        .style(paint.button())
+        .on_press(press)
+        .into(),
+    };
+    ring(paint, container(face).id(Id::new(id)), focused).into()
 }
 
 /// The question: its sentence, the lines that follow, the three answers and the last line.
@@ -155,11 +195,16 @@ pub fn card<'a, M: Clone + 'a>(
     ]
     .spacing(look::GAP * 2.0)
     .width(Fill);
+    // In a window that is too low for all of it, the question scrolls inside its frame. The
+    // scrollbar is beside the answers, and takes room only while there is something to scroll.
+    let body = scrollable(container(body).padding(look::PANEL_PADDING).width(Fill))
+        .id(Id::new(SCROLL_ID))
+        .direction(Direction::Vertical(Scrollbar::new().spacing(0.0)));
     // A click inside the question is the question's: it reaches nothing under it.
     mouse_area(
         container(body)
             .id(Id::new(QUESTION_ID))
-            .padding(look::PANEL_PADDING)
+            .padding(look::EDGE_WIDTH)
             // Narrower than usual in a window that has no room for it.
             .width(Fill)
             .max_width(WIDTH)
