@@ -1851,3 +1851,26 @@ fn au_or_auto_sides(sides: PhysicalSides<Au>) -> PhysicalSides<AuOrAuto> {
         AuOrAuto::LengthPercentage(sides.left),
     )
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A strip from the origin to the right, as is left of a box that is turned edge-on.
+    fn strip(length: f32, thickness: f32) -> Vec<Point2D<f32, CSSPixel>> {
+        vec![
+            Point2D::new(0., 0.),
+            Point2D::new(length, 0.),
+            Point2D::new(length, thickness),
+            Point2D::new(0., thickness),
+        ]
+    }
+
+    /// The corners of a line that the cut at the plane of the viewer made very long are
+    /// rounded by more than a layout unit, so what counts as thin grows with the length.
+    #[test]
+    fn test_what_counts_as_edge_on_grows_with_the_length() {
+        assert!(!is_seen_edge_on(&strip(100., 0.05)));
+        assert!(is_seen_edge_on(&strip(100_000., 0.05)));
+    }
+}

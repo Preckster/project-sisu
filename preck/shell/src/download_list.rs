@@ -60,6 +60,15 @@ impl List {
         let stored: Option<Stored> = std::fs::read_to_string(&file)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
+        // A list of a newer form is left as it is: nothing is written to it in this run.
+        let newer = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("form").and_then(serde_json::Value::as_u64))
+            .is_some_and(|form| form > 1);
+        if newer {
+            return List::in_memory();
+        }
         let mut list = List {
             next_id: 1,
             file: Some(file),
@@ -266,6 +275,18 @@ mod tests {
             repeatable: true,
             started: 0,
         }
+    }
+
+    #[test]
+    fn a_list_of_a_newer_form_is_left_as_it_is() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join(FILE);
+        let newer = r#"{"form": 2, "something": "new"}"#;
+        std::fs::write(&file, newer).expect("written");
+        let mut list = List::open(folder.path());
+        list.add(entry("a", State::Finished));
+        list.save();
+        assert_eq!(std::fs::read_to_string(&file).expect("kept"), newer);
     }
 
     #[test]
