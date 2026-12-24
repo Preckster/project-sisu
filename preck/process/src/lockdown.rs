@@ -32,8 +32,9 @@ pub trait Lockdown: Send + Sync {
         Ok(())
     }
 
-    /// In the launcher: start the child. The default runs `command` as Rust's `Command::spawn`
-    /// does.
+    /// In the launcher: start the child. The default is the start of a child with no lockdown:
+    /// on Windows the child inherits the handles that `inherited` names and no other (issue
+    /// #1066), and elsewhere `command` runs as Rust's `Command::spawn` runs it.
     ///
     /// A lockdown starts the child itself where the system takes what confines a process as
     /// arguments of the call that makes it, and Rust's `Command` cannot pass them. Windows is
@@ -47,8 +48,7 @@ pub trait Lockdown: Send + Sync {
         command: &mut Command,
         inherited: &Inherited,
     ) -> io::Result<ChildProcess> {
-        let _ = inherited;
-        ChildProcess::spawn(kind, command)
+        start_unconfined(kind, command, inherited)
     }
 
     /// In the launcher, as soon as the child exists and before it is told anything: put the
@@ -68,15 +68,46 @@ pub trait Lockdown: Send + Sync {
     }
 }
 
-/// What a child is to inherit from the launcher at the moment it is made, for a lockdown that
-/// makes the child itself ([`Lockdown::start`]).
+/// Start a child with no lockdown: what the launcher does without one, and what
+/// [`Lockdown::start`] does unless a lockdown says otherwise.
+///
+/// On Windows the child is made with the written list of what it inherits. Rust's
+/// `Command::spawn` would give it every handle of this process that may be inherited at that
+/// moment (issue #1066). Of `command`, what `windows_create::create` uses counts: not what it
+/// says about the standard streams or the flags.
+#[cfg(windows)]
+pub(crate) fn start_unconfined(
+    kind: ChildKind,
+    command: &mut Command,
+    inherited: &Inherited,
+) -> io::Result<ChildProcess> {
+    let mut child = ChildProcess::listed_suspended(kind, command, inherited)?;
+    if let Err(error) = child.resume() {
+        child.kill();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+/// Start a child with no lockdown, as Rust starts any program: a child inherits only the
+/// descriptors that are left open for it.
+#[cfg(not(windows))]
+pub(crate) fn start_unconfined(
+    kind: ChildKind,
+    command: &mut Command,
+    _inherited: &Inherited,
+) -> io::Result<ChildProcess> {
+    ChildProcess::spawn(kind, command)
+}
+
+/// What a child is to inherit from the launcher at the moment it is made ([`Lockdown::start`]).
 ///
 /// On Windows these are the three handles of `docs/decisions/0004-windows-transport.md`: the
 /// child's control pipe, and its ends of the two first channels, the one on which it reports
 /// and the one on which it is told things (issue #271). The launcher has made them inheritable
 /// for the length of the call. The launcher also names the pipes for the child's standard output
-/// and standard error (issue #936), which the lockdowns of this crate give to the child they
-/// make. On the other systems a child inherits nothing that the launcher
+/// and standard error (issue #936), which the start of this crate and its lockdowns give to the
+/// child they make. On the other systems a child inherits nothing that the launcher
 /// has to name, and this is empty.
 #[derive(Clone, Debug, Default)]
 pub struct Inherited {

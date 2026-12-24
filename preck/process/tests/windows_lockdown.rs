@@ -1531,8 +1531,8 @@ fn held_by_a_content_process(description: &str) -> Vec<windows_handles::Held> {
     held
 }
 
-/// Which of `sockets` a program holds that Rust's `Command::spawn` starts, as the launcher
-/// starts a content process when there is no lockdown.
+/// Which of `sockets` a program holds that Rust's `Command::spawn` starts, which is how the
+/// launcher started a content process with no lockdown before issue #1066.
 fn held_by_a_program_that_rust_starts(sockets: &[usize]) -> Vec<bool> {
     let mut program = Command::new(CHILD)
         .arg("--bystander")
@@ -1562,7 +1562,7 @@ fn which_are_held(sockets: &[usize], held: &[windows_handles::Held]) -> Vec<bool
 /// A program that Rust starts gets the same sockets, which shows that the test would see one.
 ///
 /// What such a program gets of the sockets as Rust makes them is printed and not required:
-/// that is the start without a lockdown.
+/// that depends on how Rust makes a socket and on nothing that the launcher does.
 #[test]
 fn a_socket_of_the_first_process_is_not_inherited() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
