@@ -21,10 +21,10 @@ use super::view::{address_box, icon_button, toolbar_box};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Scheme, System, Variant};
-use crate::permission::{Answer, Kind, Question};
+use crate::permission::{Answer, Feature, Kind, Question};
 use crate::site::Connection;
 use crate::site_button::Blocking;
-use crate::toolbar::MIN_WINDOW;
+use crate::toolbar::min_window;
 use crate::{bookmarks_view, menu_view, question_view, site_view};
 
 /// The text sizes of the settings.
@@ -163,7 +163,8 @@ fn under_toolbar(window: Size) -> Size {
 
 /// The smallest window at a text size, in the window's own logical pixels.
 fn lowest(size: f32) -> Size {
-    Size::new(MIN_WINDOW.0 / size, MIN_WINDOW.1 / size)
+    let (width, height) = min_window(size);
+    Size::new(width / size, height / size)
 }
 
 /// Everything under the toolbar while a site asks for the location, as `view` puts it together.
@@ -190,6 +191,8 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
         Focus::Page,
         Message::QuestionAnswer,
         crate::toolbar::rows_are_stacked(window.width),
+        crate::toolbar::is_low(window.height),
+        Message::QuestionScrolled,
     );
     let low = crate::toolbar::is_low(window.height);
     let (page, over) = page_area::question(page, card, low, inset);
@@ -284,7 +287,13 @@ fn the_wheel_and_a_click_give_the_last_answer_in_the_lowest_window() {
         let wheel = mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -5000.0 },
         };
-        let _ = laid.told(wheel, middle);
+        // The window is told, so that the tree has the new places.
+        let said = laid.told(wheel, middle);
+        assert!(
+            content <= view.height || matches!(said.as_slice(), [Message::QuestionScrolled]),
+            "{size}: {} messages",
+            said.len()
+        );
         let places = laid.places();
         let (_, content, shown) = places.scroll.expect("the part that scrolls");
         // The note under the answers is the end of the content.
@@ -305,7 +314,8 @@ fn the_wheel_and_a_click_give_the_last_answer_in_the_lowest_window() {
         let at = Point::new(place.center_x(), place.center_y() - shown);
         assert!(view.contains(at), "{size}: {at:?} is not in {view:?}");
         let _ = laid.told(mouse::Event::ButtonPressed(mouse::Button::Left), at);
-        let said = laid.told(mouse::Event::ButtonReleased(mouse::Button::Left), at);
+        let mut said = laid.told(mouse::Event::ButtonReleased(mouse::Button::Left), at);
+        said.retain(|message| !matches!(message, Message::QuestionScrolled));
         assert!(
             matches!(said.as_slice(), [Message::QuestionAnswer(given)] if *given == last),
             "{size}: {} messages",
@@ -426,29 +436,24 @@ fn the_sign_beside_the_site_button_is_never_cut() {
         "Location blocked",
         "No place chosen",
     ];
-    // The smallest window at 200%, 150% and 100%, the two widths of the issue at 150% and 100%,
-    // and the widths where the sign changes.
+    // The smallest window at 100%, and at 150% and 200% (400 both), a width of the issue, and the
+    // widths where the sign changes.
     let widths = [
-        MIN_WINDOW.0 / 2.0,
-        320.0,
-        MIN_WINDOW.0 / 1.5,
+        lowest(1.5).width,
+        lowest(2.0).width,
         480.0,
-        MIN_WINDOW.0,
+        lowest(1.0).width,
         639.0,
         640.0,
         1000.0,
     ];
     for words in words {
-        // A page from this computer has the words "Not secure" in the site button as well, which
-        // leave no room for more in the narrowest windows.
-        for (connection, narrowest) in [
-            (Connection::Encrypted, 300.0),
-            (Connection::ThisComputer, 400.0),
-        ] {
+        // A page from this computer has the words "Not secure" in the site button as well.
+        for connection in [Connection::Encrypted, Connection::ThisComputer] {
             let wide = toolbar(2000.0, words, connection);
             let whole = wide.of(question_view::QUESTION_LABEL_ID);
             let star = wide.of(bookmarks_view::STAR_ID);
-            for width in widths.into_iter().filter(|width| *width >= narrowest) {
+            for width in widths {
                 let places = toolbar(width, words, connection);
                 let sign = places.of(question_view::QUESTION_LABEL_ID);
                 let natural = if width >= 640.0 {
@@ -471,8 +476,9 @@ fn the_sign_beside_the_site_button_is_never_cut() {
                     "{words} at {width}: the sign {sign:?}, the star {kept:?}"
                 );
                 let address = places.of(ADDRESS_ID);
-                let least = if width >= 640.0 { 100.0 } else { 0.0 };
-                assert!(address.width > least, "{words} at {width}: {address:?}");
+                // Some of the site's name is read even in the narrowest window.
+                let least = if width >= 640.0 { 100.0 } else { 40.0 };
+                assert!(address.width >= least, "{words} at {width}: {address:?}");
             }
         }
     }
@@ -489,5 +495,143 @@ fn each_sign_has_its_picture() {
         ("Use your camera?", Icon::Camera),
     ] {
         assert_eq!(question_view::sign(words), icon, "{words}");
+    }
+}
+
+/// Another question starts at its beginning, although it stands where the last one was.
+#[test]
+fn the_next_question_is_shown_from_its_beginning() {
+    let mut laid = asking(&question(), lowest(2.0), false);
+    laid.operate(&mut question_view::scrolling(5000.0));
+    let (_, _, shown) = laid.places().scroll.expect("the part that scrolls");
+    assert!(shown > 0.0);
+    laid.operate(&mut question_view::to_the_top());
+    let (_, _, shown) = laid.places().scroll.expect("the part that scrolls");
+    assert_eq!(shown, 0.0);
+}
+
+/// A window that has no engine.
+fn an_app() -> App {
+    let system = look::System {
+        dark: false,
+        contrast: appearance::contrast(),
+    };
+    App::without_engine(Options::default(), system).0
+}
+
+/// The window notices that the question it shows is another one.
+#[test]
+fn a_question_that_waited_is_noticed() {
+    let mut app = an_app();
+    app.permissions.show(Some("https://example.org/"));
+    for feature in [Feature::Geolocation, Feature::Notifications] {
+        app.permissions.click_on_page();
+        let _ = app.permissions.request(feature);
+    }
+    let _ = app.update(Message::Input);
+    let first = app.question_shown.clone().expect("a question");
+    let _ = app.permissions.dismiss();
+    let _ = app.update(Message::Input);
+    let second = app.question_shown.clone().expect("the one that waited");
+    assert_ne!(first, second);
+    // Nothing new, nothing to do.
+    assert!(app.question_moved().is_none());
+    app.question_shown = Some(first);
+    assert!(app.question_moved().is_some());
+}
+
+/// A click on the sentence reaches nothing under the question.
+#[test]
+fn a_click_on_the_question_does_not_go_through_it() {
+    let room = under_toolbar(lowest(1.0));
+    let card = question_view::card(
+        paint(),
+        &question(),
+        Focus::Page,
+        Message::QuestionAnswer,
+        false,
+        true,
+        Message::QuestionScrolled,
+    );
+    // A button of a row under the question, such as "Close" of the find bar.
+    let under = iced::widget::button(Space::new().width(Fill).height(Fill))
+        .width(Fill)
+        .height(Fill)
+        .on_press(Message::OutsideQuestion);
+    let mut laid = Laid::new(page_area::under_toolbar(under, Some(card)).into(), room);
+    let click = |laid: &mut Laid<'_>, at| {
+        let mut said = laid.told(mouse::Event::ButtonPressed(mouse::Button::Left), at);
+        said.extend(laid.told(mouse::Event::ButtonReleased(mouse::Button::Left), at));
+        said
+    };
+    let sentence = laid.places().of(question_view::SENTENCE_ID);
+    let at = Point::new(sentence.center_x(), sentence.center_y());
+    let said = click(&mut laid, at);
+    assert!(said.is_empty(), "{} messages", said.len());
+    // Beside the question the button is pressed.
+    let said = click(
+        &mut laid,
+        Point::new(room.width - 4.0, room.height - 4.0),
+    );
+    assert!(matches!(said.as_slice(), [Message::OutsideQuestion]));
+}
+
+/// Up and Down scroll the question while the keyboard is in it, and only then.
+#[test]
+fn up_and_down_scroll_the_question() {
+    let press = |ctrl, alt, key| Shortcut {
+        ctrl,
+        alt,
+        shift: false,
+        key,
+    };
+    let inside = Focus::Question(QuestionStop::Sentence);
+    let mut laid = asking(&question(), lowest(2.0), false);
+    let mut shown = |key| {
+        let by = focus_keys::question_step(inside, press(false, false, key)).expect("a step");
+        laid.operate(&mut question_view::scrolling(by));
+        laid.places().scroll.expect("the part that scrolls").2
+    };
+    let down = shown(Key::Down);
+    assert!(down > 0.0);
+    assert!(shown(Key::Up) < down);
+    for key in [Key::Up, Key::Down] {
+        for other in [press(true, false, key), press(false, true, key)] {
+            assert_eq!(focus_keys::question_step(inside, other), None);
+        }
+        assert_eq!(
+            focus_keys::question_step(Focus::Page, press(false, false, key)),
+            None
+        );
+    }
+    // The window does it: the key asks for work.
+    let mut app = an_app();
+    app.focus = inside;
+    assert_eq!(app.key(press(false, false, Key::Down)).units(), 1);
+}
+
+/// Where there is no room below an answer, no tooltip is put over the question.
+#[test]
+fn an_answer_has_no_tooltip_in_a_low_window() {
+    for (window, tips) in [(Size::new(1000.0, 800.0), true), (lowest(1.0), false)] {
+        let mut laid = asking(&question(), window, false);
+        let places = laid.places();
+        let (view, _, _) = places.scroll.expect("the part that scrolls");
+        let place = places.of(question_view::answer_id(Answer::ALL[0]));
+        let at = Point::new(place.center_x(), place.center_y());
+        assert!(view.contains(at), "{at:?} is not in {view:?}");
+        let _ = laid.told(mouse::Event::CursorMoved { position: at }, at);
+        let shown = laid
+            .element
+            .as_widget_mut()
+            .overlay(
+                &mut laid.tree,
+                Layout::new(&laid.node),
+                &laid.renderer,
+                &Rectangle::with_size(laid.room),
+                Vector::ZERO,
+            )
+            .is_some();
+        assert_eq!(shown, tips, "{window:?}");
     }
 }

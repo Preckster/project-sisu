@@ -25,6 +25,16 @@ pub fn has_download_words(width: f32) -> bool {
 /// height is that of a screen of 720 pixels drawn at 200%.
 pub const MIN_WINDOW: (f32, f32) = (600.0, 360.0);
 
+/// The fewest logical pixels of width that hold, in the toolbar, "Not secure" in the site button,
+/// the picture of a label, the star and some of the address.
+const MIN_LOGICAL_WIDTH: f32 = 400.0;
+
+/// The smallest window at a text size, in the pixels of the system: a large text size needs a
+/// wider one.
+pub fn min_window(text_scale: f32) -> (f32, f32) {
+    (MIN_WINDOW.0.max(MIN_LOGICAL_WIDTH * text_scale), MIN_WINDOW.1)
+}
+
 /// From this width a label beside the site button has its words. Below it, it is a picture
 /// (issue #1188), so that the address keeps room.
 const LABEL_WORDS: f32 = 640.0;
@@ -113,6 +123,13 @@ mod tests {
         assert!(!has_label_words(639.0));
         assert!(is_low(479.0));
         assert!(!is_low(480.0));
+    }
+
+    #[test]
+    fn the_smallest_window_is_wider_at_a_large_text_size() {
+        assert_eq!(min_window(1.0), (600.0, 360.0));
+        assert_eq!(min_window(1.5), (600.0, 360.0));
+        assert_eq!(min_window(2.0), (800.0, 360.0));
     }
 
     #[test]

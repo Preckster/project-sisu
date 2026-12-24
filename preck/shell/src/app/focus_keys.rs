@@ -6,8 +6,6 @@
 
 //! Where the keyboard is in the window, and what a key does there (`docs/design/ux/commands.md`).
 
-use iced::widget::scrollable::AbsoluteOffset;
-
 use super::reveal::Reveal;
 use super::*;
 use crate::group_row::Hit;
@@ -19,6 +17,18 @@ pub(super) fn question_reveal(stop: QuestionStop) -> Reveal {
         QuestionStop::Answer(answer) => question_view::answer_id(answer),
     };
     Reveal::new(id.clone(), id, widget::Id::new(question_view::SCROLL_ID))
+}
+
+/// How far a key scrolls a site's question: Up and Down, while the keyboard is in it.
+pub(super) fn question_step(focus: Focus, shortcut: Shortcut) -> Option<f32> {
+    if !matches!(focus, Focus::Question(_)) || shortcut.ctrl || shortcut.alt {
+        return None;
+    }
+    match shortcut.key {
+        Key::Up => Some(-look::TARGET),
+        Key::Down => Some(look::TARGET),
+        _ => None,
+    }
 }
 
 impl App {
@@ -76,19 +86,9 @@ impl App {
 
     /// Up and Down in a site's question scroll it, so that the lines which hold no control (the
     /// last one says where the answer can be changed) can be read with the keyboard.
-    fn question_key(&self, shortcut: Shortcut) -> Option<Task<Message>> {
-        if !matches!(self.focus, Focus::Question(_)) || shortcut.ctrl || shortcut.alt {
-            return None;
-        }
-        let by = match shortcut.key {
-            Key::Up => -look::TARGET,
-            Key::Down => look::TARGET,
-            _ => return None,
-        };
-        Some(operation::scroll_by(
-            question_view::SCROLL_ID,
-            AbsoluteOffset { x: 0.0, y: by },
-        ))
+    pub(super) fn question_key(&self, shortcut: Shortcut) -> Option<Task<Message>> {
+        let by = question_step(self.focus, shortcut)?;
+        Some(widget::operate(question_view::scrolling(by)))
     }
 
     /// If the control that was meant to have the keyboard has gone (a button that was disabled

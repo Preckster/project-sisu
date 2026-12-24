@@ -70,7 +70,7 @@ use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::permission::{
-    Answer as PermissionAnswer, Closed as PermissionClosed, Outcome as PermissionOutcome,
+    Answer as PermissionAnswer, Closed as PermissionClosed, Form, Outcome as PermissionOutcome,
     Permissions, Pressed as AnswerPressed,
 };
 use crate::press_watch::watch;
@@ -506,6 +506,8 @@ enum Message {
     LinePressed(usize),
     /// An answer of the question that a site's request brought up was pressed.
     QuestionAnswer(PermissionAnswer),
+    /// A site's question has scrolled.
+    QuestionScrolled,
     /// The label that stands beside the site button while a question is open was pressed: the
     /// keyboard goes into the question (rule PK2).
     QuestionLabel,
@@ -743,6 +745,9 @@ struct App {
     /// Where the keyboard was before it went into the question, so that it can be put back
     /// (rule PK7).
     question_from: Focus,
+    /// Which question is shown: the tab, the form and the host. When it changes, the question is
+    /// put at its beginning.
+    question_shown: Option<(TabId, Form, String)>,
     /// The keys that the page was given the press of, so that it is given the release (`keys.rs`).
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
@@ -911,6 +916,11 @@ impl App {
         // `app/zoom.rs`).
         self.find_follow();
         self.zoom_follow();
+        // Another question than the one before is read from its beginning.
+        let task = match self.question_moved() {
+            Some(top) => Task::batch([top, task]),
+            None => task,
+        };
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -930,6 +940,37 @@ impl App {
             Some(survey) => Task::batch([task, survey]),
             None => task,
         }
+    }
+
+    /// If another question is shown than after the last message (the next one that waited, one of
+    /// another tab or of a new page), what puts it at its beginning.
+    fn question_moved(&mut self) -> Option<Task<Message>> {
+        let shown = self
+            .permissions
+            .question()
+            .map(|question| (self.tabs.active().id, question.form, question.host));
+        if shown == self.question_shown {
+            return None;
+        }
+        self.question_shown = shown;
+        self.question_shown
+            .is_some()
+            .then(|| widget::operate(question_view::to_the_top()))
+    }
+
+    /// Keeps the smallest window as large as the text size needs it, and makes a window that is
+    /// narrower than that wider.
+    fn fit_window(&self) -> Task<Message> {
+        let scale = self.text_scale;
+        let (width, height) = crate::toolbar::min_window(scale);
+        // Iced takes these in the window's own logical pixels.
+        let least = Size::new(width / scale, height / scale);
+        let wider = (self.window_width < least.width - 0.5)
+            .then(|| Size::new(least.width, self.window_height));
+        window::oldest().and_then(move |id| {
+            let grown = wider.map_or_else(Task::none, |size| window::resize(id, size));
+            Task::batch([window::set_min_size(id, Some(least)), grown])
+        })
     }
 
     /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
@@ -1091,6 +1132,8 @@ impl App {
             Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
             Message::CloseTabMenu => self.close_tab_menu(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
+            Message::QuestionScrolled if self.access.attached => self.survey(),
+            Message::QuestionScrolled => Task::none(),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
             Message::NotificationClose => {
@@ -1264,7 +1307,7 @@ impl App {
                     self.apply_size();
                     self.publish_tree(false);
                 }
-                Task::none()
+                self.fit_window()
             },
             Message::Width(width, height) => {
                 // The menu is never wider than the window, and Iced draws it again.
@@ -1299,6 +1342,7 @@ impl App {
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
+                let fit = self.fit_window();
                 limit::step("attaching the accessibility adapter");
                 let own_title_bar = self.chrome.is_some();
                 window::run(id, move |window| {
@@ -1310,6 +1354,7 @@ impl App {
                     attached
                 })
                 .map(Message::AccessAttached)
+                .chain(fit)
             },
             Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {

@@ -499,6 +499,8 @@ impl App {
                 focus,
                 Message::QuestionAnswer,
                 crate::toolbar::rows_are_stacked(self.window_width),
+                crate::toolbar::is_low(self.window_height),
+                Message::QuestionScrolled,
             );
             (page, over_rows) = page_area::question(page, card, low, inset);
         }

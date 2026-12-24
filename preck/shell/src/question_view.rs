@@ -13,9 +13,10 @@
 //! have the same height, shape, colours and weight of text (rule PQ11), and none has the ring
 //! until the keyboard is put there (rule PK5).
 
-use iced::advanced::widget::Id;
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
+use iced::advanced::widget::{Id, Operation};
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{button, center, column, container, mouse_area, row, scrollable, text, tooltip};
+use iced::widget::{button, center, column, container, opaque, row, scrollable, text, tooltip};
 use iced::{Element, Fill, Length, alignment};
 
 use crate::access::{Part, State};
@@ -133,6 +134,23 @@ pub fn label<'a, M: Clone + 'a>(
     ring(paint, container(face).id(Id::new(id)), focused).into()
 }
 
+/// Puts a question that is shown anew at its beginning: the one before it may have been scrolled,
+/// and Iced keeps that for whatever stands in the same place.
+pub fn to_the_top<T>() -> impl Operation<T> {
+    scroll_to(
+        Id::new(SCROLL_ID),
+        AbsoluteOffset {
+            x: None,
+            y: Some(0.0),
+        },
+    )
+}
+
+/// Scrolls the question down by this much, or up when it is negative.
+pub fn scrolling<T>(by: f32) -> impl Operation<T> {
+    scroll_by(Id::new(SCROLL_ID), AbsoluteOffset { x: 0.0, y: by })
+}
+
 /// The question: its sentence, the lines that follow, the three answers and the last line.
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
@@ -140,6 +158,8 @@ pub fn card<'a, M: Clone + 'a>(
     focus: Focus,
     press: fn(Answer) -> M,
     stacked: bool,
+    low: bool,
+    scrolled: M,
 ) -> Element<'a, M> {
     let mut lines = column![].spacing(look::GAP).width(Fill);
     for (index, words) in question.lines.iter().enumerate() {
@@ -162,22 +182,30 @@ pub fn card<'a, M: Clone + 'a>(
             .size(look::TEXT)
             .width(Fill)
             .align_x(alignment::Horizontal::Center);
-        ring(
-            paint,
-            container(tooltip(
-                button(face)
-                    .width(Fill)
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(answer)),
+        let button = button(face)
+            .width(Fill)
+            .height(look::TARGET)
+            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+            .style(paint.button())
+            .on_press(press(answer));
+        // In a low window there is no room below an answer, and Iced would put its tooltip over
+        // the answers: none is shown there.
+        let face: Element<'a, M> = if low {
+            button.into()
+        } else {
+            tooltip(
+                button,
                 container(text(question.tip(answer)).size(look::SMALL_TEXT))
                     .padding(look::GAP)
                     .max_width(WIDTH)
                     .style(paint.panel()),
                 tooltip::Position::Bottom,
-            ))
-            .id(answer_id(answer)),
+            )
+            .into()
+        };
+        ring(
+            paint,
+            container(face).id(answer_id(answer)),
             focus == Focus::Question(QuestionStop::Answer(answer)),
         )
         .width(Length::FillPortion(1))
@@ -199,9 +227,11 @@ pub fn card<'a, M: Clone + 'a>(
     // scrollbar is beside the answers, and takes room only while there is something to scroll.
     let body = scrollable(container(body).padding(look::PANEL_PADDING).width(Fill))
         .id(Id::new(SCROLL_ID))
-        .direction(Direction::Vertical(Scrollbar::new().spacing(0.0)));
-    // A click inside the question is the question's: it reaches nothing under it.
-    mouse_area(
+        .direction(Direction::Vertical(Scrollbar::new().spacing(0.0)))
+        // The accessibility tree is told where the answers are now.
+        .on_scroll(move |_| scrolled.clone());
+    // A click or the wheel inside the question is the question's: it reaches nothing under it.
+    opaque(
         container(body)
             .id(Id::new(QUESTION_ID))
             .padding(look::EDGE_WIDTH)
