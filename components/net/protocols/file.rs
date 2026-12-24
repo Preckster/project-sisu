@@ -20,9 +20,7 @@ use crate::door::Refusal;
 use crate::fetch::methods::{DoneChannel, FetchContext};
 use crate::filemanager_thread::FILE_CHUNK_SIZE;
 use crate::local_directory_listing;
-use crate::protocols::{
-    ProtocolHandler, partial_content, range_network_error,
-};
+use crate::protocols::{ProtocolHandler, partial_content, range_network_error};
 
 #[derive(Default)]
 pub struct FileProtocolHander {}

@@ -1973,7 +1973,7 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
 #[derive(Default)]
 struct BodyCollector {
     body: Vec<u8>,
-    response: Option<Sender<Response>>,
+    done: Option<Sender<(Response, Vec<u8>)>>,
 }
 
 impl FetchTaskTarget for BodyCollector {
@@ -1983,11 +1983,9 @@ impl FetchTaskTarget for BodyCollector {
         self.body.extend_from_slice(&chunk);
     }
     fn process_response_eof(&mut self, _: &Request, response: &Response) {
-        let mut response = response.actual_response().clone();
-        response.body = Arc::new(parking_lot::Mutex::new(ResponseBody::Done(std::mem::take(
-            &mut self.body,
-        ))));
-        let _ = self.response.take().unwrap().send(response);
+        let response = response.actual_response().clone();
+        let body = std::mem::take(&mut self.body);
+        let _ = self.done.take().unwrap().send((response, body));
     }
     fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
     fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
@@ -2013,7 +2011,7 @@ fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableO
         .build();
         let (sender, receiver) = unbounded();
         let mut target = BodyCollector {
-            response: Some(sender),
+            done: Some(sender),
             ..Default::default()
         };
         let context = context.clone();
@@ -2032,7 +2030,7 @@ fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableO
         ("bytes=-3", 4, 6),
         ("bytes=-100", 0, 6),
     ] {
-        let response = fetch_ranges(&[range]);
+        let (response, body) = fetch_ranges(&[range]);
         assert!(!response.is_network_error(), "{range:?}");
         assert_eq!(response.status, StatusCode::PARTIAL_CONTENT, "{range:?}");
         assert_eq!(
@@ -2040,11 +2038,7 @@ fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableO
             format!("bytes {first}-{last}/7"),
             "{range:?}"
         );
-        assert_eq!(
-            *response.body.lock(),
-            ResponseBody::Done(b"content"[first..=last].to_vec()),
-            "{range:?}"
-        );
+        assert_eq!(body, b"content"[first..=last], "{range:?}");
     }
 
     for ranges in [
@@ -2063,7 +2057,7 @@ fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableO
         &["bytes=7-"],
         &["bytes=-0"],
     ] {
-        assert!(fetch_ranges(ranges).is_network_error(), "{ranges:?}");
+        assert!(fetch_ranges(ranges).0.is_network_error(), "{ranges:?}");
     }
 }
 

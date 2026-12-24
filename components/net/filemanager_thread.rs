@@ -407,13 +407,8 @@ fn requested_part(range: Option<ByteRange>, size: u64) -> Result<RelativePos, Bl
     let Some(range) = range else {
         return Ok(RelativePos::full_range());
     };
-    let (first, last) = range
-        .within(size)
-        .ok_or(BlobURLStoreError::InvalidRange)?;
-    Ok(RelativePos::from_opts(
-        Some(first as i64),
-        Some(last as i64),
-    ))
+    let (first, last) = range.within(size).ok_or(BlobURLStoreError::InvalidRange)?;
+    Ok(RelativePos::from_opts(Some(first as i64), Some(last as i64)))
 }
 
 /// File manager's data store. It maintains a thread-safe mapping
