@@ -39,11 +39,11 @@ pub mod loss {
         if generation > 0 {
             RECOVERED.store(true, Ordering::Relaxed);
         }
-        let _ = COUNTDOWN.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |left| (left > 1).then(|| left - 1),
-        );
+        // Only the window's own thread counts.
+        let left = COUNTDOWN.load(Ordering::Relaxed);
+        if left > 1 {
+            COUNTDOWN.store(left - 1, Ordering::Relaxed);
+        }
     }
 }
 
