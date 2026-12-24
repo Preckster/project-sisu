@@ -655,6 +655,8 @@ One counted run of all 99 sites with the build called "now" in the next section:
 
 - **Everything before running is 44%.** If all of it cost nothing, a first visit would be 1.8 times as fast, and not 19.
 - **Running has no single large part left.** Reading and writing properties by name or by a computed key is about 18% of all instructions (the computed keys alone 9%), the loop of the machine with the simple opcodes that run inside it 12%, and no other function that only running needs has more than 2% of its own. So what is left for the interpreter is many small steps; a large one needs a compiler (step 8).
+- **An inline cache for computed keys would bring almost nothing.** A read with a computed key takes 146 instructions, and only 59 of them are the lookup that a cache could save.
+- **The waste beside it is a write that adds a property:** about 1,130 instructions on a plain object (3.7 million times on the 99 sites) and 610 on an array (4.3 million times), only for the last step, which builds a description of the property and checks it against nothing. The topic `plain-add` puts the value into the object at once if no prototype has a say.
 - The shares are read off the call graph and rounded; about 1% is in none of the rows.
 
 ### The distance to 100 times
@@ -672,7 +674,8 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
 - **The browser did not have the build "now" when it was measured.** Its pinned Boa (`9f980488`) has step 3 switched off, and is without `lean-calls` and `plain-get`. So the browser itself is slower than the column "Now" says; how much was not measured.
 - **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
 - **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
-- The file is `distance-20261224.tsv`: `before`, `late` and `now` are the three builds.
+- **In instructions, which the load of the machine does not change:** 1,805,451 million for the baseline, 578,735 million after steps 1 to 3 and 364,096 million now, on a first visit to all 99 sites, one counted run each. That is 3.1 and 5.0 times fewer.
+- The files are `distance-20261224.tsv` and, for the instructions, `distance-20261224-counted.tsv`: `before`, `late` and `now` are the three builds.
 
 ### Tried and not merged
 
@@ -691,7 +694,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. **The settings are done: 1.13 times on pages and 1.24 on hot loops with step 3 on, 1.04 and 1.34 without it** (section 5). The profile, about 1.3 on pages with step 3, is a proposal there |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3. **Partly done:** the collector, and calls and variables: with step 3, 2.46 times on eight heavy sites, 1.26 of it without step 3 (section 5) |
-| 6 | Parse and compile on other threads while the page downloads | first, on the clock | the check is 13.5% of a first visit's instructions, and only it can move; the gain on the clock is not measured | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
+| 6 | Parse and compile on other threads while the page downloads | first, on the clock | the check is 13.5% of a first visit's instructions, and only it can move; the gain on the clock is not measured | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first. A page only gains while it can do something else: 81% of the bytes of script on the 99 sites are in `async` and `defer` scripts, 14% in scripts that the parser waits for, and 5% in the page itself |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
