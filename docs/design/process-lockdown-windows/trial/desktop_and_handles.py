@@ -50,7 +50,11 @@ def run(name: str, command: list[str], limit: int = 3600) -> tuple[int, str]:
 
 
 NO_QUESTION_ABOUT_PRIVILEGES = [
-    (LOCKDOWN, "            if privileges != 0 {\n                return", "            if false && privileges != 0 {\n                return"),
+    (
+        LOCKDOWN,
+        "            if privileges != 0 {\n                return",
+        "            if false && privileges != 0 {\n                return",
+    ),
     (LOCKDOWN, "    if privileges != 0 {\n        return Err", "    if false && privileges != 0 {\n        return Err"),
 ]
 LOW_KEEPS_ITS_PRIVILEGES = (
@@ -108,18 +112,45 @@ AN_INHERITABLE_PROCESS_HANDLE_MORE = [
 BROKEN = {
     1: [
         ("as it is", []),
-        ("the child is not told which desktop", [(CREATE, "startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();", "let _ = desktop;")]),
+        (
+            "the child is not told which desktop",
+            [(CREATE, "startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();", "let _ = desktop;")],
+        ),
         ("desktop is not turned on", [(LOCKDOWN, 'no-child,strict-handles,desktop";', 'no-child,strict-handles";')]),
-        ("the child does not ask which desktop it is on", [(LOCKDOWN, "if made_on.as_deref() != Some(on.as_str()) {", "if false && made_on.as_deref() != Some(on.as_str()) {")]),
+        (
+            "the child does not ask which desktop it is on",
+            [
+                (
+                    LOCKDOWN,
+                    "if made_on.as_deref() != Some(on.as_str()) {",
+                    "if false && made_on.as_deref() != Some(on.as_str()) {",
+                )
+            ],
+        ),
         ("the token of `low` keeps its privileges", [LOW_KEEPS_ITS_PRIVILEGES]),
-        ("the token of `low` keeps its privileges, and nothing asks", [LOW_KEEPS_ITS_PRIVILEGES, *NO_QUESTION_ABOUT_PRIVILEGES]),
+        (
+            "the token of `low` keeps its privileges, and nothing asks",
+            [LOW_KEEPS_ITS_PRIVILEGES, *NO_QUESTION_ABOUT_PRIVILEGES],
+        ),
     ],
     2: [
         ("no token loses a privilege", [NO_TOKEN_LOSES_A_PRIVILEGE]),
         ("no token loses a privilege, and nothing asks", [NO_TOKEN_LOSES_A_PRIVILEGE, *NO_QUESTION_ABOUT_PRIVILEGES]),
         ("the starting token keeps its privileges", STARTING_TOKEN_KEEPS_ITS_PRIVILEGES),
-        ("the starting token keeps its privileges, and nothing asks", [*STARTING_TOKEN_KEEPS_ITS_PRIVILEGES, *NO_QUESTION_ABOUT_PRIVILEGES]),
-        ("no list of handles is given to Windows", [(CREATE, "    if !handles.is_empty() {\n        attributes.set(", "    if false && !handles.is_empty() {\n        attributes.set(")]),
+        (
+            "the starting token keeps its privileges, and nothing asks",
+            [*STARTING_TOKEN_KEEPS_ITS_PRIVILEGES, *NO_QUESTION_ABOUT_PRIVILEGES],
+        ),
+        (
+            "no list of handles is given to Windows",
+            [
+                (
+                    CREATE,
+                    "    if !handles.is_empty() {\n        attributes.set(",
+                    "    if false && !handles.is_empty() {\n        attributes.set(",
+                )
+            ],
+        ),
         ("a handle of the first process more is inherited", AN_INHERITABLE_PROCESS_HANDLE_MORE),
     ],
 }
@@ -254,11 +285,20 @@ def empty_page() -> None:
         if code != 0:
             say("```\n" + output[-4000:] + "\n```")
             raise SystemExit(1)
-    say("| An empty page, 30 times | Exit code 0 | Other ends | Runs with the line about a receiver | Runs with `panicked at` |\n| --- | --- | --- | --- | --- |")
+    say(
+        "| An empty page, 30 times | Exit code 0 | Other ends | Runs with the line about a receiver | Runs with `panicked at` |\n| --- | --- | --- | --- | --- |"
+    )
     for name, options in [("with `--sandbox`", ["--sandbox"]), ("without", [])]:
         codes, with_line, panicked = [], 0, 0
         for number in range(30):
-            command = [r"target\debug\servoshell.exe", "--headless", "--multiprocess", *options, "--exit", "about:blank"]
+            command = [
+                r"target\debug\servoshell.exe",
+                "--headless",
+                "--multiprocess",
+                *options,
+                "--exit",
+                "about:blank",
+            ]
             code, output = run(f"page-{len(options)}-{number}", command, 90)
             codes.append(code)
             with_line += "receiver it doesn't know about" in output
