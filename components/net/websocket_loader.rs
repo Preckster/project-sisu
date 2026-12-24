@@ -281,12 +281,13 @@ async fn run_ws_loop(
                         }
                     },
                     DomMsg::Close(frame) => {
-                        if let Err(e) = stream.close(frame.map(|(code, reason)| {
-                            CloseFrame {
+                        if let Err(e) = stream
+                            .close(frame.map(|(code, reason)| CloseFrame {
                                 code: code.into(),
                                 reason: reason.into(),
-                            }
-                        })).await {
+                            }))
+                            .await
+                        {
                             warn!("error closing websocket: {:?}", e);
                         }
                     },
@@ -305,7 +306,7 @@ async fn run_ws_loop(
                         warn!("Error in WebSocket communication");
                         let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
                         break;
-                    }
+                    },
                 };
                 match msg {
                     Message::Text(s) => {
@@ -316,7 +317,7 @@ async fn run_ws_loop(
                             warn!("Error sending websocket notification: {:?}", e);
                             break;
                         }
-                    }
+                    },
 
                     Message::Binary(v) => {
                         let message = MessageData::Binary(v.to_vec());
@@ -326,9 +327,9 @@ async fn run_ws_loop(
                             warn!("Error sending websocket notification: {:?}", e);
                             break;
                         }
-                    }
+                    },
 
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Ping(_) | Message::Pong(_) => {},
 
                     Message::Close(frame) => {
                         let (reason, code) = match frame {
@@ -341,11 +342,11 @@ async fn run_ws_loop(
                             reason.to_string(),
                         ));
                         break;
-                    }
+                    },
 
                     Message::Frame(_) => {
                         warn!("Unexpected websocket frame message");
-                    }
+                    },
                 }
             },
         }
