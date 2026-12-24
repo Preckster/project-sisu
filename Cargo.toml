@@ -315,6 +315,7 @@ webdriver = "0.54.0"
 webpki-roots = "1.0"
 webrender = { version = "0.70.1", features = ["serde"] }
 webrender_api = "0.70"
+wr_glyph_rasterizer = "0.70"
 wgpu-core = "31"
 wgpu-core-remote = "31"
 wgpu-core-remote-types = "31"

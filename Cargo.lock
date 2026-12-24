@@ -10056,6 +10056,7 @@ dependencies = [
  "ohos-deviceinfo",
  "parking_lot",
  "postcard",
+ "rayon",
  "read-fonts 0.46.0",
  "rustc-hash 2.1.4",
  "serde",
@@ -10081,6 +10082,7 @@ dependencies = [
  "uuid",
  "webrender_api",
  "winapi",
+ "wr_glyph_rasterizer",
  "xml",
  "yeslogic-fontconfig-sys",
 ]
