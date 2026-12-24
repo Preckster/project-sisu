@@ -190,8 +190,8 @@ fn entry<'a, M: Clone + 'static>(
     let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
     let widget: Element<'a, M> = match item.kind {
         Kind::Document | Kind::List | Kind::Group | Kind::Row => return None,
-        // Only the history page has boxes and choices.
-        Kind::Radio | Kind::Check => return None,
+        // Only the history page has boxes, choices and days.
+        Kind::Radio | Kind::Check | Kind::Subheading => return None,
         Kind::Heading => text(item.name.clone())
             .size(look::HEADING)
             .font(fonts::BOLD)

@@ -95,6 +95,7 @@ pub mod check_downloads;
 pub mod check_place;
 pub mod check_tabs;
 pub mod cli;
+pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
 pub mod download;
@@ -166,6 +167,8 @@ pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]
+pub mod list_view;
+#[cfg(feature = "window")]
 pub mod menu_view;
 #[cfg(feature = "window")]
 pub mod notice_view;
@@ -175,6 +178,8 @@ pub mod notification_view;
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod popup;
 #[cfg(feature = "window")]
 pub mod press_watch;
 #[cfg(feature = "window")]

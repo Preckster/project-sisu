@@ -185,13 +185,13 @@ mod tests {
     #[test]
     fn a_field_keeps_the_keyboard_when_the_window_is_maximised_and_restored() {
         let window = |maximised| edged(column![text_input("", "")].into(), maximised);
-        let mut tree = Tree::new(&window(false));
+        let mut tree = Tree::new(window(false));
         tree.children[0].children[0]
             .state
             .downcast_mut::<FieldState>()
             .focus();
         for maximised in [true, false] {
-            tree.diff(&window(maximised));
+            tree.diff(window(maximised));
             let field = &tree.children[0].children[0];
             assert!(field.state.downcast_ref::<FieldState>().is_focused());
         }

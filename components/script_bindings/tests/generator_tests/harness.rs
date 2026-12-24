@@ -184,6 +184,10 @@ pub fn with_page(test: impl FnOnce(&mut Page) + Send + 'static) {
         let mut runtime = Runtime::new(engine_handle());
         #[cfg(feature = "spidermonkey")]
         script_bindings::js::JS_InitTestPrincipalsCallbacks(runtime.cx());
+        // Without them the first collection after `Wrap` makes the global calls through a null pointer
+        // (SpiderMonkey 153.9, issue 921).
+        #[cfg(feature = "spidermonkey")]
+        script_bindings::js::JS_InitTestPreserveWrapperCallbacks(runtime.cx());
         {
             let cx = runtime.cx();
             // The global is rooted at once, before anything else can allocate. It is dropped before the runtime

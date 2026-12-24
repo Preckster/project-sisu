@@ -271,6 +271,73 @@ impl Paint {
         }
     }
 
+    /// The square with a picture at the start of a row of a list.
+    pub fn tile(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            border: self.edge(Role::Edge, look::BUTTON_RADIUS),
+            ..container::Style::default()
+        }
+    }
+
+    /// The bar at the bottom of a list: the text's colour as its ground, and the background's for
+    /// its words. In high contrast it is a panel with its line.
+    pub fn bar(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let (ground, words) = self.bar_colours();
+            container::Style {
+                text_color: Some(self.colour(words)),
+                background: Some(Background::Color(self.colour(ground))),
+                border: self.edge(Role::Edge, look::FIELD_RADIUS),
+                ..container::Style::default()
+            }
+        }
+    }
+
+    fn bar_colours(self) -> (Role, Role) {
+        if self.colours.high_contrast() {
+            (Role::Panel, Role::Text)
+        } else {
+            (Role::Text, Role::Background)
+        }
+    }
+
+    /// The button on that bar. Under the pointer it is turned round: the words' colour becomes
+    /// its ground.
+    pub fn bar_button(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let whole = self.button_of(look::BUTTON_RADIUS);
+        move |theme, status| {
+            if self.colours.high_contrast() {
+                return whole(theme, status);
+            }
+            let (ground, words) = self.bar_colours();
+            let (ground, words) = match status {
+                button::Status::Hovered | button::Status::Pressed => (words, ground),
+                button::Status::Active | button::Status::Disabled => (ground, words),
+            };
+            button::Style {
+                background: Some(Background::Color(self.colour(ground))),
+                text_color: self.colour(words),
+                border: self.edge(Role::Edge, look::BUTTON_RADIUS),
+                ..button::Style::default()
+            }
+        }
+    }
+
+    /// The ring of the button on that bar, in the colour of the bar's words, which is read
+    /// against the bar's ground.
+    pub fn bar_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        let ring = self.ring(focused);
+        move |theme| {
+            let mut style = ring(theme);
+            if focused && !self.colours.high_contrast() {
+                style.border.color = self.colour(self.bar_colours().1);
+            }
+            style
+        }
+    }
+
     pub fn button(self) -> impl Fn(&Theme, button::Status) -> button::Style {
         self.button_of(look::BUTTON_RADIUS)
     }
@@ -381,6 +448,10 @@ impl Paint {
     /// rows stand as close as the design draws them; in high contrast too it has no other line,
     /// which the ring could be taken for.
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
             // The key beside the words is in the quieter colour, which a pressed face is too
