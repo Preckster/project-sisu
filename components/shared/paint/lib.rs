@@ -260,25 +260,22 @@ impl CrossProcessPaintApi {
     /// As [`new`](CrossProcessPaintApi::new) with the callback that [`PaintProxy`] makes, for one
     /// content process: `rule` sees each message first, on the router thread of the first
     /// process, and returns it if it may go on to `Paint`. A rule that returns `None` has dealt
-    /// with the message itself (`docs/design/process-broker.md`).
+    /// with the message itself (`docs/design/process-broker.md`). The rule is also given what
+    /// cannot be read, to refuse it; an error that it returns is not passed on.
     ///
     /// `group` is the process's own on the router (issue #645).
-    pub fn new_checked(
+    pub fn new_checked<R>(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
-        mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
-    ) -> Self {
+        mut rule: R,
+    ) -> Self
+    where
+        R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
+    {
         let callback = GenericCallback::new_in_group(
             group,
             move |message: Result<PaintMessage, SendError>| {
-                let message = match message {
-                    Ok(message) => message,
-                    Err(error) => {
-                        warn!("Script to Paint message error: {error}");
-                        return;
-                    },
-                };
                 let Some(message) = rule(message) else {
                     return;
                 };

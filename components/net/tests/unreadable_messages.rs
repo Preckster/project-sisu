@@ -680,7 +680,6 @@ mod unfinished {
             carrier.send(api).expect("sent");
             let api = carried.recv().expect("a sender");
             // A window that is not the process's: painting's gate refuses it once it is read.
-            // An unreadable message would not do, as painting only logs one.
             api.generate_frame(vec![PainterId::next()]);
             move |process: &Process| {
                 let _keep = api;
