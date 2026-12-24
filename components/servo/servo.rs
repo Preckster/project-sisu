@@ -972,6 +972,7 @@ impl ServoInner {
             ConstellationToEmbedderMsg::AllowNavigationRequest(
                 webview_id,
                 pipeline_id,
+                number,
                 servo_url,
                 is_top_level,
             ) => {
@@ -980,6 +981,7 @@ impl ServoInner {
                         url: servo_url.into_url(),
                         is_top_level,
                         pipeline_id,
+                        number,
                         constellation_proxy: self.constellation_proxy.clone(),
                         response_sent: false,
                     };
