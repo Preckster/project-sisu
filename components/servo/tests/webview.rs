@@ -3033,8 +3033,9 @@ fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
     webview.load(slow.url("/typed"));
     slow.wait_for_requests(&servo_test, "/typed", 1);
     webview.go_back(1);
-    // Kept alive, so it is shown without being asked for again.
-    wait_for_frame(&servo_test, &webview, 0, "/a3");
+    // Only the documents next to the history position are kept, and that was before this one,
+    // so it is loaded again.
+    frame_comes_to(&servo_test, &webview, &slow, "/a3");
 }
 
 /// The page removes a frame whose entry lies on the way back: that way is one entry shorter,
