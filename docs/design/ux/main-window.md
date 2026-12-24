@@ -122,7 +122,7 @@ At 600 pixels: tabs at their least width that scroll, the folded group "Shop 2" 
 
 ![Sketch 12. The window with every control, numbered 1 to 18 in the order of the Tab key, with a zoom button, a line under the toolbar and the find bar.](main-window/12-keyboard-order.png)
 
-The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line are built by #552.
+The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line run from edge to edge under the toolbar, each with a thin line below it; the line is on the surface, the bar on the background, and their buttons have an edge. In a window narrower than 640 logical pixels the buttons of the bar become signs, and they go to a second row only below 360 ([rule FP3](find-and-zoom.md)).
 
 ### 13 and 14. Set aside
 
@@ -327,7 +327,7 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
-**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages, the panels and cards that hang over the page, the line under the toolbar and the find bar keep their 6 and the ring's 4 from the edges. Under the line or the find bar there is 6 and then the page. In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
+**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages and the panels and cards that hang over the page keep their 6 and the ring's 4 from the edges. The line under the toolbar and the find bar go to the edges too, and the page starts right under their line (#552). In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
 
 **Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
 
