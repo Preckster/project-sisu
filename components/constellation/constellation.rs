@@ -4100,10 +4100,9 @@ where
         // kept too.
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for (id, load_data) in lost_pages {
-                webview.session_history.replace_reloader(
-                    NeedsToReload::No(id),
-                    NeedsToReload::Yes(id, load_data),
-                );
+                webview
+                    .session_history
+                    .replace_reloader(NeedsToReload::No(id), NeedsToReload::Yes(id, load_data));
             }
             webview.lost_page = Some((old_pipeline_id, old_load_data.clone()));
         }
@@ -5521,8 +5520,8 @@ where
         //
         // If replace is true, the current entry is replaced instead of a new entry being added.
         // An address that the person asks for in place of a page lost to a crash.
-        let from_lost_page = asked_by == LoadAskedBy::Person &&
-            self.lost_page(webview_id, source_id).is_some();
+        let from_lost_page =
+            asked_by == LoadAskedBy::Person && self.lost_page(webview_id, source_id).is_some();
         let (browsing_context_id, opener) = match self.pipelines.get(&source_id) {
             Some(pipeline) => (pipeline.browsing_context_id, pipeline.opener),
             None if from_lost_page => (BrowsingContextId::from(webview_id), None),
