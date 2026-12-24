@@ -69,7 +69,7 @@ use script_bindings::interfaces::DocumentHelpers;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::tasks::NonSendTaskBox;
 use script_bindings::trace::CustomTraceable;
-use script_traits::{DocumentActivity, ProgressiveWebMetricType};
+use script_traits::{DocumentActivity, LeftPage, ProgressiveWebMetricType};
 use servo_arc::Arc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSend;
@@ -220,8 +220,8 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::inline_svg_pictures::InlineSvgPictures;
 use crate::dom::svg::svg_file::SvgFileEntry;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -638,9 +638,7 @@ pub(crate) struct Document {
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
     /// The `<svg>` elements in this document that are drawn from a picture of their own.
-    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
-    /// The version of this document when `inline_svg_pictures` were last looked through.
-    inline_svg_pictures_version: Cell<u64>,
+    inline_svg_pictures: InlineSvgPictures,
     /// The other files that `<use>` elements in this document refer to, by address.
     #[no_trace]
     svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
@@ -1262,14 +1260,19 @@ impl Document {
         self.title_changed();
         self.notify_embedder_favicon();
         self.dirty_all_nodes(cx.no_gc());
+        // What was sent to be painted while the page was being left may not have been taken
+        // (docs/design/process-broker/802-what-a-tab-shows.md), and then nobody says that the
+        // pictures of its canvases are there: the page would wait for that and never be painted
+        // again.
+        self.waiting_on_canvas_image_updates.set(false);
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);
         }
 
         // Step 4.6.3 of "reactivate a document": update the visibility state to the system
-        // visibility state. This comes before the checks below: a frame is not told that
-        // its page is left, so it is still "showing", and it may not have finished loading.
+        // visibility state. This comes before the checks below: a document may not have
+        // finished loading.
         self.system_visibility_state_changed(cx);
 
         if self.ready_state.get() != DocumentReadyState::Complete {
@@ -2550,8 +2553,97 @@ impl Document {
         can_unload
     }
 
+    /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
+    /// <https://html.spec.whatwg.org/multipage/#unload-a-document>, for this document and,
+    /// before it, for its frames. The frame stays as it is otherwise, it may come back from the
+    /// history with its page: no `unload` event is fired and nothing is cleaned up.
+    pub(crate) fn hide_page(&self, cx: &mut JSContext, left: LeftPage) {
+        if self.window_detached() {
+            return;
+        }
+        self.incr_ignore_opens_during_unload_counter();
+        self.hide_frames(cx, left);
+        Self::while_left(cx, left, |cx| self.fire_pagehide(cx));
+        self.decr_ignore_opens_during_unload_counter();
+    }
+
+    /// Calls `tell`, which tells a frame of `left`, so that what the frame does to that page
+    /// through `parent` or `top` reaches it, and not the page that comes after it. The
+    /// `WindowProxy` of the two is one, and may show the new page by now: it is turned back for
+    /// the call, or made that of another origin where this script thread does not have the left
+    /// page. Opening and navigating the left page are ignored meanwhile.
+    fn while_left(cx: &mut JSContext, left: LeftPage, tell: impl FnOnce(&mut JSContext)) {
+        let left_document = ScriptThread::find_document(left.pipeline_id);
+        let window_proxy =
+            ScriptThread::window_proxies().find_window_proxy(left.browsing_context_id);
+        let next = window_proxy.as_ref().and_then(|window_proxy| {
+            let shown = window_proxy.currently_active()?;
+            (shown != left.pipeline_id).then_some(shown)
+        });
+
+        if let Some(document) = &left_document {
+            document.incr_ignore_opens_during_unload_counter();
+        }
+        if next.is_some() &&
+            let Some(window_proxy) = &window_proxy
+        {
+            match &left_document {
+                Some(document) => window_proxy.set_currently_active(cx, document.window()),
+                None => window_proxy.unset_currently_active(cx),
+            }
+        }
+
+        tell(cx);
+
+        if let Some(window_proxy) = &window_proxy &&
+            let Some(document) = next.and_then(ScriptThread::find_document)
+        {
+            window_proxy.set_currently_active(cx, document.window());
+        }
+        if let Some(document) = &left_document {
+            document.decr_ignore_opens_during_unload_counter();
+        }
+    }
+
+    /// [`Self::hide_page`] for the frames whose documents this script thread has. The
+    /// constellation tells the others.
+    fn hide_frames(&self, cx: &mut JSContext, left: LeftPage) {
+        // A handler can change the frames of the page, so they are collected first.
+        let iframes: Vec<_> = self.iframes().iter().collect();
+        for iframe in &iframes {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                document.hide_page(cx, left);
+            }
+        }
+    }
+
+    /// If the page is showing: fire `pagehide` and make the document hidden.
+    fn fire_pagehide(&self, cx: &mut JSContext) {
+        // Step 3-6 If oldDocument's page showing is true:
+        if !self.page_showing.get() {
+            return;
+        }
+        // Set oldDocument's page showing to false.
+        self.page_showing.set(false);
+        // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
+        // salvageable state.
+        let event = PageTransitionEvent::new(
+            cx,
+            &self.window,
+            atom!("pagehide"),
+            false,                  // bubbles
+            false,                  // cancelable
+            self.salvageable.get(), // persisted
+        );
+        let event = event.upcast::<Event>();
+        event.set_trusted(true);
+        self.window.dispatch_event_with_target_override(cx, event);
+        // Step 6 Update the visibility state of oldDocument to "hidden".
+        self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    pub(crate) fn unload(&self, cx: &mut JSContext, recursive_flag: bool) {
+    pub(crate) fn unload(&self, cx: &mut JSContext) {
         if self.window_detached() {
             return;
         }
@@ -2559,26 +2651,14 @@ impl Document {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
-        // Step 3-6 If oldDocument's page showing is true:
-        if self.page_showing.get() {
-            // Set oldDocument's page showing to false.
-            self.page_showing.set(false);
-            // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
-            // salvageable state.
-            let event = PageTransitionEvent::new(
-                cx,
-                &self.window,
-                atom!("pagehide"),
-                false,                  // bubbles
-                false,                  // cancelable
-                self.salvageable.get(), // persisted
-            );
-            let event = event.upcast::<Event>();
-            event.set_trusted(true);
-            self.window.dispatch_event_with_target_override(cx, event);
-            // Step 6 Update the visibility state of oldDocument to "hidden".
-            self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
-        }
+        // The frames are told first:
+        // <https://html.spec.whatwg.org/multipage/#unload-a-document-and-its-descendants>
+        let left = LeftPage {
+            browsing_context_id: self.window.window_proxy().browsing_context_id(),
+            pipeline_id: self.window.pipeline_id(),
+        };
+        self.hide_frames(cx, left);
+        self.fire_pagehide(cx);
         // Step 7
         if !self.fired_unload.get() {
             let event = Event::new(
@@ -2599,21 +2679,6 @@ impl Document {
             }
         }
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
-
-        // Step 13
-        if !recursive_flag {
-            // `unload` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                document.unload(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-            }
-        }
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
@@ -4737,7 +4802,6 @@ impl Document {
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
             inline_svg_pictures: Default::default(),
-            inline_svg_pictures_version: Default::default(),
             svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
@@ -5392,48 +5456,12 @@ impl Document {
         shadow_roots.remove(&Dom::from_ref(shadow_root));
     }
 
-    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .insert(Dom::from_ref(svg));
-    }
-
-    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .remove(&Dom::from_ref(svg));
+    pub(crate) fn inline_svg_pictures(&self) -> &InlineSvgPictures {
+        &self.inline_svg_pictures
     }
 
     pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
         &self.svg_files
-    }
-
-    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
-    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
-        for svg in self.inline_svg_pictures.borrow().iter() {
-            if svg.has_picture_with_file(url) {
-                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
-            }
-        }
-    }
-
-    /// The `<svg>` elements whose picture was made from something that has changed since. The
-    /// inline SVGs that the last reflow has styled anew are in `restyled`.
-    pub(crate) fn take_outdated_inline_svg_pictures(
-        &self,
-        no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
-    ) -> Vec<DomRoot<SVGSVGElement>> {
-        let version = self.upcast::<Node>().inclusive_descendants_version();
-        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
-            return Vec::new();
-        }
-        self.inline_svg_pictures
-            .borrow()
-            .iter()
-            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
-            .map(|svg| DomRoot::from_ref(&**svg))
-            .collect()
     }
 
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {

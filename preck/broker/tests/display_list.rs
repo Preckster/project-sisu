@@ -33,7 +33,9 @@ use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
 use webrender_api::units::LayoutRect;
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayListBuilder, IdNamespace,
+    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayItem,
+    DisplayListBuilder, IdNamespace, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo,
+    SpaceAndClipInfo, StackingContextFlags, TransformStyle,
 };
 
 #[path = "support/descriptor_limit.rs"]
@@ -189,8 +191,22 @@ fn info(process: &Process, epoch: u32) -> PaintDisplayListInfo {
 }
 
 fn empty_list(process: &Process) -> BuiltDisplayList {
-    let mut builder = DisplayListBuilder::new(process.page.into());
+    list_of(process.page, 0, &[])
+}
+
+/// A display list for `page` with so many rectangles, which embeds the pages `embedded`.
+fn list_of(page: PipelineId, rectangles: usize, embedded: &[PipelineId]) -> BuiltDisplayList {
+    let place = SpaceAndClipInfo::root_scroll(page.into());
+    let bounds = LayoutRect::zero();
+    let mut builder = DisplayListBuilder::new(page.into());
     builder.begin();
+    for _ in 0..rectangles {
+        let common = CommonItemProperties::new(bounds, place);
+        builder.push_rect(&common, bounds, ColorF::BLACK);
+    }
+    for named in embedded {
+        builder.push_iframe(bounds, bounds, &place, (*named).into(), true);
+    }
     builder.end().1
 }
 
@@ -295,25 +311,14 @@ fn a_content_process_may_not_send_what_the_first_process_makes() {
 fn a_display_list_arrives_before_what_was_sent_after_it() {
     let (painting, painted) = window();
     let honest = process(1, &painting);
-    let api = honest.api.clone();
+    let list = list_of(honest.page, 100_000, &[]);
+    let items = list.items_data().to_vec();
+    assert!(items.len() > 4_000_000, "{} bytes", items.len());
     let paint_info = info(&honest, 5);
-    let items: Vec<u8> = (0..4_000_000u32).map(|n| n as u8).collect();
+    let api = honest.api.clone();
     let (webview, page) = (honest.webview, honest.page);
-    let sent = items.clone();
-    let descriptor = descriptor(&honest);
     let sender = thread::spawn(move || {
-        let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
-        let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
-        raw(&api)
-            .send(PaintMessage::SendDisplayList {
-                webview_id: webview,
-                display_list_descriptor: descriptor,
-                display_list_info_receiver: info_receiver,
-                display_list_data_receiver: data_receiver,
-            })
-            .expect("sending");
-        info_sender.send(paint_info).expect("sending");
-        data_sender.send(payload(&sent)).expect("sending");
+        api.send_display_list(webview, &paint_info, list);
         api.update_epoch(webview, page, Epoch(6));
     });
 
@@ -596,42 +601,436 @@ fn a_display_list_for_another_processes_page_is_refused() {
     assert_eq!(sender.record.refused(), 1);
 }
 
-/// How long the window's thread is busy with taking a display list's data, and how long a list
-/// takes from the sender to the window's thread. Run by hand, with `--release`:
+/// Check 44 (issue #802): the page that a list is for comes with its information, so what the
+/// window shows is asked again when the list is there. The process has another page in the window
+/// all the time, so the message itself passes.
+#[test]
+fn a_display_list_for_a_page_that_was_left_is_not_painted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    let url = ServoUrl::parse("http://www.own.example/next").expect("an address");
+    let next_page = PipelineId {
+        namespace_id: PipelineNamespaceId(1),
+        index: Index::new(2).expect("an index"),
+    };
+    process
+        .record
+        .hold_pipeline(next_page, process.webview, &url);
+    let arrived = |epoch| {
+        // Something after the list that is always painted: the list has been dealt with then.
+        process
+            .api
+            .update_epoch(process.webview, next_page, Epoch(epoch));
+        next(&painted, LONG)
+    };
+
+    // The page is left while the data of its list is on the way: the list is late, not refused.
+    let announced = announce(&process);
+    process.record.leave_tab(process.page);
+    announced
+        .info
+        .send(info(&process, 1))
+        .expect("the information");
+    announced.data.send(payload(b"late")).expect("the data");
+    assert_eq!(arrived(11), Painted::UpdateEpoch(11));
+    assert_eq!(process.record.refused(), 0);
+
+    // In the session history for longer than the grace.
+    process.record.enter_tab(process.page);
+    process
+        .record
+        .leave_tab_at(process.page, Instant::now() - Duration::from_secs(11));
+    send_list(&process, info(&process, 2), b"history");
+    assert_eq!(arrived(12), Painted::UpdateEpoch(12));
+    assert_eq!(process.record.refused(), 1);
+
+    // The person goes back.
+    process.record.enter_tab(process.page);
+    send_list(&process, info(&process, 3), b"back");
+    assert_eq!(
+        next(&painted, LONG),
+        Painted::DisplayList(3, b"back".to_vec())
+    );
+    assert_eq!(process.record.refused(), 1);
+}
+
+/// The namespace of the numbers that the process makes for its frames, in the tests of what a list
+/// embeds.
+const OWN_NAMESPACE: PipelineNamespaceId = PipelineNamespaceId(700);
+
+fn numbered(namespace: PipelineNamespaceId, index: u32) -> PipelineId {
+    PipelineId {
+        namespace_id: namespace,
+        index: Index::new(index).expect("an index"),
+    }
+}
+
+/// A process that makes numbers of its own, and the window's thread.
+fn process_with_frames() -> (Process, Receiver<Painted>) {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    process.record.set_own_namespace(OWN_NAMESPACE);
+    (process, painted)
+}
+
+/// Send a display list for `page` that embeds `embedded`, as layout does.
+fn send_embedding(process: &Process, page: PipelineId, epoch: u32, embedded: &[PipelineId]) {
+    send_embedding_as(process, page, epoch, embedded, embedded);
+}
+
+/// The same, with the embedded pages that the information names given apart.
+fn send_embedding_as(
+    process: &Process,
+    page: PipelineId,
+    epoch: u32,
+    embedded: &[PipelineId],
+    in_the_information: &[PipelineId],
+) {
+    let mut paint_info = info(process, epoch);
+    paint_info.pipeline_id = page.into();
+    let node = paint_info.root_scroll_node_id;
+    for named in in_the_information {
+        paint_info
+            .iframes
+            .insert((*named).into(), (node, LayoutRect::zero()));
+    }
+    process
+        .api
+        .send_display_list(process.webview, &paint_info, list_of(page, 3, embedded));
+}
+
+/// Whether the display list with `epoch`, the last thing that the process sent, is painted.
+fn is_painted(process: &Process, painted: &Receiver<Painted>, epoch: u32) -> bool {
+    process
+        .api
+        .update_epoch(process.webview, process.page, Epoch(epoch));
+    match next(painted, LONG) {
+        Painted::DisplayList(of, _) => {
+            assert_eq!(of, epoch);
+            assert_eq!(next(painted, LONG), Painted::UpdateEpoch(epoch));
+            true
+        },
+        other => {
+            assert_eq!(other, Painted::UpdateEpoch(epoch));
+            false
+        },
+    }
+}
+
+#[test]
+fn check_18_a_display_list_embeds_only_the_frames_of_its_page() {
+    let (process, painted) = process_with_frames();
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    // A frame of the page: its page is another process's.
+    let frame = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, frame);
+    process.record.give_away_pipeline(frame);
+    // Another page of the process in the same tab, and a frame of that.
+    let second = numbered(OWN_NAMESPACE, 2);
+    process.record.hold_pipeline(second, process.webview, &url);
+    let of_second = numbered(OWN_NAMESPACE, 3);
+    process.record.hold_frame(second, of_second);
+    // Numbers of the process's own that are in no frame of it: the page of one is in another
+    // process, and that of the other is closed.
+    let given_away = numbered(OWN_NAMESPACE, 4);
+    process.record.give_away_pipeline(given_away);
+    let closed = numbered(OWN_NAMESPACE, 5);
+    process.record.hold_pipeline(closed, process.webview, &url);
+    process.record.release_pipeline(closed);
+    // Nothing of this process.
+    let foreign = numbered(PipelineNamespaceId(2), 1);
+
+    send_embedding(&process, process.page, 1, &[frame]);
+    assert!(is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 0);
+
+    let start = Instant::now();
+    for (epoch, (what, embedded)) in (2..).zip([
+        ("another process's page", vec![foreign]),
+        ("a page of the process that is no frame", vec![second]),
+        ("a frame of another page", vec![of_second]),
+        ("a number that it gave away", vec![given_away]),
+        ("a page that is closed", vec![closed]),
+        ("one of them is no frame", vec![frame, foreign]),
+        ("a frame, twice", vec![frame, frame]),
+    ]) {
+        send_embedding(&process, process.page, epoch, &embedded);
+        assert!(!is_painted(&process, &painted, epoch), "{what}");
+        assert_eq!(process.record.refused() as u32, epoch - 1, "{what}");
+    }
+    // The first process knows all of these, and waits for nothing.
+    assert!(start.elapsed() < DATA_WAIT);
+}
+
+#[test]
+fn check_18_a_display_list_that_embeds_itself_is_refused() {
+    let (process, painted) = process_with_frames();
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    let frame = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, frame);
+    process.record.hold_pipeline(frame, process.webview, &url);
+
+    let start = Instant::now();
+    send_embedding(&process, process.page, 1, &[process.page]);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 1);
+    // Through its frame.
+    send_embedding(&process, process.page, 2, &[frame]);
+    assert!(is_painted(&process, &painted, 2));
+    send_embedding(&process, frame, 3, &[process.page]);
+    assert!(!is_painted(&process, &painted, 3));
+    assert_eq!(process.record.refused(), 2);
+    // A number that the constellation has not heard of.
+    let unknown = numbered(OWN_NAMESPACE, 2);
+    send_embedding(&process, unknown, 4, &[unknown]);
+    assert!(!is_painted(&process, &painted, 4));
+    assert_eq!(process.record.refused(), 3);
+    assert!(start.elapsed() < DATA_WAIT);
+}
+
+/// Painting reads the embedded pages in the information, and WebRender those in the items.
+#[test]
+fn check_18_the_information_names_the_pages_that_the_items_embed() {
+    let (process, painted) = process_with_frames();
+    let (one, two) = (numbered(OWN_NAMESPACE, 1), numbered(OWN_NAMESPACE, 2));
+    process.record.hold_frame(process.page, one);
+    process.record.hold_frame(process.page, two);
+    for (epoch, (items, information)) in (1..).zip([
+        (vec![one], vec![]),
+        (vec![], vec![one]),
+        (vec![one], vec![two]),
+        (vec![one], vec![one, two]),
+    ]) {
+        send_embedding_as(&process, process.page, epoch, &items, &information);
+        assert!(!is_painted(&process, &painted, epoch), "{epoch}");
+        assert_eq!(process.record.refused() as u32, epoch);
+    }
+}
+
+/// The process tells the constellation of a new frame on another channel, which may be slower.
+#[test]
+fn check_18_a_frame_that_the_constellation_hears_of_a_moment_later_is_embedded() {
+    let (process, painted) = process_with_frames();
+    let frame = numbered(OWN_NAMESPACE, 1);
+    send_embedding(&process, process.page, 1, &[frame]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(painted.is_empty());
+    process.record.hold_frame(process.page, frame);
+    assert_eq!(process.record.refused(), 0);
+    let start = Instant::now();
+    assert!(is_painted(&process, &painted, 1));
+    assert!(start.elapsed() < AT_ONCE, "it is woken");
+    assert_eq!(process.record.refused(), 0);
+
+    // It hears that the frame is another page's.
+    let other = numbered(OWN_NAMESPACE, 2);
+    send_embedding(&process, process.page, 2, &[other]);
+    thread::sleep(Duration::from_millis(300));
+    process.record.hold_frame(numbered(OWN_NAMESPACE, 9), other);
+    assert!(!is_painted(&process, &painted, 2));
+    assert_eq!(process.record.refused(), 1);
+}
+
+#[test]
+fn check_18_a_frame_that_the_constellation_never_hears_of_is_refused() {
+    let (process, painted) = process_with_frames();
+    send_embedding(&process, process.page, 1, &[numbered(OWN_NAMESPACE, 1)]);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 1);
+}
+
+/// The page of a frame is closed and another takes its place, and the page that it is in may never
+/// hear of that: a script that sends the frame to a third address in between has it wait for that
+/// one. The constellation says nothing of a frame's page when it closes it, so what a page may
+/// embed does not depend on the time.
+#[test]
+fn check_18_a_page_whose_frame_was_closed_is_painted() {
+    let (process, painted) = process_with_frames();
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    // One that this process held itself, closed 11 seconds ago, and one of another process.
+    let own = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, own);
+    process.record.hold_pipeline(own, process.webview, &url);
+    process
+        .record
+        .release_pipeline_at(own, Instant::now() - Duration::from_secs(11));
+    let foreign = numbered(PipelineNamespaceId(2), 1);
+    process.record.hold_frame(process.page, foreign);
+    // The pages that took their places.
+    for index in 2..4 {
+        let next = numbered(PipelineNamespaceId(2), index);
+        process.record.forget_frame(next);
+        process.record.hold_frame(process.page, next);
+    }
+    send_embedding(&process, process.page, 1, &[own, foreign]);
+    assert!(is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 0);
+}
+
+/// A process may use the number of a closed page again. The new page is not in the old one's frame.
+#[test]
+fn check_18_a_number_that_is_used_again_is_not_in_its_old_frame() {
+    let (process, painted) = process_with_frames();
+    let foreign = numbered(PipelineNamespaceId(2), 1);
+    process.record.hold_frame(process.page, foreign);
+    process.record.forget_frame(foreign);
+    send_embedding(&process, process.page, 1, &[foreign]);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 1);
+
+    // In a frame of another page of the same process. When the first page closes, that stays.
+    let second = numbered(PipelineNamespaceId(1), 2);
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    process.record.hold_pipeline(second, process.webview, &url);
+    process.record.hold_frame(process.page, foreign);
+    process.record.hold_frame(second, foreign);
+    send_embedding(&process, process.page, 2, &[foreign]);
+    assert!(!is_painted(&process, &painted, 2));
+    assert_eq!(process.record.refused(), 2);
+    process.record.release_pipeline(process.page);
+    assert!(process.record.holds_frame(second, foreign));
+}
+
+/// The process may not have heard that a page is closed. Its list is of no use, and no offence.
+#[test]
+fn check_18_a_list_with_frames_for_a_page_that_is_gone_is_dropped_and_not_counted() {
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    let (process, painted) = process_with_frames();
+    let (page, frame, unknown) = (
+        numbered(PipelineNamespaceId(1), 2),
+        numbered(PipelineNamespaceId(2), 1),
+        numbered(OWN_NAMESPACE, 2),
+    );
+    process.record.hold_pipeline(page, process.webview, &url);
+    process.record.hold_frame(page, frame);
+    // It left its tab, and the constellation makes no frame in it any more.
+    process.record.leave_tab(page);
+    send_embedding(&process, page, 1, &[unknown]);
+    assert!(!is_painted(&process, &painted, 1));
+    // It is closed while its list waits, and then before the list comes.
+    send_embedding(&process, page, 2, &[unknown]);
+    thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    process.record.release_pipeline(page);
+    assert!(!is_painted(&process, &painted, 2));
+    send_embedding(&process, page, 3, &[frame]);
+    assert!(!is_painted(&process, &painted, 3));
+    assert!(start.elapsed() < AT_ONCE);
+    // The page is itself in a frame that the constellation never made.
+    send_embedding(&process, unknown, 4, &[numbered(OWN_NAMESPACE, 3)]);
+    assert!(!is_painted(&process, &painted, 4));
+    // The process itself ends while its list waits. What it says after that is not passed on, so
+    // the message that follows the list is sent before.
+    send_embedding(&process, process.page, 5, &[unknown]);
+    process
+        .api
+        .update_epoch(process.webview, process.page, Epoch(5));
+    thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    process.record.close();
+    assert_eq!(next(&painted, LONG), Painted::UpdateEpoch(5));
+    assert!(start.elapsed() < AT_ONCE);
+    assert_eq!(process.record.refused(), 0);
+}
+
+/// A process may use the number of a closed page again for another.
+#[test]
+fn check_18_a_page_has_none_of_the_frames_of_an_earlier_one_with_its_number() {
+    let (process, painted) = process_with_frames();
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    let page = numbered(OWN_NAMESPACE, 1);
+    let frame = numbered(PipelineNamespaceId(2), 1);
+    process.record.hold_pipeline(page, process.webview, &url);
+    process.record.hold_frame(page, frame);
+    process.record.release_pipeline(page);
+    process.record.hold_pipeline(page, process.webview, &url);
+    send_embedding(&process, page, 1, &[frame]);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 1);
+}
+
+#[test]
+fn check_18_a_display_list_asks_for_nothing_that_layout_never_makes() {
+    let (process, painted) = process_with_frames();
+    for (epoch, snapshot) in [(1, None), (2, Some(SnapshotInfo::default()))] {
+        let page = process.page.into();
+        let mut builder = DisplayListBuilder::new(page);
+        builder.begin();
+        builder.push_stacking_context(
+            SpaceAndClipInfo::root_scroll(page).spatial_id,
+            PrimitiveFlags::default(),
+            None,
+            TransformStyle::Flat,
+            MixBlendMode::Normal,
+            &[],
+            &[],
+            RasterSpace::Screen,
+            StackingContextFlags::empty(),
+            snapshot,
+        );
+        builder.pop_stacking_context();
+        let list = builder.end().1;
+        process
+            .api
+            .send_display_list(process.webview, &info(&process, epoch), list);
+        assert_eq!(is_painted(&process, &painted, epoch), snapshot.is_none());
+        assert_eq!(process.record.refused() as u32, epoch - 1);
+    }
+}
+
+/// The gate goes on after such a list, and reads no other list of the
+/// process.
+#[test]
+fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
+    let (painting, painted) = window();
+    let broken = process(1, &painting);
+    let other = process(2, &painting);
+    send_list(&broken, info(&broken, 1), &[0xff; 4096]);
+    assert!(!is_painted(&broken, &painted, 1));
+    assert_eq!(broken.record.refused(), 1);
+    send_list(&broken, info(&broken, 2), b"items");
+    assert!(!is_painted(&broken, &painted, 2));
+    assert_eq!(broken.record.refused(), 2);
+    send_list(&other, info(&other, 3), b"items");
+    assert!(is_painted(&other, &painted, 3));
+    assert_eq!(other.record.refused(), 0);
+}
+
+/// How long the window's thread is busy with taking a display list's data, how long a list takes
+/// from the sender to the window's thread, and how much of that is reading its items for the pages
+/// that they embed. Run by hand, with `--release`:
 /// `cargo test --release -p preck-broker --test display_list figures -- --ignored --nocapture`
 #[test]
 #[ignore = "prints figures"]
 fn figures() {
     in_several_processes();
-    for size in [20_000usize, 500_000, 5_000_000] {
+    for rectangles in [250usize, 6_000, 60_000] {
         let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
         let sender_process = process(1, &painting);
         let api = sender_process.api.clone();
         let (webview, page) = (sender_process.webview, sender_process.page);
         let paint_info = info(&sender_process, 1);
+        let list = list_of(page, rectangles, &[]);
+        let size = list.items_data().len();
         let lists = 300;
+        let mut reading = Vec::new();
+        for _ in 0..lists {
+            let start = Instant::now();
+            let mut items = list.iter();
+            let mut embedded = 0;
+            while let Some(item) = items.next_raw() {
+                embedded += usize::from(matches!(item.item(), DisplayItem::Iframe(_)));
+            }
+            reading.push(start.elapsed());
+            assert_eq!(embedded, 0);
+        }
         let (go, ready) = unbounded::<Instant>();
         let (done, finished) = unbounded::<()>();
         thread::spawn(move || {
-            let bytes = vec![7u8; size];
             for _ in 0..lists {
-                let mut builder = DisplayListBuilder::new(page.into());
-                builder.begin();
-                let (_, list) = builder.end();
-                let (_, descriptor) = list.into_data();
-                let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
-                let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+                let list = list.clone();
                 go.send(Instant::now()).expect("the window");
-                raw(&api)
-                    .send(PaintMessage::SendDisplayList {
-                        webview_id: webview,
-                        display_list_descriptor: descriptor,
-                        display_list_info_receiver: info_receiver,
-                        display_list_data_receiver: data_receiver,
-                    })
-                    .expect("sending");
-                info_sender.send(paint_info.clone()).expect("sending");
-                data_sender.send(payload(&bytes)).expect("sending");
+                api.send_display_list(webview, &paint_info, list);
                 // One at a time, as frames are.
                 finished.recv().expect("the window");
             }
@@ -659,12 +1058,15 @@ fn figures() {
         }
         busy.sort();
         whole.sort();
+        reading.sort();
         println!(
-            "{size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th",
+            "{rectangles} items, {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th; reading {:?} median, {:?} 95th",
             busy[lists / 2],
             busy[lists * 95 / 100],
             whole[lists / 2],
             whole[lists * 95 / 100],
+            reading[lists / 2],
+            reading[lists * 95 / 100],
         );
     }
 }
