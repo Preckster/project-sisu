@@ -413,7 +413,9 @@ impl SiteState {
             Control::Remove(_) |
             Control::Ask(_) |
             Control::ChoosePlace |
-            Control::OpenSystemSettings => Pressed::Nothing,
+            Control::OpenSystemSettings |
+            // The window opens its page of settings (`app/permissions.rs`).
+            Control::Settings => Pressed::Nothing,
         }
     }
 }
