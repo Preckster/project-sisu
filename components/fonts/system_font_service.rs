@@ -359,7 +359,7 @@ impl SystemFontService {
         if !self.webrender_fonts.contains_key(&font_map_key) {
             source = Some(match identifier.native_font_handle() {
                 Some(handle) => Ok(handle),
-                None => Err(self.get_font_data(identifier.clone())?),
+                None => Err(self.get_font_data(identifier)?),
             });
         }
 

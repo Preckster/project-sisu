@@ -21,9 +21,7 @@ mod font_file_gone {
     use std::thread;
 
     use app_units::Au;
-    use fonts::{
-        FontContext, FontIdentifier, FontRef, SystemFontService, SystemFontServiceProxy,
-    };
+    use fonts::{FontContext, FontIdentifier, FontRef, SystemFontService, SystemFontServiceProxy};
     use net_traits::ResourceThreads;
     use paint_api::{CrossProcessPaintApi, PaintMessage};
     use profile_traits::mem::{ProfilerChan, ProfilerMsg};
@@ -242,7 +240,10 @@ mod font_file_gone {
         let font = case.font_for_a();
         assert_eq!(file_of(&font), NEXT);
         assert!(case.warned("is passed over"), "a line in the log");
-        assert_eq!(case.loaded(&font), [Loaded::FromFile(case.fonts.join(NEXT))]);
+        assert_eq!(
+            case.loaded(&font),
+            [Loaded::FromFile(case.fonts.join(NEXT))]
+        );
     }
 
     /// The file is gone when `Paint` is to load the font, which has been read: `Paint` is given
