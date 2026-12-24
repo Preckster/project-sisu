@@ -704,7 +704,7 @@ fn end_process(_pid: u32) {}
 /// piece that is turned on or off in the engine is changed here in the same pull request, or
 /// `smoke --sandbox` fails on Windows.
 pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+    "low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
 
 /// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
 /// inherits it from this program, so what the smoke test expects follows it.

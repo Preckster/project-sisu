@@ -27,6 +27,9 @@ pub struct Link {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Folder {
     pub name: String,
+    /// Whether this is the folder of the part "Bookmarks bar" of the page. Only a folder at the
+    /// top is, and at most one. It is made when something is first put there.
+    pub bar: bool,
     pub added: u64,
     pub items: Vec<Item>,
 }
@@ -137,9 +140,33 @@ impl Bookmarks {
         self.list_mut(parent)?.get_mut(*last)
     }
 
-    /// Whether there is nothing kept.
+    /// Whether there is nothing kept. The folder of the bar with nothing in it is nothing.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.iter().all(
+            |item| matches!(item, Item::Folder(folder) if folder.bar && folder.items.is_empty()),
+        )
+    }
+
+    /// Where the folder of the bookmarks bar is at the top, if it was made.
+    pub fn bar(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Folder(folder) if folder.bar))
+    }
+
+    /// The folder of the bookmarks bar, made at the end of the top if there is none, so that no
+    /// other item changes its place.
+    pub fn ensure_bar(&mut self, name: &str, added: u64) -> Path {
+        let at = self.bar().unwrap_or_else(|| {
+            self.items.push(Item::Folder(Folder {
+                name: name.to_owned(),
+                bar: true,
+                added,
+                items: Vec::new(),
+            }));
+            self.items.len() - 1
+        });
+        vec![at]
     }
 
     /// How many pages are kept.
@@ -172,6 +199,7 @@ impl Bookmarks {
         let list = self.list_mut(parent)?;
         list.push(Item::Folder(Folder {
             name: name.to_owned(),
+            bar: false,
             added,
             items: Vec::new(),
         }));
@@ -329,6 +357,17 @@ pub fn matches_all(words: &[String], title: &str, address: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_with_nothing_in_it_is_nothing_kept() {
+        let mut bookmarks = Bookmarks::default();
+        let bar = bookmarks.ensure_bar("Bookmarks bar", 1);
+        assert!(bookmarks.is_empty());
+        assert_eq!(bookmarks.ensure_bar("Bookmarks bar", 2), bar);
+        assert_eq!(bookmarks.items.len(), 1);
+        bookmarks.add_link(&bar, "A", "https://a.test/", 3);
+        assert!(!bookmarks.is_empty());
+    }
 
     fn sample() -> Bookmarks {
         let mut bookmarks = Bookmarks::default();

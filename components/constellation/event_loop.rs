@@ -31,6 +31,8 @@ use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
+use crate::media_processes::MediaProcessInfo;
+#[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
@@ -352,6 +354,18 @@ impl EventLoop {
                 opts: opts::get().for_content_process(),
                 prefs,
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+                // Only a process that a gate watches can be given a media process (check 19).
+                media: constellation
+                    .media_process
+                    .as_ref()
+                    .zip(process_record.as_ref())
+                    .map(|(setup, record)| MediaProcessInfo {
+                        requests: preck_broker::admit_media_process(
+                            record,
+                            constellation.media_ipc_sender.clone(),
+                        ),
+                        types: setup.types.clone(),
+                    }),
             }),
         )?;
         // The process may speak for its own system memory reporter, by the number that the system
@@ -733,6 +747,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub prefs: Box<Preferences>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
+    /// With it, the process plays media in a media process of its own (issue #460).
+    pub media: Option<MediaProcessInfo>,
 }
 
 /// What the constellation sends to a content process must never make its own thread wait (F31, the
