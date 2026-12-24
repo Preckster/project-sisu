@@ -526,10 +526,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "48df8e896fc2316951e2b8cac492521f265fd7e8" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "48df8e896fc2316951e2b8cac492521f265fd7e8" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "48df8e896fc2316951e2b8cac492521f265fd7e8" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "48df8e896fc2316951e2b8cac492521f265fd7e8" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
