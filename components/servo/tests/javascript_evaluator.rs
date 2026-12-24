@@ -179,3 +179,43 @@ fn runs_in_csp_restricted() {
     let result = evaluate_javascript(&servo_test, webview.clone(), "document.readyState");
     assert_eq!(result, Ok(JSValue::String("complete".into())));
 }
+
+/// A blob without a type answers with an empty `Content-Type`; as a document it must not be
+/// sniffed into HTML, which would run it in the origin of the page that made it (issue #1161).
+#[test]
+fn test_a_blob_without_a_type_is_shown_as_text() {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            response.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html"),
+            );
+            *response.body_mut() = make_body(
+                b"<body><script>
+                    const frame = document.createElement('iframe');
+                    // The empty page that a new frame holds first may tell of itself too.
+                    frame.onload = () => {
+                        if (frame.contentDocument.URL.startsWith('blob:'))
+                            window.shown = frame.contentDocument.contentType;
+                    };
+                    frame.src = URL.createObjectURL(new Blob(['<p>data</p>']));
+                    document.body.append(frame);
+                </script>"
+                    .to_vec(),
+            );
+        },
+    );
+
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.url().into_url())
+        .build();
+    servo_test.spin(|| webview.load_status() != LoadStatus::Complete);
+
+    let shown = || evaluate_javascript(&servo_test, webview.clone(), "window.shown || ''");
+    servo_test.spin(|| shown() == Ok(JSValue::String(String::new())));
+    server.close();
+    assert_eq!(shown(), Ok(JSValue::String("text/plain".into())));
+}
