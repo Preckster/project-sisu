@@ -40,8 +40,8 @@
 //! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
 //! on the list. A path that is not on the list is refused as before, and so is any open that
 //! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
-//! the filter passes every `openat` whose directory is the descriptor, whatever its path and
-//! flags, without the handler seeing it.
+//! the filter passes every `openat` to read whose directory is the descriptor, whatever its
+//! path, without the handler seeing it.
 //!
 //! **So a kernel rule over paths holds the process too** (issue #621): before the descriptor is
 //! opened, a mount namespace, or Landlock where that is refused, leaves the process the short list
@@ -240,13 +240,39 @@ pub(crate) const ARCHITECTURE: TargetArch = TargetArch::x86_64;
 #[cfg(target_arch = "aarch64")]
 pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
 
-/// The most threads of a content or worker process. The kernel does not apply the limit to the
-/// user `root`.
+/// The most threads of a content or worker process, where the kernel counts them by themselves
+/// ([`counts_threads_per_namespace`]). The kernel does not apply the limit to the user `root`.
 const MOST_THREADS: u64 = 512;
 
 /// The most addresses of a content or worker process, in bytes, not memory in use. SpiderMonkey
 /// reserves several GiB for each memory of a Wasm module.
 const MOST_ADDRESS_SPACE: u64 = 1 << 40;
+
+/// Whether the kernel of `release` (as `uname` gives it) counts the threads for `RLIMIT_NPROC`
+/// in each user namespace by itself, which it does from Linux 5.14.
+fn counts_threads_per_namespace(release: &str) -> bool {
+    let mut numbers = release
+        .split(|character: char| !character.is_ascii_digit())
+        .map(str::parse::<u32>);
+    matches!(
+        (numbers.next(), numbers.next()),
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (5, 14)
+    )
+}
+
+/// The release of the running kernel, or nothing if it does not say.
+fn kernel_release() -> String {
+    // SAFETY: `uname` fills the structure that it is given, with NUL-terminated strings.
+    unsafe {
+        let mut system: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut system) != 0 {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(system.release.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
 
 /// The Linux test lockdown. See the [module documentation](self).
 #[derive(Clone, Debug)]
@@ -361,20 +387,17 @@ impl Lockdown for LinuxLockdown {
 
         // Before the root directory is held, so that what is opened through it is under the
         // same rule.
-        let mut threads_of_the_user = 0;
         let held =
-            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true, || {
-                // Counted now: Landlock takes the list of processes away.
-                threads_of_the_user = media_lockdown::threads_of_this_user()?;
-                Ok(())
-            })?;
-        // In a user namespace of its own the kernel counts this process's threads. Without one
-        // it counts all of the user's, so those that there are now are added.
+            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true, || Ok(()))?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
-        media_lockdown::limit(
-            libc::RLIMIT_NPROC,
-            MOST_THREADS.saturating_add(threads_of_the_user),
-        )?;
+        // Only in a user namespace of its own does the kernel count this process's threads.
+        // Anywhere else it counts all of the user's for as long as the process lives, so that
+        // other tabs and programs would use up the limit: none is set there.
+        if held == media_lockdown::Held::MountNamespace &&
+            counts_threads_per_namespace(&kernel_release())
+        {
+            media_lockdown::limit(libc::RLIMIT_NPROC, MOST_THREADS)?;
+        }
 
         let root = open_root_directory()?;
         ROOT_DIRECTORY.store(root, Ordering::Relaxed);
@@ -1151,9 +1174,19 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::{
-        MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information, paths_for,
-        readable_paths, without_directories,
+        MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
+        is_machine_information, paths_for, readable_paths, without_directories,
     };
+
+    #[test]
+    fn threads_are_counted_in_each_user_namespace_from_linux_5_14() {
+        for release in ["5.14.0", "5.14.0-70.el9.x86_64", "5.15.0-1-generic", "6.1", "10.0"] {
+            assert!(counts_threads_per_namespace(release), "{release}");
+        }
+        for release in ["5.13.19", "5.4.0-150-generic", "4.19.0", "5", "", "linux"] {
+            assert!(!counts_threads_per_namespace(release), "{release}");
+        }
+    }
 
     /// Issue #621: the list holds no directory but the process's own threads and the time zone
     /// databases, so that the descriptor of `/` reads no more than the handler opens.

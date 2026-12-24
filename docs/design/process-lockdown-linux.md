@@ -73,7 +73,7 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 - A program that blocks `SIGSYS` gets the kernel's default for the signal, which kills the process. Servo and SpiderMonkey do not. A call that *sets* the action of `SIGSYS` is answered with success and does nothing ([2.3](#23-starting-programs-and-the-library-that-does-it)), so a program cannot lose the handler that way.
 - A call made by `int 0x80` is the wrong architecture for the filter, and `seccompiler` ends the process for it. A call of the x32 interface has the architecture of x86-64 and bit 30 set in its number, which a list of exact numbers does not match; so on x86-64 one more filter traps every number from `0x40000000` up, and the call is refused with `EPERM` and logged as `system call` and the number, whether or not the kernel has x32. Nothing in the engine makes either kind.
 - Since #94 a short list of read-only files that describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more) is opened for the child by the handler, not refused: [section 2.6](#26-the-files-that-describe-the-machine).
-- **The descriptor of `/` is a way round the filter.** For those files the lockdown keeps a descriptor of `/` in the child and the filter lets every `openat` through whose first argument is that descriptor, whatever the path and the flags; the handler never sees such a call, and it is not logged. A process that finds the descriptor's number (512 or above) is held by the rule over paths only ([2.5](#25-the-rule-over-paths)): of the files that it names that way it can open those on the list, and only to read. Until issue #621 it could open or create any file that the user may. See [section 2.6](#26-the-files-that-describe-the-machine) and [process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine).
+- **The descriptor of `/` is a way round the filter.** For those files the lockdown keeps a descriptor of `/` in the child and the filter lets every `openat` to read through whose first argument is that descriptor, whatever the path; the handler never sees such a call, and it is not logged. A process that finds the descriptor's number (512 or above) is held by the rule over paths only ([2.5](#25-the-rule-over-paths)): of the files that it names that way it can open those on the list, and only to read. Until issue #621 it could open or create any file that the user may. See [section 2.6](#26-the-files-that-describe-the-machine) and [process-other-files.md, section 5](process-other-files.md#5-the-files-that-describe-the-machine).
 - `socketpair` is allowed and `socket(AF_UNIX)` is not. The channels between processes are `socketpair`s, so a content process that makes a new channel works; it cannot connect to a name, which is how it first connected, before it was locked down.
 
 ### 2.3 Starting programs, and the library that does it
@@ -189,16 +189,17 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 | Beyond the common base | Who needs it |
 | --- | --- |
 | `openat`, to read, in the held descriptor of `/` only | The handler that opens the files of 2.6 |
-| `mmap` of no file, executable and not writable (only where the engine makes machine code) | SpiderMonkey's JIT |
+| `mmap` of no file, executable and not writable (only where the engine makes machine code). `mmap` maps no file as code; a file that is mapped to read and then made executable with `mprotect` is stopped by the ban of 2.4 only, which such an engine runs without | SpiderMonkey's JIT |
+| `memfd_create` without `MFD_NOEXEC_SEAL`, only where the kernel does not know the flag (before Linux 6.3) | `ipc-channel`'s shared memory |
 | `prlimit64` that sets the process's own limit on descriptors | `raise_file_handle_limit` in `components/script/engine/init.rs` |
 | `sched_setaffinity` of the calling thread | Servo's thread booster, on machines with small and large cores |
 
 - **A call that is not listed** is answered with a trap, so it gets `EPERM` and a line in the log, and nothing is killed. **One exception:** a trapped call that a thread makes while it blocks `SIGSYS` ends the process.
 - **A call with a number above 469** (`file_setattr`, Linux 6.17) gets `ENOSYS`, so that a newer C library falls back. The number is raised when the list is read against a newer table of the kernel.
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.
-- **Limits:** 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) and 1 TiB of addresses (`RLIMIT_AS`). The most that a content process held in a measurement (x86-64, SpiderMonkey, a debug build, the smoke test and the first 16 of the script's directories of web platform tests) was 50 threads and 72 GiB of addresses.
+- **Limits:** 1 TiB of addresses (`RLIMIT_AS`), and 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) where the process has a user namespace of its own, from Linux 5.14. The most that a content process held in a measurement (x86-64, debug builds, the smoke test and directories of web platform tests) was 50 threads and 72 GiB of addresses with SpiderMonkey (16 directories, of which `encoding` and `webaudio` were cut off), and 12 threads and 29 GiB with Boa (8 directories, and `encoding` cut off; its smoke test had failures).
 
-**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. The list is measured on x86-64; aarch64 is not yet measured.
+**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
 
 ## 3. The crate
 
@@ -314,7 +315,7 @@ Nothing was refused that is not on one of the three lists above. In particular *
 1. **A refusal that a library handles badly.** The handler returns `EPERM` to code that may expect the call to work. None of the runs showed a crash, but a page that uses what is refused can. That is the use of the tool, and the smoke test is where it shows.
 2. **The handler is not a safe place for much.** It uses `write`, `getpid` and `process_vm_readv` only, and no lock; but `PRECK_LOCKDOWN_STACKS` calls `backtrace`, which is not async-signal-safe. It is for a developer who is looking for a refusal, not for a run that must not hang.
 3. **The filter is for the architecture it was built for.** A call made through the 32-bit interface of an x86-64 kernel ends the process; nothing in the engine makes one.
-4. **A kernel older than 6.3** has no ban on new machine code. The child says so, and goes on.
+4. **A kernel older than 6.3** has no ban on new machine code. The child says so, and goes on. Its shared memory is made without `MFD_NOEXEC_SEAL`, which the list lets through there only.
 5. **`clone3` is not available** in a locked-down process, and a runtime that does not fall back to `clone` would fail to make a thread. glibc, which Rust uses, does fall back.
 6. **`Cargo.lock` gets one new crate**, `seccompiler`, and no other: `libc` was there already. `cargo deny check` passes.
 

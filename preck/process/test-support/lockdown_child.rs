@@ -482,6 +482,10 @@ mod linux {
 
             let memory = libc::memfd_create(c"probe".as_ptr(), libc::MFD_NOEXEC_SEAL);
             report.push(call("memfd_create", memory.into()));
+            report.push(call(
+                "memfd_create without the seal",
+                libc::memfd_create(c"probe".as_ptr(), 0).into(),
+            ));
             report.push(call("ftruncate", libc::ftruncate(memory, 4096).into()));
             report.push(call(
                 "fallocate",
@@ -504,6 +508,19 @@ mod linux {
             report.push(call(
                 "map memory as code",
                 map(executable, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1),
+            ));
+
+            let page = libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            report.push(call(
+                "make memory writable and executable",
+                libc::mprotect(page, 4096, executable | libc::PROT_WRITE).into(),
             ));
 
             let mut pair = [0 as libc::c_int; 2];

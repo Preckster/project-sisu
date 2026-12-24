@@ -230,7 +230,7 @@ pub(crate) fn common_rules() -> std::io::Result<Rules> {
         ],
     );
     // `ipc-channel`'s shared memory: a file in memory that cannot be made a program. The flag
-    // does not keep it from being mapped as code; the rule for `mmap` does.
+    // does not keep it from being mapped as code; the rule for `mmap` keeps `mmap` from that.
     rules.insert(
         libc::SYS_memfd_create,
         vec![rule(vec![masked(
@@ -342,10 +342,47 @@ pub(crate) fn media_rules() -> std::io::Result<Rules> {
 ///   files that describe the machine; every other open is trapped, and the handler answers it;
 /// * where the engine makes machine code (SpiderMonkey's JIT), memory of no file that is mapped
 ///   executable and not writable;
+/// * on a kernel that does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), `memfd_create`
+///   without it;
 /// * what Servo itself asks for: a higher limit on its own descriptors, and its threads pinned
 ///   to the larger cores.
 pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::Result<Rules> {
+    // Asked here, before the filter is on.
+    content_rules_for(root, makes_machine_code, kernel_knows_noexec_seal())
+}
+
+/// Whether `memfd_create` takes `MFD_NOEXEC_SEAL` here: a kernel before Linux 6.3 answers it
+/// with `EINVAL`.
+fn kernel_knows_noexec_seal() -> bool {
+    // SAFETY: a NUL-terminated name and flags.
+    let made = unsafe {
+        libc::memfd_create(c"probe".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL)
+    };
+    if made < 0 {
+        return std::io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL);
+    }
+    // SAFETY: the descriptor that was just made, which nothing else holds.
+    unsafe { libc::close(made) };
+    true
+}
+
+/// [`content_rules`] for a kernel that knows `MFD_NOEXEC_SEAL`, or does not.
+fn content_rules_for(
+    root: c_int,
+    makes_machine_code: bool,
+    knows_noexec_seal: bool,
+) -> std::io::Result<Rules> {
     let mut rules = common_rules()?;
+    // `ipc-channel` asks again without the flag where the kernel does not know it.
+    if !knows_noexec_seal &&
+        let Some(memory) = rules.get_mut(&libc::SYS_memfd_create)
+    {
+        memory.push(rule(vec![masked(
+            1,
+            (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
+            0,
+        )?])?);
+    }
     // The lockdown's handler (`linux::open_through_root`).
     rules.insert(
         libc::SYS_openat,
@@ -357,8 +394,10 @@ pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::R
 
     let mut mappings = vec![rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?];
     if makes_machine_code {
-        // SpiderMonkey reserves the memory for its JIT's code this way. A file, also one in
-        // memory, is never mapped as code.
+        // SpiderMonkey reserves the memory for its JIT's code this way. `mmap` never maps a
+        // file as code, also not one in memory. One that is mapped to read and then made
+        // executable with `mprotect` is code all the same: only the ban on new machine code
+        // stops that, and such an engine runs without it.
         mappings.push(rule(vec![
             masked(2, libc::PROT_WRITE as u64, 0)?,
             masked(3, libc::MAP_ANONYMOUS as u64, libc::MAP_ANONYMOUS as u64)?,
@@ -440,4 +479,56 @@ pub(crate) fn filter(rules: Rules) -> std::io::Result<BpfProgram> {
     ];
     program.extend(listed);
     Ok(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
+
+    use super::{Rules, content_rules_for};
+    use crate::linux;
+
+    /// Whether `rules` let through `memfd_create` with `flags`, as the kernel reads them: in a
+    /// thread of its own, under a filter that answers what matches with `EPERM`.
+    fn lets_memory_be_made(rules: &Rules, flags: libc::c_uint) -> bool {
+        let filter: BpfProgram = SeccompFilter::new(
+            BTreeMap::from([(
+                libc::SYS_memfd_create,
+                rules[&libc::SYS_memfd_create].clone(),
+            )]),
+            SeccompAction::Allow,
+            SeccompAction::Errno(libc::EPERM as u32),
+            linux::ARCHITECTURE,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+        std::thread::spawn(move || {
+            apply_filter(&filter).unwrap();
+            // SAFETY: a NUL-terminated name and flags.
+            let made = unsafe { libc::memfd_create(c"probe".as_ptr(), flags) };
+            let refused = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            if made >= 0 {
+                // SAFETY: the descriptor that was just made.
+                unsafe { libc::close(made) };
+            }
+            made < 0 && refused
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    fn memory_without_the_seal_is_listed_only_for_a_kernel_that_has_none() {
+        let new = content_rules_for(0, false, true).unwrap();
+        let old = content_rules_for(0, false, false).unwrap();
+        for rules in [&new, &old] {
+            assert!(lets_memory_be_made(rules, libc::MFD_NOEXEC_SEAL));
+            assert!(!lets_memory_be_made(rules, libc::MFD_EXEC));
+        }
+        assert!(!lets_memory_be_made(&new, 0));
+        assert!(lets_memory_be_made(&old, libc::MFD_CLOEXEC));
+    }
 }

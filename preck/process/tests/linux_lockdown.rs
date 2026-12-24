@@ -289,6 +289,8 @@ fn only_what_is_on_the_list_is_let_through() {
         "unshare",
         "fallocate",
         "map a file as code",
+        "make memory writable and executable",
+        "memfd_create without the seal",
         "ioctl TIOCSTI",
         "bind",
         "connect",
@@ -364,18 +366,12 @@ fn only_what_is_on_the_list_is_let_through() {
             "write through the held root: error PermissionDenied (os error 1)"
         );
         assert_eq!(run.line("most addresses:"), "most addresses: 1099511627776");
-        // Under Landlock the threads that the user has already are added.
-        let threads: u64 = run
-            .line("most threads:")
-            .rsplit(' ')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
+        // Under Landlock the kernel would count the user's other programs too, so the limit on
+        // threads is not lowered there.
         if run.log.contains("held by a mount namespace") {
-            assert_eq!(threads, 512);
+            assert_eq!(run.line("most threads:"), "most threads: 512");
         } else {
-            assert!(threads > 512, "{threads}");
+            assert_eq!(run.line("most threads:"), open.line("most threads:"));
         }
         for call in [
             "kill",
@@ -384,6 +380,8 @@ fn only_what_is_on_the_list_is_let_through() {
             "unshare",
             "fallocate",
             "mmap",
+            "mprotect",
+            "memfd_create",
             "ioctl",
             "bind",
             "connect",
