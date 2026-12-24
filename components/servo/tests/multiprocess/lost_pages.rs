@@ -319,7 +319,7 @@ fn test_a_tab_sent_to_about_srcdoc_shows_an_error() {
     let tab = Tab::open();
     tab.run("location.href = 'about:srcdoc'; null");
     tab.comes_true(
-        "location.href === 'about:srcdoc' &&
+        "location.href === 'about:srcdoc' && self.origin === 'null' &&
          !!document.body?.textContent.includes('Could not load the requested page')",
     );
     assert_eq!(tab.delegate.crashes.get(), 0);
