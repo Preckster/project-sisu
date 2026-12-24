@@ -555,9 +555,7 @@ mod tests {
             let repeat = (500..1500).contains(&millisecond) && (millisecond - 500) % 33 == 0;
             if millisecond == 0 || repeat {
                 advance(&mut glides, now, &mut places);
-                let from = glides
-                    .destination(pipeline(), node(0))
-                    .unwrap_or(places[0]);
+                let from = glides.destination(pipeline(), node(0)).unwrap_or(places[0]);
                 let to = from + down(76.0);
                 glides.go_by_key(pipeline(), node(0), places[0], to, repeat, now);
                 steps += 76.0;
@@ -601,11 +599,7 @@ mod tests {
     #[test]
     fn a_smooth_scroll_of_a_script_takes_longer_the_farther_it_goes() {
         let start = Instant::now();
-        for (far, not_yet, there) in [
-            (76.0, 80, 140),
-            (2000.0, 250, 330),
-            (90_000.0, 350, 400),
-        ] {
+        for (far, not_yet, there) in [(76.0, 80, 140), (2000.0, 250, 330), (90_000.0, 350, 400)] {
             let mut glides = ScrollGlides::default();
             let mut places = [down(0.0)];
             glides.go_for_script(pipeline(), node(0), places[0], down(far), start);
@@ -613,9 +607,17 @@ mod tests {
             assert_eq!(glides.destination(pipeline(), node(0)), None);
             advance(&mut glides, start, &mut places);
             assert!(places[0].y > 0.0 && places[0].y < far);
-            advance(&mut glides, start + Duration::from_millis(not_yet), &mut places);
+            advance(
+                &mut glides,
+                start + Duration::from_millis(not_yet),
+                &mut places,
+            );
             assert!(!glides.is_empty(), "{far} was there after {not_yet} ms");
-            advance(&mut glides, start + Duration::from_millis(there), &mut places);
+            advance(
+                &mut glides,
+                start + Duration::from_millis(there),
+                &mut places,
+            );
             assert!(glides.is_empty(), "{far} was not there after {there} ms");
             assert_eq!(places[0], down(far));
         }

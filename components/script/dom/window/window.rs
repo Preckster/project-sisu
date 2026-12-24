@@ -2903,7 +2903,7 @@ impl Window {
             .or(root.as_deref())
             .and_then(|element| element.style(cx))
             .is_some_and(|style| {
-                style.get_box().clone_scroll_behavior() == ComputedScrollBehavior::Smooth
+                style.get_box().slow_clone_scroll_behavior() == ComputedScrollBehavior::Smooth
             })
     }
 

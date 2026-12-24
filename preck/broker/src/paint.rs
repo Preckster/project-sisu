@@ -302,6 +302,9 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::ScreenshotReadinessReponse(..) => {
             first_process_only("ScreenshotReadinessReponse")
         },
+        // The font service's, which is in the first process: it asks for keys in batches and
+        // gives them to the processes through its own gate (check 32).
+        PaintMessage::GenerateFontKeys(..) => first_process_only("GenerateFontKeys"),
 
         // A pipeline of a web view.
         PaintMessage::PipelineExited(view, named, _) => {
@@ -361,9 +364,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             updates.iter().try_for_each(image_update)?;
             record.may_update_images(*named, updates)
         },
-        PaintMessage::GenerateFontKeys(_, _, _, named) => {
-            painter(record, "GenerateFontKeys", *named)
-        },
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
@@ -417,24 +417,22 @@ const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
 /// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
-/// keys (one each). A waiting list holds two descriptors of the first process, and a waiting
-/// request for keys three, because its sender is already replaced (check 39 for font keys,
-/// `interpose` for image keys). The message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
+/// image keys (one each). A waiting list holds two descriptors of the first process, and a
+/// waiting request for a key three, because its sender is already replaced (`interpose`). The
+/// message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
 /// or, unfinished, as long as the process lives.
 ///
 /// The bound is far above what a process that keeps to the rules has waiting: it sends a list for
 /// each of its documents that changed, one after the other, and may be well ahead of the thread.
 /// A list that is refused is lost, and its page shows the old one until it changes again. One
-/// process can make the first process hold about 2,850 of its 8,192 descriptors here
+/// process can make the first process hold about 2,100 of its 8,192 descriptors here
 /// (`docs/design/process-broker.md`, 5.7a).
 pub const MOST_WAITING_WITH_CHANNELS: usize = 1024;
 
 fn carries_channels(message: &PaintMessage) -> bool {
     matches!(
         message,
-        PaintMessage::SendDisplayList { .. } |
-            PaintMessage::GenerateImageKey(..) |
-            PaintMessage::GenerateFontKeys(..)
+        PaintMessage::SendDisplayList { .. } | PaintMessage::GenerateImageKey(..)
     )
 }
 
@@ -738,27 +736,6 @@ pub fn rule(
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
-                    None
-                },
-            }
-        },
-        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
-            // The message was read by the router, not inside the scope: the answer is written
-            // by painting, a thread that serves every page, so it goes through the first
-            // process's own sender (F31).
-            let scope = record.answers().scope_of(CHANNEL);
-            match reply.proxied(&scope) {
-                Ok(reply) => {
-                    record.note_passed(CHANNEL);
-                    Some(PaintMessage::GenerateFontKeys(
-                        first, second, reply, painter,
-                    ))
-                },
-                // Late: the message passed the check, and its sender cannot be answered into
-                // because the process has ended.
-                Err(_) if record.is_closed() => None,
-                Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
                     None
                 },
             }

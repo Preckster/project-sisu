@@ -1156,8 +1156,11 @@ impl WebViewRenderer {
             return vec![];
         };
         let tree = &mut details.scroll_tree;
-        let moved =
-            tree.set_scroll_offset_for_node_with_external_scroll_id(node, offset, ScrollType::Script);
+        let moved = tree.set_scroll_offset_for_node_with_external_scroll_id(
+            node,
+            offset,
+            ScrollType::Script,
+        );
         let Some(offset) = moved.or_else(|| tree.scroll_offset(node)) else {
             return vec![];
         };

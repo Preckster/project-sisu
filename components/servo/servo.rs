@@ -1633,7 +1633,7 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// players say so when they are made, so that a media element fires `error` at once, and a page
 /// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
 /// not there (issue #454). Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-broker.md` (section 8).
+/// decoding should live is in `docs/design/process-broker/454-media-process.md`.
 #[cfg(feature = "multiprocess")]
 fn init_media_in_content_process(media: Option<MediaProcessInfo>) {
     if let Some(media) = media {
@@ -1716,8 +1716,10 @@ fn media_process_setup() -> Option<MediaProcessSetup> {
     setup.ok()
 }
 
-/// How a media process locks itself down: the media library and its plug-ins are loaded first,
-/// while the process has one thread and has been sent nothing.
+/// How a child locks itself down: what it cannot load any more afterwards is loaded first, while
+/// the process has one thread and has been sent nothing. A media process loads the media library
+/// and its plug-ins. A process that draws text loads DirectWrite on Windows
+/// (`fonts::load_before_lockdown`).
 #[cfg(feature = "multiprocess")]
 struct LoadThenLock(Arc<dyn Lockdown>);
 
@@ -1726,6 +1728,10 @@ impl Lockdown for LoadThenLock {
     fn enter(&self, kind: ChildKind) -> std::io::Result<()> {
         if kind == ChildKind::Media {
             media_platform::load_for_media_process().map_err(std::io::Error::other)?;
+        }
+        #[cfg(windows)]
+        if kind.needs_fonts() {
+            fonts::load_before_lockdown();
         }
         self.0.enter(kind)
     }
@@ -1766,14 +1772,8 @@ impl Default for ContentProcessParameters {
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
 /// this one, enters the lockdown if there is one, and only then receives the options, the
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
-/// On Windows one thing comes before it: `fonts::load_before_lockdown` loads DirectWrite, which a
-/// locked-down process cannot do.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
-    // Under the Windows lockdown token no library can be loaded any more.
-    #[cfg(windows)]
-    fonts::load_before_lockdown();
-
     let lockdown = preck_process::lockdown_for_this_system()
         .map(|lockdown| Arc::new(LoadThenLock(lockdown)) as Arc<dyn Lockdown>);
     let bootstrap = preck_process::enter_with::<UnprivilegedContent>(token, lockdown.as_deref())

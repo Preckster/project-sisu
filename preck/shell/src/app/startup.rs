@@ -94,6 +94,7 @@ impl App {
         let history_store = options.profile.as_deref().map(HistoryStore::new);
         let mut history = history::open(history_store.as_ref());
         history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
@@ -172,6 +173,7 @@ impl App {
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
             downloads: Downloads::new(
                 options.profile.as_deref(),
                 downloads_folder,

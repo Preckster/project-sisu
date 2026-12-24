@@ -422,9 +422,10 @@ impl CrossProcessPaintApi {
         delta: LayoutVector2D,
         repeat: bool,
     ) {
-        if let Err(error) = self.0.send(PaintMessage::ScrollViewportByKey(
-            webview_id, delta, repeat,
-        )) {
+        if let Err(error) = self
+            .0
+            .send(PaintMessage::ScrollViewportByKey(webview_id, delta, repeat))
+        {
             warn!("Error scroll viewport: {error}");
         }
     }
