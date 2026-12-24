@@ -474,10 +474,11 @@ fn test_enter_on_the_button_sends_the_form() {
     tab.webview.go_back(1);
     tab.assert_notice("Back");
 
-    // A key that a script makes up is not the person's.
+    // A key that a script makes up is not the person's. Servo takes a script's key only by its
+    // `code`, and only Space that way: its `key` is not read.
     tab.run(
         "const button = document.querySelector('button'); button.focus(); \
-         button.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))",
+         button.dispatchEvent(new KeyboardEvent('keydown', {code: 'Space', bubbles: true}))",
     );
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY], "a script's key");
