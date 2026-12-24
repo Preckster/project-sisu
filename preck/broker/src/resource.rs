@@ -1462,6 +1462,13 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
+        Ok(())
+            if matches!(&message, CoreResourceMsg::ToFileManager(message)
+                if files::too_late(record, message)) =>
+        {
+            answer_refusal(message, "the page has been left");
+            None
+        },
         Ok(()) => {
             number_kept_answers(record, &mut message);
             report_unreadable(record, &mut message);

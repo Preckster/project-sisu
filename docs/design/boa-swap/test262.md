@@ -182,3 +182,19 @@ The pin moved from `preck-0.22` at `2f6a217ede2b624edf2a38099ebee1c59fce5c37` to
 | `662a199d` (the pin) | **44,779** | 7,253 | 1,546 | 0 |
 
 `boa_tester compare` lists 33 tests of `intl402` that start to pass (`NumberFormat` 29, `DateTimeFormat` 3, `Number/prototype/toLocaleString` 1) and none that stops. **The baseline for a change to our Boa with `Intl` is now 44,779.**
+
+### 8.4 After the move to `9f980488`
+
+The pin moved from `preck-0.22` at `ceed37c6aacf83433221b9874d5cadfb4a50e42a` to `9f980488ff7d41fc071c581aa7f3ffdeb372187a`. Both commits were run with `ours-intl` at Test262 `d86b2294`, Rust 1.99.1, on 24 December 2026, on the team's build machine.
+
+| Run | Passed | Failed | Ignored | Panics |
+| --- | ---: | ---: | ---: | ---: |
+| `ceed37c6` (the pin before) | 44,794 | 7,238 | 1,546 | 1 |
+| `9f980488` (the pin) | **44,810** | 7,222 | 1,546 | 1 |
+
+`boa_tester compare` lists 16 tests that start to pass and none that stops:
+
+- `staging/sm` (13): `AsyncGenerators/for-await-bad-syntax`, `Function/invalid-parameter-list`, `async-functions/async-property-name-error`, `class/innerBinding`, `class/methDefn`, `class/stringConstructor`, `destructuring/order`, `destructuring/order-super`, `expressions/optional-chain`, `fields/await-identifier-module-3`, `fields/await-identifier-script`, `syntax/escaped-let-static-identifier` and `syntax/let-as-label`.
+- `language` (3): `obj-rest-before-comma-invalid` in `statements/for-of/dstr`, `statements/for-in/dstr` and `expressions/assignment/dstr`.
+
+The panic is the same one in both runs, `staging/sm/strict/strict-function-statements.js`. It happens only with the host's strict switch on, which the browser never sets (issue [#1069](https://github.com/preck-dev/project-sisu/issues/1069)). "Failed" includes it, as `boa_tester` prints it. **The baseline for a change to our Boa with `Intl` is now 44,810.** (The pin moved several times between `662a199d` of section 8.3 and `ceed37c6`, so the step from 44,779 to 44,794 is not part of this comparison.)
