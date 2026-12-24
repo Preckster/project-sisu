@@ -156,6 +156,13 @@ jobs:
       - name: Tests of the check for security releases (etc/ci/security_releases.py)
         run: python3 etc/ci/security_releases.py --self-test
 
+      # Reads the tracked files: GitHub forwards the address that the repository had before it
+      # moved, so only this notices when a program or a manifest names it again.
+      - name: The address of the repository (etc/ci/check_repository_address.py)
+        run: |
+          python3 etc/ci/check_repository_address.py --self-test
+          python3 etc/ci/check_repository_address.py
+
       - name: Install uv, taplo and cargo-deny
         run: |
           set -euo pipefail

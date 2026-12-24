@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use app_units::Au;
 use fonts::{
@@ -11,6 +11,7 @@ use fonts::{
 };
 use icu_locale_core::subtags::Language;
 use net_traits::image_cache::FontResolver;
+use parking_lot::Mutex;
 use resvg::usvg::{Font, FontFamily, FontStretch, FontStyle, fontdb};
 use rustc_hash::FxHashMap;
 use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
@@ -81,7 +82,6 @@ impl SvgFontResolver {
             if let Some(id) = get_or_load_font(data_and_index, database) {
                 self.font_cache
                     .lock()
-                    .unwrap()
                     .insert(font.clone(), data_and_index.clone());
                 return Some(id);
             }
@@ -186,7 +186,7 @@ fn fontfamily_to_singlefontfamily(family: &FontFamily) -> SingleFontFamily {
 impl FontResolver for SvgFontResolver {
     fn resolve(&self, font: &Font, database: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
         {
-            let font_cache = self.font_cache.lock().unwrap();
+            let font_cache = self.font_cache.lock();
             if let Some(data_and_index) = font_cache.get(font) {
                 return get_or_load_font(data_and_index, database);
             }
@@ -201,7 +201,7 @@ impl FontResolver for SvgFontResolver {
         database: &mut Arc<fontdb::Database>,
     ) -> Option<fontdb::ID> {
         {
-            let font_cache = self.fallback_font_cache.lock().unwrap();
+            let font_cache = self.fallback_font_cache.lock();
             if let Some(font_id) = font_cache
                 .get(&character)
                 .into_iter()
@@ -251,7 +251,6 @@ impl FontResolver for SvgFontResolver {
 
                 self.fallback_font_cache
                     .lock()
-                    .unwrap()
                     .entry(character)
                     .or_default()
                     .push(data_and_index.clone());

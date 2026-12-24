@@ -5533,7 +5533,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=86cc9e5c83b68bb4eafc745f47d12e9be7f079a9#86cc9e5c83b68bb4eafc745f47d12e9be7f079a9"
+source = "git+https://github.com/Preckster/ipc-channel?rev=662fa1fe5ab4d5be1876cf38cc58ca9db3370523#662fa1fe5ab4d5be1876cf38cc58ca9db3370523"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -10562,6 +10562,7 @@ dependencies = [
  "ipnet",
  "itertools 0.15.0",
  "jiff 1.0.3",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "mime",
@@ -15114,9 +15115,9 @@ dependencies = [
 
 [[package]]
 name = "zune-core"
-version = "0.5.4"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
 
 [[package]]
 name = "zune-inflate"
@@ -15129,9 +15130,9 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
 dependencies = [
  "zune-core",
 ]

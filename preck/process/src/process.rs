@@ -12,6 +12,7 @@ use std::process::{Child, Command, ExitStatus};
 use log::warn;
 
 use crate::kind::ChildKind;
+use crate::output::{DRAIN, Output};
 
 /// A child that has started. Every kind of child is looked at, ended and collected the same way.
 /// Dropping it neither ends nor collects the child.
@@ -19,6 +20,8 @@ use crate::kind::ChildKind;
 pub struct ChildProcess {
     child: Started,
     kind: ChildKind,
+    /// The readers of the child's pipes, if the launcher made any.
+    output: Option<Output>,
 }
 
 /// How the child came to be.
@@ -39,6 +42,7 @@ impl ChildProcess {
         Ok(ChildProcess {
             child: Started::ByRust(command.spawn()?),
             kind,
+            output: None,
         })
     }
 
@@ -47,6 +51,7 @@ impl ChildProcess {
         ChildProcess {
             child: Started::ByTheLockdown(process),
             kind,
+            output: None,
         }
     }
 
@@ -56,6 +61,17 @@ impl ChildProcess {
         match &self.child {
             Started::ByRust(_) => None,
             Started::ByTheLockdown(process) => Some(process.first_thread()),
+        }
+    }
+
+    pub(crate) fn set_output(&mut self, output: Output) {
+        self.output = Some(output);
+    }
+
+    /// For a child that has ended: wait, not for long, until what it wrote has been passed on.
+    fn pass_on_the_rest(&self) {
+        if let Some(output) = &self.output {
+            output.wait(DRAIN);
         }
     }
 
@@ -143,6 +159,7 @@ impl ChildProcess {
                 let _ = process.wait();
             },
         }
+        self.pass_on_the_rest();
     }
 
     /// Wait for the child to end, and collect it. Returns how it ended, if that could be read.
@@ -152,6 +169,7 @@ impl ChildProcess {
             #[cfg(windows)]
             Started::ByTheLockdown(process) => process.wait(),
         };
+        self.pass_on_the_rest();
         match waited {
             Ok(status) => Some(status),
             Err(error) => {

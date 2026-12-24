@@ -26,7 +26,7 @@ use net_traits::request::{
     PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
 };
 use servo_base::Epoch;
-use servo_base::generic_channel::GenericSender;
+use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
@@ -2320,6 +2320,13 @@ impl ProcessRecord {
 
     pub fn may_select_files_for_testing(&self) -> bool {
         self.held().file_selection_for_testing
+    }
+
+    /// The group of the router that what this process writes counts against (issue #645): its
+    /// own, the same as the one that a request of it names to the network
+    /// ([`UnreadableReport::group`]).
+    pub fn router_group(self: &Arc<Self>) -> RouterGroup {
+        self.unreadable_report().group()
     }
 
     /// What goes into a request of this process that is passed on, so that the network can have a
