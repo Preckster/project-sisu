@@ -14,7 +14,8 @@
 //! on the router thread of the first process, which is where the gate's thread is for the others.
 //!
 //! [`check`] has **no wildcard arm**: a new variant of `EmbedderMsg` does not compile until
-//! someone has said what is checked of it (section 5.6 of the design note has a row for each).
+//! someone has said what is checked of it
+//! (`docs/design/process-broker/398-embedder-messages.md` has a row for each).
 //! It uses up the act of the user that it finds (a read) and counts the question that it lets by:
 //! it is the rule, and [`rule`] is what a callback calls. It also says whether the message comes
 //! too late ([`Timing`]), from the same answer of the record: a page can be left, or shown again,
@@ -329,7 +330,7 @@ fn written(
     if record.user_acted_on_webview(webview, WRITE_WINDOW) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it wrote to the clipboard, and the user has done nothing to a page of {webview:?} in the last {} s",
@@ -362,7 +363,7 @@ fn read_of_the_clipboard(
             if record.use_paste(webview, PASTE_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "it asked for the clipboard for the person, and no paste command has been given to a page of {webview:?} in the last {} s that an earlier read has not used",
@@ -380,7 +381,7 @@ fn read_of_the_clipboard(
             if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "the page {:?} asked for the clipboard, and the user has done nothing to that page in the last {} s that an earlier read has not used",
@@ -472,7 +473,7 @@ fn allowed(
     if record.was_allowed(webview, what) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it asked for {words} for the window {webview:?}, and the window has not allowed it to a page of the process"
@@ -481,7 +482,7 @@ fn allowed(
 }
 
 /// Whether `record`'s process may send `message` to the embedder, and whether it comes in time.
-/// Section 5.6 of the design note has a row for each message.
+/// `docs/design/process-broker/398-embedder-messages.md` has a row for each message.
 ///
 /// The record is asked **once** whether the page is shown, and that answer decides about the
 /// question, the act of the person and the [`Timing`] alike. Asked twice, a page that was left in
@@ -573,7 +574,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     format!(
                         "it has {MOST_OPEN_QUESTIONS} questions open that the window has not answered"
@@ -621,7 +622,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 None => record.was_allowed_anywhere(Allowed::Notifications),
             };
             if !allowed_here {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     "it showed a notification, and the window has not allowed notifications to a page of the process".to_owned(),
                 ));
@@ -753,7 +754,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
             other => other,
         }),
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message, &refused.reason);
             None
         },

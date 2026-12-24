@@ -453,6 +453,11 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     assert_eq!(world.record.refused(), 1);
     // The bound is each process's own.
     assert!(rule(&other, SystemFontServiceMessage::GetFontKey(painter, reply)).is_some());
+    let (again, _answers) = channel::<FontKey>().expect("a channel");
+    never_ends::never_ends(&world.record, || {
+        let message = SystemFontServiceMessage::GetFontKey(painter, again.clone());
+        assert!(rule(&world.record, message).is_none());
+    });
 
     // Instance keys have a bound of their own.
     let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
@@ -507,7 +512,16 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
         "an instance that it asked for before is still its own"
     );
     assert!(asks(&other, Au(-1)).0, "another process's bound is its own");
+    never_ends::never_ends(&world.record, || assert!(!asks(&world.record, Au(-1)).0));
+    let (keys, _answers) = channel::<FontInstanceKey>().expect("a channel");
+    never_ends::never_ends(&world.record, || {
+        let message = SystemFontServiceMessage::GetFontInstanceKey(painter, keys.clone());
+        assert!(rule(&world.record, message).is_none());
+    });
 }
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
 
 /// A second process that holds a page in the same window.
 fn world_with_the_same_window(world: &World) -> Arc<ProcessRecord> {
