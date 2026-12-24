@@ -205,11 +205,7 @@ impl Focus {
     /// before, `now` where showing another tab has taken it. The group's own label keeps it, so
     /// that the same key opens the group again (rule GR8).
     pub fn after_folding(self, id: GroupId, now: Focus) -> Focus {
-        if self == Focus::Group(id) {
-            self
-        } else {
-            now
-        }
+        if self == Focus::Group(id) { self } else { now }
     }
 
     /// The control that really has the keyboard when this one was meant: this one if it can take
