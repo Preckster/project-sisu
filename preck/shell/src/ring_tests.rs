@@ -14,7 +14,7 @@
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::widget::operation::Operation;
 use iced::advanced::widget::{Id, Tree};
-use iced::{Element, Font, Pixels, Rectangle, Renderer, Size};
+use iced::{Element, Font, Pixels, Rectangle, Size};
 
 use crate::bookmarks::model::Bookmarks;
 use crate::bookmarks::page as bookmarks_page;

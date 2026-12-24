@@ -91,7 +91,7 @@ mod tests {
     use iced::advanced::layout::{Layout, Limits};
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::scrollable::scroll_to;
-    use iced::{Element, Font, Pixels, Renderer, Size, Vector};
+    use iced::{Element, Font, Pixels, Size, Vector};
 
     use super::*;
     use crate::history::describe::{Item, describe};

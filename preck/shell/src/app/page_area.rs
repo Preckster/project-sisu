@@ -241,7 +241,8 @@ mod tests {
                         // What is above the rows: the toolbar (91), and what makes the page begin
                         // where it does under the find bar.
                         let mut window = web(rows, false);
-                        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
+                        let renderer =
+                            crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
                         let mut tree = Tree::new(&window);
                         let room = Size::new(size.width, size.height - above);
                         let limits = layout::Limits::new(Size::ZERO, room);
