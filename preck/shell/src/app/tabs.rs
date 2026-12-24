@@ -144,7 +144,7 @@ impl App {
         self.refresh_report_text();
         self.refresh_settings();
         self.refresh_bookmarks();
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
@@ -189,6 +189,7 @@ impl App {
         ) else {
             return Task::none();
         };
+        self.leave_history_menu();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
@@ -548,6 +549,57 @@ impl App {
                 loaded: tab.page.loaded,
             })
             .collect()
+    }
+
+    /// What the window says of the field and its panel, for the page test of typing.
+    pub(super) fn typing_facts(&self) -> check_typing::Facts {
+        check_typing::Facts {
+            field: self.tabs.active().address.clone(),
+            panel: self.suggestions.as_ref().map(|panel| {
+                (
+                    panel.rows.len(),
+                    panel.enter_line().spoken(),
+                    panel.highlighted,
+                )
+            }),
+        }
+    }
+
+    /// Writes the two pages of the page test of typing into the folder of the profile, keeps the
+    /// bookmark that the run starts with, and sets the script up.
+    pub(super) fn start_typing_check(&mut self) -> Result<(), String> {
+        let folder = self
+            .options
+            .profile
+            .clone()
+            .ok_or("the page test of typing needs a profile folder")?
+            .join("typing-pages");
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("the folder of the pages could not be made: {error}"))?;
+        let mut addresses = Vec::new();
+        for (name, contents) in check_tabs::PAGES.into_iter().take(2) {
+            let path = folder.join(name);
+            std::fs::write(&path, contents)
+                .map_err(|error| format!("{name} could not be written: {error}"))?;
+            let url = Url::from_file_path(&path)
+                .map_err(|()| format!("{name} has no file address"))?
+                .to_string();
+            addresses.push(url);
+        }
+        let pages: [String; 2] = addresses
+            .try_into()
+            .map_err(|_| "there are not two pages".to_owned())?;
+        let (title, address) = check_typing::BOOKMARK;
+        self.bookmarks
+            .bookmarks
+            .add_link(&[], title, address, history::now());
+        self.options.address = Some(pages[0].clone());
+        self.script = Some(Script::typing(
+            pages,
+            self.options.check_typing_enter.as_deref(),
+            self.options.screenshot.clone(),
+        ));
+        Ok(())
     }
 
     /// Writes the three pages of the page test into the folder of the profile, and sets the script

@@ -92,6 +92,10 @@ pub(super) trait PageItem {
     fn description(&self) -> &[String];
     fn place(&self) -> Option<(usize, usize)>;
     fn has_stop(&self) -> bool;
+    /// Whether what a button opens is open (the dots of a row).
+    fn expanded(&self) -> Option<bool> {
+        None
+    }
     /// Whether a choice is chosen or a box ticked (the history page's form).
     fn checked(&self) -> bool {
         false
@@ -146,6 +150,9 @@ impl PageItem for HistoryItem {
     }
     fn checked(&self) -> bool {
         self.checked
+    }
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
     }
 }
 
@@ -209,6 +216,9 @@ pub(super) fn page_nodes<I: PageItem>(
         if let Some(rect) = places[index] {
             node.set_bounds(rect);
         }
+        if let Some(expanded) = item.expanded() {
+            node.set_expanded(expanded);
+        }
         if item.has_stop() {
             node.add_action(Action::Focus);
             if !matches!(item.kind(), BookmarkKind::Search | BookmarkKind::Field) {
@@ -230,6 +240,11 @@ fn page_item_node(item: &impl PageItem) -> Node {
         BookmarkKind::Heading => {
             let mut node = named(Role::Heading);
             node.set_level(1);
+            node
+        },
+        BookmarkKind::Subheading => {
+            let mut node = named(Role::Heading);
+            node.set_level(2);
             node
         },
         BookmarkKind::Text | BookmarkKind::Name => {
