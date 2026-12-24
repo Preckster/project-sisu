@@ -217,8 +217,19 @@ fn load_data(
     // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
     // address and in the process of that address's site. The engine writes the address of the
     // document that it replaces, so another site's is the process's own text on that site.
+    // A `file:` address has no site, and the process that runs its page holds a `file:` page
+    // from then on (check 4): only a process that holds one already may give one its text.
     if load.js_eval_result.is_some() {
         address_of_a_held_site(record, message, &load.url)?;
+        if load.url.scheme() == "file" && !record.holds_file_page() {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it gave its own text as the page at {}, and it holds no file: page",
+                    load.url
+                ),
+            ));
+        }
     }
     if let LoadOrigin::Script(initiator) = &load.load_origin {
         origin_of_a_held_site(record, message, initiator.immutable())?;

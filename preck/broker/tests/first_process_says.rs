@@ -272,6 +272,46 @@ fn check_44_what_a_javascript_address_gave_is_the_page_of_a_held_site_only() {
     }
 }
 
+/// A `file:` address has no site, but the process of the new page holds a `file:` page from then
+/// on: the text there is the sender's own only if it holds one already.
+#[test]
+fn check_44_what_a_javascript_address_gave_is_a_file_page_of_a_process_with_one_only() {
+    let world = world();
+    let html = mime::TEXT_HTML_UTF_8.as_ref();
+    let file = url("file:///home/person/secret.html");
+    let mut written = Vec::new();
+    for with in [&[][..], &[("content-type", html)][..]] {
+        let mut of_the_address = load(with);
+        of_the_address.js_eval_result = Some("<script></script>".to_owned());
+        of_the_address.url = file.clone();
+        written.push(of_the_address);
+    }
+    for of_the_address in &written {
+        for (name, message) in loads(&world, of_the_address) {
+            // The helper makes a new iframe's address `about:blank`.
+            if name == "a new iframe" {
+                continue;
+            }
+            let refused = constellation::check(&world.record, &message).expect_err(name);
+            assert!(
+                refused.reason.contains("it holds no file: page"),
+                "{name}: {}",
+                refused.reason
+            );
+        }
+    }
+    world.record.hold_url(&url("file:///home/person/page.html"));
+    for of_the_address in &written {
+        for (name, message) in loads(&world, of_the_address) {
+            assert_eq!(
+                constellation::check(&world.record, &message),
+                Ok(()),
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn check_44_and_46_only_the_newest_load_of_the_page_itself_counts() {
     let world = world();
