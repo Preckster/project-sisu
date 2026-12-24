@@ -665,3 +665,34 @@ fn a_contrast_theme_is_said_on_the_appearance_page() {
     p.facts.contrast_theme = true;
     assert!(said_on_the_page(&p, words::CONTRAST_THEME));
 }
+
+/// Rule DF10 of the data folder: the folder is stated with a button that asks the window to
+/// open it, and where nothing is kept there is a sentence and no button.
+#[test]
+fn the_folder_is_stated_with_its_button_only_where_something_is_kept() {
+    let button = |p: &Page| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name == crate::strings::settings::DATA_OPEN)
+    };
+    let stated = |p: &Page, words: &str| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name.ends_with(words))
+    };
+    for folder in [None, Some("/somewhere/web-browser".to_owned())] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.facts.data_folder = folder.clone();
+        p.show_category(Cat::Privacy);
+        assert_eq!(button(&p), folder.is_some());
+        assert!(stated(
+            &p,
+            folder
+                .as_deref()
+                .unwrap_or(crate::strings::settings::DATA_NOWHERE)
+        ));
+        p.click(Stop::Thing("data.folder"));
+        let pressed = p.take_pressed();
+        assert_eq!(pressed.contains(&"data.folder"), folder.is_some());
+    }
+}

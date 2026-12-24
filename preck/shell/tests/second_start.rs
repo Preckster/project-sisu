@@ -44,3 +44,34 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
         assert!(output.status.success(), "{output:?}");
     }
 }
+
+/// The account's folder is used by a start that names none, and by no run that ends by itself
+/// (rule DF2). Neither run has a display, so each ends where the window would open: the folder
+/// has been taken, or not, before that.
+#[test]
+fn a_start_takes_the_folder_of_the_account_and_a_run_for_a_picture_takes_none() {
+    for (arguments, taken) in [
+        (&["--screenshot", "picture.png"][..], false),
+        (&[][..], true),
+    ] {
+        let home = tempfile::tempdir().expect("a folder");
+        let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+            .args(arguments)
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("started");
+        assert!(!status.success(), "there is no display to open a window on");
+        assert_eq!(
+            home.path().join(data_folder::NAME).join("version").is_file(),
+            taken,
+            "{arguments:?}"
+        );
+    }
+}

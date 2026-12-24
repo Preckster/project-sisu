@@ -116,6 +116,8 @@ fn one_run(run: &str, folder: &Path, base: &str) {
         ),
         "clear" => {
             engine.clear_cookies_and_site_data();
+            // At once, so that a window that is killed now does not bring the cookie back.
+            assert!(!folder.join("cookie_jar.json").exists());
         },
         "cleared" => assert_eq!(title_of(&engine), "cookie=|local=none|session=none"),
         other => panic!("no run {other}"),
