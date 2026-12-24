@@ -1101,7 +1101,20 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 
 **The constellation's calls have a test of the whole engine:** `test_records_are_told_what_a_tab_shows` in `components/servo/tests/multiprocess.rs`. A message sent in the wrong order is a race that an honest page nearly always wins, so the test does not look at pages. The records, and the constellation where it sends a page to its process or wakes it, write down each step while a test asks for it (`preck_broker::trail`), with what the record says of the page at that moment. The test loads a page with a frame of another site, goes on to a third site while the page makes one more frame as it is left, goes back, removes the frame, and ends the process of a page in another tab. It asserts that a page is shown, and speaks for the title if it is at the top, whenever it is woken; that a page has left the tab before the next one is woken or made active; that a frame made late is held as such; that a removed frame and the page of a lost process leave the tab; and that nothing was refused.
 
-MUTANTS
+**Mutants.** Each piece was taken out of the code, alone, and the tests were run: 68 with the broker's tests, 8 with the engine test. All 76 were caught, each by an assertion.
+
+| Piece taken out | Caught by |
+| --- | --- |
+| For each message of the table that check 43 asks about: it is not asked at all, and (for all but the three that are passed on) it is passed on for a page that was just left (46) | `check_43_a_page_in_the_session_history_…`, whose assertion names the message |
+| Out of fullscreen, `TraverseHistory`, `MediaSessionEvent`: dropped for a page that was just left | the same |
+| A display list is not asked about again when its data is there: a page just left; one in the history | `a_display_list_for_a_page_that_was_left_is_not_painted` |
+| What is dropped is not answered: the embedder's, the file picker, `window.open` | `check_43_what_comes_too_late_is_answered` |
+| A late read uses up the act; a late question is counted | `check_43_what_comes_too_late_uses_up_nothing` |
+| The four answers for a page, a page that was closed, a frame at the top, another page of the tab, a number that nobody knows | `check_43_a_frame_…`, `…_a_page_that_was_closed_…`, `…_another_page_…`, `…_a_number_that_nobody_knows_…` |
+| The title waits until the page is made active; the page that was left keeps it | `check_26_a_page_that_is_shown_again_…` |
+| **The constellation:** tells the records of Back, or of a navigation, only after it has woken the page; does not tell of a closed page; tells nobody that a page left; says of a late frame that it is in the tab; never makes a page active | `test_records_are_told_what_a_tab_shows` |
+| In the whole engine: the title waits until the page is made active; a page that was just left is refused | the same |
+
 ### 4.2 One arm at a time
 
 A rule is a `match` with an arm for each message, and an arm that is made `Ok(())` is not seen by a test of another arm. `tests/arms.rs` builds every arm that a check covers (35 that carry an origin, 8 that name a bottle, 8 + 15 that only the first process sends) and checks each one by name. Each of these was made to pass everything, alone:

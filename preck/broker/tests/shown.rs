@@ -335,6 +335,25 @@ fn all_that_show(
             )),
         ),
         ("SelectFiles", AnyPage, false, Network(picker(tab, page).0)),
+        #[cfg(feature = "gamepad")]
+        (
+            "PlayGamepadHapticEffect",
+            AnyPage,
+            false,
+            Embedder(EmbedderMsg::PlayGamepadHapticEffect(
+                tab,
+                0,
+                embedder_traits::GamepadHapticEffectType::DualRumble(
+                    embedder_traits::DualRumbleEffectParams {
+                        duration: 1.0,
+                        start_delay: 0.0,
+                        strong_magnitude: 1.0,
+                        weak_magnitude: 1.0,
+                    },
+                ),
+                callback(),
+            )),
+        ),
         (
             "ScrollNodeByDelta",
             AnyPage,
@@ -491,6 +510,7 @@ fn check_43_another_page_does_not_speak_for_one_that_was_left() {
         "NotifyFullscreenStateChanged, out of it",
         "AllowProtocolHandlerRequest",
         "AllowUnload",
+        "PlayGamepadHapticEffect",
         "ScrollViewportByDelta",
         "SendDisplayList",
         "GenerateFrame",
