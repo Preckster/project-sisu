@@ -192,14 +192,15 @@ impl InlineSvgPictures {
             .map(|svg| DomRoot::from_ref(&**svg))
             .collect();
         self.changed.borrow_mut().clear();
-        for (id, used) in self.used.borrow_mut().iter_mut() {
+        // Not a `for` loop: that binds the iterator, which `crown` takes for an unrooted value.
+        self.used.borrow_mut().iter_mut().for_each(|(id, used)| {
             let target = UsedTarget::find(no_gc, document, id);
             used.is_restyled = target.svgs.iter().any(|svg| restyled.contains(svg));
             if used.is_restyled || used.target.as_ref() != Some(&target) {
                 candidates.extend(used.svgs.iter().map(|svg| DomRoot::from_ref(&**svg)));
             }
             used.target = Some(target);
-        }
+        });
 
         let used = self.used.borrow();
         let mut seen = FxHashSet::default();
