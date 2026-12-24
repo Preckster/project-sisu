@@ -181,7 +181,6 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
     };
 
     let webview = new_webview(url);
-    webview.focus();
     wait_for_picture(&servo_test, &webview);
     evaluate_javascript(
         &servo_test,
@@ -192,12 +191,22 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
 
     for (y, address) in [(SCRIPT, "javascript:"), (SRCDOC, "about:srcdoc")] {
         click(&servo_test, &webview, y, MouseButton::Auxiliary);
-        assert_nothing_happened(&servo_test, &webview, &delegate, &format!("middle, {address}"));
+        assert_nothing_happened(
+            &servo_test,
+            &webview,
+            &delegate,
+            &format!("middle, {address}"),
+        );
 
         control_key(&webview, KeyState::Down);
         click(&servo_test, &webview, y, MouseButton::Primary);
         control_key(&webview, KeyState::Up);
-        assert_nothing_happened(&servo_test, &webview, &delegate, &format!("Ctrl, {address}"));
+        assert_nothing_happened(
+            &servo_test,
+            &webview,
+            &delegate,
+            &format!("Ctrl, {address}"),
+        );
 
         click(&servo_test, &webview, y, MouseButton::Secondary);
         servo_test.spin_for(
@@ -206,7 +215,12 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
         );
         let menu = delegate.menu.borrow_mut().take().expect("a context menu");
         menu.select(ContextMenuAction::OpenLinkInNewWebView);
-        assert_nothing_happened(&servo_test, &webview, &delegate, &format!("menu, {address}"));
+        assert_nothing_happened(
+            &servo_test,
+            &webview,
+            &delegate,
+            &format!("menu, {address}"),
+        );
     }
 
     // The other two are addresses that a new tab can be asked for.
@@ -223,7 +237,11 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
         );
         println!(
             "tab {tabs}: {:?}",
-            evaluate_javascript(&servo_test, opened.clone(), "document.title + ' ' + location")
+            evaluate_javascript(
+                &servo_test,
+                opened.clone(),
+                "document.title + ' ' + location"
+            )
         );
     }
     assert_eq!(delegate.crashes.get(), 0);
