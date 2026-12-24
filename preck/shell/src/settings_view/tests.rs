@@ -362,6 +362,11 @@ fn a_tap_on_put_back_puts_back_and_its_area_is_large_enough() {
         let ring = look::RING_WIDTH + look::RING_GAP;
         assert!(button.width - 2.0 * ring >= 24.0, "{button:?}");
         assert!(button.height - 2.0 * ring >= 24.0, "{button:?}");
+        // No higher either: a link that fills the height it is given lies over its neighbours.
+        assert!(
+            button.height - 2.0 * ring <= look::TARGET + 0.5,
+            "{button:?}"
+        );
         for at in [
             button.center(),
             Point::new(button.x + ring + 1.0, button.y + ring + 1.0),
