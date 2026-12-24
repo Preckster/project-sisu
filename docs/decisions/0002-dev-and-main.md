@@ -10,13 +10,13 @@
 - **Date:** 9 December 2026
 - **Issue:** [#25](https://github.com/Preckster/project-sisu/issues/25)
 - **Changes:** [0001](0001-servo-fork-layout.md), which until now named `main` as the branch that pull requests and the monthly Servo merge land on. The places in 0001 that did so now say `dev`. What 0001 says about what was done in the past is left as it was.
-- **Changed:** 24 December 2026, [#922](https://github.com/preck-dev/project-sisu/issues/922): how [a security release between two ordinary ones](#a-security-release-between-two-ordinary-ones) is made.
+- **Changed:** 24 December 2026, [#922](https://github.com/preck-dev/project-sisu/issues/922): how [a security release between two ordinary ones](#a-security-release-between-two-ordinary-ones) is made. The same day, [#1057](https://github.com/preck-dev/project-sisu/issues/1057): an ordinary release has a branch of its own too, and `main` is merged back after it.
 
 ## The decision
 
 - **`dev` is the default branch.** Every pull request targets `dev` and is squash-merged there, after the same checks as before: `Style`, `Dependencies` and `Sign-off`.
 - **The monthly merge of Servo** (0001, section 3) lands on `dev`, by pull request, with a merge commit.
-- **A release is a pull request from `dev` into `main`, merged with a merge commit.** It is never squashed and never rebased.
+- **A release is a pull request from `dev` into `main`, merged with a merge commit.** It is never squashed and never rebased. Since 0.4.0 it comes from a branch `release/<version>`, which starts at one commit of `dev` and adds one commit with the number and the texts, so that `dev` can go on while the release is checked. Afterwards `main` is merged back into `dev`.
 - **A fix that `main` needs between releases is made on `dev`** and released. If it cannot wait for the rest of `dev`, it goes out in [a security release](#a-security-release-between-two-ordinary-ones), whose branch starts at the last tag. Nobody commits to `main` directly, and no pull request is opened against `main` except a release.
 - **`servo-upstream` is unchanged.** It is still pristine Servo, moved by a fast-forward push once a month, and no workflow of ours ever runs for it.
 
@@ -37,7 +37,7 @@ When a published version has a fault that people should not have to live with un
 1. **The fix lands on `dev` first,** by an ordinary pull request with all its checks. So no later release can lose it.
 2. **A branch `release/<version>` starts at the tag of the last release** (`git switch -c release/0.3.1 v0.3.0`). The fix is taken over from `dev` with `git cherry-pick -x -s <commit>`, which writes down where it comes from. If it does not fit, it is adapted on this branch, and the pull request says what differs from `dev`.
 3. **The version number is raised on that branch,** in the places that [`CONTRIBUTING.md`](../../CONTRIBUTING.md#branches-and-releases) names. Nothing else comes along, however small: what is left out needs no testing and no explaining, and the note can say truthfully that only the fault is mended.
-4. **A pull request goes from that branch into `main`,** with all the required checks. It is merged with a merge commit, like every release. [`docs/releasing.md`](../releasing.md) applies as it stands; where it reads the tip of `dev` "before the tag", the tip of the release branch is read.
+4. **A pull request goes from that branch into `main`,** with all the required checks. It is merged with a merge commit, like every release. [`docs/releasing.md`](../releasing.md) applies as it stands.
 5. **The tag is cut from `main` and the release is published.** Its note says in plain words what is mended and that everybody should update.
 6. **`main` is merged back into `dev`,** by a pull request that is merged with a merge commit (`git merge --signoff origin/main` on a branch from `origin/dev`). `dev` then holds the tag, the copied commit and the version number. Without this step the next release would meet the same change twice, once from each side, and could conflict with it. If the two sides differ, `dev`'s form of the fix stays.
 
@@ -48,7 +48,7 @@ The branch is not used again: another security release starts at the newest tag.
 - **One more branch to keep right.** Two branches are protected, with their own ruleset each, and the documents have to say which is which. The settings are in `docs/checks.md`.
 - **`main` is behind `dev` by design.** A fix that is already on `dev` waits for the next release before it reaches `main`. If something is needed sooner, a release is cut sooner, or, for a security fix, [a release of its own](#a-security-release-between-two-ordinary-ones) is made; the fix is not put on `main` without a release.
 - **A release pull request can be large.** GitHub's pull request page shows 250 commits and 300 files at most (0001, section 1). A release with a monthly Servo merge in it is beyond that and is read with the commands in 0001 rather than in the browser. It is merged from the command line if the page fails.
-- **A merge commit on `main` that `dev` does not have.** Each ordinary release leaves one merge commit on `main` only. It changes no file, so `main` is not merged back into `dev`, and the next release is not affected by it. After a security release `main` is merged back, because that release has commits of its own.
+- **One more merge after each release.** A release has commits that `dev` does not have: the merge commit on `main`, and the commit on the release branch that sets the number. So `main` is merged back into `dev` after every release, as in step 6 above. Until 0.3.0 the release pull request came from `dev` itself and changed no file, and `main` was not merged back.
 - **The `Sign-off` check reads a release differently.** A release pull request carries every commit that `dev` has gained since the last release, among them the merge commits that GitHub makes on `dev` itself and that carry no sign-off. For a pull request whose base is `main`, the check leaves merge commits out, as it does for a push. Servo's own commits are still left out, because they are reachable from `servo-upstream`. Every other commit is checked on the way into `dev` and again on the way into `main`.
 
 ## Rules
