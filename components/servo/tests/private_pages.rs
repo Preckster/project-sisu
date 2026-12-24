@@ -889,9 +889,18 @@ fn test_crashed_page_from_history() {
     spin(&servo_test, "the opened page", || {
         !delegate.opened.borrow().is_empty()
     });
-    let (opened, opened_delegate) = delegate.opened.borrow()[0].clone();
+    let (opened, _) = delegate.opened.borrow()[0].clone();
+    // A new window first holds `about:blank`, which has loaded too. A script that runs there
+    // is gone with it, so this waits for the page itself.
     spin(&servo_test, "the opened page to load", || {
-        opened_delegate.load_status_changed.get()
+        matches!(
+            evaluate_javascript(
+                &servo_test,
+                opened.clone(),
+                "location.href !== 'about:blank' && document.readyState === 'complete'",
+            ),
+            Ok(JSValue::Boolean(true))
+        )
     });
     // How long the tab takes to answer while the opened page is busy.
     let answer_time = || {
