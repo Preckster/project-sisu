@@ -163,7 +163,9 @@ pub enum UpdatePipelineIdReason {
 /// The document that is left or closed, of which a frame is told.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct LeftPage {
+    /// The browsing context of the page. After a navigation it shows the next page.
     pub browsing_context_id: BrowsingContextId,
+    /// The pipeline of the document that is left or closed.
     pub pipeline_id: PipelineId,
 }
 
