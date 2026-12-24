@@ -116,9 +116,8 @@ pub fn page<M: Clone + 'static>(
     let mut sentences = column![].spacing(look::FAILED_LINE_GAP);
     for (index, sentence) in screen.sentences.iter().enumerate() {
         let quiet = is_quiet(screen.which, index, screen.sentences.len());
-        sentences = sentences.push(
-            container(text(sentence.clone()).size(look::TEXT)).style(paint.quiet(quiet)),
-        );
+        sentences = sentences
+            .push(container(text(sentence.clone()).size(look::TEXT)).style(paint.quiet(quiet)));
     }
     let mut body = column![
         aligned(picture),
@@ -132,9 +131,7 @@ pub fn page<M: Clone + 'static>(
     ];
     if !screen.buttons.is_empty() {
         let buttons = row(screen.buttons.iter().enumerate().map(|(index, action)| {
-            let mut face = row![]
-                .spacing(look::GAP)
-                .align_y(iced::Center);
+            let mut face = row![].spacing(look::GAP).align_y(iced::Center);
             if let Some(icon) = action_icon(action) {
                 face = face.push(Picture::new(icon, look::FAILED_BUTTON_ICON, scale));
             }
@@ -172,7 +169,11 @@ pub fn page<M: Clone + 'static>(
             .width(Fill)
             .id(widget::Id::new(OURS_ID)),
     )
-    .padding(Padding::ZERO.horizontal(look::PAGE_PADDING).top(look::FAILED_TOP))
+    .padding(
+        Padding::ZERO
+            .horizontal(look::PAGE_PADDING)
+            .top(look::FAILED_TOP),
+    )
     .center_x(Fill)
     .height(Fill)
     .into()
@@ -255,7 +256,12 @@ mod tests {
     #[test]
     fn only_try_again_has_a_picture() {
         assert_eq!(action_icon(&Action::TryAgain), Some(Icon::Reload));
-        for action in [Action::GoBack, Action::Details, Action::More, Action::Report] {
+        for action in [
+            Action::GoBack,
+            Action::Details,
+            Action::More,
+            Action::Report,
+        ] {
             assert_eq!(action_icon(&action), None);
         }
     }
