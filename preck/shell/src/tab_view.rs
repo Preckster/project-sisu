@@ -427,7 +427,8 @@ mod tests {
             label_keyboard: None,
             hints,
         };
-        let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &|_| ());
+        let close: fn(usize) = |_| ();
+        let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &close);
         Tree::new(&element).tag
     }
 
