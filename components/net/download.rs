@@ -268,6 +268,11 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
         }
     }
 
+    /// Whether the target has been told of an answer.
+    pub(crate) fn answered(&self) -> bool {
+        self.answered
+    }
+
     fn send(&mut self, event: DownloadEvent) {
         if self.stopped {
             return;
@@ -279,13 +284,6 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
             // transfer.
             self.stopped = true;
         }
-    }
-}
-
-impl<T> DownloadSplitter<T> {
-    /// Whether the target has been told of an answer.
-    pub(crate) fn answered(&self) -> bool {
-        self.answered
     }
 }
 
