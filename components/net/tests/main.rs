@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod cache_wait;
 mod certificates;
 mod cookie;
 mod cookie_http_state;

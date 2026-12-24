@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use log::warn;
 use servo::{
-    EmbedderControl, EmbedderControlId, NewWindowTypeHint, SimpleDialog, WebDriverCommandMsg,
-    WebDriverUserPrompt, WebDriverUserPromptAction, WebViewId,
+    EmbedderControl, EmbedderControlId, NewWindowTypeHint, PageKind, SimpleDialog,
+    WebDriverCommandMsg, WebDriverUserPrompt, WebDriverUserPromptAction, WebViewId,
 };
 use url::Url;
 
@@ -138,7 +138,9 @@ impl RunningAppState {
         while let Ok(msg) = webdriver_receiver.try_recv() {
             match msg {
                 WebDriverCommandMsg::ResetAllCookies(sender) => {
-                    self.servo().site_data_manager().clear_cookies(None);
+                    self.servo()
+                        .site_data_manager()
+                        .clear_cookies(PageKind::Both, None);
                     let _ = sender.send(());
                 },
                 WebDriverCommandMsg::Shutdown => {

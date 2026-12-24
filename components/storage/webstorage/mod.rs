@@ -290,6 +290,12 @@ impl WebStorageManager {
                     let reports = self.collect_memory_reports();
                     sender.send(ProcessReports::new(reports));
                 },
+                WebStorageThreadMsg::EndPrivateSession => {
+                    self.environments.clear();
+                    self.session_data.clear();
+                    self.local_storage_origins = StorageOrigins::new();
+                    self.session_storage_origins = StorageOrigins::new();
+                },
                 WebStorageThreadMsg::Exit(sender) => {
                     // Nothing to do since we save localstorage set eagerly.
                     let _ = sender.send(());
