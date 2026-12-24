@@ -141,12 +141,7 @@ impl HTMLMediaElement {
     /// Takes a place for a player, if the element does not hold one already. When every place is
     /// taken, a player that is not in use is taken back; then the garbage is collected, because
     /// elements that the page has dropped still hold their players until then.
-    pub(super) fn take_place(
-        &self,
-        cx: &mut JSContext,
-        asked_to_play: bool,
-        woken: bool,
-    ) -> Place {
+    pub(super) fn take_place(&self, cx: &mut JSContext, asked_to_play: bool, woken: bool) -> Place {
         if self.player_use.slot.borrow().is_some() {
             return Place::Taken;
         }
@@ -418,12 +413,7 @@ impl HTMLMediaElement {
     }
 
     /// Gives the element the player that it needs now. `false` when every player is in use.
-    pub(super) fn need_player(
-        &self,
-        cx: &mut JSContext,
-        asked_to_play: bool,
-        woken: bool,
-    ) -> bool {
+    pub(super) fn need_player(&self, cx: &mut JSContext, asked_to_play: bool, woken: bool) -> bool {
         let state = self.player_use.state.get();
         if matches!(state, PlayerState::Normal | PlayerState::Resuming) {
             self.note_use();
