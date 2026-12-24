@@ -72,7 +72,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 | --- | --- | --- |
 | 0. Engine choice | A measurement of Servo's source and a trial port to Boa | Done |
 | 1. All-Rust prototype | The fork, every non-Rust part swapped, the split into processes, a headless mode and a minimal interface | **In progress** |
-| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | **Begun:** tabs, bookmarks, settings and downloads are in the window; the blocker has no lists; the lockdown is in pieces |
+| 2. Usable browser | Tabs, bookmarks, settings, downloads, built-in ad blocking, the Windows sandbox lockdown | **Begun:** tabs, bookmarks, settings and downloads are in the window; the blocker has no lists; the Windows lockdown is a test lockdown, not audited |
 | 3. Faster JavaScript | A baseline JIT for Boa | Not started |
 | 4. Extensions and protected video | Extension support with our own store; DRM through PlayReady | Not started |
 | 5. Calls and screen sharing (proposed) | WebRTC | Not started |
@@ -164,7 +164,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | Get a fresh, isolated session for every run: no cookies, storage or cache shared between runs, and nothing read from or written to your own profile | [docs/headless.md, Isolation](docs/headless.md#isolation) |
 | Run page content in content processes, apart from the first process. This is the default of `preck-headless` | [docs/headless.md, In several processes](docs/headless.md#in-several-processes) |
 | Have the first process check what each content process asks of it: the network, storage, fonts, the clipboard, painting, canvas and WebGL. Some channels are not checked yet | [docs/design/process-broker.md](docs/design/process-broker.md) |
-| Start content processes under a lockdown (`--sandbox`): on Linux they cannot open a file, make a socket or start a program; on Windows they can also open no other process and no key of the registry, and cannot call into the window system. Nobody has audited either | [docs/headless.md, With the test lockdown](docs/headless.md#with-the-test-lockdown) |
+| Start content processes under a test lockdown (`--sandbox`): on Linux they cannot open a file, make a socket or start a program; on Windows they can also open no other process and no key of the registry, and cannot call into the window system. It is a test tool and not a security boundary, and nobody has audited either | [docs/headless.md, With the test lockdown](docs/headless.md#with-the-test-lockdown) |
 | Test the headless program, its content processes and its isolation with one command that a script can rely on | [docs/headless.md, The smoke test](docs/headless.md#the-smoke-test) |
 | Test the window with its own check, which uses it as a person would and can take a picture, in a virtual display if there is no screen | [docs/shell.md, The self-check](docs/shell.md#the-self-check-and-the-screenshot) |
 | Have every pull request checked for style, dependencies and their licences, sign-off, lints, and a build with tests on Linux and on Windows | [docs/checks.md](docs/checks.md#the-six-checks) |

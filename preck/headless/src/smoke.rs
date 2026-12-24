@@ -2233,8 +2233,8 @@ fn check_text_under_the_lockdown(
     options: &SmokeOptions,
 ) -> CheckResult {
     use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_VARIABLE, WINDOWS_PLAINEST_PIECES, integrity_level,
-        loaded_libraries, window_system_in,
+        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
+        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
     };
 
     let mut result = CheckResult {
@@ -2277,7 +2277,10 @@ fn check_text_under_the_lockdown(
         run.finish();
         read
     };
-    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(None)) {
+    // Without the variable the second run has what the engine itself turns on. A variable that a
+    // person has set, to try other pieces, must not decide what this check compares with.
+    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
+    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
         (Ok((plain, ..)), Ok((locked, levels, windows))) => {
             result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
