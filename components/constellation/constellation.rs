@@ -613,6 +613,10 @@ pub struct Constellation<STF, SWF> {
     /// was asked before they stopped, so it is not loaded.
     stopping: FxHashSet<PipelineId>,
 
+    /// The pages that Stop gave up before they arrived, each with the page that was shown
+    /// then. Until such a page is gone, what it says of its load can still reach the embedder.
+    given_up_by_stop: FxHashMap<PipelineId, PipelineId>,
+
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
     pressed_mouse_buttons: MouseButtons,
@@ -924,6 +928,7 @@ where
                     last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     stopping: Default::default(),
+                    given_up_by_stop: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -2243,7 +2248,10 @@ where
             },
             // Handle a forward or back request
             ScriptToConstellationMessage::TraverseHistory(request) => {
-                self.handle_traverse_session_history_msg(request);
+                // Asked for before the page was stopped, and on the way since.
+                if !self.stopping.contains(&source_pipeline_id) {
+                    self.handle_traverse_session_history_msg(request);
+                }
             },
             // Handle a push history state request.
             ScriptToConstellationMessage::PushHistoryState(history_state_id, url) => {
@@ -3975,6 +3983,20 @@ where
         // Let the embedding layer release resources it is holding on this pipeline's behalf.
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::PipelineExited(pipeline_id));
+
+        // All that a page given up by Stop said has been said by now. The page that stayed says
+        // again that it was stopped, so that a load reported late is not taken to go on.
+        if let Some(shown) = self.given_up_by_stop.remove(&pipeline_id) &&
+            self.browsing_contexts
+                .get(&BrowsingContextId::from(pipeline.webview_id))
+                .is_some_and(|context| context.pipeline_id == shown)
+        {
+            self.send_message_to_pipeline(
+                shown,
+                ScriptThreadMessage::SayStopped(shown),
+                "Got the end of a stopped load after closure",
+            );
+        }
 
         // Clean up any registered interests for this pipeline.
         self.pipeline_interests.retain(|_, set| {
@@ -6757,8 +6779,21 @@ where
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
 
+        // A traversal that waits for the one that is ended here would go on after it.
+        let waiting: Vec<_> = self
+            .webviews
+            .get_mut(&webview_id)
+            .map(|webview| webview.session_history_traversal_request_queue.drain(..).collect())
+            .unwrap_or_default();
+        for request in &waiting {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true);
+        for given_up in &pipelines_to_close {
+            self.given_up_by_stop.insert(*given_up, pipeline_id);
+        }
         if !pipelines_to_close.is_empty() {
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);

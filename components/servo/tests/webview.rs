@@ -7,7 +7,7 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
@@ -1807,6 +1807,36 @@ impl HeldServer {
         spin_for(servo_test, path, || self.requests_for(path) >= count);
     }
 
+    /// The browser closes every connection that asks for `path` within a second.
+    fn wait_for_close(&self, servo_test: &ServoTest, path: &str) {
+        let streams: Vec<TcpStream> = self
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(requested, _)| requested == path)
+            .filter_map(|(_, stream)| stream.as_ref()?.try_clone().ok())
+            .collect();
+        assert!(!streams.is_empty(), "no open request for {path}");
+        let start = Instant::now();
+        for mut stream in streams {
+            stream.set_nonblocking(true).unwrap();
+            // Nothing to read yet, or something: the connection is open.
+            while match stream.read(&mut [0; 64]) {
+                Ok(read) => read > 0,
+                Err(error) => error.kind() == ErrorKind::WouldBlock,
+            } {
+                assert!(
+                    start.elapsed() < Duration::from_secs(1),
+                    "the connection for {path} stayed open"
+                );
+                servo_test.servo().spin_event_loop();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stream.set_nonblocking(false).unwrap();
+        }
+    }
+
     /// Send only the headers of an answer of `length` bytes to the requests for `path` that are
     /// open, and keep them open for the body.
     fn answer_headers(&self, path: &str, length: usize) {
@@ -2131,6 +2161,181 @@ fn test_stop_ends_a_reload() {
     spin_a_while(&servo_test);
     assert_eq!(slow.requests_for("/from-the-reload"), 0);
     assert_eq!(webview.load_status(), LoadStatus::Stopped);
+}
+
+/// Stop ends the requests of what it stops: the server sees each connection close.
+#[test]
+fn test_stop_closes_the_connection_of_a_pending_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    webview.stop();
+    slow.wait_for_close(&servo_test, "/b");
+
+    // And of a tab whose first page has not come.
+    let first = web_view_loading(&servo_test, slow.url("/first"));
+    slow.wait_for_requests(&servo_test, "/first", 1);
+    first.stop();
+    slow.wait_for_close(&servo_test, "/first");
+    server.close();
+}
+
+#[test]
+fn test_stop_closes_the_connections_of_frames_and_pictures() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let other = HeldServer::new();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer(
+        "/a",
+        &format!(
+            "<!DOCTYPE html><style>body {{ background: url(/background) }}</style>\
+             <body><img src='/picture'><iframe src='/frame'></iframe>\
+             <iframe src='{}'></iframe>",
+            other.url("/outer")
+        ),
+    );
+    for path in ["/picture", "/background", "/frame"] {
+        slow.wait_for_requests(&servo_test, path, 1);
+    }
+    other.wait_for_requests(&servo_test, "/outer", 1);
+    other.answer(
+        "/outer",
+        "<!DOCTYPE html><body><img src='/picture'><iframe src='/inner'></iframe>",
+    );
+    for path in ["/picture", "/inner"] {
+        other.wait_for_requests(&servo_test, path, 1);
+    }
+
+    webview.stop();
+    for path in ["/picture", "/background", "/frame"] {
+        slow.wait_for_close(&servo_test, path);
+    }
+    for path in ["/picture", "/inner"] {
+        other.wait_for_close(&servo_test, path);
+    }
+}
+
+/// A page's own `history.back()` that waits behind the load is stopped with it.
+#[test]
+fn test_stop_drops_a_traversal_that_waits_behind_the_load() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+    let mut fragment = second.clone();
+    fragment.set_fragment(Some("x"));
+    run_script(&servo_test, &webview, "location.hash = 'x'");
+    wait_for_page(&servo_test, &webview, &fragment);
+
+    // The first loads `/a` again, and the second waits for it.
+    run_script(&servo_test, &webview, "history.go(-2); history.back()");
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    spin_a_while(&servo_test);
+    webview.stop();
+    spin_for(&servo_test, "the history to return", || {
+        webview.url().as_ref() == Some(&fragment) && !webview.can_go_forward()
+    });
+
+    // The next one the page asks for is the only one: one step, and nothing is loaded.
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/a"), 2);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/c".into(), 3.0)
+    );
+    assert_eq!(webview.url(), Some(second));
+    server.close();
+}
+
+/// A `history.back()` that the page calls when Stop is already on its way to it is stopped too.
+#[test]
+fn test_stop_drops_a_traversal_asked_for_as_it_arrives() {
+    let servo_test = ServoTest::new();
+    let signal = HeldServer::new();
+    let (server, url, _) = page_server();
+    let page = url.join("/c").unwrap();
+    let webview = web_view_showing(&servo_test, &page);
+    let mut fragment = page.clone();
+    fragment.set_fragment(Some("x"));
+    run_script(&servo_test, &webview, "location.hash = 'x'");
+    wait_for_page(&servo_test, &webview, &fragment);
+
+    run_script(
+        &servo_test,
+        &webview,
+        &format!(
+            "setTimeout(() => {{ fetch('{}', {{ mode: 'no-cors' }}); \
+             const end = Date.now() + 2000; while (Date.now() < end) {{}} history.back(); }})",
+            signal.url("/busy")
+        ),
+    );
+    signal.wait_for_requests(&servo_test, "/busy", 1);
+    webview.stop();
+    let start = Instant::now();
+    servo_test.spin(move || start.elapsed() < Duration::from_secs(4));
+    assert_eq!(webview.url(), Some(fragment));
+    server.close();
+}
+
+/// The headers of the next page are on their way to a content process that is busy when Stop
+/// is pressed, so it reports the load after the page shown has said that it was stopped.
+#[test]
+fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
+    let servo_test = ServoTest::new();
+    let page = HeldServer::new();
+    let other = HeldServer::new();
+    let mut next = other.url("/next");
+    next.set_host(Some("localhost")).unwrap();
+    let webview = web_view_loading(&servo_test, page.url("/a"));
+    page.wait_for_requests(&servo_test, "/a", 1);
+    // A frame of the next page's site, whose script keeps that site's event loop busy.
+    page.answer(
+        "/a",
+        &format!(
+            "<!DOCTYPE html><iframe src='{}'></iframe>",
+            other.url("/frame").as_str().replace("127.0.0.1", "localhost")
+        ),
+    );
+    other.wait_for_requests(&servo_test, "/frame", 1);
+    other.answer(
+        "/frame",
+        "<!DOCTYPE html><script>fetch('/go').then(() => { fetch('/busy'); \
+         const end = Date.now() + 2000; while (Date.now() < end) {} })</script>",
+    );
+    webview.load(next);
+    other.wait_for_requests(&servo_test, "/next", 1);
+    other.wait_for_requests(&servo_test, "/go", 1);
+    other.answer("/go", "");
+    other.wait_for_requests(&servo_test, "/busy", 1);
+    other.answer_headers("/next", 100_000);
+    std::thread::sleep(Duration::from_millis(300));
+    webview.stop();
+
+    spin_for(&servo_test, "the content process to come back", || {
+        !matches!(
+            webview.load_status(),
+            LoadStatus::Started | LoadStatus::HeadParsed
+        )
+    });
+    let start = Instant::now();
+    servo_test.spin(move || start.elapsed() < Duration::from_secs(4));
+    assert!(!matches!(
+        webview.load_status(),
+        LoadStatus::Started | LoadStatus::HeadParsed
+    ));
 }
 
 /// Holds each navigation for the test to answer.

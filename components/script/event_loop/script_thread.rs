@@ -2260,6 +2260,7 @@ impl ScriptThread {
             },
             ScriptThreadMessage::Reload(pipeline_id) => self.handle_reload(cx, pipeline_id),
             ScriptThreadMessage::Stop(pipeline_id) => self.handle_stop(cx, pipeline_id),
+            ScriptThreadMessage::SayStopped(pipeline_id) => self.say_stopped(pipeline_id),
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
@@ -5063,17 +5064,24 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        let webview_id = window.webview_id();
         // A reload that was stopped before its document arrived leaves a page that was loaded
-        // long ago, so `stop_loading` says nothing. The embedder ignores this for a page that
-        // it already takes to be complete. A frame says nothing of the page's load.
+        // long ago, so `stop_loading` says nothing.
+        self.say_stopped(pipeline_id);
+        window.send_to_constellation(ScriptToConstellationMessage::Stopped);
+    }
+
+    /// Tells the embedder that the page's load was stopped. The embedder ignores this for a
+    /// page that it already takes to be complete. A frame says nothing of the page's load.
+    fn say_stopped(&self, pipeline_id: PipelineId) {
+        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+            return;
+        };
         if window.is_top_level() {
             window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
+                window.webview_id(),
                 LoadStatus::Stopped,
             ));
         }
-        window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {

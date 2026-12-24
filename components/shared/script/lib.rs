@@ -332,6 +332,9 @@ pub enum ScriptThreadMessage {
     Reload(PipelineId),
     /// Stop loading the given page, because the person asked to.
     Stop(PipelineId),
+    /// A page that was given up by stopping is gone: the page that stayed says once more that
+    /// it was stopped.
+    SayStopped(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
     /// Notifies the media session about a user requested media session action.
