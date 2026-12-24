@@ -1676,6 +1676,17 @@ where
                     }
                 }
             },
+            EmbedderToConstellationMessage::SetConnectionIsDirect(direct) => {
+                // For the content processes that start from now on, and for those there are.
+                self.connection_is_direct = direct;
+                for event_loop in self.event_loops() {
+                    if let Err(error) =
+                        event_loop.send(ScriptThreadMessage::SetConnectionIsDirect(direct))
+                    {
+                        warn!("Could not tell an event loop about the proxy: {error}");
+                    }
+                }
+            },
             EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     webview.handle_screenshot_readiness_request(
