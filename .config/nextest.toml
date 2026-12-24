@@ -18,12 +18,6 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'test(test_media_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
-# It needs 18 to 20 s on the runners, as long as the limit is, and was ended there several times a
-# day. Issue #1149 makes it shorter; this goes out with that.
-[[profile.default.overrides]]
-filter = 'test(test_svg_that_grows_is_broken)'
-slow-timeout = { period = "15s", terminate-after = 4 }
-
 [profile.ci.junit]
 path = "junit.xml"
 
