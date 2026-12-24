@@ -240,7 +240,10 @@ fn end_with_lifeline<L, R>(
             }
             // What an honest process takes (the measurement of issue #844 reads this line).
             if let Some(since) = record.and_then(ProcessRecord::told_to_end) {
-                debug!("Process {pid} ended {:?} after it was told to", since.elapsed());
+                debug!(
+                    "Process {pid} ended {:?} after it was told to",
+                    since.elapsed()
+                );
             }
             release();
             process.wait();
