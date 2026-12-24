@@ -376,7 +376,7 @@ fn look(
                         return refused(
                             "RequestSession",
                             format!(
-                                "it asked for an immersive session, and the person did not act on a page of the window of the painter {:?} in the last {} seconds",
+                                "it asked for an immersive session, and the person did not act on a page that the window of the painter {:?} shows now in the last {} seconds",
                                 init.painter_id,
                                 WRITE_WINDOW.as_secs()
                             ),

@@ -396,11 +396,14 @@ fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
 
 /// What the rule says of `message`: `Ok`, or the reason that it was refused.
 fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
-    embedder::check(record, message).map_err(|refused| {
-        let name: &'static str = message.into();
-        assert_eq!(refused.message, name, "the refusal names the message");
-        refused.reason
-    })
+    match embedder::check(record, message) {
+        Ok(_) => Ok(()),
+        Err(refused) => {
+            let name: &'static str = message.into();
+            assert_eq!(refused.message, name, "the refusal names the message");
+            Err(refused.reason)
+        },
+    }
 }
 
 fn click() -> UserInput {

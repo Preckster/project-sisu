@@ -58,4 +58,6 @@ Section 5.6 of [The first process checks what a content process asks for](../pro
 | `RegisterCursor` | **Yes** | window (26) |
 | `ClearCursors` | **Yes** | window (26) |
 
+**Since #802** the rows that show something or ask the person something also ask whether the window shows the page now (check 44): [the page of check 44](802-what-a-tab-shows.md) says which, and what happens to a page that was just left.
+
 What "yes" means for the rows that say "window only": the process may set what the page may set by the standard (a title, the cursor, the status line, a dialog, a window's size and place) for a window that it holds a page of, and for no other. It does not mean that a page is unable to annoy the person: that is what the window does with the message, and what a content process may do to *its own* window is as much as a page may do in one process. Follow-up F29 lists what is left.
