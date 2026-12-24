@@ -294,7 +294,6 @@ impl App {
             // engine's own page is not in the window's tree of widgets at all, so no pointer
             // reaches it: its button "Allow certificate temporarily" cannot be pressed.
             Content::Web => match &state.ours {
-<<<<<<< HEAD
                 Some(screen) => notice_view::page(
                     paint,
                     screen,
@@ -302,11 +301,7 @@ impl App {
                     self.pixel_scale(),
                     Message::NoticePressed,
                 ),
-                None => PageView::new(self.frame.as_ref(), Message::Page)
-=======
-                Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
->>>>>>> origin/dev
                     .input(self.page_input_field())
                     .into(),
             },
