@@ -676,7 +676,11 @@ const LISTEN: &str = "const got = []; const listen = port =>\
     port.onmessage = event => { got.push(event.data); document.title = got.join() };";
 
 fn what_a_port_gets(start: &str) {
-    title_becomes(PORT_FILES, &format!("{LISTEN} {start}; 'started'"), "before,after");
+    title_becomes(
+        PORT_FILES,
+        &format!("{LISTEN} {start}; 'started'"),
+        "before,after",
+    );
 }
 
 #[test]
