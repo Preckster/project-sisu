@@ -50,17 +50,39 @@ pub struct InputField {
     pub secret: bool,
 }
 
+/// `bounds`, in logical pixels, with each edge moved to a whole physical pixel of a window of
+/// this scale. Every edge is rounded by itself, so that an edge at the window's edge stays there
+/// (issue #827: at a scale of 1.5 the page can begin at half a pixel).
+fn on_pixels(bounds: Rectangle, scale: f32) -> Rectangle {
+    let whole = |edge: f32| (edge * scale).round() / scale;
+    let (x, y) = (whole(bounds.x), whole(bounds.y));
+    Rectangle {
+        x,
+        y,
+        width: whole(bounds.x + bounds.width) - x,
+        height: whole(bounds.y + bounds.height) - y,
+    }
+}
+
 /// The page, as a widget.
 pub struct PageView<'a, Message> {
     frame: Option<&'a Handle>,
+    scale: f32,
     on_event: Box<dyn Fn(PageEvent) -> Message + 'a>,
     input: Option<InputField>,
 }
 
 impl<'a, Message> PageView<'a, Message> {
-    pub fn new(frame: Option<&'a Handle>, on_event: impl Fn(PageEvent) -> Message + 'a) -> Self {
+    /// `scale` is the number of physical pixels to one logical pixel. The page is drawn, and
+    /// its size reported, on whole physical pixels.
+    pub fn new(
+        frame: Option<&'a Handle>,
+        scale: f32,
+        on_event: impl Fn(PageEvent) -> Message + 'a,
+    ) -> Self {
         PageView {
             frame,
+            scale,
             on_event: Box::new(on_event),
             input: None,
         }
@@ -80,6 +102,8 @@ struct State {
     size: Option<Size>,
     /// Whether the pointer was over the page at the last move.
     inside: bool,
+    /// The buttons that were pressed on the page and are still held.
+    held: Vec<mouse::Button>,
 }
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for PageView<'_, Message>
@@ -117,7 +141,7 @@ where
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        let bounds = layout.bounds();
+        let bounds = on_pixels(layout.bounds(), self.scale);
 
         // White, like a page with no background of its own, until the first picture arrives.
         renderer.fill_quad(
@@ -148,7 +172,15 @@ where
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        let bounds = layout.bounds();
+        let bounds = on_pixels(layout.bounds(), self.scale);
+        // While a button pressed on the page is held, the pointer is the page's wherever it
+        // goes, also under something that lies over the page, such as the strips that resize
+        // the window: Iced gives no position to what is below those.
+        let landed = if state.held.is_empty() {
+            cursor
+        } else {
+            cursor.land()
+        };
 
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
@@ -176,7 +208,7 @@ where
                     });
                 }
             },
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => match cursor.position_in(bounds) {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => match landed.position_in(bounds) {
                 Some(point) => {
                     state.inside = true;
                     shell.publish((self.on_event)(PageEvent::Moved(point)));
@@ -189,6 +221,7 @@ where
             },
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 if let Some(point) = cursor.position_in(bounds) {
+                    state.held.push(*button);
                     shell.publish((self.on_event)(PageEvent::Button {
                         button: *button,
                         pressed: true,
@@ -199,7 +232,8 @@ where
             Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                 // A release is passed on even outside the page, so that a press that began on
                 // the page always ends.
-                if let Some(position) = cursor.position() {
+                state.held.retain(|other| other != button);
+                if let Some(position) = landed.position() {
                     let point = Point::new(position.x - bounds.x, position.y - bounds.y);
                     shell.publish((self.on_event)(PageEvent::Button {
                         button: *button,

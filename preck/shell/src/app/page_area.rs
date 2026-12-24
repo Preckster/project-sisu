@@ -90,9 +90,13 @@ pub(super) fn below<'a, Message: 'a>(
 
 #[cfg(test)]
 mod tests {
+    use iced::advanced::image::{self, Handle};
     use iced::advanced::widget::Tree;
-    use iced::advanced::{Layout, Shell, clipboard, layout};
-    use iced::{Event, Font, Pixels, Point, Rectangle, Size, mouse};
+    use iced::advanced::{Layout, Shell, Widget, clipboard, layout, renderer};
+    use iced::time::Instant;
+    use iced::{
+        Background, Event, Font, Pixels, Point, Rectangle, Size, Transformation, mouse, window,
+    };
 
     use super::*;
     use crate::look::{Colours, Scheme, System, Variant};
@@ -114,7 +118,7 @@ mod tests {
         } else {
             Vec::new()
         };
-        let view = PageView::new(None, |event| event);
+        let view = PageView::new(None, 1.0, |event| event);
         let page = page_area(paint(), view.into(), Padding::ZERO, focused);
         below(rows, page.into()).into()
     }
@@ -164,6 +168,123 @@ mod tests {
                         Some(PageEvent::Moved(at)),
                         "{width} {focused}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Remembers where the page was drawn.
+    #[derive(Default)]
+    struct Drawn(Vec<Rectangle>);
+
+    impl renderer::Renderer for Drawn {
+        fn start_layer(&mut self, _bounds: Rectangle) {}
+        fn end_layer(&mut self) {}
+        fn start_transformation(&mut self, _transformation: Transformation) {}
+        fn end_transformation(&mut self) {}
+        fn fill_quad(&mut self, quad: renderer::Quad, _background: impl Into<Background>) {
+            self.0.push(quad.bounds);
+        }
+        fn reset(&mut self, _new_bounds: Rectangle) {}
+        fn allocate_image(
+            &mut self,
+            _handle: &Handle,
+            _callback: impl FnOnce(Result<image::Allocation, image::Error>) + Send + 'static,
+        ) {
+        }
+    }
+
+    impl image::Renderer for Drawn {
+        type Handle = Handle;
+
+        fn load_image(&self, _handle: &Handle) -> Result<image::Allocation, image::Error> {
+            Err(image::Error::Unsupported)
+        }
+        fn measure_image(&self, _handle: &Handle) -> Option<Size<u32>> {
+            None
+        }
+        fn draw_image(
+            &mut self,
+            _image: image::Image<Handle>,
+            bounds: Rectangle,
+            _clip_bounds: Rectangle,
+        ) {
+            self.0.push(bounds);
+        }
+    }
+
+    /// At a scale where the page begins between two physical pixels, it is still drawn on
+    /// whole ones, down to the window's last row, and the engine is told exactly that size.
+    #[test]
+    fn a_page_of_the_web_is_on_whole_physical_pixels() {
+        let frame = Handle::from_rgba(1, 1, vec![0; 4]);
+        for scale in [1.25_f32, 1.5, 1.75] {
+            for (width, height) in [(1500.0_f32, 900.0_f32), (1001.0, 701.0)] {
+                for rows in [false, true] {
+                    let case = format!("{scale} {width} {height} {rows}");
+                    let size = Size::new(width / scale, height / scale);
+                    // A line of the toolbar above, as high as in the window.
+                    let above = 91.0;
+                    let mut window = web(rows, false);
+                    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+                    let mut tree = Tree::new(&window);
+                    let room = Size::new(size.width, size.height - above);
+                    let limits = layout::Limits::new(Size::ZERO, room);
+                    let node = window
+                        .as_widget_mut()
+                        .layout(&mut tree, &renderer, &limits)
+                        .move_to(Point::new(0.0, above));
+                    let place = Layout::new(&node)
+                        .child(1)
+                        .child(0)
+                        .child(0)
+                        .bounds();
+                    let node = layout::Node::new(place.size()).move_to(place.position());
+
+                    let mut view = PageView::new(Some(&frame), scale, |event| event);
+                    let view: &mut dyn Widget<PageEvent, (), Drawn> = &mut view;
+                    let mut tree = Tree::new(&*view);
+                    let viewport = Rectangle::with_size(size);
+                    let mut said = Vec::new();
+                    view.update(
+                        &mut tree,
+                        &Event::Window(window::Event::RedrawRequested(Instant::now())),
+                        Layout::new(&node),
+                        mouse::Cursor::Unavailable,
+                        &Drawn::default(),
+                        &mut clipboard::Null,
+                        &mut Shell::new(&mut said),
+                        &viewport,
+                    );
+                    let mut drawn = Drawn::default();
+                    view.draw(
+                        &tree,
+                        &mut drawn,
+                        &(),
+                        &renderer::Style::default(),
+                        Layout::new(&node),
+                        mouse::Cursor::Unavailable,
+                        &viewport,
+                    );
+
+                    let whole = |value: f32| {
+                        let physical = value * scale;
+                        assert!((physical - physical.round()).abs() < 0.01, "{case} {physical}");
+                        physical.round()
+                    };
+                    let top = (place.y * scale).round();
+                    let [PageEvent::Resized(told)] = said[..] else {
+                        panic!("{case} {said:?}");
+                    };
+                    assert_eq!(whole(told.width), width, "{case}");
+                    assert_eq!(whole(told.height), height - top, "{case}");
+                    assert_eq!(drawn.0.len(), 2, "{case}");
+                    for bounds in drawn.0 {
+                        assert_eq!(whole(bounds.x), 0.0, "{case}");
+                        assert_eq!(whole(bounds.y), top, "{case}");
+                        assert_eq!(whole(bounds.width), width, "{case}");
+                        assert_eq!(whole(bounds.height), height - top, "{case}");
+                    }
                 }
             }
         }

@@ -295,7 +295,7 @@ impl App {
             // reaches it: its button "Allow certificate temporarily" cannot be pressed.
             Content::Web => match &state.ours {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
-                None => PageView::new(self.frame.as_ref(), Message::Page)
+                None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
                     .into(),
             },
@@ -732,8 +732,8 @@ mod tests {
     use crate::look::{Colours, Scheme, System, Variant};
     use crate::paint::LIT;
 
-    /// The ring round the page, a button of the toolbar and every other control of the window
-    /// that is no text field (issue #730). The address field keeps its own.
+    /// The ring of a button of the toolbar and of every other control of the window that is no
+    /// text field (issue #730). The address field keeps its own.
     #[test]
     fn the_ring_of_a_control_is_for_the_keyboard_and_that_of_a_field_is_not() {
         let colours = Colours::new(Scheme::Fjord, Variant::Light, &System::default());
