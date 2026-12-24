@@ -10563,6 +10563,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "postcard",
+ "preck-broker",
  "quick_cache",
  "rand 0.10.4",
  "regex",
@@ -10580,6 +10581,7 @@ dependencies = [
  "serde",
  "servo-base",
  "servo-config",
+ "servo-constellation-traits",
  "servo-default-resources",
  "servo-devtools-traits",
  "servo-embedder-traits",
@@ -10611,6 +10613,7 @@ dependencies = [
  "walkdir",
  "webpki-roots",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

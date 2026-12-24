@@ -9,6 +9,13 @@ fail-fast = false
 [profile.ci.junit]
 path = "junit.xml"
 
+# On Windows a test is ended after 60 seconds here, not 20, so that the call stacks of one that
+# stands still can be read before (etc/ci/hang_stacks.ps1, issue #879): reading a test program
+# takes longer than the 8 seconds that were left.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+slow-timeout = { period = "5s", terminate-after = 12 }
+
 # The default is to use the amount of cores on the host,
 # which is not a good fit for mobile ohos devices.
 # `test-threads` can't be overridden per platform, so a test group limits concurrency instead.
