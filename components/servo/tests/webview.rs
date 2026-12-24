@@ -547,11 +547,13 @@ fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
     let _ = server.close();
 }
 
-/// What `self.origin` says in the page `/inner`, below the sandboxed frame of `/top`: in a
-/// frame inside that frame, or in a window that the frame's page opens (`middle`). The page
-/// puts it in its title, which the embedder reads from a window, and a frame also tells the
-/// top page.
-fn origin_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -> String {
+/// Whether the page `/inner`, below the sandboxed frame of `/top`, is "sandboxed" or "free":
+/// in a frame inside that frame, or in a window that the frame's page opens (`middle`). No
+/// sandbox lets a page set `document.domain`. The page puts the answer in its title, which the
+/// embedder reads from a window, and a frame also tells the top page. `sandbox` has to allow
+/// the same origin: without that, a page cannot reach the empty page of a frame or window that
+/// it made, and `document.domain` throws for the opaque origin alone.
+fn limits_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -> String {
     let servo_test = ServoTest::new();
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
@@ -562,8 +564,10 @@ fn origin_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -
                      <iframe sandbox='{sandbox}' src='/middle'></iframe>"
                 ),
                 "/middle" => middle.to_owned(),
-                _ => "<script>document.title = self.origin;\
-                      if (top !== window) top.postMessage(self.origin, '*')</script>"
+                _ => "<script>let limits = 'free';\
+                      try { document.domain = document.domain } catch { limits = 'sandboxed' }\
+                      document.title = limits;\
+                      if (top !== window) top.postMessage(limits, '*')</script>"
                     .to_owned(),
             };
             response
@@ -599,58 +603,59 @@ fn origin_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -
 
     let title = |webview: &WebView| webview.page_title().filter(|title| !title.is_empty());
     let (top, waiting) = (webview.clone(), delegate.clone());
-    let answer = move || {
-        title(&top).or_else(|| waiting.popups.borrow().iter().find_map(title))
-    };
+    let answer = move || title(&top).or_else(|| waiting.popups.borrow().iter().find_map(title));
     let waiting = answer.clone();
     servo_test.spin(move || waiting().is_none());
-    let origin = answer().unwrap();
+    let limits = answer().unwrap();
 
     // Ensure that the popup WebViews are released before the end of the test.
     delegate.popups.borrow_mut().clear();
     let _ = server.close();
-    origin
+    limits
 }
 
 /// A frame inside a sandboxed frame is sandboxed too.
 #[test]
 fn test_a_frame_inside_a_sandboxed_frame_is_sandboxed() {
-    let origin = origin_below_a_sandboxed_frame("allow-scripts", "<iframe src='/inner'></iframe>");
-    assert_eq!(origin, "null");
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin",
+        "<iframe src='/inner'></iframe>",
+    );
+    assert_eq!(limits, "sandboxed");
 }
 
 /// A window that is opened from the empty page of a frame inside a sandboxed frame is sandboxed.
 #[test]
 fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
-    let origin = origin_below_a_sandboxed_frame(
-        "allow-scripts allow-popups",
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups",
         "<body><script>\
             const frame = document.body.appendChild(document.createElement('iframe'));\
             frame.contentWindow.open('/inner');\
         </script>",
     );
-    assert_eq!(origin, "null");
+    assert_eq!(limits, "sandboxed");
 }
 
 /// A window that is opened from the empty page of a window that a sandboxed frame opened is
 /// sandboxed too.
 #[test]
 fn test_a_window_of_a_window_of_a_sandboxed_frame_is_sandboxed() {
-    let origin = origin_below_a_sandboxed_frame(
-        "allow-scripts allow-popups",
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups",
         "<script>window.open('').open('/inner')</script>",
     );
-    assert_eq!(origin, "null");
+    assert_eq!(limits, "sandboxed");
 }
 
 /// `allow-popups-to-escape-sandbox` still lets the windows of a sandboxed frame go free.
 #[test]
 fn test_a_window_that_escapes_the_sandbox_is_not_sandboxed() {
-    let origin = origin_below_a_sandboxed_frame(
-        "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox",
         "<script>window.open('/inner')</script>",
     );
-    assert!(origin.starts_with("http://"), "{origin}");
+    assert_eq!(limits, "free");
 }
 
 /// A test that ensure that negative resize requests do not get passed to the embedder.

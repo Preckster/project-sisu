@@ -208,7 +208,6 @@ use crate::left_page::left_page_to_discard;
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
-use crate::sandbox_limits;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
@@ -217,7 +216,7 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::webdriver_cookies;
+use crate::{sandbox_limits, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     load_data: LoadData,
