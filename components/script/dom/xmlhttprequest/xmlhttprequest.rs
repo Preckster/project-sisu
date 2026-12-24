@@ -1721,9 +1721,7 @@ impl XMLHttpRequest {
                             cx,
                             XHRProgress::Errored(self.generation_id.get(), ErrorType::Timeout),
                         );
-                        return Err(Error::Timeout(Some(
-                            "Synchronous request timed out".into(),
-                        )));
+                        return Err(Error::Timeout(Some("Synchronous request timed out".into())));
                     },
                     message => message.ok(),
                 };

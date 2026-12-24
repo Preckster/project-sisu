@@ -217,7 +217,10 @@ fn close_a_stuck_tab(multiprocess: bool, how: &str, beside: bool) {
         webview,
         opened,
         ..
-    } = load_goodbye(multiprocess, &format!("{how}=http://127.0.0.1:{port}/{more}"));
+    } = load_goodbye(
+        multiprocess,
+        &format!("{how}=http://127.0.0.1:{port}/{more}"),
+    );
     if how == "busy" {
         spin_for_at_most(&servo_test, Duration::from_secs(8), || {
             !asked.load(Ordering::SeqCst)

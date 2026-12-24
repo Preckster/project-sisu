@@ -289,31 +289,7 @@ pub(crate) enum ScriptEventLoopReceiver {
 }
 
 impl ScriptEventLoopReceiver {
-    pub(crate) fn recv(&self) -> Result<CommonScriptMsg, ()> {
-        match self {
-            Self::MainThread(receiver) => match receiver.recv() {
-                Ok(MainThreadScriptMsg::Common(script_msg)) => Ok(script_msg),
-                Ok(_) => panic!("unexpected main thread event message!"),
-                Err(_) => Err(()),
-            },
-            Self::SharedWorker(receiver) => match receiver.recv() {
-                Ok(SharedWorkerScriptMsg::CommonWorker(WorkerScriptMsg::Common(message))) => {
-                    Ok(message)
-                },
-                Ok(_) => panic!("unexpected shared worker event message!"),
-                Err(_) => Err(()),
-            },
-            Self::DedicatedWorker(receiver) => match receiver.recv() {
-                Ok(DedicatedWorkerScriptMsg::CommonWorker(_, WorkerScriptMsg::Common(message))) => {
-                    Ok(message)
-                },
-                Ok(_) => panic!("unexpected worker event message!"),
-                Err(_) => Err(()),
-            },
-        }
-    }
-
-    /// Like [`Self::recv`], but gives up once `deadline` has passed without receiving a message.
+    /// Waits for the next message, and gives up once `deadline` has passed without one.
     pub(crate) fn recv_deadline(
         &self,
         deadline: Instant,
