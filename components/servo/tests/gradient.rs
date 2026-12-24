@@ -115,7 +115,8 @@ fn check_gradient(function: &str, shape: &str, end: f32, unit: &str) {
 
 #[test]
 fn test_linear_gradient_with_many_stops() {
-    check_gradient("linear-gradient", "to right", SIZE as f32, "px");
+    // Slanted, because WebRender may cut one along an axis into pieces of two color stops each.
+    check_gradient("linear-gradient", "to bottom right", 100., "%");
 }
 
 #[test]
