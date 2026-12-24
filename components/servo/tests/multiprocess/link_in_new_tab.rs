@@ -13,7 +13,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use servo::{
-    CreateNewWebViewRequest, MouseButton, RenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+    CreateNewWebViewRequest, MouseButton, RenderingContext, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use servo_config::opts;
 use url::Url;

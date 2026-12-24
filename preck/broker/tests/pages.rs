@@ -591,13 +591,7 @@ fn a_load_that_says_its_origin_is(kind: LoadOrigin, said: &str) {
         load
     };
     let iframe = |url: ServoUrl, context: BrowsingContextId| {
-        let mut loaded = iframe_load(
-            world.page,
-            world.webview,
-            PipelineId::new(),
-            context,
-            url,
-        );
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, url);
         loaded.load_data.load_origin = kind.clone();
         loaded
     };
@@ -621,7 +615,7 @@ fn a_load_that_says_its_origin_is(kind: LoadOrigin, said: &str) {
                     load_data: load(),
                     opener_webview_id: world.webview,
                     opener_pipeline_id: world.page,
-                    response_sender: sender.clone(),
+                    response_sender: sender,
                 },
             ),
         ),
