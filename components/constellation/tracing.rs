@@ -193,6 +193,8 @@ mod from_script {
                 Self::CreateAuxiliaryWebView(..) => target!("ScriptNewAuxiliary"),
                 Self::ActivateDocument => target!("ActivateDocument"),
                 Self::SetFinalUrl(..) => target!("SetFinalUrl"),
+                Self::PostRedirectedToGet => target!("PostRedirectedToGet"),
+                Self::ResendForm => target!("ResendForm"),
                 Self::LogEntry(..) => target!("LogEntry"),
                 Self::DiscardDocument => target!("DiscardDocument"),
                 Self::DiscardLeftPage => target!("DiscardLeftPage"),

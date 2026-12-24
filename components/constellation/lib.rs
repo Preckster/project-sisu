@@ -34,6 +34,7 @@ mod pipeline;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;

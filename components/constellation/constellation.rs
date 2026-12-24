@@ -217,7 +217,7 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::{frame_load, sandbox_limits, webdriver_cookies};
+use crate::{frame_load, resubmission, sandbox_limits, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     /// The request that the embedder was asked about.
@@ -2059,7 +2059,9 @@ where
         let Some(message) = self.named_pages_are_the_senders(message) else {
             return;
         };
-        let (webview_id, source_pipeline_id, content) = message;
+        let (webview_id, source_pipeline_id, mut content) = message;
+        // Whether a page is the notice about a form is not for a page's process to say.
+        resubmission::take_nothing_on_trust(&mut content);
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
         if frame_load::uses_a_number_again(
@@ -2315,6 +2317,14 @@ where
                 } else {
                     warn!("constellation got set final url message for dead pipeline");
                 }
+            },
+            ScriptToConstellationMessage::PostRedirectedToGet => {
+                if let Some(pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    pipeline.load_data.drop_body();
+                }
+            },
+            ScriptToConstellationMessage::ResendForm => {
+                self.handle_resend_form(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::PostMessage {
                 target: browsing_context_id,
@@ -4239,6 +4249,9 @@ where
             // What the crashed page's load carried is not sent to the crash page's process.
             js_eval_result: None,
             data: None,
+            // What a form sent is not for the crash page's process either.
+            form_post: None,
+            resubmission_notice: false,
             ..old_load_data.clone()
         };
 
@@ -5857,6 +5870,18 @@ where
             target_snapshot_params = TargetSnapshotParams::default();
         }
 
+        // A reload of the answer to a form, asked for by the person or by a script, does not
+        // send the form again either (issue #926).
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.is_unsafe_to_repeat()
+        {
+            load_data = shown;
+            load_data.turn_into_resubmission_notice();
+        }
+
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
 
         #[cfg(feature = "devtools")]
@@ -5867,8 +5892,12 @@ where
             ));
         }
 
-        match parent_pipeline_id {
+        // The notice about a form is made here and nowhere else: also in a frame, it does not
+        // go through the page around it (issue #926).
+        match parent_pipeline_id.filter(|_| !load_data.shows_resubmission_notice()) {
             Some(parent_pipeline_id) => {
+                // The page around the frame has no use for a copy of the form's bytes.
+                load_data.form_post = None;
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
                 let (Some(source), Some(parent_pipeline)) = (
@@ -5967,12 +5996,17 @@ where
 
                 let new_pipeline_id = PipelineId::new();
                 // Report the navigation before creating the pipeline.
-                self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
+                if parent_pipeline_id.is_none() {
+                    self.send_webdriver_load_status(
+                        webview_id,
+                        WebDriverLoadStatus::NavigationStart,
+                    );
+                }
                 self.new_pipeline(
                     new_pipeline_id,
                     browsing_context_id,
                     webview_id,
-                    None,
+                    parent_pipeline_id,
                     opener,
                     viewport_details,
                     load_data,
@@ -6727,6 +6761,11 @@ where
                 if load_data.crash.is_none() {
                     load_data.creation_sandboxing_flag_set =
                         target_snapshot_params.sandboxing_flags;
+                }
+                // Loading the answer to a form once more would send the form once more, and
+                // nobody asked for that: the person is told, and decides (issue #926).
+                if load_data.crash.is_none() && load_data.is_unsafe_to_repeat() {
+                    load_data.turn_into_resubmission_notice();
                 }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
@@ -8158,8 +8197,14 @@ where
         {
             // A document that history loads again was asked for by no `<iframe>`, so none waits for
             // it: told as a navigation, the parent would drop it and keep the old document's id.
+            // The same holds for the notice about a form, which a reload gets (issue #926).
+            let is_notice = self
+                .pipelines
+                .get(&pipeline_id)
+                .is_some_and(|pipeline| pipeline.load_data.shows_resubmission_notice());
             let reason = match change.replace {
                 Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Reload,
+                _ if is_notice => UpdatePipelineIdReason::Reload,
                 _ => UpdatePipelineIdReason::Navigation,
             };
             let msg = ScriptThreadMessage::UpdatePipelineId(
@@ -8460,6 +8505,57 @@ where
             load_data.url = pipeline.url.clone();
             load_data
         })
+    }
+
+    /// Send the form of the page that says it has to be sent again, because the person pressed
+    /// its button. The answer takes the place of that page in the history.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_resend_form(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return warn!("{pipeline_id}: Form sent again after closure");
+        };
+        let browsing_context_id = pipeline.browsing_context_id;
+        let Some(context) = self.browsing_contexts.get(&browsing_context_id) else {
+            return warn!("{pipeline_id}: Form sent again in a closed frame");
+        };
+        // Only the notice that is shown may ask, and only the one of a tab: the page around a
+        // frame decides what of it is seen, and could get the press by a trick.
+        if context.pipeline_id != pipeline_id ||
+            context.parent_pipeline_id.is_some() ||
+            !pipeline.load_data.resubmission_notice
+        {
+            return warn!("{pipeline_id}: Asked to send a form that no notice stands for");
+        }
+        // One press sends the form once: not again while the answer is on the way.
+        let asked_by = LoadAskedBy::Page(Some(pipeline_id));
+        if self.webviews.get(&webview_id).is_some_and(|webview| {
+            webview.pending_changes.iter().any(|change| {
+                change.browsing_context_id == browsing_context_id && change.asked_by == asked_by
+            })
+        }) {
+            return;
+        }
+        let target_snapshot_params = context.target_snapshot_params;
+        let mut load_data = pipeline.load_data.clone();
+        let Some(form_post) = load_data.form_post.clone() else {
+            return;
+        };
+        load_data.url = form_post.url;
+        load_data.resubmission_notice = false;
+        load_data.history_navigation = false;
+        load_data.reload_navigation = false;
+        load_data.has_transient_activation = true;
+        load_data.creator_pipeline_id = Some(pipeline_id);
+        // `load_url` adds what the window that holds the page has now.
+        load_data.creation_sandboxing_flag_set = SandboxingFlagSet::empty();
+        // As any load that a page asks for: the embedder is asked, one at a time.
+        self.schedule_navigation(
+            webview_id,
+            pipeline_id,
+            load_data,
+            NavigationHistoryBehavior::Replace,
+            target_snapshot_params,
+        );
     }
 
     // Discard the pipeline for a given document, udpdate the joint session history.

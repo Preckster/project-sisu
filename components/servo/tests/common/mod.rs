@@ -129,6 +129,9 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) middle_press: Cell<Option<InputEventId>>,
     /// Each link with the address of the document that holds it.
     pub(crate) middle_links: RefCell<Vec<(url::Url, url::Url)>>,
+    /// The addresses that a navigation was asked for.
+    pub(crate) navigations: RefCell<Vec<url::Url>>,
+    pub(crate) deny_navigations: Cell<bool>,
 }
 
 #[allow(dead_code)] // Used by some tests and not others
@@ -152,6 +155,8 @@ impl WebViewDelegateImpl {
         self.middle_presses.set(0);
         self.middle_press.set(None);
         self.middle_links.borrow_mut().clear();
+        self.navigations.borrow_mut().clear();
+        self.deny_navigations.set(false);
     }
 
     pub fn last_embedder_control_rect(&self) -> DeviceIntRect {
@@ -181,6 +186,15 @@ impl WebViewDelegate for WebViewDelegateImpl {
 
     fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url, document_url: url::Url) {
         self.middle_links.borrow_mut().push((url, document_url));
+    }
+
+    fn request_navigation(&self, _webview: WebView, request: servo::NavigationRequest) {
+        self.navigations.borrow_mut().push(request.url.clone());
+        if self.deny_navigations.get() {
+            request.deny();
+        } else {
+            request.allow();
+        }
     }
 
     fn notify_url_changed(&self, _webview: servo::WebView, _url: url::Url) {

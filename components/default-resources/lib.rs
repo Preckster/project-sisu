@@ -25,6 +25,10 @@ impl ResourceReaderMethods for DefaultResourceReader {
             Resource::NetErrorHTML => &include_bytes!("resources/neterror.html")[..],
             Resource::BrokenImageIcon => &include_bytes!("resources/rippy.png")[..],
             Resource::CrashHTML => &include_bytes!("resources/crash.html")[..],
+            Resource::ResubmitFormHTML => &include_bytes!("resources/resubmit-form.html")[..],
+            Resource::ResubmitFormInFrameHTML => {
+                &include_bytes!("resources/resubmit-form-in-frame.html")[..]
+            },
             Resource::DirectoryListingHTML => {
                 &include_bytes!("resources/directory-listing.html")[..]
             },
