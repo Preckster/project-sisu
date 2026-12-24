@@ -404,6 +404,11 @@ fn seconds_left(elapsed: f64, from: u64, received: u64, total: u64) -> Option<u6
     (elapsed >= 2.0).then(|| (left as f64 * elapsed / arrived as f64).ceil() as u64)
 }
 
+/// Asks the system to open a folder in its file manager.
+pub fn open(folder: &Path) {
+    open_file(&std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned()));
+}
+
 /// Asks the system to open a file as it would from its own file manager (rule DL8). A file is
 /// never opened by itself.
 fn open_file(path: &Path) {

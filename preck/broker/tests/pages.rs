@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
@@ -23,7 +23,7 @@ use paint_api::{
     unused_font_key,
 };
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
+use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, RELEASED_GRACE, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -425,6 +425,103 @@ fn check_14_an_iframe_is_made_by_its_parent_with_numbers_of_the_processs_own() {
     };
     assert_eq!(says(&world, loaded(PipelineId::new())), Ok(()));
     assert!(says(&world, loaded(world.foreign_page)).is_err());
+}
+
+/// The two messages that make a page in a frame of `world.page`: a new frame, and a load into one.
+fn page_in_a_frame(world: &World, page: PipelineId, frame: BrowsingContextId) -> [M; 2] {
+    let load = || iframe_load(world.page, world.webview, page, frame, url("about:blank"));
+    [
+        M::ScriptNewIFrame(load()),
+        M::ScriptLoadedURLInIFrame(load()),
+    ]
+}
+
+/// Whether the gate passes `message` on.
+fn passes(world: &World, message: M) -> bool {
+    constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+}
+
+#[test]
+fn check_14_the_number_of_a_page_in_a_frame_is_used_once() {
+    // `ProcessRecord::is_new_frame_page`, `note_frame_page`.
+    let world = world();
+    // Neither message may use the number of `page`, which is counted each time.
+    let refuses_both = |page| {
+        for message in page_in_a_frame(&world, page, BrowsingContextId::new()) {
+            let before = world.record.refused();
+            let text = format!("{message:?}");
+            assert!(!passes(&world, message), "{text}");
+            assert_eq!(world.record.refused(), before + 1, "{text}");
+        }
+    };
+
+    // Each message uses the number that it names, also before the constellation hears of it.
+    let first = PipelineId::new();
+    let [new_frame, _] = page_in_a_frame(&world, first, BrowsingContextId::new());
+    assert!(passes(&world, new_frame));
+    assert_eq!(world.record.refused(), 0);
+    refuses_both(first);
+    let second = PipelineId::new();
+    let [_, loaded] = page_in_a_frame(&world, second, BrowsingContextId::new());
+    assert!(passes(&world, loaded));
+    refuses_both(second);
+
+    // While the page is there, and long after it.
+    for page in [first, second] {
+        world.record.hold_pipeline(page, world.webview, &own());
+        refuses_both(page);
+        let long_ago = Instant::now() - RELEASED_GRACE * 2;
+        world.record.release_pipeline_at(page, long_ago);
+        refuses_both(page);
+    }
+}
+
+#[test]
+fn check_14_the_number_of_a_new_frame_is_used_once() {
+    // `ProcessRecord::is_new_frame`.
+    let world = world();
+    let frame = BrowsingContextId::new();
+    let [new_frame, _] = page_in_a_frame(&world, PipelineId::new(), frame);
+    assert!(passes(&world, new_frame));
+    // Pages may be loaded into it again and again.
+    for _ in 0..3 {
+        let [_, loaded] = page_in_a_frame(&world, PipelineId::new(), frame);
+        assert!(passes(&world, loaded));
+    }
+    assert_eq!(world.record.refused(), 0);
+    let [again, _] = page_in_a_frame(&world, PipelineId::new(), frame);
+    assert!(!passes(&world, again));
+    assert_eq!(world.record.refused(), 1);
+}
+
+/// More frames than the record keeps numbers that were given away (4,096).
+#[test]
+fn check_14_a_page_may_make_many_frames_and_no_number_comes_back() {
+    let world = world();
+    let mut given_away = Vec::new();
+    for round in 0..5000 {
+        let frame = BrowsingContextId::new();
+        let blank = PipelineId::new();
+        let [new_frame, _] = page_in_a_frame(&world, blank, frame);
+        assert!(passes(&world, new_frame), "frame {round}");
+        world.record.hold_pipeline(blank, world.webview, &own());
+        // The page that is then loaded into the frame is put into another process.
+        let elsewhere = PipelineId::new();
+        let [_, loaded] = page_in_a_frame(&world, elsewhere, frame);
+        assert!(passes(&world, loaded), "frame {round}");
+        world.record.give_away_pipeline(elsewhere);
+        given_away.push(elsewhere);
+        world.record.release_pipeline(blank);
+    }
+    assert_eq!(world.record.refused(), 0);
+
+    // The first was given away longest ago, the last just now.
+    for page in [given_away[0], given_away[4999]] {
+        for message in page_in_a_frame(&world, page, BrowsingContextId::new()) {
+            assert!(!passes(&world, message), "{page:?}");
+        }
+    }
+    assert_eq!(world.record.refused(), 4);
 }
 
 #[test]
@@ -2435,13 +2532,7 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     parent.record.carry_body(frame, &load);
 
     let back = || {
-        let mut loaded = iframe_load(
-            parent.page,
-            parent.webview,
-            pipeline(OWN_NAMESPACE, 9),
-            frame,
-            own(),
-        );
+        let mut loaded = iframe_load(parent.page, parent.webview, PipelineId::new(), frame, own());
         // What the parent writes in the report is not used.
         loaded.load_data.data = body_saying(victim.unreadable_report());
         passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))

@@ -532,7 +532,13 @@ fn test_blob_calls_to_a_network_thread_that_leaves_fail() {
     let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
     let profiler = || ProfilerChan(Some(time_sender.clone()));
     let slice = |threads: &ResourceThreads, id| {
-        threads.add_sliced_blob_url_entry(id, RelativePos::full_range(), origin.clone(), profiler())
+        threads.add_sliced_blob_url_entry(
+            id,
+            RelativePos::full_range(),
+            String::new(),
+            origin.clone(),
+            profiler(),
+        )
     };
 
     // What the calls give while the thread is there.

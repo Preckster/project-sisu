@@ -16,7 +16,7 @@
 //! tests of the plan run against a model, with no window.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -109,6 +109,7 @@ fn answer(mut stream: TcpStream) {
         );
     }
     let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 /// What the window says of one row of its list.
