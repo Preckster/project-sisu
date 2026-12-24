@@ -43,8 +43,10 @@ use crate::shell::{
 use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it.
-const PAGE_PATIENCE: Duration = Duration::from_secs(10);
+/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
+/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
+/// in seven turns of 1.5 seconds.
+const PAGE_PATIENCE: Duration = Duration::from_secs(30);
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -66,7 +68,14 @@ pub struct SmokeOptions {
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
 /// that is proposed for Windows.
 #[cfg(windows)]
-const TEXT_PAGES: [&str; 5] = ["fonts", "hello", "layout", "text", "variable-font"];
+const TEXT_PAGES: [&str; 6] = [
+    "fonts",
+    "hello",
+    "layout",
+    "scripts",
+    "text",
+    "variable-font",
+];
 
 /// The outcome of one check.
 #[derive(Debug)]
@@ -117,6 +126,23 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         &options.load,
     ));
     report(check_frame_larger_than_kept(&server, &options.load));
+    report(check_requests_end_with_their_documents(
+        &server,
+        &options.load,
+    ));
+    // Few messages are kept and arrive; more than are kept end the page.
+    for (count, wanted) in [
+        (100, "flood page: kept, 100 messages"),
+        (11_000, "flood page: loaded again"),
+    ] {
+        report(check_left_page(
+            &server,
+            &options.load,
+            &format!("tasks: a page that was left and got {count} messages"),
+            &format!("/flood.html?n={count}"),
+            wanted,
+        ));
+    }
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     report(check_sandbox_after_back(&server, &options.load));
     report(check_ancestors_on_several_levels(&server, &options.load));
@@ -1249,6 +1275,19 @@ fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> Check
         "/left-big.html",
         "left big page: loaded again; big-cross ran inline1 blocking inline2 defer module \
          module-src, async 1, request 2, cut off true.",
+    )
+}
+
+/// A request ends when its document can no longer be shown or throws the rest of the answer
+/// away, and a `keepalive` request goes on (issue #795).
+fn check_requests_end_with_their_documents(server: &Server, options: &LoadOptions) -> CheckResult {
+    check_left_page(
+        server,
+        options,
+        "network: a request ends when its document can no longer be shown",
+        "/unending.html",
+        "unending: refused true; media document true; stopped true; late true; removed true; \
+         quiet true; video true; tab true; picture 1; keepalive true.",
     )
 }
 

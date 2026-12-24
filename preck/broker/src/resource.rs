@@ -605,8 +605,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
         headers: _,
         method: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
-        // what a process gains by writing it.
+        // gave to another process. `docs/design/process-broker/877-marks-of-the-first-process.md` says of
+        // each what a process gains by writing it.
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
@@ -1462,6 +1462,13 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
+        Ok(())
+            if matches!(&message, CoreResourceMsg::ToFileManager(message)
+                if files::too_late(record, message)) =>
+        {
+            answer_refusal(message, "the page has been left");
+            None
+        },
         Ok(()) => {
             number_kept_answers(record, &mut message);
             report_unreadable(record, &mut message);

@@ -20,7 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,19 @@ pub enum PageWheel {
     Lines { x: f32, y: f32 },
     /// Pixels, as a touchpad reports.
     Pixels { x: f32, y: f32 },
+}
+
+impl PageWheel {
+    /// Whether this is a step of a mouse wheel, which the page glides to. A touchpad sends
+    /// pixels or, on Windows, parts of a line, and the page follows those at once.
+    fn is_a_step(self) -> bool {
+        matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
+    }
+
+    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
+    fn glides(self, less_motion: bool) -> bool {
+        !less_motion && self.is_a_step()
+    }
 }
 
 /// One picture of the page, ready to be shown.
@@ -767,8 +780,10 @@ fn head_of(head: &servo::DownloadHead) -> Head {
 
 /// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
 /// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
-fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
-    move |wait| match events.recv_timeout(wait) {
+fn source_of(
+    mut next: impl FnMut(Duration) -> Result<DownloadEvent, RecvTimeoutError> + Send + 'static,
+) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match next(wait) {
         Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
             status,
             length: head.length,
@@ -788,7 +803,7 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
-    events: Receiver<DownloadEvent>,
+    download: Download,
 }
 
 impl Offered {
@@ -796,13 +811,18 @@ impl Offered {
         Offered {
             head: head_of(&download.head),
             view,
-            events: download.events,
+            download,
         }
     }
 
     /// The source to read the bytes from.
     pub fn into_source(self) -> Source {
-        Box::new(source_of(self.events))
+        let download = self.download;
+        Box::new(source_of(move |wait| {
+            // The whole `Download` is held: dropping it stops the transfer.
+            let download = &download;
+            download.events.recv_timeout(wait)
+        }))
     }
 }
 
@@ -1237,7 +1257,7 @@ impl Engine {
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
-        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+        let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
             // The window has no private pages yet (issue #554).
             private_session: None,
@@ -1245,7 +1265,10 @@ impl Engine {
             from_byte,
             validator: validator.map(str::to_owned),
         })?;
-        Ok(Box::new(source_of(events)))
+        Ok(Box::new(source_of(move |wait| {
+            let file = &file;
+            file.events.recv_timeout(wait)
+        })))
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue
@@ -1445,7 +1468,8 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+    /// With `less_motion` (what the system says) no step glides.
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1458,7 +1482,8 @@ impl Engine {
             z: 0.0,
             mode: WheelMode::DeltaPixel,
         };
-        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        event.glide = wheel.glides(less_motion);
         let _ = self
             .view()
             .webview
@@ -1696,6 +1721,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::PageWheel;
+
+    #[test]
+    fn only_a_step_of_a_mouse_wheel_glides() {
+        let lines = |x, y| PageWheel::Lines { x, y }.is_a_step();
+        assert!(lines(0.0, 1.0));
+        assert!(lines(0.0, -3.0));
+        assert!(lines(1.0, 0.0));
+        assert!(!lines(0.0, 0.25));
+        assert!(!lines(0.5, 1.0));
+        assert!(!lines(1.0, -1.5));
+        assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+
+        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
+        assert!(step.glides(false));
+        assert!(!step.glides(true));
+    }
 }
 
 #[cfg(test)]
