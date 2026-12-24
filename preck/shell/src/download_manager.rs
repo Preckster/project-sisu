@@ -464,7 +464,16 @@ fn start(program: &Path, arguments: &[&OsStr]) {
 mod tests {
     use std::path::Path;
 
-    use super::for_explorer;
+    use super::{for_explorer, seconds_left};
+
+    #[test]
+    fn the_time_left_is_at_the_speed_since_the_transfer_began() {
+        // 20 of the 100 bytes came in 4 seconds, from byte 40 on: 40 are left.
+        assert_eq!(seconds_left(4.0, 40, 60, 100), Some(8));
+        assert_eq!(seconds_left(1.0, 40, 60, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 40, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 100, 100), None);
+    }
 
     #[test]
     fn the_file_manager_gets_a_path_always_in_quotes() {
@@ -475,19 +484,5 @@ mod tests {
                 *format!("/select,\"{path}\"")
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::seconds_left;
-
-    #[test]
-    fn the_time_left_is_at_the_speed_since_the_transfer_began() {
-        // 20 of the 100 bytes came in 4 seconds, from byte 40 on: 40 are left.
-        assert_eq!(seconds_left(4.0, 40, 60, 100), Some(8));
-        assert_eq!(seconds_left(1.0, 40, 60, 100), None);
-        assert_eq!(seconds_left(4.0, 40, 40, 100), None);
-        assert_eq!(seconds_left(4.0, 40, 100, 100), None);
     }
 }
