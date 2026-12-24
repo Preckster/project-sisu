@@ -5852,10 +5852,13 @@ where
         new_url: ServoUrl,
         history_handling: NavigationHistoryBehavior,
     ) {
-        let (webview_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+        if history_handling != NavigationHistoryBehavior::Replace {
+            self.end_traversal_of_frames(pipeline_id);
+        }
+        let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_url = replace(&mut pipeline.url, new_url.clone());
-                (pipeline.webview_id, old_url)
+                (pipeline.webview_id, pipeline.history_state_id, old_url)
             },
             None => {
                 return warn!("{}: Navigated to fragment after closure", pipeline_id);
@@ -5872,11 +5875,13 @@ where
                 let diff = SessionHistoryDiff::Hash {
                     pipeline_reloader: NeedsToReload::No(pipeline_id),
                     new_url,
-                    old_url,
+                    old_url: old_url.clone(),
                 };
 
-                webview.session_history.push_diff(diff);
-                self.note_pushed_history_entry(pipeline_id);
+                let (_, ahead) = webview.add_history_entry(diff);
+                if ahead {
+                    self.update_pipeline_history_state(pipeline_id, history_state_id, old_url);
+                }
                 self.notify_history_changed(webview_id);
             },
         }
@@ -6116,6 +6121,19 @@ where
                         webview.session_history.future.push(diff);
                     }
                 },
+            }
+
+            // A page that is shown again may have frames that the history did not move.
+            let top_level = BrowsingContextId::from(webview_id);
+            if let Some(&NeedsToReload::No(page)) = browsing_context_changes.get(&top_level) &&
+                webview.frames_left_ahead.remove(&page) &&
+                let Some(page) = self.pipelines.get(&page)
+            {
+                for frame in &page.children {
+                    if let Some(document) = webview.session_history.document_of(*frame) {
+                        browsing_context_changes.entry(*frame).or_insert(document);
+                    }
+                }
             }
         }
 
@@ -6572,6 +6590,7 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
+        self.end_traversal_of_frames(pipeline_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
@@ -6596,17 +6615,20 @@ where
             new_history_state_id: history_state_id,
             new_url: url,
             old_history_state_id: old_state_id,
-            old_url,
+            old_url: old_url.clone(),
         };
-        webview.session_history.push_diff(diff);
-        self.note_pushed_history_entry(pipeline_id);
+        let (_, ahead) = webview.add_history_entry(diff);
+        if ahead {
+            // The history is before this entry, so the page is put back, as by Back.
+            self.update_pipeline_history_state(pipeline_id, old_state_id, old_url);
+        }
         self.notify_history_changed(webview_id);
     }
 
-    /// The document of `pipeline_id` added an entry to the history. Only a page that is shown
-    /// runs scripts and follows links, so the history is now on an entry of the shown documents,
-    /// wherever a pending traversal of the tab or of a frame had moved it.
-    fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
+    /// The document of `pipeline_id` added an entry to the history while history loads only
+    /// frames again, from before the documents shown. That ends the traversal, as a new address
+    /// for one of the frames does, and the history moves back to the entry of these documents.
+    fn end_traversal_of_frames(&mut self, pipeline_id: PipelineId) {
         let Some(webview_id) = self
             .pipelines
             .get(&pipeline_id)
@@ -6614,11 +6636,27 @@ where
         else {
             return;
         };
-        if let Some(webview) = self.webviews.get_mut(&webview_id) {
-            for change in &mut webview.pending_changes {
-                change.history_distance = 0;
-            }
+        let top_level = BrowsingContextId::from(webview_id);
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return;
+        };
+        let loads_the_tab = webview.pending_changes.iter().any(|change| {
+            change.browsing_context_id == top_level && change.history_distance != 0
+        });
+        let Some(frame) = webview
+            .pending_changes
+            .iter()
+            .find(|change| change.history_distance < 0)
+            .map(|change| change.browsing_context_id)
+        else {
+            return;
+        };
+        if loads_the_tab {
+            return;
         }
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id, frame);
+        self.set_frame_tree_for_webview(webview_id);
+        self.close_ended_pipelines(webview_id, pipelines_to_close);
     }
 
     /// The person asked for something newer than a Reload of the page of `pipeline_id`: what the
@@ -7341,7 +7379,7 @@ where
             },
             Some(old_pipeline_id) => {
                 // Deactivate the old pipeline, and activate the new one.
-                let adds_entry = change.replace.is_none();
+                let mut frames_left_ahead = None;
                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                     change.replace
                 {
@@ -7369,7 +7407,14 @@ where
                     let mut pipelines_to_close = vec![];
                     let mut states_to_close = FxHashMap::default();
 
-                    let diffs_to_close = webview.session_history.push_diff(diff);
+                    let (diffs_to_close, ahead) = webview.add_history_entry(diff);
+                    let top_level = BrowsingContextId::from(change.webview_id);
+                    if ahead && change.browsing_context_id != top_level {
+                        frames_left_ahead = self
+                            .browsing_contexts
+                            .get(&top_level)
+                            .map(|context| context.pipeline_id);
+                    }
                     for diff in diffs_to_close {
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
@@ -7408,12 +7453,12 @@ where
                     (Some(pipelines_to_close), Some(states_to_close))
                 };
 
+                if let Some(page) = frames_left_ahead {
+                    webview.frames_left_ahead.insert(page);
+                }
                 self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
-                if adds_entry {
-                    self.note_pushed_history_entry(change.new_pipeline_id);
-                }
 
                 if let Some(states_to_close) = states_to_close {
                     for (pipeline_id, states) in states_to_close {
