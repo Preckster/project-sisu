@@ -153,12 +153,18 @@ impl ImageLoadListener {
     }
 
     pub fn respond(&self, response: ImageResponse) {
+        self.respond_with_refusal(response, None);
+    }
+
+    /// Respond, and say why we refuse to show the image if we do.
+    pub fn respond_with_refusal(&self, response: ImageResponse, refusal: Option<String>) {
         debug!("Notifying listener");
         (self.callback)(ImageCacheResponseMessage::NotifyPendingImageLoadStatus(
             PendingImageResponse {
                 pipeline_id: self.pipeline_id,
                 response,
                 id: self.id,
+                refusal,
             },
         ));
     }
@@ -184,6 +190,8 @@ pub struct PendingImageResponse {
     pub pipeline_id: PipelineId,
     pub response: ImageResponse,
     pub id: PendingImageId,
+    /// A message for the page's console, if the image is beyond one of our limits.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

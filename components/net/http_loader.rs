@@ -50,7 +50,7 @@ use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
     Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
     RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
-    get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
+    UnreadableReport, get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
     is_cors_safelisted_method, is_cors_safelisted_request_header,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
@@ -86,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
-    TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
+    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -602,6 +602,7 @@ async fn obtain_response(
         )
     };
 
+    let unreadable_report = fetch_params.request.unreadable_report;
     let method = &fetch_params.request.method;
     let source_is_null = fetch_params
         .request
@@ -639,12 +640,19 @@ async fn obtain_response(
         obtain_response_setup_router_callback(
             Some(devtools_bytes.clone()),
             chunk_requester,
+            unreadable_report,
             sink,
             fetch_terminated,
         )?;
 
         #[cfg(not(feature = "devtools"))]
-        obtain_response_setup_router_callback(None, chunk_requester, sink, fetch_terminated)?;
+        obtain_response_setup_router_callback(
+            None,
+            chunk_requester,
+            unreadable_report,
+            sink,
+            fetch_terminated,
+        )?;
 
         let body = match stream {
             BodyStream::Chunked(receiver) => {
@@ -660,7 +668,11 @@ async fn obtain_response(
                             body.extend_from_slice(&bytes);
                         },
                         Some(BodyChunk::Done) => break,
-                        None => warn!("Failed to read all chunks from request body."),
+                        // The route is gone, or gave the body up: there is no more to come.
+                        None => {
+                            warn!("Failed to read all chunks from request body.");
+                            return Err(NetworkError::ConnectionFailure);
+                        },
                     }
                 }
                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
@@ -809,6 +821,9 @@ async fn obtain_response(
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
             }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
+            }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.
             let refusal = causes().find_map(|cause| match cause.downcast_ref() {
@@ -865,6 +880,7 @@ fn without_credentials(uri: &mut http::Uri) {
 fn obtain_response_setup_router_callback(
     devtools_bytes: Option<StdArc<Mutex<Vec<u8>>>>,
     chunk_requester: StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>,
+    unreadable_report: UnreadableReport,
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
 ) -> Result<(), NetworkError> {
@@ -905,7 +921,21 @@ fn obtain_response_setup_router_callback(
         body_port,
         Box::new(move |message| {
             info!("Received message");
-            let bytes = match message.unwrap() {
+            // The process writes these, and this runs on the router, which is one thread for
+            // every process: a message that cannot be read ends this request only.
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    warn!("A chunk of a request body cannot be read: {error}");
+                    unreadable_report.tell(&error.to_string());
+                    // Before the sink goes: the answer must not be taken for a whole one.
+                    let _ = fetch_terminated.send(true);
+                    // Not `close`: a buffered body that is not whole is not sent.
+                    sink = None;
+                    return;
+                },
+            };
+            let bytes = match message {
                 BodyChunkResponse::Chunk(bytes) => bytes,
                 BodyChunkResponse::Done => {
                     // Step 2.2.2. If fetchParams’s process request end-of-body is non-null,
@@ -2370,6 +2400,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2403,8 +2434,18 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
+            // This will only get the headers, the body is read later. A server may never send
+            // them, so a cancelled fetch stops waiting here and drops the connection.
+            let cancelled = context
+                .cancellation_listener
+                .clone()
+                .cancellation_notified();
+            let response = tokio::select! {
+                biased;
+                _ = cancelled => Err(NetworkError::LoadCancelled),
+                response = response_future => response,
+            };
+            let (response_stream, msg) = match response {
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };
@@ -2625,15 +2666,25 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let end = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
+        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
+        loop {
+            // Also a body that the server has stopped sending is left at once when cancelled.
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                next = body_stream.try_next() => Some(next?),
+            };
+            if let Some(None) = next {
+                break;
+            }
+            let Some(Some(chunk)) = next else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
