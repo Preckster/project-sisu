@@ -24,11 +24,11 @@ Check 50 of [the first process checks what a content process asks for](../proces
 
 | Place | Bound |
 | --- | --- |
-| The senders that a message carries, which the first process answers into (check 39): replies, callbacks, fetch answers, the two body streams of a request, the font keys of painting, the embedder's | The budget, 4 each |
+| The senders that a message carries, which the first process answers into (check 39): replies, callbacks, fetch answers, the two body streams of a request, the embedder's | The budget, 4 each |
 | The callback that watches a request's answer (checks 8 and 12) | The budget, 2 each |
 | The gates of a process and the threads that answer it | The budget, 32 for each process, never refused |
 | The connection or file that the network opens for a request | 1 of the 4; an honest process has at most 100 requests under way |
-| The channel of the first process's own for an answer that it passes through once more (canvas, context, layer manager, image key, WebXR, file token and its refresh, storage bottle, permission) | The budget, 2 each, held until the answer or the thread that waits for it is gone; canvas, context, layer manager, image key and WebXR also 32 at once for a process (`MOST_PENDING_REPLIES`), bottles 32. An image key costs 1 more, for the sender of the request, which nothing replaces: 3 in all, and a waiting request for font keys costs 4 |
+| The channel of the first process's own for an answer that it passes through once more (canvas, context, layer manager, image key, WebXR, file token and its refresh, storage bottle, permission) | The budget, 2 each, held until the answer or the thread that waits for it is gone; canvas, context, layer manager, image key and WebXR also 32 at once for a process (`MOST_PENDING_REPLIES`), bottles 32. An image key costs 1 more, for the sender of the request, which nothing replaces: 3 in all |
 | The callback for `devicechange` of WebXR, which the registry keeps for a page: a channel of the first process | The budget, 2 each, at most 64 for a process (`MOST_CALLBACKS`) |
 | The shared memory of image bitmaps in messages for a port that is in transfer, which the constellation keeps | **Not bounded** (#728) |
 | The messages that wait for the canvas thread (shared memory of `DrawImage` and `PutImageData`) | 256 messages for all processes together (`MOST_QUEUED_CANVAS_MESSAGES`), from the reserve |

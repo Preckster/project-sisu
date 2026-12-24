@@ -40,7 +40,7 @@ use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageKey};
+use webrender_api::{IdNamespace, ImageKey};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -361,11 +361,6 @@ fn image_key_request(webview: WebViewId) -> PaintMessage {
     read_from_a_process(PaintMessage::GenerateImageKey(webview, reply))
 }
 
-fn font_key_request(painter: PainterId) -> PaintMessage {
-    let (reply, _) = channel::<(Vec<FontKey>, Vec<FontInstanceKey>)>().expect("a channel");
-    read_from_a_process(PaintMessage::GenerateFontKeys(1, 1, reply, painter))
-}
-
 /// The requests for keys that painting has not answered are in the budget: two processes that
 /// send them without end leave the first process its reserve, and a third process its keys (the
 /// figures of the second review of #645). The receivers of display lists are not counted (#744).
@@ -410,7 +405,7 @@ fn check_532_key_requests_that_wait_are_in_the_budget() {
 
     for record in [&first, &second] {
         for _ in 0..1024 {
-            waiting.extend(paint::rule(record, font_key_request(painter)));
+            waiting.extend(paint::rule(record, image_key_request(webview)));
         }
         assert!(record.refused() > 0, "it was not stopped");
     }
@@ -423,7 +418,6 @@ fn check_532_key_requests_that_wait_are_in_the_budget() {
     );
 
     assert!(paint::rule(&third, image_key_request(webview)).is_some());
-    assert!(paint::rule(&third, font_key_request(painter)).is_some());
 }
 
 /// A process that holds the page at [`own_url`], its gate to the network with the rules of the
