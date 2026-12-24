@@ -107,7 +107,7 @@ mod tests {
     use iced::advanced::layout::{Layout, Limits};
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::scrollable::scroll_to;
-    use iced::{Element, Font, Pixels, Renderer, Size, Vector};
+    use iced::{Element, Font, Pixels, Size, Vector};
 
     use super::*;
     use crate::history::describe::{Item, describe};
@@ -148,7 +148,7 @@ mod tests {
         tree: &mut Tree,
         operation: &mut dyn Operation,
     ) {
-        let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
         let limits = Limits::new(Size::ZERO, window);
         let node = element.as_widget_mut().layout(tree, &renderer, &limits);
         element
