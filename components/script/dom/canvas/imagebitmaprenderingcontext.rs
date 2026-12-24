@@ -82,8 +82,19 @@ impl ImageBitmapRenderingContext {
             return false;
         };
 
-        let Some(snapshot) = self.bitmap.borrow().as_ref().cloned() else {
-            return false;
+        // An image without pixels cannot be given to painting. Then, as in the blank bitmap mode,
+        // the canvas shows nothing: the image it has, if any, becomes one transparent pixel (its
+        // key cannot be used again once the image is deleted), and otherwise none is added yet.
+        let bitmap = self
+            .bitmap
+            .borrow()
+            .as_ref()
+            .filter(|bitmap| !bitmap.size().is_empty())
+            .cloned();
+        let snapshot = match bitmap {
+            Some(bitmap) => bitmap,
+            None if self.image_added.get() => Snapshot::cleared(Size2D::new(1, 1)),
+            None => return false,
         };
 
         let size = snapshot.size();

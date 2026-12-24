@@ -16,6 +16,7 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -47,6 +48,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "test_frame_with_cancelled_load_in_several_processes",
         test_frame_with_cancelled_load_in_several_processes,
+    ),
+    (
+        "test_bitmaprenderer_after_an_empty_bitmap_in_one_process",
+        test_bitmaprenderer_after_an_empty_bitmap_in_one_process,
+    ),
+    (
+        BITMAPRENDERER_IN_SEVERAL_PROCESSES,
+        test_bitmaprenderer_after_an_empty_bitmap_in_several_processes,
     ),
 ];
 
@@ -402,6 +411,143 @@ fn test_frame_with_cancelled_load_in_one_process() {
 
 fn test_frame_with_cancelled_load_in_several_processes() {
     test_frame_with_cancelled_load(true);
+}
+
+/// Two canvases beside each other, and `show`, which gives each of them an `ImageBitmap`: one of a
+/// colour, an empty one, or none (`null`). The title is the step's name when that is done.
+const BITMAPRENDERER_PAGE: &str = "data:text/html,<!DOCTYPE html><title>loading</title>\
+    <style>canvas { position: absolute; top: 0; width: 100px; height: 100px }</style>\
+    <canvas id=first style='left: 0'></canvas><canvas id=second style='left: 100px'></canvas>\
+    <script>\
+    async function bitmap(kind) {\
+        if (kind === null) { return null; }\
+        const source = document.createElement('canvas');\
+        source.width = source.height = 10;\
+        if (kind === 'empty') {\
+            const empty = await createImageBitmap(source, 20, 0, 1000, 1, { resizeWidth: 1 });\
+            if (empty.width * empty.height !== 0) { throw 'the bitmap is not empty'; }\
+            return empty;\
+        }\
+        const context = source.getContext('2d');\
+        context.fillStyle = kind;\
+        context.fillRect(0, 0, 10, 10);\
+        return createImageBitmap(source);\
+    }\
+    async function show(step, first, second) {\
+        try {\
+            const bitmaps = [await bitmap(first), await bitmap(second)];\
+            ['first', 'second'].forEach((id, index) => {\
+                const context = document.getElementById(id).getContext('bitmaprenderer');\
+                context.transferFromImageBitmap(bitmaps[index]);\
+            });\
+            document.title = step;\
+        } catch (error) { document.title = 'error: ' + error; }\
+    }\
+    </script>";
+
+/// Issue #1086: a `bitmaprenderer` canvas shows nothing after an empty `ImageBitmap`, whether it
+/// had an image before or not, and shows the next one that is not empty.
+fn test_bitmaprenderer_after_an_empty_bitmap(multiprocess: bool) {
+    const NOTHING: [u8; 4] = [255, 255, 255, 255];
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const LIME: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    });
+    let start = Instant::now();
+    servo_test.set_deadline(Duration::from_secs(16));
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(Url::parse(BITMAPRENDERER_PAGE).expect("The URL of the page should be valid"))
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .build();
+
+    // The colours in the middle of the two canvases.
+    let picture = || {
+        let colours = Rc::new(Cell::new(None));
+        webview.take_screenshot(None, {
+            let colours = colours.clone();
+            move |result| {
+                let image = result.expect("A picture of the page should be taken");
+                colours.set(Some([50, 150].map(|x| image.get_pixel(x, 50).0)));
+            }
+        });
+        servo_test.spin_for(
+            || "a picture of the page".to_owned(),
+            || colours.get().is_none(),
+        );
+        colours.get().expect("Should have waited for the picture")
+    };
+
+    for (step, first, second, wanted) in [
+        ("one", "'red'", "'empty'", [RED, NOTHING]),
+        ("two", "'empty'", "'lime'", [NOTHING, LIME]),
+        ("three", "'blue'", "null", [BLUE, NOTHING]),
+        ("four", "'lime'", "'red'", [LIME, RED]),
+    ] {
+        let script = format!("show('{step}', {first}, {second}); 0");
+        let result = evaluate_javascript(&servo_test, webview.clone(), script);
+        assert_eq!(result, Ok(JSValue::Number(0.0)));
+        assert!(
+            wait_for_title(&servo_test, &webview, step),
+            "Step {step}: the page could not give the canvases their bitmaps: {:?}",
+            webview.page_title()
+        );
+        loop {
+            let shown = picture();
+            if shown == wanted {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "Step {step}: the canvases show {shown:?}, not {wanted:?}"
+            );
+        }
+    }
+}
+
+fn test_bitmaprenderer_after_an_empty_bitmap_in_one_process() {
+    test_bitmaprenderer_after_an_empty_bitmap(false);
+}
+
+const BITMAPRENDERER_IN_SEVERAL_PROCESSES: &str =
+    "test_bitmaprenderer_after_an_empty_bitmap_in_several_processes";
+
+/// Set in the program that [`test_bitmaprenderer_after_an_empty_bitmap_in_several_processes`]
+/// starts.
+const REFUSALS_ARE_READ_VARIABLE: &str = "SERVO_TEST_REFUSALS_ARE_READ";
+
+/// The same with the process split, and the first process refuses none of the page's images. It
+/// writes a refusal to standard error, so the test runs in a program of its own whose standard
+/// error is a file that is read afterwards.
+fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
+    if std::env::var_os(REFUSALS_ARE_READ_VARIABLE).is_some() {
+        return test_bitmaprenderer_after_an_empty_bitmap(true);
+    }
+
+    let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
+    let program = std::env::current_exe().expect("The test program should know its path");
+    let status = Command::new(program)
+        .arg(BITMAPRENDERER_IN_SEVERAL_PROCESSES)
+        .env(REFUSALS_ARE_READ_VARIABLE, "1")
+        .stderr(errors.reopen().expect("The file should open again"))
+        .status()
+        .expect("The test program should be able to start itself");
+    let mut written = Vec::new();
+    errors
+        .read_to_end(&mut written)
+        .expect("The standard error should be readable");
+    let written = String::from_utf8_lossy(&written);
+    eprintln!("{written}");
+    assert!(status.success(), "The test failed: {status}");
+    assert!(
+        !written.contains("refused paint::UpdateImages"),
+        "An image of an honest page was refused"
+    );
 }
 
 /// What a content process does first: write its process id into the list that the test program
