@@ -110,6 +110,7 @@ mod downloads;
 mod events;
 mod find;
 mod focus_keys;
+mod group_menu;
 mod history_page;
 #[cfg(test)]
 mod kept_tests;
@@ -125,6 +126,7 @@ mod reveal;
 mod settings_page;
 mod sidebar;
 mod site_panel;
+mod smooth;
 mod startup;
 mod tab_menu;
 mod tabs;
@@ -442,6 +444,8 @@ enum Message {
     LoadStep,
     /// Time passes, while the self-check runs.
     Tick,
+    /// What happens in a run of `--check-smooth` (`app/smooth.rs`).
+    Smooth(smooth::SmoothEvent),
     AddressEdited(String),
     /// A button, a key or the self-check asks for a command.
     Command(Command),
@@ -608,6 +612,12 @@ enum Message {
     TabMenuPressed(crate::tab_menu::Stop),
     /// A click outside the menu of a tab, which closes it.
     CloseTabMenu,
+    /// A colour or an entry of the menu of a group was pressed.
+    GroupMenuPressed(crate::group_menu::Stop),
+    /// The text of the field "Group name" was changed.
+    GroupNamed(String),
+    /// Whether the field "Group name" has the keyboard, after a click.
+    GroupNameFocused(bool),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -704,6 +714,8 @@ struct App {
     /// The colours the window is drawn in, from `system` and `--colours`.
     paint: Paint,
     script: Option<Script>,
+    /// The run of `--check-smooth`, while it lasts.
+    smooth: Option<Box<smooth::Run>>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
     bench: Option<Bench>,
@@ -939,7 +951,10 @@ impl App {
             self.menu.on = None;
         }
         // So is the menu of a tab, also when its tab is gone.
-        if self.tab_menu.is_some() && self.tab_menu_data().is_none() {
+        if self.tab_menu.is_some() &&
+            self.tab_menu_data().is_none() &&
+            self.group_menu_data().is_none()
+        {
             self.tab_menu = None;
         }
         // Whatever the message did, the window may now show something else. If it does, its
@@ -1019,6 +1034,7 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Smooth(event) => self.smooth_event(event),
             Message::Tick => {
                 self.redraws += 1;
                 self.pump()
@@ -1109,6 +1125,12 @@ impl App {
             Message::TabsContext => self.tabs_context(),
             Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
             Message::CloseTabMenu => self.close_tab_menu(),
+            Message::GroupMenuPressed(stop) => self.group_menu_press(stop),
+            Message::GroupNamed(name) => self.group_named(&name),
+            Message::GroupNameFocused(focused) => {
+                self.group_name_focused(focused);
+                Task::none()
+            },
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -1155,7 +1177,7 @@ impl App {
                 }
                 let address = operation::is_focused(ADDRESS_ID).map(Message::AddressFocused);
                 // The find bar's field is Iced's own as well: a click on it gives it the keyboard.
-                let address = Task::batch([address, self.find_probe()]);
+                let address = Task::batch([address, self.find_probe(), self.group_name_probe()]);
                 // The description is Iced's own field too: a click on it gives it the keyboard.
                 if self.tabs.active().content == Content::Report {
                     Task::batch([
@@ -1457,6 +1479,18 @@ fn write_test_pages() -> std::io::Result<(TempDir, Url, Url)> {
     let one = write("one.html", PAGE_ONE)?;
     let two = write("two.html", PAGE_TWO)?;
     Ok((directory, one, two))
+}
+
+/// Writes the page that `--check-smooth` scrolls to a new temporary directory.
+fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
+    let directory = tempfile::Builder::new()
+        .prefix("preck-shell-smooth")
+        .tempdir()?;
+    let path = directory.path().join("smooth.html");
+    std::fs::write(&path, crate::smooth::page())?;
+    let url = Url::from_file_path(&path)
+        .map_err(|()| std::io::Error::other("no file address for the path"))?;
+    Ok((directory, url))
 }
 
 fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {

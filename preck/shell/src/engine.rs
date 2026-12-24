@@ -976,6 +976,16 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
     let _ = CONTENT_PROCESSES.set(program);
 }
 
+/// Set if content processes are to run under the system's lockdown.
+static LOCKDOWN: OnceLock<()> = OnceLock::new();
+
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
+/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// started.
+pub fn lock_down_content_processes() {
+    let _ = LOCKDOWN.set(());
+}
+
 /// The engine's options.
 fn options() -> Opts {
     let Some(program) = CONTENT_PROCESSES.get() else {
@@ -987,6 +997,7 @@ fn options() -> Opts {
         // The default ends the whole program when the process of a page is lost. Without it the
         // tab shows the page for a crashed tab, and the other tabs go on.
         hard_fail: false,
+        sandbox: LOCKDOWN.get().is_some(),
         ..Opts::default()
     }
 }
@@ -1620,6 +1631,14 @@ impl Engine {
     pub fn set_has_keyboard(&self, has: bool) {
         self.keyboard.set(has);
         self.view().webview.set_focused(has);
+    }
+
+    /// The name that OpenGL gives of what the pages are drawn with, for `--check-smooth`.
+    pub fn renderer_name(&self) -> Option<String> {
+        const GL_RENDERER: u32 = 0x1F01;
+        self.context.make_current().ok()?;
+        let name = self.context.gleam_gl_api().get_string(GL_RENDERER);
+        (!name.is_empty()).then_some(name)
     }
 
     /// The next picture of the page, if the engine has drawn something new since the last call.

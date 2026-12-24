@@ -13,12 +13,13 @@
 
 use std::sync::Arc;
 
-use http::{HeaderName, HeaderValue};
+use http::{HeaderName, HeaderValue, Method, header};
 use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
-    BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId, RequestMode,
-    RequestPurpose, ResponseTainting,
+    BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
+    RequestMode, RequestPurpose, ResponseTainting, is_cors_safelisted_method,
+    is_cors_safelisted_request_header,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -319,6 +320,66 @@ fn navigation_to_a_named_address(
     .asked_by_a_page_if(record.has_forgotten_names()))
 }
 
+/// **Check 52, the headers of a navigation.** A navigation has the headers of its load and the
+/// two that the engine adds (`Accept`, `Accept-Language`, `components/script/navigation.rs`). The
+/// load is the constellation's to say ([`ProcessRecord::note_load`]): its headers are those of a
+/// form, or those that the window gave it. A header of another name, or another value of one of
+/// those, is the process's own.
+fn a_navigation_has_the_headers_of_its_load(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.mode != RequestMode::Navigate {
+        return Ok(());
+    }
+    let Some(pipeline) = builder.pipeline_id else {
+        return Ok(());
+    };
+    let of_the_load = record.headers_of_load(pipeline);
+    let written = builder.headers.keys().find(|name| {
+        if of_the_load.contains_key(*name) {
+            !builder
+                .headers
+                .get_all(*name)
+                .iter()
+                .eq(of_the_load.get_all(*name).iter())
+        } else {
+            **name != header::ACCEPT && **name != header::ACCEPT_LANGUAGE
+        }
+    });
+    match written {
+        None => Ok(()),
+        Some(name) => Err(Refused::new(
+            message,
+            format!(
+                "it made a navigation with the header {name}, which the load of its page does \
+                 not have"
+            ),
+        )),
+    }
+}
+
+/// **Checks 45 and 46, what the first process writes into a request.** The page that the content
+/// blocker judges the request by (the address of the tab, `top_level_url`) and whether the
+/// person's act led to a navigation (`user_activation`, the header `Sec-Fetch-User`). What the
+/// process wrote there is not looked at: it is written over.
+fn say_what_the_first_process_knows(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let page = record.page_of_request(builder.pipeline_id, builder.target_webview_id);
+    if let Some(client) = &mut builder.client {
+        client.top_level_url = page;
+    }
+    builder.user_activation = builder.mode == RequestMode::Navigate &&
+        builder
+            .pipeline_id
+            .is_some_and(|pipeline| record.is_load_by_the_person(pipeline));
+}
+
 /// **Check 8, the redirect.** A navigation that the network answered with a redirect is followed
 /// by the process: it sends the answer back (`FetchRedirect`, with the address that answered in
 /// `ResponseInit::url` and the redirect's address in `ResponseInit::location_url`), and the
@@ -608,19 +669,20 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // filtered, the headers that only the network writes, and a method that no script may use.
         purpose: _,
         response_tainting: _,
+        // Looked at as well for whether a preflight is needed and made (47).
         headers: _,
         method: _,
+        unsafe_request: _,
+        use_cors_preflight: _,
+        destination: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
         // gave to another process. `docs/design/process-broker/877-marks-of-the-first-process.md` says of
         // each what a process gains by writing it.
-        unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
         service_workers_mode: _,
-        destination: _,
         synchronous: _,
         cache_mode: _,
-        use_cors_preflight: _,
         keep_alive: _,
         credentials_mode: _,
         use_url_credentials: _,
@@ -723,7 +785,8 @@ fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
 ///   write each of them on every request (a `GET` that is not for CORS has no `Origin`), and what
 ///   the process wrote would go out: another origin than the one that check 7 looked at, or a
 ///   cookie of its choice. A **navigation** may have them: the window can give a load any header
-///   (`UrlRequest::headers`), and it is the page's process that sends it.
+///   (`UrlRequest::headers`), and it is the page's process that sends it. Which headers a
+///   navigation has is check 52's ([`a_navigation_has_the_headers_of_its_load`]).
 /// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
 ///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
 ///   method. A navigation may have neither: it is a `GET` or a `POST`.
@@ -794,6 +857,70 @@ fn nothing_that_the_first_process_says(
     }
 }
 
+/// **Check 47, preflights.** A server of another site is asked first (a preflight) before it gets
+/// a method or a header that not every page may send. The network does that only in mode `cors`,
+/// and only if the request says so (`use_cors_preflight`, `unsafe_request`), which the content
+/// process writes. So a request that has such a method or header, and will not be asked about, is
+/// refused. What the engine sends so for an honest page is let through:
+///
+/// - **`EventSource` that connects again** (mode `cors`, `GET`) has `Last-Event-ID` and neither
+///   flag. A preflight would ask its server something that it does not expect.
+/// - **A report to `report-uri`** of a Content Security Policy (mode `no-cors`, `POST`) says that
+///   its body is `application/csp-report`. Any page can have the browser send one to any address.
+///
+/// A navigation is never asked about, so its method is `GET`, `HEAD` or `POST`; its headers are
+/// check 52's. A request in mode `same-origin` does not leave its origin, and one in mode
+/// `websocket` is a WebSocket's handshake (check 12), which needs no rule here: the network
+/// writes all of its headers itself (`create_handshake_request`) and never uses the method of
+/// the process.
+fn nothing_that_needs_a_preflight_goes_without_one(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    let (mode_is_cors, mode_is_navigation) = match builder.mode {
+        RequestMode::CorsMode if builder.use_cors_preflight || builder.unsafe_request => {
+            return Ok(());
+        },
+        RequestMode::CorsMode => (true, false),
+        RequestMode::NoCors => (false, false),
+        RequestMode::Navigate => (false, true),
+        RequestMode::SameOrigin | RequestMode::WebSocket { .. } => return Ok(()),
+    };
+    if !is_cors_safelisted_method(&builder.method) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the method {} and no preflight",
+                fetched_address(builder),
+                builder.method
+            ),
+        ));
+    }
+    if mode_is_navigation {
+        return Ok(());
+    }
+    let written = builder.headers.iter().find(|(name, value)| {
+        let of_an_event_source =
+            mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
+        let of_a_report = !mode_is_cors &&
+            builder.method == Method::POST &&
+            builder.destination == Destination::Report &&
+            *name == header::CONTENT_TYPE &&
+            value.as_bytes() == b"application/csp-report";
+        !is_cors_safelisted_request_header(name, value) && !of_an_event_source && !of_a_report
+    });
+    match written {
+        None => Ok(()),
+        Some((name, _)) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name} and no preflight",
+                fetched_address(builder)
+            ),
+        )),
+    }
+}
+
 /// Everything that is checked of a request.
 fn request_rules(
     record: &ProcessRecord,
@@ -803,6 +930,7 @@ fn request_rules(
 ) -> Result<(), Refused> {
     every_field_is_known(builder);
     nothing_that_the_first_process_says(message, builder)?;
+    nothing_that_needs_a_preflight_goes_without_one(message, builder)?;
     no_address_of_the_browser(message, builder)?;
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
@@ -1025,10 +1153,12 @@ fn check_using(
         // The navigation is checked last: it uses up the name that it was given for.
         CoreResourceMsg::Fetch(builder, channels) => {
             request_rules(record, "Fetch", builder, channels)?;
+            a_navigation_has_the_headers_of_its_load(record, "Fetch", builder)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
             request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
+            a_navigation_has_the_headers_of_its_load(record, "FetchRedirect", builder)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
         },
 
@@ -1216,6 +1346,9 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        if location.is_none() {
+            record.page_answered(pipeline, &metadata.final_url);
+        }
         // What the page may be said to be at, if it is redirected (`SetFinalUrl`, F10): only an
         // address that the network named in an answer to this page's own navigation, which the
         // process could make only for a page that the constellation named, once.
@@ -1480,6 +1613,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             report_unreadable(record, &mut message);
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
+            say_what_the_first_process_knows(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");
