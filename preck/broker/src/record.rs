@@ -402,7 +402,13 @@ struct Inputs {
     activation: Option<Stamp>,
     paste: Option<Stamp>,
     command: Option<Instant>,
+    /// When the window was last told that a read of the clipboard by the page was refused.
+    refused_read_told: Option<Instant>,
 }
+
+/// How long after the window was told of a page's refused read of the clipboard it is not told
+/// again: a process that reads without end fills the window's queue no faster than this.
+pub(crate) const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// What the constellation says the user did to a page: the kinds of act that one input event is.
 /// One event can be several (Ctrl+V is a key going down and a paste).
@@ -1784,6 +1790,24 @@ impl ProcessRecord {
             },
             _ => false,
         }
+    }
+
+    /// Whether the window is to be told now that a read of the clipboard by `pipeline`, a page
+    /// that the process holds, was refused: not if it was told less than [`TOLD_AGAIN_AFTER`]
+    /// ago.
+    pub(crate) fn tell_of_a_refused_read(&self, pipeline: PipelineId) -> bool {
+        let mut held = self.held();
+        // A page that has left is not given an entry that nothing would remove.
+        if !held.pipelines.contains_key(&pipeline) {
+            return false;
+        }
+        let now = Instant::now();
+        let told = &mut held.inputs.entry(pipeline).or_default().refused_read_told;
+        if told.is_some_and(|at| now.saturating_duration_since(at) < TOLD_AGAIN_AFTER) {
+            return false;
+        }
+        *told = Some(now);
+        true
     }
 
     /// The person's read of the clipboard: whether a page of `webview` was given a paste command

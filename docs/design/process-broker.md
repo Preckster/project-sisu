@@ -1279,7 +1279,7 @@ What a content process can send to the first process is what it holds the sendin
 | `CacheNames` | **Yes** | the origin (2) |
 | `Exit` | **Yes** | refused from a content process (6) |
 
-### 5.6 The embedder: `EmbedderMsg` (33), through `ScriptToEmbedderChan::new_checked`
+### 5.6 The embedder: `EmbedderMsg` (34), through `ScriptToEmbedderChan::new_checked`
 
 **Every message is checked or classified (#398, F3).** `embedder::check` has **no wildcard arm**: a new variant of `EmbedderMsg` does not compile until it has been given a rule (a message that can do nothing but name a window has "window (26)"; one that only the first process sends is refused, 27). The table has a row for each of the 33 messages: the two that #95 checked, the 29 that F3 listed, and the two that the list left out (the cursors; a rule with a wildcard arm did not name them either). A refused message that waits for an answer is answered (`answer_refusal`), so that a page that asked does not wait for ever: a read of the clipboard gets an error, a request for a permission `NotNow`, a position `permission_denied`, a dialog "cancel", the question for a protocol handler "deny", and so on. 31 are built in the tests (`tests/embedder.rs`); the two gamepad messages exist only with the feature `gamepad`, which `components/constellation` passes on to `preck-broker`.
 
@@ -1301,6 +1301,7 @@ What a content process can send to the first process is what it holds the sendin
 | `ShowSimpleDialog` | **Yes** | window (26); the dialog's control is a page of the process (26), in the same window as the dialog. A refused dialog is answered (an alert is "ok", a confirm and a prompt "cancel"). How often a page may show one is the window's (F29) |
 | `AllowProtocolHandlerRequest` | **Yes, the window only** | window (26); a refused request is answered "deny" |
 | `AllowUnload` | **Yes** | window (26); a refused request is answered "allow", so that a page cannot hold a tab open |
+| `ClipboardReadRefused` | **Yes** | refused: only the first process makes it, for a page's read that check 5 refused (27). The window is told that the page asked and is given no way to answer; at most once a second for a page ([#1061](https://github.com/preck-dev/project-sisu/issues/1061)) |
 | `ClearClipboard` | **Yes** | window (26); an activation of a page of the window, or a copy or cut command, in the last 5 seconds (28) |
 | `SetClipboardText` | **Yes** | window (26); as `ClearClipboard` (28) |
 | `SetCursor` | **Yes** | window (26) |
