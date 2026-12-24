@@ -102,6 +102,7 @@ use std::{process, thread};
 use accesskit::{ActionRequest, TreeId};
 use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert,
+    MonitoredComponentId, MonitoredComponentType,
 };
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -1692,6 +1693,7 @@ where
             },
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
+                self.stop_event_loops_of_closing_webview(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
@@ -4430,6 +4432,50 @@ where
 
         self.system_font_service
             .prefetch_font_keys_for_painter(PainterId::from(webview_id));
+    }
+
+    /// Ends the script threads that only hold pages of a web view that the embedder closes, also one that
+    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. The
+    /// hang monitor waits a few seconds first, so that the last handlers of a healthy page run. A
+    /// thread that also holds a page of another web view goes on. A page that closes itself with
+    /// `window.close()` does not come here, because its script is to run on to its end.
+    fn stop_event_loops_of_closing_webview(&mut self, webview_id: WebViewId) {
+        if !self.webviews.contains_key(&webview_id) {
+            return;
+        }
+        let mut event_loops: FxHashMap<ScriptEventLoopId, Rc<EventLoop>> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| (pipeline.event_loop.id(), pipeline.event_loop.clone()))
+            .collect();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id != webview_id {
+                event_loops.remove(&pipeline.event_loop.id());
+            }
+        }
+
+        let browsing_context_group = self.browsing_context_group_for_webview_id(&webview_id);
+        for (id, event_loop) in event_loops {
+            // No new page may go to a thread that is exiting.
+            if let Some(group) = &browsing_context_group {
+                group
+                    .borrow_mut()
+                    .event_loops
+                    .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
+            }
+            let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
+                id,
+                MonitoredComponentType::Script,
+            ));
+            // The monitor of this process, or the one of the event loop's own process.
+            if let Some(sender) = &self.background_monitor_control_sender &&
+                let Err(error) = sender.send(message.clone())
+            {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            event_loop.send_message_to_background_hang_monitor(&message);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
