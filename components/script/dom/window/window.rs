@@ -3841,6 +3841,17 @@ impl Window {
         self.pending_media_query_evaluation.set(true);
     }
 
+    /// Takes up a change of the preference `layout_prefers_reduced_motion`, as
+    /// [`Window::refresh_theme`] does for the theme.
+    pub(crate) fn refresh_reduced_motion(&self) {
+        if !self.layout_mut().refresh_reduced_motion() {
+            return;
+        }
+        self.Document()
+            .add_restyle_reason(RestyleReason::ThemeChanged);
+        self.pending_media_query_evaluation.set(true);
+    }
+
     /// Returns true and clears the flag if a media-feature change has
     /// occurred since the last call.
     pub(crate) fn take_pending_media_query_evaluation(&self) -> bool {
@@ -4295,9 +4306,11 @@ impl Window {
             .iter()
             .map(|svg| svg.upcast::<Node>().to_opaque())
             .collect();
-        let outdated_svgs = self
-            .Document()
-            .take_outdated_inline_svg_pictures(cx.no_gc(), &restyled);
+        let document = self.Document();
+        let outdated_svgs =
+            document
+                .inline_svg_pictures()
+                .find_outdated(cx.no_gc(), &document, &restyled);
         for svg in outdated_svgs {
             update(cx, &svg);
         }

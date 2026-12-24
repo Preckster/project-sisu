@@ -99,6 +99,8 @@ pub enum Action {
     SettingsDown,
     /// Press a mouse button, as far as the ring of the keyboard is concerned.
     Pointer,
+    /// End the engine's drawing, as a fault in it would (issue #1032).
+    EndDrawing,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -556,7 +558,9 @@ pub struct Script {
     /// The addresses of the three pages of the page test of the tabs, and whether this is the run
     /// after the first (`check_tabs.rs`).
     tab_pages: Option<[String; 3]>,
-    tabs_again: bool,
+    tabs_run: check_tabs::Run,
+    /// What the panel over the page says, as the script last saw it.
+    panel: Option<String>,
     /// The page test of typing (`check_typing.rs`), while it runs.
     typing: Option<Box<typing::Run>>,
     /// The page test of downloads (`check_downloads.rs`): where its server is and the folder the
@@ -595,7 +599,8 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
@@ -625,7 +630,8 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
@@ -658,7 +664,8 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
@@ -688,7 +695,8 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
