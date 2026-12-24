@@ -12,10 +12,14 @@
 //! made them. A request with `?delay=300` in its address is answered 300 ms late. A `POST` to
 //! `/upload` is answered with the body it sent (up to 1 MiB), so that a page can show that a form
 //! with a file arrived whole.
+//!
+//! It listens on `127.0.0.1` and, where the machine has IPv6, on `::1` at the same port, because
+//! the engine tries the addresses of `localhost` one after the other. With nothing at `::1`,
+//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried.
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +64,9 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame of another site hears that it came into view (issue #711).
+const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
+const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
 /// The pages of the check of a page that is left while its frames load (issue #659).
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
@@ -136,7 +143,24 @@ pub struct Server {
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    /// One thread for each address that the server listens on.
+    threads: Vec<(SocketAddr, JoinHandle<()>)>,
+}
+
+/// Listens on a free port of `127.0.0.1` and on the same port of `::1`. A machine without IPv6
+/// has the first only.
+fn listen() -> io::Result<Vec<TcpListener>> {
+    let mut taken = None;
+    // The port that is free for one address may be taken for the other: try other ports.
+    for _ in 0..16 {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())) {
+            Ok(v6) => return Ok(vec![v4, v6]),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => taken = Some(error),
+            Err(_) => return Ok(vec![v4]),
+        }
+    }
+    Err(taken.unwrap_or_else(|| io::ErrorKind::AddrInUse.into()))
 }
 
 impl Server {
@@ -146,15 +170,17 @@ impl Server {
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let port = listener.local_addr()?.port();
+        let listeners = listen()?;
+        let port = listeners[0].local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let thread = {
-            let (hits, run, stop) = (hits.clone(), run.clone(), stop.clone());
-            thread::spawn(move || {
+        let mut threads = Vec::new();
+        for listener in listeners {
+            let address = listener.local_addr()?;
+            let (root, hits, run, stop) = (root.clone(), hits.clone(), run.clone(), stop.clone());
+            let thread = thread::spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         break;
@@ -165,14 +191,15 @@ impl Server {
                         let _ = handle(stream, &root, &hits, &run);
                     });
                 }
-            })
-        };
+            });
+            threads.push((address, thread));
+        }
         Ok(Server {
             port,
             hits,
             run,
             stop,
-            thread: Some(thread),
+            threads,
         })
     }
 
@@ -202,9 +229,9 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so that it sees the flag.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
-        if let Some(thread) = self.thread.take() {
+        // Wake each accept loop so that it sees the flag.
+        for (address, thread) in self.threads.drain(..) {
+            let _ = TcpStream::connect(address);
             let _ = thread.join();
         }
     }
@@ -466,6 +493,20 @@ fn handle(
                     sec_fetch_site.as_deref().unwrap_or("absent"),
                 )
                 .as_bytes(),
+        ),
+        "/unasked-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_PAGE.as_bytes(),
+        ),
+        "/unasked-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_CHILD.as_bytes(),
         ),
         "/left-frames.html" => respond(
             &mut stream,
@@ -894,6 +935,24 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].run, 7);
         assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    #[test]
+    fn localhost_is_answered_at_both_its_addresses() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let mut hosts = vec!["127.0.0.1"];
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            hosts.push("[::1]");
+        }
+        for host in &hosts {
+            let address = format!("{host}:{}", server.port());
+            let answer = http::request(&address, "GET", "/a.txt", None, Duration::from_secs(5))
+                .expect("request");
+            assert_eq!(answer.body, b"hello", "at {address}");
+        }
+        assert_eq!(server.hits().len(), hosts.len());
     }
 
     #[test]

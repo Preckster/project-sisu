@@ -1012,7 +1012,7 @@ fn allowed_calls() -> Vec<c_long> {
 }
 
 /// A condition on argument `argument`: its bits under `mask` are `value`.
-fn masked(argument: u8, mask: u64, value: u64) -> io::Result<SeccompCondition> {
+pub(crate) fn masked(argument: u8, mask: u64, value: u64) -> io::Result<SeccompCondition> {
     SeccompCondition::new(
         argument,
         SeccompCmpArgLen::Dword,
@@ -1022,12 +1022,12 @@ fn masked(argument: u8, mask: u64, value: u64) -> io::Result<SeccompCondition> {
     .map_err(linux::invalid)
 }
 
-fn equals(argument: u8, value: u64) -> io::Result<SeccompCondition> {
+pub(crate) fn equals(argument: u8, value: u64) -> io::Result<SeccompCondition> {
     SeccompCondition::new(argument, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, value)
         .map_err(linux::invalid)
 }
 
-fn rule(conditions: Vec<SeccompCondition>) -> io::Result<SeccompRule> {
+pub(crate) fn rule(conditions: Vec<SeccompCondition>) -> io::Result<SeccompRule> {
     SeccompRule::new(conditions).map_err(linux::invalid)
 }
 
@@ -1038,7 +1038,20 @@ fn one_of(argument: u8, values: &[u64]) -> io::Result<Vec<SeccompRule>> {
         .collect()
 }
 
-fn build_filters() -> io::Result<Vec<BpfProgram>> {
+/// The flags of `clone` that make a new namespace.
+pub(crate) const NAMESPACE_FLAGS: [c_int; 7] = [
+    libc::CLONE_NEWNS,
+    libc::CLONE_NEWCGROUP,
+    libc::CLONE_NEWUTS,
+    libc::CLONE_NEWIPC,
+    libc::CLONE_NEWUSER,
+    libc::CLONE_NEWPID,
+    libc::CLONE_NEWNET,
+];
+
+/// The allow list: each call that is let through, with the conditions on its arguments under
+/// which it is. To be called in the process that the filter is for, whose number is in it.
+pub(crate) fn allowed_rules() -> io::Result<BTreeMap<i64, Vec<SeccompRule>>> {
     // An empty list of rules allows every call of its number.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = allowed_calls()
         .into_iter()
@@ -1142,8 +1155,12 @@ fn build_filters() -> io::Result<Vec<BpfProgram>> {
         ],
     );
 
+    Ok(rules)
+}
+
+fn build_filters() -> io::Result<Vec<BpfProgram>> {
     let allowing = SeccompFilter::new(
-        rules,
+        allowed_rules()?,
         SeccompAction::Trap,
         SeccompAction::Allow,
         linux::ARCHITECTURE,
@@ -1162,15 +1179,7 @@ fn build_filters() -> io::Result<Vec<BpfProgram>> {
     // It is not trapped, and so not logged: the C library blocks every signal while it starts a
     // program (`posix_spawn`), and a trap would then end the process.
     let mut not_a_thread = vec![rule(vec![masked(0, libc::CLONE_THREAD as u64, 0)?])?];
-    for namespace in [
-        libc::CLONE_NEWNS,
-        libc::CLONE_NEWCGROUP,
-        libc::CLONE_NEWUTS,
-        libc::CLONE_NEWIPC,
-        libc::CLONE_NEWUSER,
-        libc::CLONE_NEWPID,
-        libc::CLONE_NEWNET,
-    ] {
+    for namespace in NAMESPACE_FLAGS {
         not_a_thread.push(rule(vec![masked(0, namespace as u64, namespace as u64)?])?);
     }
     let threads_only = SeccompFilter::new(

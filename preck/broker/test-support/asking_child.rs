@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use embedder_traits::{ClipboardReader, EmbedderMsg, PermissionFeature, PermissionSource};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode, RequestPurpose};
 use net_traits::{CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_process::{CONTENT_PROCESS_ARGUMENT, enter_with};
 use servo_base::Epoch;
@@ -265,6 +265,25 @@ fn first_part(asks: &Asks) -> Vec<String> {
     say(
         "a request for the tab of another process",
         described(foreign.try_recv_timeout(PATIENCE)),
+    );
+    // The same request again, with the mark of the window's own download: the content blocker is
+    // not asked about such a request.
+    let (callback, marked) = GenericCallback::new_blocking().expect("a callback");
+    let picture = ServoUrl::parse("http://www.own.example/picture.png").expect("an address");
+    core.send(CoreResourceMsg::Fetch(
+        RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(picture).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own().origin())
+        .purpose(RequestPurpose::OwnDownload),
+        FetchChannels::ResponseMsg(callback),
+    ))
+    .expect("the gate is there");
+    say(
+        "a request marked as the window's own download",
+        described(marked.try_recv_timeout(PATIENCE)),
     );
 
     // ---- A navigation, and a redirect that leads to another site ---------------------------
