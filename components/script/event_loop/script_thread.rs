@@ -2093,6 +2093,9 @@ impl ScriptThread {
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
             },
+            ScriptThreadMessage::SetWebViewHidden(pipeline_id, hidden) => {
+                self.handle_set_webview_hidden_msg(cx, pipeline_id, hidden)
+            },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
                 source_webview,
@@ -3203,6 +3206,27 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn handle_set_webview_hidden_msg(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        hidden: bool,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_webview_hidden(hidden);
+            window.Document().system_visibility_state_changed(cx);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.webview_hidden = hidden;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -4126,6 +4150,10 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+
+        // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
+        window.set_webview_hidden(incomplete.webview_hidden);
+        document.set_initial_visibility_state();
 
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {

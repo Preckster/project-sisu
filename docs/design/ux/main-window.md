@@ -182,7 +182,7 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Button that opens a tab | 28; icon 16 |
 | Window buttons | 32; icons 12 to 15; 8 before them and 6 after |
 | Gap between tabs / inside a group | 4 / 2 |
-| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
+| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side, no wider than a tab; a folded label is 30 high, has the pale colour behind it and no band. In high contrast an edge takes the place of the colour ([tab groups](tab-groups.md), GR12) |
 
 ### Toolbar and address field (#545)
 
