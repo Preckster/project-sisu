@@ -116,6 +116,7 @@ impl App {
             hand: Hand::default(),
             tab_scroll: 0.0,
             restore: None,
+            after_restart: None,
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
@@ -198,9 +199,18 @@ impl App {
 
     /// Decides which page to open, and sets up the script if there is one.
     pub(super) fn choose_start_page(&mut self) -> Url {
-        // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if (self.options.check_tabs || self.options.check_tabs_again) &&
-            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        // The page test of the tabs, or one of the runs after it (`check_tabs.rs`).
+        let tabs_run = if self.options.check_tabs {
+            Some(check_tabs::Run::First)
+        } else if self.options.check_tabs_again {
+            Some(check_tabs::Run::Again)
+        } else if self.options.check_tabs_restarted {
+            Some(check_tabs::Run::Restarted)
+        } else {
+            None
+        };
+        if let Some(run) = tabs_run &&
+            let Err(error) = self.start_tabs_check(run)
         {
             self.problem = Some(error);
             eprintln!(
@@ -326,10 +336,12 @@ impl App {
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): one
         // of them is this window's first tab, and the others are opened round it (rules TB11 and
-        // GR11).
+        // GR11). Not after a restart that the window asked for: then the tabs that were open are
+        // opened beside the first tab, unloaded (`restore_tabs`).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
+            !self.loaded.restarts_with_tabs() &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
             let Some(store) = &self.loaded.store
         {

@@ -600,7 +600,7 @@ Microseconds for one round, the least of five runs of 5,000 rounds on 24 Decembe
 | Run a script with two nested functions that throws | 13.7 | 65.2 | 17.1 |
 | `new Function` and a call of it | 17.1 | 50.3 | 17.2 |
 
-- **No released state of the browser was slower by it:** the Boa that it pins (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
+- **No released state of the browser was slower by it:** the Boa that was pinned then (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
 - **On 8 MiB the topic costs up to 9% more instructions** on such small texts (parsing the two functions: 55,609 before it and 60,751 with it).
 - **Counting instructions does not find such a thing.** On 2 MiB the parse takes 10% more instructions than before the topic and 4.5 times the time: the rest is spent in the kernel, which Callgrind does not count. It was found because one slow test took three times as long.
 

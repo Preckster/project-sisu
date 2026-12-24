@@ -6,7 +6,7 @@
 
 # Limitations
 
-What the browser cannot do yet, in full. The short list is in the [README](../README.md#limitations). This is about the `dev` branch; a release may have less. In particular, release 0.3.1 has no search.
+What the browser cannot do yet, in full. The short list is in the [README](../README.md#limitations). This is about the `dev` branch; a release may have less.
 
 ## The window
 
@@ -14,6 +14,7 @@ What the browser cannot do yet, in full. The short list is in the [README](../RE
 - **What the window keeps is not encrypted, and part of it is written only when the window closes.** Bookmarks, history, settings and site storage are written as they change; cookies and the list of sites that asked for encrypted connections when the window is closed, so a window that is killed keeps those of the last orderly close. "Clear browsing data" removes entries and does not overwrite the disk ([docs/design/ux/data-folder.md](design/ux/data-folder.md)).
 - **Nothing is blocked by default.** The content blocker is built, but no lists are shipped. The window blocks nothing unless it is started with a lists file of your own ([docs/shell.md, The content blocker](shell.md#the-content-blocker-issue-248)).
 - **No updates, no crash reports and no first-run screen.** They are specified and not built. The browser does not tell you about a new release.
+- **The window keeps nothing unless it is started with `--profile FOLDER`.** Without a profile folder, bookmarks, history and settings last until the window closes.
 - **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](shell.md#where-it-was-tested)).
 - **The location from the system's service has not been seen working.** It is a choice in the settings, off until the person turns it on. The automated checks use a stand-in for the service; on Windows the check asks the real one, but the machine it runs on has no location service that is on ([docs/checks.md](checks.md#windows-build-and-test)).
 

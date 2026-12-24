@@ -1050,6 +1050,29 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         "an iframe that another process's page embeds"
     );
 
+    // What an iframe's element has is said by the page that embeds it.
+    assert!(
+        constellation::check_named(
+            &known,
+            &message(M::SetFrameTargetSnapshotParams(
+                in_group_context,
+                Default::default()
+            ))
+        )
+        .is_ok()
+    );
+    assert!(
+        constellation::check_named(
+            &known,
+            &message(M::SetFrameTargetSnapshotParams(
+                outside_context,
+                Default::default()
+            ))
+        )
+        .is_err(),
+        "an iframe that another process's page embeds"
+    );
+
     // An iframe that is loaded into: its old page is in the group.
     let mut load = iframe_load(
         world.page,
