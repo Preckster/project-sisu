@@ -84,7 +84,8 @@ impl IndexData {
             gl::UNSIGNED_INT => 4,
             _ => return None,
         };
-        let start = usize::try_from(offset).ok()?;
+        // GL takes the offset as a signed 32-bit number.
+        let start = usize::try_from(i32::try_from(offset).ok()?).ok()?;
         if !start.is_multiple_of(size) {
             return None;
         }
@@ -490,14 +491,21 @@ impl DrawState {
         // BindBufferBase/Range will fail (on some drivers) if the buffer name has
         // never been bound. (GenBuffers makes a name, but BindBuffer initializes
         // that name as a real buffer object)
-        unsafe {
-            gl.bind_buffer(target, native);
-            gl.bind_buffer(target, None);
-            match range {
-                Some((offset, size)) => gl.bind_buffer_range(target, index, native, offset, size),
-                None => gl.bind_buffer_base(target, index, native),
-            }
-        }
+        let is_taken = unsafe {
+            succeeds(gl, "BindBufferBase or BindBufferRange", || {
+                gl.bind_buffer(target, native);
+                gl.bind_buffer(target, None);
+                match range {
+                    Some((offset, size)) => {
+                        gl.bind_buffer_range(target, index, native, offset, size)
+                    },
+                    None => gl.bind_buffer_base(target, index, native),
+                }
+            })
+        };
+        // A desktop GL older than 4.2 refuses a range that goes beyond the buffer, for example.
+        // No draw is made then that reads the binding that it still has.
+        let id = id.filter(|_| is_taken);
         self.note_bound(target, id);
         if target != gl::UNIFORM_BUFFER {
             return;
@@ -726,6 +734,11 @@ impl DrawState {
             warn!("A vertex attribute pointer with no buffer bound to ARRAY_BUFFER");
             return;
         }
+        // GL takes the offset as a signed 32-bit number.
+        if i32::try_from(offset).is_err() {
+            warn!("No buffer has vertices at {offset}");
+            return;
+        }
         // Not every GL has every type.
         if !unsafe { succeeds(gl, "VertexAttribPointer", call) } {
             return;
@@ -809,6 +822,15 @@ impl DrawState {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_max_element_index(&mut self, limit: u32) {
         self.max_element_index = limit;
+    }
+
+    /// The buffer, the offset and the size of a uniform buffer binding; `u64::MAX` is the size of
+    /// a whole buffer.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn uniform_binding(&self, index: u32) -> Option<(NativeBuffer, u64, u64)> {
+        let binding = self.uniform_bindings.get(&index)?;
+        let buffer = self.buffers.get(&binding.buffer)?;
+        Some((buffer.native, binding.offset, binding.size))
     }
 
     /// Whether a draw was refused since this was last asked.
@@ -964,6 +986,17 @@ mod tests {
             assert!(indices.range(1, gl::UNSIGNED_BYTE, offset).is_some());
             assert!(indices.ranges.len() <= MOST_REMEMBERED_RANGES);
         }
+    }
+
+    /// The memory is never touched, but for the page of the one index that is read.
+    #[test]
+    fn check_34_indices_are_no_further_on_than_gl_can_be_told() {
+        let mut indices = IndexData {
+            bytes: vec![0; (1 << 31) + 2],
+            ..Default::default()
+        };
+        assert_ne!(indices.range(1, gl::UNSIGNED_BYTE, (1 << 31) - 2), None);
+        assert_eq!(indices.range(1, gl::UNSIGNED_BYTE, 1 << 31), None);
     }
 
     /// Which attributes a program reads.

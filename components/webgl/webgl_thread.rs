@@ -5560,6 +5560,15 @@ mod tests {
         fn check_34_a_buffer_is_no_longer_than_an_offset_reaches() {
             let mut context = with_a_triangle(WebGLVersion::WebGL2);
             assert!(context.allows_a_draw(), "the control");
+            context.apply(WebGLCommand::VertexAttribPointer(
+                0,
+                2,
+                gl::FLOAT,
+                false,
+                0,
+                1 << 31,
+            ));
+            assert!(context.allows_a_draw(), "the pointer is as it was");
             let data = vec![0u8; 1 << 31];
             let draws = &mut context.state.draws;
             draws.buffer_data(&context.gl, gl::ARRAY_BUFFER, &data, gl::STATIC_DRAW);
@@ -5854,11 +5863,30 @@ mod tests {
                     .get_parameter_i32(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT)
             });
             assert!(!draws(&mut context, draw()), "no buffer");
+            // GL has the binding that the thread knows. Mesa takes every range that WebGL allows,
+            // so this cannot show a driver that refuses one beyond the buffer (desktop GL before
+            // 4.2); it fails where a driver does.
+            let same = |context: &SoftwareContext, index| {
+                let known = context.state.draws.uniform_binding(index);
+                let known = known.map_or([0; 3], |(buffer, offset, size)| {
+                    // GL says 0 for the size of a whole buffer.
+                    let size = if size == u64::MAX { 0 } else { size };
+                    [buffer.0.get().into(), offset, size]
+                });
+                let in_gl = [
+                    gl::UNIFORM_BUFFER_BINDING,
+                    gl::UNIFORM_BUFFER_START,
+                    gl::UNIFORM_BUFFER_SIZE,
+                ]
+                .map(|name| unsafe { context.gl.get_parameter_indexed_i32(name, index) as u64 });
+                assert_eq!(in_gl, known, "binding {index}");
+            };
 
             // Both blocks read binding 0.
             let first = create_buffer(&mut context);
             let base = |index, id| WebGLCommand::BindBufferBase(gl::UNIFORM_BUFFER, index, id);
             context.apply(base(0, Some(first)));
+            same(&context, 0);
             assert!(!draws(&mut context, draw()), "a buffer without data");
             buffer_data(&mut context, gl::UNIFORM_BUFFER, &[0; 15]);
             assert!(!draws(&mut context, draw()), "a byte too short");
@@ -5888,6 +5916,7 @@ mod tests {
                 (0, (1 << 32) + 15, true),
             ] {
                 context.apply(range(offset, size));
+                same(&context, 2);
                 assert_eq!(
                     draws(&mut context, draw()),
                     expected,
@@ -5906,6 +5935,7 @@ mod tests {
                     base(u32::MAX, Some(first)),
                 ] {
                     context.apply(refused);
+                    same(&context, 2);
                     let bound = unsafe { context.gl.get_parameter_i32(gl::UNIFORM_BUFFER_BINDING) };
                     assert_ne!(bound, 0, "GL and the thread know the same buffer");
                     assert_eq!(draws(&mut context, draw()), expected);
@@ -5919,8 +5949,22 @@ mod tests {
             assert!(draws(&mut context, draw()));
 
             context.apply(base(2, None));
+            same(&context, 2);
             assert!(!draws(&mut context, draw()), "nothing is bound");
+
+            // A buffer that GL does not take, because it was deleted behind the thread's back.
+            let other = create_buffer(&mut context);
+            context.apply(base(2, Some(other)));
+            buffer_data(&mut context, gl::UNIFORM_BUFFER, &[0; 16]);
+            assert!(draws(&mut context, draw()));
+            let (native, ..) = context.state.draws.uniform_binding(2).expect("a binding");
+            unsafe { context.gl.delete_buffer(native) };
+            context.apply(base(2, Some(other)));
+            same(&context, 2);
+            assert!(!draws(&mut context, draw()), "GL refused the binding");
+
             context.apply(base(2, Some(first)));
+            same(&context, 2);
             assert!(draws(&mut context, draw()));
             context.apply(WebGLCommand::DeleteBuffer(first));
             create_buffer(&mut context);
