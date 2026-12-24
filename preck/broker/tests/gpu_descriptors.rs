@@ -448,7 +448,7 @@ fn webgl_refusals_that_are_never_read() {
     // The way back is made once and kept, and never read: a refusal is answered into it.
     let (to_unread, unread) =
         channel::<Result<WebGLCreateContextResult, String>>().expect("a channel");
-    let gate_for_flood = gate.clone();
+    let gate_for_flood = gate;
     let (peak, flood) = flood_peak(before, move || {
         for _ in 0..FLOOD {
             let _ = gate_for_flood.send(create(foreign, to_unread.clone()));

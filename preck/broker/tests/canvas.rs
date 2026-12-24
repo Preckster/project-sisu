@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 use euclid::default::{Rect, Size2D, Transform2D};
 use paint_api::PaintMessage;
 use pixels::SharedSnapshot;
-use preck_broker::canvas::{CreateReply, check};
+use preck_broker::canvas::{CreateReply, check, creation};
 use preck_broker::constellation::rule;
 use preck_broker::{
-    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVASES, MOST_IMAGE_KEYS, MOST_PENDING_REPLIES,
-    ProcessRecord,
+    MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
+    MOST_PENDING_REPLIES, ProcessRecord,
 };
 use servo_base::generic_channel::{GenericReceiver, GenericSender, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -915,6 +915,65 @@ fn check_33_the_size_and_the_number_of_canvases_are_bounded() {
         other.ask(&thread, 1, 1).is_none(),
         "more canvases than a process may have"
     );
+}
+
+#[test]
+fn check_33_a_canvas_at_the_largest_side_or_area_is_allowed_and_one_larger_is_not() {
+    let mine = process(3);
+    let pixels = |width, height| creation(&mine.record, width, height).ok();
+
+    assert_eq!(pixels(MOST_CANVAS_SIDE, 1), Some(MOST_CANVAS_SIDE));
+    assert_eq!(pixels(MOST_CANVAS_SIDE + 1, 1), None);
+    assert_eq!(pixels(1, MOST_CANVAS_SIDE), Some(MOST_CANVAS_SIDE));
+    assert_eq!(pixels(1, MOST_CANVAS_SIDE + 1), None);
+
+    let (width, height) = (32_768, 8_192);
+    assert_eq!(width * height, MOST_CANVAS_AREA);
+    assert_eq!(pixels(width, height), Some(MOST_CANVAS_AREA));
+    assert_eq!(pixels(width, height + 1), None);
+}
+
+#[test]
+fn check_33_a_resize_may_fill_what_a_process_may_hold_and_not_one_pixel_more() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    // One canvas of half of what a process may hold, and two of one pixel.
+    mine.ask(&thread, 32_768, 8_192).expect("a canvas");
+    let (_, resized) = mine.ask(&thread, 1, 1).expect("a canvas");
+    let (gate, third) = mine.ask(&thread, 1, 1).expect("a canvas");
+    assert_eq!(MOST_CANVAS_PIXELS, 2 * 32_768 * 8_192);
+    let resize = (
+        resized,
+        CanvasCommand::Recreate(Some(Size2D::new(32_768, 8_192))),
+    );
+
+    // With the third canvas the resize is one pixel too many.
+    assert!(check(&mine.record, &resize).is_err());
+    // Without it, the canvases hold exactly what they may.
+    send_all(
+        &gate,
+        &thread,
+        resized,
+        vec![(third, CanvasCommand::Destroy)],
+    );
+    assert!(check(&mine.record, &resize).is_ok());
+    send_all(&gate, &thread, resized, vec![resize]);
+    assert_eq!(thread.count(resized.0, "Recreate"), 1);
+    assert_eq!(mine.record.canvas_pixels_held(), MOST_CANVAS_PIXELS);
+}
+
+#[test]
+fn check_33_a_refusal_names_the_command() {
+    let mine = process(3);
+    let key = ImageKey::new(IdNamespace(3), 1);
+    let never_made = CanvasId(9_999);
+    let mut commands = every_command(never_made, key);
+    commands.push(CanvasCommand::ProcessBatchMessages(Vec::new()));
+    for command in commands {
+        let name = name_of(&command);
+        let refused = check(&mine.record, &(never_made, command)).expect_err("not its canvas");
+        assert_eq!(refused.message, name);
+    }
 }
 
 #[test]

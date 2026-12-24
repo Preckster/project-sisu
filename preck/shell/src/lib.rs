@@ -78,8 +78,8 @@
 //! * [`paint`] gives every widget its style, from the colours of [`look`].
 //! * [`watch`] wraps Iced's text field so that the caret, which Iced keeps to itself, can be read.
 //! * [`app`] is the window: address bar, buttons, and the glue between the two.
-//! * [`bookmarks_view`] draws the bookmarks page, the star in the address field and the
-//!   suggestions under it.
+//! * [`bookmarks_view`] draws the bookmarks page and the star in the address field.
+//! * [`suggest_view`] draws the panel under the address field.
 //! * [`bridge`] joins the window to the system's accessibility interface (on Windows, UI
 //!   Automation, through AccessKit's adapter).
 
@@ -92,7 +92,9 @@ pub mod check;
 pub mod check_downloads;
 pub mod check_place;
 pub mod check_tabs;
+pub mod check_typing;
 pub mod cli;
+pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
 pub mod download;
@@ -129,6 +131,8 @@ pub mod start_page;
 pub mod stats;
 pub mod strings;
 pub mod suggest;
+#[cfg(feature = "window")]
+pub mod suggest_view;
 pub mod switch;
 pub mod tab;
 pub mod tab_row;
@@ -161,6 +165,8 @@ pub mod history_view;
 #[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]
+pub mod list_view;
+#[cfg(feature = "window")]
 pub mod menu_view;
 #[cfg(feature = "window")]
 pub mod notice_view;
@@ -170,6 +176,8 @@ pub mod notification_view;
 pub mod page_view;
 #[cfg(feature = "window")]
 pub mod paint;
+#[cfg(feature = "window")]
+pub mod popup;
 #[cfg(feature = "window")]
 pub mod press_watch;
 #[cfg(feature = "window")]
