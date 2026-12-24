@@ -159,6 +159,9 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// does.
     current_reference_frame_scroll_node_id: ScrollTreeNodeId,
 
+    /// Whether the innermost WebRender stacking context that is open is a 3D rendering context.
+    directly_in_a_3d_rendering_context: bool,
+
     /// The [`wr::DisplayListBuilder`] for this Servo [`DisplayListBuilder`].
     pub webrender_display_list_builder: &'a mut wr::DisplayListBuilder,
 
@@ -303,6 +306,7 @@ impl DisplayListBuilder<'_> {
         let mut builder = DisplayListBuilder {
             fragment_tree,
             current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
+            directly_in_a_3d_rendering_context: false,
             webrender_display_list_builder: &mut webrender_display_list_builder,
             paint_info,
             previous_hit_test_items: Default::default(),
@@ -547,15 +551,36 @@ impl DisplayListBuilder<'_> {
             StackingContextFlags::empty(),
             None, // snapshot
         );
+        self.directly_in_a_3d_rendering_context = transform_style == TransformStyle::Preserve3D;
         true
     }
 
+    /// Push a WebRender stacking context that does nothing but end the 3D rendering context that
+    /// it is in. WebRender may draw the stacking contexts directly in a 3D rendering context
+    /// without a surface of their own, but a mask needs one.
+    fn push_flat_webrender_stacking_context(&mut self, scroll_tree_node_id: ScrollTreeNodeId) {
+        let spatial_id = self.spatial_id(scroll_tree_node_id);
+        self.wr().push_stacking_context(
+            spatial_id,
+            PrimitiveFlags::default(),
+            None, // clip_chain_id
+            TransformStyle::Flat,
+            MixBlendMode::Normal,
+            &[], // filters
+            &[], // filter_datas
+            wr::RasterSpace::Screen,
+            StackingContextFlags::empty(),
+            None, // snapshot
+        );
+    }
+
+    /// Returns how many WebRender stacking contexts were pushed.
     fn push_webrender_stacking_context_if_necessary(
         &mut self,
         stacking_context: &StackingContext,
-    ) -> bool {
+    ) -> usize {
         if stacking_context.context_type == StackingContextType::StackingContainer {
-            return false;
+            return 0;
         }
 
         let mut is_blend_container = stacking_context.children.iter().any(|child| {
@@ -592,7 +617,7 @@ impl DisplayListBuilder<'_> {
                     style.get_svg().clip_path == ComputedClipPath::None &&
                     !style.has_mask_image()
                 {
-                    return false;
+                    return 0;
                 }
 
                 // Create the filter pipeline.
@@ -621,23 +646,27 @@ impl DisplayListBuilder<'_> {
                 mix_blend_mode = MixBlendMode::Normal;
                 filters = Vec::new();
             },
-            _ => return false,
+            _ => return 0,
         };
 
         if is_blend_container {
             stacking_context_flags.insert(StackingContextFlags::IS_BLEND_CONTAINER);
         }
 
+        let mask_clip = self.create_mask_clip(stacking_context);
+        let needs_flat_context = mask_clip.is_some() && self.directly_in_a_3d_rendering_context;
+        if needs_flat_context {
+            self.push_flat_webrender_stacking_context(stacking_context.scroll_tree_node_id);
+        }
+
         // WebRender has two different ways of expressing "no clip." ClipChainId::INVALID
         // should be used for primitives, but `None` is used for stacking contexts and
         // clip chains. We convert to the `Option<ClipChainId>` representation here. Just
         // passing Some(ClipChainId::INVALID) causes a panic.
-        let clip_chain_id =
-            self.create_mask_clip(stacking_context)
-                .or_else(|| match stacking_context.clip_id {
-                    ClipId::INVALID => None,
-                    clip_id => Some(self.clip_chain_id(clip_id)),
-                });
+        let clip_chain_id = mask_clip.or_else(|| match stacking_context.clip_id {
+            ClipId::INVALID => None,
+            clip_id => Some(self.clip_chain_id(clip_id)),
+        });
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
         self.wr().push_stacking_context(
@@ -652,8 +681,9 @@ impl DisplayListBuilder<'_> {
             stacking_context_flags,
             None, // snapshot
         );
+        self.directly_in_a_3d_rendering_context = false;
 
-        true
+        1 + usize::from(needs_flat_context)
     }
 
     fn common_properties(
@@ -895,6 +925,7 @@ impl DisplayListBuilder<'_> {
             wr::StackingContextFlags::empty(),
             None, // snapshot
         );
+        self.directly_in_a_3d_rendering_context = false;
 
         (1, Some(old_reference_frame_spatial_id))
     }
@@ -959,25 +990,30 @@ impl DisplayListBuilder<'_> {
 }
 
 impl PaintTraversalHandler for DisplayListBuilder<'_> {
-    /// A tuple composed of the number of real WebRender stacking contexts pushed
-    /// and the previous `Self::current_reference_frame_scroll_node_id` value of
+    /// A tuple composed of the number of real WebRender stacking contexts pushed,
+    /// the previous `Self::current_reference_frame_scroll_node_id` value of
     /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-    /// the value was unmodified).
-    type StackingContextState = (usize, Option<ScrollTreeNodeId>);
+    /// the value was unmodified), and the previous value of
+    /// `Self::directly_in_a_3d_rendering_context`.
+    type StackingContextState = (usize, Option<ScrollTreeNodeId>, bool);
 
     fn visit_stacking_context(
         &mut self,
         stacking_context: &StackingContext,
     ) -> Self::StackingContextState {
+        let was_directly_in_3d = self.directly_in_a_3d_rendering_context;
         let (mut stacking_contexts_pushed, old_reference_frame) =
             self.visit_stacking_context_reference_frame_info(stacking_context);
         if self.push_webrender_stacking_context_for_transform_if_necessary(stacking_context) {
             stacking_contexts_pushed += 1;
         }
-        if self.push_webrender_stacking_context_if_necessary(stacking_context) {
-            stacking_contexts_pushed += 1;
-        }
-        (stacking_contexts_pushed, old_reference_frame)
+        stacking_contexts_pushed +=
+            self.push_webrender_stacking_context_if_necessary(stacking_context);
+        (
+            stacking_contexts_pushed,
+            old_reference_frame,
+            was_directly_in_3d,
+        )
     }
 
     fn leave_stacking_context(
@@ -985,10 +1021,12 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         _: &TraversalState,
         stacking_context_state: Self::StackingContextState,
     ) {
-        let (stacking_contexts_pushed, old_reference_frame) = stacking_context_state;
+        let (stacking_contexts_pushed, old_reference_frame, was_directly_in_3d) =
+            stacking_context_state;
         for _ in 0..stacking_contexts_pushed {
             self.wr().pop_stacking_context();
         }
+        self.directly_in_a_3d_rendering_context = was_directly_in_3d;
 
         if let Some(old_reference_frame) = old_reference_frame {
             self.current_reference_frame_scroll_node_id = old_reference_frame;
@@ -1043,6 +1081,11 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         );
 
         let common = self.common_properties(state, rect, &style);
+        // The page in the frame may have a mask.
+        let needs_flat_context = self.directly_in_a_3d_rendering_context;
+        if needs_flat_context {
+            self.push_flat_webrender_stacking_context(state.spatial_id);
+        }
         self.wr().push_iframe(
             rect,
             common.clip_rect,
@@ -1053,6 +1096,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             pipeline_id,
             true,
         );
+        if needs_flat_context {
+            self.wr().pop_stacking_context();
+        }
         // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
         // > A parent frame should not be aware of the paint events from its
         // > child iframes, and vice versa. This means that a frame that
