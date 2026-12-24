@@ -369,7 +369,12 @@ fn an_honest_process_is_left_to_end_by_itself() {
         "a process that was only silent was ended after {:?}",
         watched.since.elapsed()
     );
-    assert_eq!(watched.record.refused(), 0, "{:?}", watched.record.refusals());
+    assert_eq!(
+        watched.record.refused(),
+        0,
+        "{:?}",
+        watched.record.refusals()
+    );
 }
 
 fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
@@ -377,7 +382,12 @@ fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
     // At once: well before the grace would have ended it.
     watched.wait_for_the_end(TIMES.grace);
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 1, "{:?}", watched.record.refusals());
+    assert_eq!(
+        watched.record.refused(),
+        1,
+        "{:?}",
+        watched.record.refusals()
+    );
     assert_eq!(watched.record.refusals()[0].channel, "lifeline");
 }
 
@@ -389,7 +399,12 @@ fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
         "the process had no time to end by itself"
     );
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 0, "{:?}", watched.record.refusals());
+    assert_eq!(
+        watched.record.refused(),
+        0,
+        "{:?}",
+        watched.record.refusals()
+    );
 }
 
 fn half_a_message_is_refused_and_holds_up_no_other_process() {
@@ -416,7 +431,12 @@ fn half_a_message_is_refused_and_holds_up_no_other_process() {
     );
     watched.wait_for_the_end(PATIENCE);
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 1, "{:?}", watched.record.refusals());
+    assert_eq!(
+        watched.record.refused(),
+        1,
+        "{:?}",
+        watched.record.refusals()
+    );
     assert_eq!(
         watched.record.refusals()[0].reason,
         "a message was begun in it and not finished"
