@@ -5578,9 +5578,8 @@ mod tests {
         }
 
         // -----------------------------------------------------------------------------------
-        // Check 34 (#910): what a command needs before GL sees it. `apply` clears GL's error, and
-        // Mesa refuses much of this itself, so these look at what the command did or at the rule,
-        // and not at the error.
+        // Check 34 (#910): what a command needs before GL sees it. Mesa refuses much of this
+        // itself, so these look at what the command did or at the rule, and not at the error.
 
         /// Every byte of the buffer that is bound to `target`.
         fn contents(context: &mut SoftwareContext, target: u32, len: usize) -> Vec<u8> {
