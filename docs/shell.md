@@ -14,6 +14,10 @@ This page says how to build and run it, how the engine's picture gets into the w
 
 *The window after its self-check (see [The self-check](#the-self-check-and-the-screenshot)), taken in a virtual display on Linux. The address bar has the keyboard (a blue ring round it, and all its text selected, as after Ctrl+L). The grey panel in the bottom left corner is drawn by the window over the page; the check shows it on purpose.*
 
+## The version
+
+About (in the settings), `preck-shell --version` and the report about a broken site show the same version (issue #963). The release build shows the number alone, for example `1.2.3`. Every other build adds the commit it was built from, `1.2.3 (abc1234def)`, or says `1.2.3 (not a release)` where git cannot name one. Only the release workflow sets `PRECK_RELEASE_TAG`, which makes the difference (`preck/shell/build.rs`); a local build of the code at a release's tag is not the release and says so. When the number is raised: [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases).
+
 ## What it is
 
 A package in `preck/shell/`, `preck-shell`, which builds the program `preck-shell`. It does not change Servo except where the window needs something that the engine does not give (the files are listed under Permission questions, below): the engine is used as a library, through `servo::Servo` and `servo::WebView`, as Servo's own `winit_minimal` example does. The only code that touches that API is `preck/shell/src/engine.rs` (and `keys.rs`, which names the engine's key and input-method events when it makes them from Iced's: types only, no call). The window is `preck/shell/src/app.rs`, and the widget that shows the page is `preck/shell/src/page_view.rs`.

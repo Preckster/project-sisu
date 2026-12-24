@@ -97,6 +97,24 @@ jobs:
           }
           git log -1 --format='Building %H (%s)'
 
+      # The tag must name the version that the program says it is (issue #963): 0.3.0 was
+      # published saying 0.2.0. The check is taken from the commit of this workflow and not from
+      # the tag, so that a run by hand can still build a tag that was cut before the check.
+      - name: Get the check of the tag against the version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: etc/ci/check_release_version.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Compare the tag with the version of the program
+        run: |
+          python release-tools\etc\ci\check_release_version.py $env:TAG preck\shell\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "The tag $env:TAG does not name the version of the program" }
+          Remove-Item -Recurse -Force release-tools
+
       - name: Install uv
         run: |
           $ErrorActionPreference = 'Stop'
@@ -173,7 +191,11 @@ jobs:
       # is the one the first build made. Here it is not built (it would double the time of
       # the job), so an empty file of that name is made for `mach` to find. It is not copied
       # into the zip: the script that collects the files is told which programs to take.
+      # `PRECK_RELEASE_TAG` makes the program call itself by the number alone. Every other build
+      # adds its commit (issue #963).
       - name: Build the browser window, release mode (.\mach build --release --media-stack dummy -p preck-shell)
+        env:
+          PRECK_RELEASE_TAG: ${{ env.TAG }}
         run: |
           New-Item -ItemType Directory -Force target\release | Out-Null
           New-Item -ItemType File -Force target\release\servoshell.exe | Out-Null
@@ -204,7 +226,8 @@ jobs:
           (SmartScreen): choose "More info", then "Run anyway". It is an unfinished
           browser and cannot yet run real web sites well.
 
-          preck-shell.exe    the browser window
+          preck-shell.exe    the browser window, with tabs, bookmarks, history, downloads and
+                             settings
           LICENCES.html      the licences of the parts it is built from, and the tag its source
                              is at; the program shows the same page: preck-shell.exe --licences
 
@@ -273,6 +296,16 @@ jobs:
           "{0} files in the zip" -f (Get-ChildItem $unzipped -Recurse -File).Count
 
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          # The program that goes out calls itself by the number of the tag, and by nothing more.
+          $said = Join-Path $work 'version.txt'
+          $v = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--version' -WorkingDirectory $work -PassThru -NoNewWindow -RedirectStandardOutput $said
+          $null = $v.Handle
+          if (-not $v.WaitForExit(60000)) { $v.Kill(); throw 'preck-shell.exe --version did not finish in 60 seconds' }
+          $line = "$(Get-Content $said -Raw)".Trim()
+          if ($v.ExitCode -ne 0 -or $line -cne "preck-shell $env:VERSION") {
+            throw "preck-shell.exe --version says '$line', not 'preck-shell $env:VERSION' (the tag is $env:TAG)"
+          }
+          "preck-shell.exe --version says: $line"
           # -NoNewWindow: what the program prints goes into this step's log. The wait is longer than
           # the 180 seconds after which preck-shell --check says which step it was in.
           $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru -NoNewWindow

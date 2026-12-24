@@ -1433,7 +1433,8 @@ jobs:
           (SmartScreen): choose "More info", then "Run anyway". They are debug builds of
           an unfinished browser and cannot yet run real web sites well.
 
-          preck-shell.exe    the browser window (address bar and the three buttons)
+          preck-shell.exe    the browser window, with tabs, bookmarks, history, downloads and
+                             settings
           servoshell.exe     the engine's own test shell
           LICENCES-preck-shell.html
                              the licences of the parts of the browser window, and where its

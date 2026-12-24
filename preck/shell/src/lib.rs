@@ -56,6 +56,7 @@
 //! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
 //!   scroll, and what dragging one does.
 //! * [`resting`] is the address at rest: which part of it is strong, and what is cut.
+//! * [`version`] is the version that the program shows.
 //! * [`toolbar`] is the width of the window, also after the text size was changed, and whether
 //!   the downloads button still has its words.
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
@@ -140,6 +141,7 @@ pub mod tab;
 pub mod tab_row;
 pub mod title_bar;
 pub mod toolbar;
+pub mod version;
 pub mod zoom;
 
 #[cfg(feature = "window")]
