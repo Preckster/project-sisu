@@ -308,7 +308,7 @@ fn a_setting_that_differs_carries_the_mark_and_a_put_back_button_that_follows_it
 #[test]
 fn a_downloads_folder_written_by_hand_is_put_back_by_its_button() {
     let mut p = page(
-        fresh().with_own(&[("downloads.folder", "/home/ana/elsewhere")]),
+        fresh().with_own(&[("downloads.folder", "kept elsewhere")]),
         OpenAt::Menu,
     );
     p.click(Stop::PutBack("downloads.folder"));

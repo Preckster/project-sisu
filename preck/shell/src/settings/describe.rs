@@ -1219,7 +1219,7 @@ mod tests {
             } else {
                 &mut profile.own
             };
-            map.insert("downloads.folder".to_owned(), "/home/ana/in".to_owned());
+            map.insert("downloads.folder".to_owned(), "kept elsewhere".to_owned());
             let p = Page::open(
                 context,
                 Keymap::model(),
