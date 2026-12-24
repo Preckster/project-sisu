@@ -16,6 +16,14 @@ feature-depth = 1
 # We don't want to deny yanked crates, since it creates incentives to update
 # quickly, which could be abused by supply-chain attacks that yank old versions.
 yanked = "allow"
+# Not on the list, because the check does not report it: RUSTSEC-2026-0253, `lru` 0.16.4, a
+# use after free if the `Drop` of a key panics in `pop()`. It does not concern us:
+# - Only `cryoglyph` uses `lru`, only `iced_wgpu` uses `cryoglyph`, and `iced_wgpu` is Iced's GPU
+#   renderer, which is turned off (preck/shell/Cargo.toml). They are in Cargo.lock and in no program.
+# - With that renderer on it could not happen either: the key (`CacheKey` of `cosmic-text`) is
+#   `Copy`, so it has no `Drop`, and `cryoglyph` does not call `pop()`.
+# It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for 0.16.
+# Look again when Iced is raised or its GPU renderer is turned on.
 ignore = [
     # The crate `paste` is no longer maintained.
     "RUSTSEC-2024-0436",

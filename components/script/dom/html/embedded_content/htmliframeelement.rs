@@ -10,6 +10,7 @@ use content_security_policy::sandboxing_directive::{
 };
 use dom_struct::dom_struct;
 use embedder_traits::ViewportDetails;
+use euclid::Rect;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
@@ -26,6 +27,7 @@ use servo_constellation_traits::{
 };
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 
 use crate::browsing_context::{
@@ -83,6 +85,9 @@ enum LazyLoadResumptionSteps {
     },
 }
 
+/// A page, and what part of its frame it was told can be seen.
+type ToldVisiblePart = (PipelineId, Option<Rect<f32, CSSPixel>>);
+
 #[dom_struct]
 pub(crate) struct HTMLIFrameElement {
     htmlelement: HTMLElement,
@@ -94,6 +99,11 @@ pub(crate) struct HTMLIFrameElement {
     pipeline_id: Cell<Option<PipelineId>>,
     #[no_trace]
     pending_pipeline_id: Cell<Option<PipelineId>>,
+    /// The page of another script thread that was last told what part of this frame can be
+    /// seen, and what it was told.
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    told_visible_part: Cell<Option<ToldVisiblePart>>,
     #[no_trace]
     reloaded_pipeline_id: Cell<Option<PipelineId>>,
     #[no_trace]
@@ -812,6 +822,7 @@ impl HTMLIFrameElement {
             webview_id: Cell::new(None),
             pipeline_id: Cell::new(None),
             pending_pipeline_id: Cell::new(None),
+            told_visible_part: Cell::new(None),
             reloaded_pipeline_id: Cell::new(None),
             about_blank_pipeline_id: Cell::new(None),
             sandbox: Default::default(),
@@ -846,6 +857,17 @@ impl HTMLIFrameElement {
     #[inline]
     pub(crate) fn pipeline_id(&self) -> Option<PipelineId> {
         self.pipeline_id.get()
+    }
+
+    /// Note that the page `pipeline_id` in this frame is being told `visible_part`. Returns
+    /// false if it was told that already.
+    pub(crate) fn note_told_visible_part(
+        &self,
+        pipeline_id: PipelineId,
+        visible_part: Option<Rect<f32, CSSPixel>>,
+    ) -> bool {
+        let told = Some((pipeline_id, visible_part));
+        self.told_visible_part.replace(told) != told
     }
 
     #[inline]
