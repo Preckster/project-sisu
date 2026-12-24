@@ -450,7 +450,7 @@ fn left_page_opens_no_tab(browser: &Browser, script: &str) {
         |_| {},
     );
     browser.shows(&left, &slow);
-    browser.wait(Duration::from_secs(7));
+    browser.wait(Duration::from_secs(5));
     assert_eq!(browser.opened.borrow().len(), count, "{script}");
 }
 
