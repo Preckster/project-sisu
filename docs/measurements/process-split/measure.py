@@ -97,7 +97,7 @@ class Pages:
                 pass
 
             def do_GET(self) -> None:
-                now = time.monotonic()
+                now = time.perf_counter()
                 address = urlparse(self.path)
                 query = {name: values[0] for name, values in parse_qs(address.query).items()}
                 body = b""
@@ -151,10 +151,10 @@ class Pages:
 
     def wait(self, name: str, seconds: float = 60) -> float:
         """The moment at which the page called `name` had been drawn."""
-        deadline = time.monotonic() + seconds
+        deadline = time.perf_counter() + seconds
         with self.changed:
             while name not in self.seen:
-                left = deadline - time.monotonic()
+                left = deadline - time.perf_counter()
                 if left <= 0:
                     raise TimeoutError(f"{name} was not shown within {seconds:.0f} s")
                 self.changed.wait(left)
@@ -284,8 +284,8 @@ def memory(pid: int) -> dict[str, Any]:
 def settled(pid: int, seconds: float = 40) -> dict[str, Any]:
     """The memory once three looks, two seconds apart, differ by less than 2 %."""
     looks = [memory(pid)]
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+    deadline = time.perf_counter() + seconds
+    while time.perf_counter() < deadline:
         time.sleep(2)
         looks.append(memory(pid))
         last = [look["mib"] for look in looks[-3:]]
@@ -334,7 +334,7 @@ class Browser:
             command += ["--pref", pref]
         self.log = open(os.path.join(self.profile, "log.txt"), "wb")
         environment = dict(os.environ, RUST_LOG="error,preck_broker=warn,preck_process=warn")
-        self.started = time.monotonic()
+        self.started = time.perf_counter()
         self.process = subprocess.Popen(
             [*command, url],
             stdin=subprocess.DEVNULL,
@@ -357,13 +357,13 @@ class Browser:
         return value
 
     def connect(self) -> "Browser":
-        deadline = time.monotonic() + 60
+        deadline = time.perf_counter() + 60
         while True:
             try:
                 self.request("GET", "/status", timeout=5)
                 break
             except (OSError, ValueError, http.client.HTTPException):
-                if self.process.poll() is not None or time.monotonic() > deadline:
+                if self.process.poll() is not None or time.perf_counter() > deadline:
                     raise RuntimeError(f"no WebDriver server; exit code {self.process.poll()}") from None
                 time.sleep(0.05)
         value = self.request("POST", "/session", {"capabilities": {"alwaysMatch": {}}})
@@ -572,9 +572,9 @@ def measure_time(results: Results, pages: Pages, rounds: int) -> None:
             time.sleep(1)
             for number in range(5):
                 name = fresh("t")
-                began = time.monotonic()
+                began = time.perf_counter()
                 browser.new_tab()
-                opened = time.monotonic()
+                opened = time.perf_counter()
                 browser.go(pages.address(number + 2, name))
                 shown = pages.wait(name)
                 results.add(
@@ -593,7 +593,7 @@ def measure_time(results: Results, pages: Pages, rounds: int) -> None:
                     pages.wait(name)
                     time.sleep(0.5)
                     # The page itself says when the click came, so the time of the command does not count.
-                    began = time.monotonic()
+                    began = time.perf_counter()
                     browser.script("setTimeout(() => document.getElementById('go').click(), 0)")
                     shown = pages.wait(name + "-to")
                     results.add(mode, what, ms=round(1000 * (shown - began), 1))
@@ -632,9 +632,9 @@ def measure_input(results: Results, pages: Pages, rounds: int) -> None:
 
     def act(browser: Browser, kind: str, actions: list[dict]) -> float:
         source = {"type": kind, "id": kind, "actions": actions}
-        began = time.monotonic()
+        began = time.perf_counter()
         browser.call("POST", "/actions", {"actions": [source]})
-        return 1000 * (time.monotonic() - began)
+        return 1000 * (time.perf_counter() - began)
 
     def report(browser: Browser, mode: str, what: str, site: str, took: list[float]) -> None:
         frames, inputs = browser.script("return [window.__frames.splice(0), window.__inputs.splice(0)];")
@@ -712,12 +712,12 @@ def measure_sites(results: Results, pages: Pages, rounds: int) -> None:
 
         threading.Thread(target=watch, daemon=True).start()
         try:
-            began = time.monotonic()
+            began = time.perf_counter()
             try:
                 browser.go(sites[position])
             except (OSError, RuntimeError) as error:
                 values["load"] = str(error)[:80]
-            values["seconds"] = round(time.monotonic() - began, 1)
+            values["seconds"] = round(time.perf_counter() - began, 1)
             time.sleep(8)
             try:
                 values["page"] = browser.script(LOOKS)
@@ -764,9 +764,9 @@ def main() -> None:
     pages = Pages(21)
     for part in args[1:]:
         measure, rounds = PARTS[part]
-        began = time.monotonic()
+        began = time.perf_counter()
         measure(Results(out / f"{part}.jsonl", modes), pages, int(options["--rounds"] or rounds))
-        print(f"measure: {part} took {time.monotonic() - began:.0f} s", flush=True)
+        print(f"measure: {part} took {time.perf_counter() - began:.0f} s", flush=True)
 
 
 if __name__ == "__main__":
