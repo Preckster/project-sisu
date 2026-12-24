@@ -24,13 +24,14 @@ the file and the step, when one is broken:
    build workflows, whose `if:` is a plain `&&` that holds `github.event_name == 'push'` and
    `github.ref == 'refs/heads/dev'`.
 6. The stores. Each part of each build workflow (etc/ci/builds_needed.py, `PARTS`) has one in `etc/ci/build_store.py`,
-   and the workflow fetches it, with no `if:`, and uploads it under that name. A store is uploaded (an artifact
+   and the workflow fetches it, with no `if:`, and uploads it under that name; the steps that pack and upload it
+   do not name `matrix.` in their `if:`. A store is uploaded (an artifact
    `sccache-store-...`) only by a step whose `if:` holds the two tests of rule 5 and nothing else that could let
    a pull request through, never by `job.yml`. No workflow takes an artifact of another run itself;
    `etc/ci/build_store.py` does, and it chooses only a run of the build workflow for a push to `dev` of this
    repository (this script runs that choice on made-up runs).
 
-`--self-test` changes the workflows and that script in memory in thirty-four ways and fails unless the check fails
+`--self-test` changes the workflows and that script in memory in thirty-five ways and fails unless the check fails
 each time.
 """
 
@@ -137,6 +138,10 @@ def check_parts(source: str, parts_source: str, files: dict[str, str]) -> list[s
         upload = f"name: sccache-store-{system}-${{{{ matrix.group }}}}\n"
         if not any(upload in step + "\n" and "actions/upload-artifact@" in step for step in steps):
             problems.append(f"{name}: no step uploads the part's own store")
+        for step in steps:
+            packs = re.search(r"^\s+id:\s*pack\s*$", step, re.M) or "name: sccache-store-" in step
+            if packs and re.search(r"^\s+if:.*\bmatrix\.", step, re.M):
+                problems.append(f"{name}: a store is packed and uploaded by every part (no `matrix.` in the `if:`)")
     return problems
 
 
@@ -347,6 +352,12 @@ def self_test(files: dict[str, str]) -> list[str]:
             "build-linux.yml",
             "(etc/ci/build_store.py)\n",
             "(etc/ci/build_store.py)\n        if: ${{ matrix.group == 'boa' }}\n",
+        ),
+        (
+            "a store packed only by one part",
+            "build-linux.yml",
+            "id: pack\n        if: ${{ ",
+            "id: pack\n        if: ${{ matrix.group == 'boa' && ",
         ),
         (
             "a store under one name for all",
