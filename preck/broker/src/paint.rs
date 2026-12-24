@@ -228,6 +228,9 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         PaintMessage::ScrollNodeByDelta(view, named, ..) => {
             Some(record.shown_numbered_page(named.0, named.1, *view))
         },
+        PaintMessage::ScrollNodeByKey(view, named, ..) |
+        PaintMessage::SmoothScrollNode(view, named, ..) |
+        PaintMessage::StopScrollGlide(view, named, ..) => Some(record.shown_page(*named, *view)),
         PaintMessage::UpdateEpoch {
             webview_id,
             pipeline_id,
@@ -238,7 +241,7 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         },
         // The page that the list is for comes with its data: `with_its_data` asks about it.
         PaintMessage::SendDisplayList { webview_id, .. } => Some(record.shown_in(*webview_id)),
-        PaintMessage::ScrollViewportByDelta(view, _) => Some(record.shown_in(*view)),
+        PaintMessage::ScrollViewportByKey(view, ..) => Some(record.shown_in(*view)),
         PaintMessage::Viewport(view, _) => Some(record.shown_at_the_top_of(*view)),
         PaintMessage::GenerateFrame(painters) => painters
             .iter()
@@ -310,6 +313,15 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::ScrollNodeByDelta(view, named, ..) => {
             numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)
         },
+        PaintMessage::ScrollNodeByKey(view, named, ..) => {
+            pipeline(record, "ScrollNodeByKey", *view, *named)
+        },
+        PaintMessage::SmoothScrollNode(view, named, ..) => {
+            pipeline(record, "SmoothScrollNode", *view, *named)
+        },
+        PaintMessage::StopScrollGlide(view, named, ..) => {
+            pipeline(record, "StopScrollGlide", *view, *named)
+        },
         PaintMessage::UpdateEpoch {
             webview_id,
             pipeline_id,
@@ -328,8 +340,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
         // it sends after the message, on a channel that the message carries: `with_its_data`
         // checks it once it is read.
-        PaintMessage::ScrollViewportByDelta(view, _) => {
-            webview(record, "ScrollViewportByDelta", *view)
+        PaintMessage::ScrollViewportByKey(view, ..) => {
+            webview(record, "ScrollViewportByKey", *view)
         },
         PaintMessage::SendDisplayList { webview_id, .. } => {
             webview(record, "SendDisplayList", *webview_id)

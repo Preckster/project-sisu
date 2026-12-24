@@ -916,7 +916,7 @@ pub enum ScriptToConstellationMessage {
         Result<JSValue, JavaScriptEvaluationError>,
     ),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Notify the Constellation of the screenshot readiness of a given pipeline.
     RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
     /// Request the constellation to force garbage collection in all `ScriptThread`'s.

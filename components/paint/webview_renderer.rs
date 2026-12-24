@@ -42,7 +42,7 @@ use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
 use crate::refresh_driver::BaseRefreshDriver;
-use crate::scroll_glide::{GlideRefreshDriverObserver, ScrollGlides};
+use crate::scroll_glide::{GlideRefreshDriverObserver, ScrollGlides, Source};
 use crate::touch::{
     MoveDispatch, PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking,
     TouchMoveAllowed, TouchSequenceState,
@@ -86,6 +86,12 @@ pub(crate) struct ScrollResult {
 pub(crate) enum PinchZoomResult {
     DidPinchZoom,
     DidNotPinchZoom,
+}
+
+/// Whether steps of the wheel and of keys glide: neither the setting for websites nor the
+/// system asks for less motion.
+fn scroll_glides_allowed() -> bool {
+    pref!(layout_scroll_glide_enabled) && !pref!(layout_prefers_reduced_motion)
 }
 
 /// A renderer for a libservo `WebView`. This is essentially the [`ServoRenderer`]'s interface to a
@@ -986,7 +992,7 @@ impl WebViewRenderer {
         let pipelines = &mut self.pipelines;
         let mut scroll_results = Vec::new();
         self.scroll_glides
-            .advance(now, |pipeline_id, node, change| {
+            .advance(now, |pipeline_id, node, change, source| {
                 let Some(details) = pipelines.get_mut(&pipeline_id) else {
                     return false;
                 };
@@ -996,7 +1002,11 @@ impl WebViewRenderer {
                         .set_scroll_offset_for_node_with_external_scroll_id(
                             node,
                             change.applied_to(offset),
-                            ScrollType::InputEvents,
+                            // A script may scroll what the person may not.
+                            match source {
+                                Source::Person => ScrollType::InputEvents,
+                                Source::Script => ScrollType::Script,
+                            },
                         )
                 }) else {
                     return false;
@@ -1019,6 +1029,148 @@ impl WebViewRenderer {
             );
         }
         scroll_results
+    }
+
+    /// A scrolling key moves this node by `delta`, as far as it can go. It glides there,
+    /// unless the person asks for less motion.
+    pub(crate) fn scroll_node_by_key(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        delta: LayoutVector2D,
+        repeat: bool,
+        now: Instant,
+    ) -> Vec<ScrollResult> {
+        // A content process chooses these numbers, and one that is not finite would never
+        // arrive.
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return vec![];
+        }
+        // Where the node is now, not where the last picture had it.
+        let mut scroll_results = self.advance_scroll_glides(now);
+        self.scroll_glides.turn_back(delta);
+        let pending = self.scroll_glides.destination(pipeline_id, node);
+        let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
+            return scroll_results;
+        };
+        let tree = &mut details.scroll_tree;
+        let Some(offset) = tree.scroll_offset(node) else {
+            return scroll_results;
+        };
+        let Some((_, destination)) = tree.reachable_offset(
+            node,
+            pending.unwrap_or(offset) + delta,
+            ScrollType::InputEvents,
+        ) else {
+            return scroll_results;
+        };
+
+        if scroll_glides_allowed() {
+            self.scroll_glides
+                .go_by_key(pipeline_id, node, offset, destination, repeat, now);
+            // The first picture moves already.
+            scroll_results.extend(self.advance_scroll_glides(now));
+            self.observe_scroll_glides();
+            return scroll_results;
+        }
+
+        self.scroll_glides.cancel(pipeline_id, node);
+        let Some(offset) = tree.set_scroll_offset_for_node_with_external_scroll_id(
+            node,
+            destination,
+            ScrollType::InputEvents,
+        ) else {
+            return scroll_results;
+        };
+        self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, node);
+        scroll_results.push(ScrollResult {
+            hit_test_result: PaintHitTestResult {
+                pipeline_id,
+                point_in_viewport: Default::default(),
+                external_scroll_id: node,
+            },
+            external_scroll_id: node,
+            offset,
+        });
+        scroll_results
+    }
+
+    /// A scrolling key moves the viewport of the `WebView`. A page that is zoomed in with two
+    /// fingers jumps, as a scroll first moves what of it is looked at.
+    pub(crate) fn scroll_viewport_by_key(
+        &mut self,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) -> (PinchZoomResult, Vec<ScrollResult>) {
+        match self.root_pipeline_id {
+            Some(root) if scroll_glides_allowed() && self.pinch_zoom.zoom_factor().0 == 1.0 => {
+                let scroll_results = self.scroll_node_by_key(
+                    root,
+                    root.root_scroll_id(),
+                    delta,
+                    repeat,
+                    Instant::now(),
+                );
+                (PinchZoomResult::DidNotPinchZoom, scroll_results)
+            },
+            _ => self.scroll_viewport_by_delta(delta),
+        }
+    }
+
+    /// Send this node on its way to where a smooth scroll of a script wants it.
+    pub(crate) fn smooth_scroll_node(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Vec<ScrollResult> {
+        // As in `scroll_node_by_key`.
+        if !to.x.is_finite() || !to.y.is_finite() {
+            return vec![];
+        }
+        let Some((offset, destination)) = self.pipelines.get(&pipeline_id).and_then(|details| {
+            details
+                .scroll_tree
+                .reachable_offset(node, to, ScrollType::Script)
+        }) else {
+            return vec![];
+        };
+        let now = Instant::now();
+        self.scroll_glides
+            .go_for_script(pipeline_id, node, offset, destination, now);
+        let scroll_results = self.advance_scroll_glides(now);
+        self.observe_scroll_glides();
+        scroll_results
+    }
+
+    /// A script put this node at `offset` at once, and it may have been gliding. Reports
+    /// of the glide may still be on their way to script, so say where the node is after them.
+    pub(crate) fn stop_scroll_glide(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) -> Vec<ScrollResult> {
+        self.scroll_glides.cancel(pipeline_id, node);
+        let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
+            return vec![];
+        };
+        let tree = &mut details.scroll_tree;
+        let moved =
+            tree.set_scroll_offset_for_node_with_external_scroll_id(node, offset, ScrollType::Script);
+        let Some(offset) = moved.or_else(|| tree.scroll_offset(node)) else {
+            return vec![];
+        };
+        self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, node);
+        vec![ScrollResult {
+            hit_test_result: PaintHitTestResult {
+                pipeline_id,
+                point_in_viewport: Default::default(),
+                external_scroll_id: node,
+            },
+            external_scroll_id: node,
+            offset,
+        }]
     }
 
     fn observe_scroll_glides(&mut self) {
@@ -1111,10 +1263,9 @@ impl WebViewRenderer {
         None
     }
 
-    /// Scroll the viewport (root pipeline, root scroll node) of this WebView, but first
-    /// attempting to pan the pinch zoom viewport. This is called when processing
-    /// key-based scrolling from script.
-    pub(crate) fn scroll_viewport_by_delta(
+    /// Scroll the viewport (root pipeline, root scroll node) of this WebView at once, but
+    /// first attempting to pan the pinch zoom viewport.
+    fn scroll_viewport_by_delta(
         &mut self,
         delta: LayoutVector2D,
     ) -> (PinchZoomResult, Vec<ScrollResult>) {
@@ -1357,7 +1508,7 @@ impl WebViewRenderer {
             // With less motion the page jumps. So does a page that is zoomed in with two
             // fingers, where a scroll first moves what of it is looked at.
             if wheel_event.glide &&
-                !pref!(layout_prefers_reduced_motion) &&
+                scroll_glides_allowed() &&
                 self.pinch_zoom.zoom_factor().0 == 1.0
             {
                 let point = wheel_event

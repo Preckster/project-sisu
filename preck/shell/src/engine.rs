@@ -139,11 +139,6 @@ impl PageWheel {
     fn is_a_step(self) -> bool {
         matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
     }
-
-    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
-    fn glides(self, less_motion: bool) -> bool {
-        !less_motion && self.is_a_step()
-    }
 }
 
 /// One picture of the page, ready to be shown.
@@ -1045,6 +1040,13 @@ impl Engine {
             .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
+    /// Whether the system asks for less motion: then nothing glides, and the steps of the
+    /// wheel and of keys jump. Pages are not told of this; see [`Engine::set_less_motion`].
+    pub fn set_system_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_scroll_glide_enabled", PrefValue::Bool(!on));
+    }
+
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
     fn make_view(&self, url: Url) -> View {
         let shared = Rc::new(Shared::default());
@@ -1468,8 +1470,7 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    /// With `less_motion` (what the system says) no step glides.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1483,7 +1484,7 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        event.glide = wheel.glides(less_motion);
+        event.glide = wheel.is_a_step();
         let _ = self
             .view()
             .webview
@@ -1737,10 +1738,6 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
-
-        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
-        assert!(step.glides(false));
-        assert!(!step.glides(true));
     }
 }
 

@@ -2340,9 +2340,11 @@ impl ScriptThread {
                     document.window().refresh_reduced_motion();
                 }
             },
-            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
+            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.event_handler().do_keyboard_scroll(cx, scroll);
+                    document
+                        .event_handler()
+                        .do_keyboard_scroll(cx, scroll, repeat);
                 }
             },
             ScriptThreadMessage::RequestScreenshotReadiness(webview_id, pipeline_id) => {

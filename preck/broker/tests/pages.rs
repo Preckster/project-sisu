@@ -1140,7 +1140,9 @@ fn passes_about(world: &World, pages: &impl Pages, name: &str, named: PipelineId
             assert!(passed || matches!(answer.recv(), Ok(false)), "{name}");
             passed
         },
-        "ForwardKeyboardScroll" => rule(M::ForwardKeyboardScroll(named, KeyboardScroll::Down)),
+        "ForwardKeyboardScroll" => {
+            rule(M::ForwardKeyboardScroll(named, KeyboardScroll::Down, false))
+        },
         _ => panic!("{name} is not in the list"),
     }
 }
@@ -1797,17 +1799,32 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
     assert_eq!(
         painting(
             &world,
-            PaintMessage::ScrollViewportByDelta(world.webview, delta)
+            PaintMessage::ScrollViewportByKey(world.webview, delta, false)
         ),
         Ok(())
     );
     assert!(
         painting(
             &world,
-            PaintMessage::ScrollViewportByDelta(world.foreign_webview, delta)
+            PaintMessage::ScrollViewportByKey(world.foreign_webview, delta, false)
         )
         .is_err()
     );
+
+    // A node of a pipeline of a web view.
+    let node = |page: PipelineId| webrender_api::ExternalScrollId(0, page.into());
+    let by_key = |view, page| PaintMessage::ScrollNodeByKey(view, page, node(page), delta, false);
+    let smooth = |view, page| PaintMessage::SmoothScrollNode(view, page, node(page), delta);
+    let stop = |view, page| PaintMessage::StopScrollGlide(view, page, node(page), delta);
+    assert_eq!(painting(&world, stop(world.webview, world.page)), Ok(()));
+    assert!(painting(&world, stop(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, stop(world.webview, world.foreign_page)).is_err());
+    assert_eq!(painting(&world, by_key(world.webview, world.page)), Ok(()));
+    assert_eq!(painting(&world, smooth(world.webview, world.page)), Ok(()));
+    assert!(painting(&world, by_key(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, smooth(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, by_key(world.webview, world.foreign_page)).is_err());
+    assert!(painting(&world, smooth(world.webview, world.foreign_page)).is_err());
 
     // A painter.
     assert_eq!(

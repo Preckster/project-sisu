@@ -519,7 +519,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::ForwardKeyboardScroll(pipeline, _) |
+        M::ForwardKeyboardScroll(pipeline, ..) |
         M::GetDocumentOrigin(pipeline, _) |
         M::GetDocumentOriginDetails(pipeline, _) => vec![Named::OwnOrAncestor(*pipeline)],
         M::RemoveIFrame(context, _) | M::SetFrameTargetSnapshotParams(context, _) => {

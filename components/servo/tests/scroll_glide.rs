@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A step of a mouse wheel glides to its place (issue #1222).
+//! A step of a mouse wheel or of a key and a smooth scroll of a script glide to their place
+//! (issue #1222).
 
 mod common;
 
@@ -62,6 +63,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
 /// A point of the page outside the inner area, and one inside it.
 const ON_PAGE: (f32, f32) = (400., 400.);
 const ON_INNER: (f32, f32) = (50., 350.);
+const INNER_BOX: &str = "document.getElementById('inner')";
 
 struct Page {
     servo_test: ServoTest,
@@ -129,6 +131,17 @@ impl Page {
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
         event.glide = glide;
         self.webview.notify_input_event(InputEvent::Wheel(event));
+    }
+
+    fn press(&self, key: Key) {
+        let handled = self.delegate.input_events_handled.get();
+        self.webview
+            .notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+                KeyState::Down,
+                key,
+            )));
+        self.servo_test
+            .spin(|| self.delegate.input_events_handled.get() == handled);
     }
 
     /// Let time pass in which anything that still moves would arrive.
@@ -268,14 +281,104 @@ fn a_scroll_that_does_not_glide_stops_the_glide() {
 }
 
 #[test]
-fn a_key_that_scrolls_stops_the_glide() {
-    assert_stops_a_glide(|page| {
-        page.webview
-            .notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
-                KeyState::Down,
-                Key::Named(NamedKey::ArrowDown),
-            )));
-    });
+fn a_key_that_turns_back_stops_the_glide() {
+    let page = Page::open();
+    page.wheel(ON_PAGE, 2000., true);
+    page.press(Key::Named(NamedKey::Home));
+    page.assert_at("scrollY", 0.);
+}
+
+#[test]
+fn the_keys_that_scroll_glide() {
+    let page = Page::open();
+    // The page is 3000 pixels and the picture 500, and a page key keeps two lines.
+    for (key, expected) in [
+        (Key::Named(NamedKey::ArrowDown), 76.),
+        (Key::Character(" ".into()), 424.),
+        (Key::Named(NamedKey::PageUp), 76.),
+        (Key::Named(NamedKey::End), 2500.),
+        (Key::Named(NamedKey::ArrowUp), 2424.),
+        (Key::Named(NamedKey::PageDown), 2500.),
+        (Key::Named(NamedKey::Home), 0.),
+    ] {
+        page.run("seen.length = 0");
+        page.press(key.clone());
+        page.assert_at("scrollY", expected);
+        assert!(page.seen().len() > 1, "{key:?}: {:?}", page.seen());
+    }
+}
+
+#[test]
+fn a_key_glides_an_inner_box() {
+    let page = Page::open();
+    page.run(&format!(
+        "const inner = {INNER_BOX}; inner.tabIndex = 0; inner.focus();
+         window.inside = []; inner.onscroll = () => inside.push(inner.scrollTop); 0"
+    ));
+    page.press(Key::Named(NamedKey::ArrowDown));
+    page.assert_at(&format!("{INNER_BOX}.scrollTop"), 50.);
+    assert_eq!(page.run("inside.length > 1"), JSValue::Boolean(true));
+    assert_eq!(page.number("scrollY"), 0.);
+}
+
+#[test]
+fn a_key_jumps_when_nothing_is_to_glide() {
+    for set in [
+        (|preferences: &mut Preferences| preferences.layout_prefers_reduced_motion = true)
+            as fn(&mut Preferences),
+        |preferences| preferences.layout_scroll_glide_enabled = false,
+    ] {
+        let page = Page::open_with(set);
+        page.press(Key::Named(NamedKey::End));
+        page.assert_at("scrollY", 2500.);
+        assert_eq!(page.seen(), [2500.]);
+    }
+}
+
+#[test]
+fn a_smooth_scroll_of_a_script_glides() {
+    let page = Page::open();
+    assert_eq!(
+        page.number("scrollTo({ top: 1000, behavior: 'smooth' }); scrollY"),
+        0.
+    );
+    page.assert_at("scrollY", 1000.);
+    assert!(page.seen().len() > 1, "{:?}", page.seen());
+}
+
+#[test]
+fn a_page_with_smooth_scroll_behavior_glides() {
+    let page = Page::open();
+    page.run("document.documentElement.style.scrollBehavior = 'smooth'");
+    assert_eq!(page.number("scrollTo(0, 1000); scrollY"), 0.);
+    page.assert_at("scrollY", 1000.);
+    assert_eq!(
+        page.number("scrollTo({ top: 200, behavior: 'instant' }); scrollY"),
+        200.
+    );
+
+    let top = format!("{INNER_BOX}.scrollTop");
+    page.run(&format!("{INNER_BOX}.style.scrollBehavior = 'smooth'"));
+    assert_eq!(page.number(&format!("{top} = 50; {top}")), 0.);
+    page.assert_at(&top, 50.);
+}
+
+#[test]
+fn an_instant_scroll_stops_a_smooth_one() {
+    let page = Page::open();
+    // To where script still has the page: it has heard nothing of the smooth scroll yet.
+    page.run("scrollTo({ top: 1000, behavior: 'smooth' }); scrollTo(0, 0)");
+    page.rest();
+    page.assert_at("scrollY", 0.);
+}
+
+#[test]
+fn without_a_glide_a_smooth_scroll_is_there_at_once() {
+    let page = Page::open_with(|preferences| preferences.layout_scroll_glide_enabled = false);
+    assert_eq!(
+        page.number("scrollTo({ top: 1000, behavior: 'smooth' }); scrollY"),
+        1000.
+    );
 }
 
 #[test]

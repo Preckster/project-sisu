@@ -662,6 +662,22 @@ impl ScrollTree {
         None
     }
 
+    /// The offset of the node with this id, and the offset that it would have after it was
+    /// asked to go to `to`. Nothing is moved.
+    pub fn reachable_offset(
+        &self,
+        external_id: ExternalScrollId,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> Option<(LayoutVector2D, LayoutVector2D)> {
+        self.nodes.iter().find_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == external_id => {
+                Some((info.offset, info.clamped_offset(info.offset, to, context)))
+            },
+            _ => None,
+        })
+    }
+
     /// Given an [`ExternalScrollId`] and an offset, update the scroll offset of the scroll node
     /// with the given id.
     pub fn set_scroll_offset_for_node_with_external_scroll_id(

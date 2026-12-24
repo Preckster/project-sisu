@@ -38,6 +38,7 @@ impl App {
         match Engine::with_blocker(wake, size, 1.0, start, hook, less_motion) {
             Ok(engine) => {
                 limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();
