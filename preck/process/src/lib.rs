@@ -14,7 +14,8 @@
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
 //!   `docs/design/process-lockdown-linux.md`), and for the media process an allow list,
-//!   `MediaLockdown` (issue #460, `docs/design/process-broker.md`, section 8). Windows has the pieces of its lockdown,
+//!   `MediaLockdown` (issue #460,
+//!   `docs/design/process-broker/454-media-process.md`). Windows has the pieces of its lockdown,
 //!   `WindowsLockdown` (issue #96, `docs/design/process-lockdown-windows.md`), of which
 //!   `--sandbox` uses those that today's engine runs under (issue #270), and a test token,
 //!   `WindowsTestToken` (issue #91, `docs/decisions/0004-windows-transport.md`), which was what
@@ -139,7 +140,7 @@ pub use crate::lockdown_log::LogCalls;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
+pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only, media_sound_pipe};
 pub use crate::output::drain_child_output;
 pub use crate::process::{ChildProcess, EndWatch};
 #[cfg(windows)]
