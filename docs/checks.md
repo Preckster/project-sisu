@@ -1828,6 +1828,16 @@ The ruleset does not say that only `dev` may be the head of a pull request into 
 | Deletion blocked (`deletion`) | on | The branch is the record of the last Servo commit we merged. |
 | Anything else | not set | In particular there is no pull request rule and no `update` rule. The branch is moved by an ordinary fast-forward push, directly, once a month: `git push origin "$NEW:refs/heads/servo-upstream"`. Those are not force pushes, so the ruleset lets them through. |
 
+### A chain of pull requests
+
+Pull requests that are all reviewed and change the same lines can run their checks side by side, in place of one after the other:
+
+- The later one takes the branch of the earlier one in, before that is on `dev`, and settles the conflict there.
+- The earlier one lands with a **merge commit** and not as a squash. git then knows that the later branch holds it already. After a squash it does not know that, and neighbouring lines conflict again, which costs the later one all its checks (it happened to pull request 985 after 1049).
+- Each commit of a chain needs its own `Signed-off-by` line, because all of them come to `dev`.
+- The order is kept, and before the later one lands, `git diff origin/dev <its head>` shows only its own changes and what `dev` has gained.
+- When a pull request of a chain was squashed by mistake, a merge with `git merge -s ours <its last head>` on top of `dev`, landed as a merge commit, tells git the same afterwards. It must not change a file that the squash brought: the squash has the tree that a merge would have had.
+
 ### Before and after applying
 
 - **When to apply the two commands.** After the pull request of issue #16 is merged, the first push run on `dev` has passed all six checks (the merge itself starts it), and the jobs have been seen to pass on a few pull requests in a row, so that nothing red for a reason of the runner holds up a merge. Apply `dev` first, then `main`. Do not apply them in the middle of a release.
