@@ -229,6 +229,7 @@ fn sentence_spans<'a>(sentence: &str, host: &str, name: Option<&str>) -> Vec<Spa
 }
 
 /// The question: its sentence, the lines that follow, the three answers and the last line.
+#[allow(clippy::too_many_arguments)]
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
     question: &Question,
