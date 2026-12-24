@@ -646,6 +646,8 @@ pub struct State {
     pub can_go_forward: bool,
     /// Whether there is an engine to reload with.
     pub can_reload: bool,
+    /// Whether the reload button is the stop button: a page is loading (NG1).
+    pub stop: bool,
     pub address: String,
     /// Where the caret of the address field is, and what is selected. `None` until the window
     /// has asked its field. It is a count of characters as `field.rs` counts them, and is kept
@@ -981,7 +983,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
             continue;
         };
         let mut button = Node::new(role_named(command.label()));
-        button.set_label(command.label());
+        button.set_label(if command == Command::Reload && state.stop {
+            strings::broken::LOAD_STOP
+        } else {
+            command.label()
+        });
         set_bounds(&mut button, layout, Part::Button(command));
         if state.enabled(command) {
             // A button that can be pressed can also take the keyboard. One that cannot is

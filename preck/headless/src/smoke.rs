@@ -68,7 +68,14 @@ pub struct SmokeOptions {
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
 /// that is proposed for Windows.
 #[cfg(windows)]
-const TEXT_PAGES: [&str; 5] = ["fonts", "hello", "layout", "text", "variable-font"];
+const TEXT_PAGES: [&str; 6] = [
+    "fonts",
+    "hello",
+    "layout",
+    "scripts",
+    "text",
+    "variable-font",
+];
 
 /// The outcome of one check.
 #[derive(Debug)]

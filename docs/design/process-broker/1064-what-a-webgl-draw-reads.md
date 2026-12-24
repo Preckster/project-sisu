@@ -18,7 +18,7 @@ A draw reads vertices, indices and uniform blocks from buffers. WebGL says when 
 | Vertices of an indexed draw | The highest index is a vertex of every such attribute, and not above `MAX_ELEMENT_INDEX` | Checks the instances only | Checks it. `getError` asks the thread |
 | The program | It is linked. After a link that failed, the program in use draws nothing | Checks it and gives the error | Checks it |
 
-The restart index (255, 65,535 or 4,294,967,295, by the type of the indices) names no vertex in WebGL 2, where it always starts a new primitive. In WebGL 1 it is an index like the others.
+The restart index (255, 65,535 or 4,294,967,295, by the type of the indices) names no vertex in WebGL 2, where it always starts a new primitive. In WebGL 1 it is an index like the others. Where a desktop GL older than 4.3 has no switch for that, the thread sets the number itself ([the shader languages and three faults of draws](1158-shader-languages.md)).
 
 `bindBufferBase` and `bindBufferRange` give the errors of OpenGL ES 3.0: a target without indexed buffers, an index that is too high, a size of 0 or less, a negative offset, an offset that is not aligned, and, for transform feedback, an offset or a size that is no multiple of 4 and any binding while it is active. A range that goes beyond the buffer is **no** error there. The buffer may get another length before the draw, so the draw is where it is checked.
 
