@@ -613,8 +613,7 @@ fn test_a_request_after_an_unclosed_connection_without_a_length_asks_the_server(
 /// With a length that was reached, the answer is whole and is kept, `close_notify` or not.
 #[test]
 fn test_an_answer_with_its_whole_length_is_kept_without_close_notify() {
-    let (server, context) =
-        unclosed_server("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n", "somebody");
+    let (server, context) = unclosed_server("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n", "somebody");
     let first = start_stored(&server, request(&server.url).build(), &context);
     server.release.send(()).unwrap();
     assert_eq!(end(&first), Ok(b"somebody".to_vec()));
