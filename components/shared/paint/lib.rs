@@ -50,8 +50,9 @@ use crate::viewport_description::ViewportDescription;
 
 /// The number in a key that answers a request for a font or instance key which nothing will
 /// ever be drawn with: the window is gone, or the request is refused. WebRender counts a
-/// painter's keys up from 0, so this is the number of no other key (#1031).
-const UNUSED_KEY_NUMBER: u32 = u32::MAX;
+/// painter's keys up from 0, so this is the number of no other key (#1031). A font or instance
+/// that is added under it is left out, by the paint gate and by painting.
+pub const UNUSED_KEY_NUMBER: u32 = u32::MAX;
 
 /// The font key of that kind for `painter_id`.
 pub fn unused_font_key(painter_id: PainterId) -> FontKey {

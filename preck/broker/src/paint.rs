@@ -26,7 +26,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, UNUSED_KEY_NUMBER,
+    check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
@@ -56,6 +57,14 @@ fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Re
         message,
         format!("it named a key of another window than {painter}"),
     ))
+}
+
+/// That a key which a font or an instance is added under is not the key of none (#1031).
+fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
+    if number != UNUSED_KEY_NUMBER {
+        return Ok(());
+    }
+    Err(Refused::new(message, "it named the key of no font".to_string()))
 }
 
 /// That `held` has `key` already, or room for it.
@@ -259,6 +268,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
+            not_unused("AddFont", key.1)?;
             room("AddFont", &record.fonts().fonts, key)
         },
         // The handle names a file of the system's fonts, which painting opens: the font service
@@ -270,6 +280,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             painter(record, "AddFontInstance", *named)?;
             of_painter("AddFontInstance", *named, instance.0)?;
             of_painter("AddFontInstance", *named, font.0)?;
+            not_unused("AddFontInstance", instance.1)?;
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {

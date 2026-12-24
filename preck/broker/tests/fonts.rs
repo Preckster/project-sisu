@@ -351,7 +351,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
     assert_eq!(answered(&answers), Some(FontKey::new(IdNamespace(77), 1)));
 
     // What is not goes nowhere, and what waits gets the key that `Paint` gives for a painter that
-    // it does not know: the number 0 of that painter's namespace.
+    // it does not know: a key of that painter's namespace that no font has.
     let (reply, answers) = channel::<FontKey>().expect("a channel");
     gated
         .send(SystemFontServiceMessage::GetFontKey(

@@ -7,7 +7,7 @@
 //! How a font is handed to WebRender (#805), and which fonts it has been handed (#968).
 
 use log::warn;
-use paint_api::{unused_font_instance_key, unused_font_key};
+use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
 use rustc_hash::FxHashSet;
 use servo_base::id::PainterId;
 use webrender::{AddFont, RenderApi, ResourceUpdate, Transaction};
@@ -31,12 +31,17 @@ pub(crate) struct KnownFonts {
 }
 
 impl KnownFonts {
-    /// The transaction that adds `font`, or `None` for a key that has been deleted.
+    /// The transaction that adds `font`, or `None` for a key that has been deleted and for the
+    /// key of no font ([`unused_font_key`]).
     pub(crate) fn add(&mut self, font: AddFont) -> Option<Transaction> {
         let key = match &font {
             AddFont::Raw(key, ..) => *key,
             AddFont::Native(key, _) => *key,
         };
+        if key.1 == UNUSED_KEY_NUMBER {
+            warn!("Left out a font: {key:?} is the key of no font.");
+            return None;
+        }
         if self.deleted.contains(&key) {
             warn!("Left out a font: the key {key:?} was deleted before.");
             return None;
@@ -71,8 +76,9 @@ impl KnownFonts {
         holds_any.then_some(transaction)
     }
 
-    /// The transaction that adds an instance of `font`, or `None` if WebRender has no such font
-    /// or the instance's key has been deleted.
+    /// The transaction that adds an instance of `font`, or `None` if WebRender has no such font,
+    /// or the instance's key has been deleted or is the key of no instance
+    /// ([`unused_font_instance_key`]).
     pub(crate) fn add_instance(
         &mut self,
         instance: FontInstanceKey,
@@ -84,6 +90,10 @@ impl KnownFonts {
     ) -> Option<Transaction> {
         if !self.added.contains(&font) {
             warn!("Left out an instance of a font: there is no font {font:?}.");
+            return None;
+        }
+        if instance.1 == UNUSED_KEY_NUMBER {
+            warn!("Left out a font instance: {instance:?} is the key of no instance.");
             return None;
         }
         if self.deleted_instances.contains(&instance) {
@@ -668,6 +678,36 @@ mod tests {
         renderer.deinit();
     }
 
+    /// A process that is out of keys is answered with these, and adds its fonts under them.
+    #[test]
+    fn a_font_or_instance_under_the_key_of_no_font_is_left_out() {
+        let namespace = IdNamespace(1);
+        let painter = PainterId::from(namespace);
+        let data = || Arc::new(FONT.to_vec());
+        let mut fonts = KnownFonts::default();
+        let none = unused_font_key(painter);
+        assert!(fonts.add(AddFont::Raw(none, data(), 0)).is_none());
+        let font = FontKey::new(namespace, 1);
+        assert!(fonts.add(AddFont::Raw(font, data(), 0)).is_some());
+
+        let mut add_instance = |instance, font| {
+            fonts
+                .add_instance(
+                    instance,
+                    font,
+                    32.0,
+                    Default::default(),
+                    Default::default(),
+                    Vec::new(),
+                )
+                .is_some()
+        };
+        assert!(!add_instance(unused_font_instance_key(painter), font));
+        let instance = FontInstanceKey::new(namespace, 2);
+        assert!(!add_instance(instance, none));
+        assert!(add_instance(instance, font));
+    }
+
     #[test]
     fn the_keys_for_a_window_that_is_gone_are_keys_of_no_font() {
         let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
@@ -697,7 +737,7 @@ mod tests {
 
         assert_eq!(gone_fonts, [FontKey::new(namespace, u32::MAX); 2]);
         assert_eq!(gone_instances, [FontInstanceKey::new(namespace, u32::MAX)]);
-        // The first key of a window has the number 0.
+        // The first key of a window without a document has the number 0.
         assert_eq!(fonts[0], FontKey::new(namespace, 0));
         assert!(fonts.iter().all(|key| !gone_fonts.contains(key)));
         assert!(instances.iter().all(|key| !gone_instances.contains(key)));
