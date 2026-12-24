@@ -5,6 +5,7 @@
 use crossbeam_channel::{Receiver, unbounded};
 use profile::mem as profile_mem;
 use profile_traits::generic_callback::GenericCallback as IdbCallback;
+use profile_traits::time::ProfilerChan;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericSend};
 use servo_base::id::{
@@ -20,7 +21,7 @@ use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap,
     StorageType,
 };
-use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, IndexedDBTxnMode, SyncOperation};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 use uuid::Uuid;
 
@@ -264,5 +265,62 @@ fn test_end_of_private_session_empties_indexeddb() {
     assert_eq!(databases(), 0);
 
     shutdown_storage_group(&threads);
+    shutdown_storage_group(&public_threads);
+}
+
+/// A new transaction is refused, and does not panic the thread that asks, when the end of a
+/// private session has forgotten the database, and when the thread has left (#1141).
+#[test]
+fn test_a_transaction_asked_of_an_ended_private_session_is_refused() {
+    let (_directory, threads, public_threads) = private_threads();
+    let (callback, opened) = idb_callback();
+    GenericSend::send(
+        &threads,
+        IndexedDBThreadMsg::Sync(SyncOperation::OpenDatabase(
+            callback,
+            origin(),
+            "db".to_string(),
+            Some(1),
+            Uuid::new_v4(),
+            bottle(&threads, StorageIdentifier::IndexedDB),
+        )),
+    )
+    .unwrap();
+    opened.recv().unwrap();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let transaction = || {
+        threads.create_indexeddb_transaction(
+            origin(),
+            "db".to_string(),
+            IndexedDBTxnMode::Readonly,
+            Vec::new(),
+            ProfilerChan(Some(time_sender.clone())),
+        )
+    };
+    assert!(transaction().is_some());
+
+    GenericSend::send(&threads, IndexedDBThreadMsg::EndPrivateSession).unwrap();
+    assert_eq!(transaction(), None);
+
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(
+        &threads,
+        IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender)),
+    )
+    .unwrap();
+    // The thread may not have read the order to leave yet.
+    assert_eq!(transaction(), None);
+    receiver.recv().unwrap();
+    assert_eq!(transaction(), None);
+
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, ClientStorageThreadMessage::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, CacheStorageThreadMessage::Exit(sender.into())).unwrap();
+    receiver.recv().unwrap();
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, WebStorageThreadMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
     shutdown_storage_group(&public_threads);
 }

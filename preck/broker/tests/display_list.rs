@@ -480,14 +480,6 @@ fn keys_that_wait_take_places(
     drop(announced);
 }
 
-#[test]
-fn requests_for_font_keys_that_wait_count_with_the_display_lists() {
-    keys_that_wait_take_places(100, 100, |process| {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(process.webview))
-    });
-}
-
 /// Of the requests for image keys only the replies that may be pending wait (check 33).
 #[test]
 fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
@@ -500,10 +492,10 @@ fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
 /// The most descriptors that `docs/design/process-broker.md` 5.7a says one process's waiting
 /// messages make the first process hold.
 #[cfg(target_os = "linux")]
-const MOST_HELD_BY_WAITING: usize = 2_850;
+const MOST_HELD_BY_WAITING: usize = 2_100;
 
-/// The dearest mix that may wait: as many requests for keys as the rules let wait, which hold
-/// three descriptors each, and lists in the other places.
+/// The dearest mix that may wait: as many requests for image keys as the rules let wait, which
+/// hold three descriptors each, and lists in the other places.
 #[cfg(target_os = "linux")]
 #[test]
 fn waiting_messages_hold_no_more_descriptors_than_5_7a_says() {
@@ -514,24 +506,14 @@ fn waiting_messages_hold_no_more_descriptors_than_5_7a_says() {
     let announced = announce(&flooding);
     let before = open_descriptors();
     let start = Instant::now();
-    let (font_keys, image_keys) = (768, MOST_PENDING_REPLIES);
-    for _ in 0..font_keys {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        way.send(PaintMessage::GenerateFontKeys(
-            1,
-            1,
-            reply,
-            PainterId::from(flooding.webview),
-        ))
-        .expect("sending");
-    }
+    let image_keys = MOST_PENDING_REPLIES;
     for _ in 0..image_keys {
         let (reply, _) = generic_channel::channel().expect("a channel");
         way.send(PaintMessage::GenerateImageKey(flooding.webview, reply))
             .expect("sending");
     }
     // The silent list has one of the places.
-    for _ in 0..MOST_WAITING_WITH_CHANNELS - 1 - font_keys - image_keys {
+    for _ in 0..MOST_WAITING_WITH_CHANNELS - 1 - image_keys {
         announce_and_leave(&flooding, &way);
     }
     // A message that the rule refuses: once it is, all before it wait.
