@@ -374,6 +374,13 @@ impl Lockdown for LinuxLockdown {
         }
     }
 
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        match kind {
+            ChildKind::Media => MediaLockdown::new().thread_limit(kind),
+            _ => Some(MOST_THREADS),
+        }
+    }
+
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
         if kind == ChildKind::Media {
             return MediaLockdown::new().enter(kind);
@@ -1180,6 +1187,16 @@ fn describe_family(line: &mut Line, family: c_int) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_kind_has_the_limit_on_threads_that_its_lockdown_sets() {
+        use super::{ChildKind, LinuxLockdown, Lockdown};
+
+        let lockdown = LinuxLockdown::new();
+        assert_eq!(lockdown.thread_limit(ChildKind::Content), Some(512));
+        assert_eq!(lockdown.thread_limit(ChildKind::Worker), Some(512));
+        assert_eq!(lockdown.thread_limit(ChildKind::Media), Some(256));
+    }
+
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
 

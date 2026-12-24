@@ -98,7 +98,7 @@ impl App {
     }
 
     /// What the pointer is on in the row.
-    fn pointed_at(&self) -> Option<Hit> {
+    pub(super) fn pointed_at(&self) -> Option<Hit> {
         self.strip_now().hit(self.tabs_pointer?, self.tab_scroll)
     }
 

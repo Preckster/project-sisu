@@ -309,12 +309,12 @@ jobs:
       # is the only place where the multi-process mode is tried on Windows.
       # `--single-process` is the same test with every page in the servoshell process.
       # `--sandbox` is the same test with the content processes under the pieces of the Windows
-      # lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md): at low
-      # integrity, where a process cannot open servoshell, each in a job of its own, and under the
-      # mitigation policies that today's engine runs under. Every handle that a page needs then
-      # reaches its content process through servoshell, and the test asks Windows from outside for
-      # the integrity level and the policies of each content process. The three runs are side by
-      # side (issue #592); each one's output is printed as one block.
+      # lockdown that are turned on (issue #945, docs/design/process-lockdown-windows.md, section
+      # 5.15): under a restricted token at untrusted integrity, without the window system, each in
+      # a job of its own and under mitigation policies. Every handle that a page needs then reaches
+      # its content process through servoshell, and the test asks Windows from outside for the
+      # integrity level, the policies and the loaded libraries of each content process. The three
+      # runs are side by side (issue #592); each one's output is printed as one block.
       - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 25
@@ -470,6 +470,11 @@ jobs:
           target\debug\preck-shell.exe --check --software 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
           if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
+          # The device is taken away under the window, which must go on with a new one.
+          target\debug\preck-shell.exe --check --lose-card 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
+          if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
+          if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -1412,10 +1417,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
-        timeout-minutes: 45
+        timeout-minutes: 60
+        # Issue #945: the tests run twice, without the Windows lockdown and with the content
+        # processes under it, so that a failure says whose it is.
         run: |
-          cargo test --locked -p preck-shell --tests --no-fail-fast
-          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed' }
+          $failed = @()
+          foreach ($lockdown in 'without', 'under') {
+            if ($lockdown -eq 'under') { $env:PRECK_SHELL_TEST_SANDBOX = '1' }
+            else { Remove-Item Env:PRECK_SHELL_TEST_SANDBOX -ErrorAction SilentlyContinue }
+            "::group::The page tests $lockdown the lockdown"
+            cargo test --locked -p preck-shell --tests --no-fail-fast
+            if ($LASTEXITCODE -ne 0) { $failed += "$lockdown the lockdown" }
+            '::endgroup::'
+          }
+          if ($failed) { throw "the page tests of preck-shell failed $($failed -join ' and ')" }
 
       # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
       # ordinary code, and is tested as such: the file of expected controls is read, and a
