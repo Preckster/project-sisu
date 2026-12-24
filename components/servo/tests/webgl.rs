@@ -312,6 +312,105 @@ fn test_a_draw_reads_only_vertices_that_are_in_the_buffer() {
     );
 }
 
+/// A draw whose attributes have another base type than the program gives `INVALID_OPERATION` and
+/// draws nothing, also if only the second column of a matrix has it.
+#[test]
+fn test_a_draw_needs_attributes_of_the_types_of_the_program() {
+    assert_draws(
+        r#"
+  // Not 0.0 times the matrix: a compiler then leaves it out, and the draw does not read it.
+  program("layout(location = 0) in vec2 p; layout(location = 1) in mat2 m;" +
+    "void main() { gl_Position = vec4(p + 0.001 * (m[0] + m[1]), 0.0, 1.0); }", white);
+  buffer(gl.ARRAY_BUFFER, corners);
+  const floats = index => gl.vertexAttribPointer(index, 2, gl.FLOAT, false, 0, 0);
+  for (const index of [0, 1, 2]) {
+    gl.enableVertexAttribArray(index);
+    floats(index);
+  }
+  buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]));
+  const all = (what, isDrawn) => {
+    draws(what + ", drawArrays", isDrawn, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+    draws(what + ", drawArraysInstanced", isDrawn, () => gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2));
+    draws(what + ", drawElements", isDrawn, elements(3));
+    draws(what + ", drawElementsInstanced", isDrawn,
+      () => gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, 2));
+    draws(what + ", drawRangeElements", isDrawn,
+      () => gl.drawRangeElements(gl.TRIANGLES, 0, 2, 3, gl.UNSIGNED_SHORT, 0));
+  };
+  all("floats", true);
+  for (const index of [0, 1, 2]) {
+    gl.vertexAttribIPointer(index, 2, gl.INT, 0, 0);
+    all(`integers for attribute ${index}`, false);
+    floats(index);
+  }
+  gl.disableVertexAttribArray(2);
+  all("no array for the second column", true);
+  gl.vertexAttribI4i(2, 0, 0, 0, 0);
+  all("one integer for the second column", false);
+  gl.vertexAttrib4f(2, 0, 0, 0, 0);
+  all("one float for the second column", true);
+"#,
+    );
+}
+
+/// The translation of both shader languages is one that the WebGL thread takes, also where it
+/// brings functions and directives of its own.
+#[test]
+fn test_shaders_of_both_languages_are_drawn() {
+    assert_draws(
+        r##"
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const triangle = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const vertex = "layout(location = 0) in vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+  program(vertex, "precision highp float; uniform highp uint u; out vec4 c; void main() {" +
+    "uint p = packHalf2x16(vec2(1.0)) + u;" +
+    "c = vec4(unpackHalf2x16(p), unpackSnorm2x16(packSnorm2x16(vec2(1.0)) + u)) *" +
+    "uintBitsToFloat(floatBitsToUint(1.0) + u); }");
+  draws("GLSL ES 3.00", true, triangle);
+
+  const old = gl.createProgram();
+  gl.bindAttribLocation(old, 0, "p");
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, "#pragma STDGL invariant(all)\nattribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }"],
+    [gl.FRAGMENT_SHADER, "void main() { gl_FragColor = vec4(1.0); }"],
+  ]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(old, shader);
+  }
+  gl.linkProgram(old);
+  gl.useProgram(old);
+  draws("GLSL ES 1.00", true, triangle);
+"##,
+    );
+}
+
+/// GLSL ES 3.00 has `invariant` in the vertex shader only. Desktop GL before 4.20, whose shader
+/// language the translation is in, links only if both shaders have it.
+#[test]
+fn test_varyings_are_linked_as_in_glsl_es() {
+    assert_draws(
+        r##"
+  buffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const main = "layout(location = 0) in vec2 p; void main() { v = vec4(1.0); gl_Position = vec4(p, 0.0, 1.0); }";
+  for (const [vertex, fragment] of [
+    ["invariant out vec4 v;", "in vec4 v;"],
+    ["out vec4 v; invariant v;", "in vec4 v;"],
+    ["\n#pragma STDGL invariant(all)\nout vec4 v;", "in vec4 v;"],
+    ["centroid out vec4 v;", "centroid in vec4 v;"],
+  ]) {
+    program(vertex + main, fragment + "out vec4 c; void main() { c = v; }");
+    draws(vertex, true, () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+  }
+"##,
+    );
+}
+
 /// After a link that failed, the program in use draws nothing.
 #[test]
 fn test_a_program_whose_link_failed_draws_nothing() {
