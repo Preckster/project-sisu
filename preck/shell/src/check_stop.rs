@@ -45,6 +45,8 @@ pub struct Server {
     pub never: String,
     pub picture: String,
     pub keeper: String,
+    /// Nothing listens here, so the engine shows a page for a failure.
+    pub refused: String,
 }
 
 /// Starts the server, on a port the system chooses on the loopback address. It lives as long as
@@ -52,6 +54,10 @@ pub struct Server {
 pub fn serve() -> std::io::Result<Server> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
     let base = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    // A port that was free a moment ago and is closed again.
+    let closed = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?
+        .local_addr()?
+        .port();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             thread::spawn(move || answer(stream));
@@ -62,6 +68,7 @@ pub fn serve() -> std::io::Result<Server> {
         never: format!("{base}/never"),
         picture: format!("{base}/picture"),
         keeper: format!("{base}/keeper"),
+        refused: format!("http://127.0.0.1:{closed}/"),
     })
 }
 
@@ -121,6 +128,8 @@ pub struct Facts {
     pub title: Option<String>,
     /// The tab shows the new tab page.
     pub new_tab_page: bool,
+    /// A page of the window's own for a failure stands in the place of the engine's page.
+    pub failed: bool,
     pub focus: Focus,
 }
 
@@ -148,6 +157,10 @@ pub enum Expect {
     StoppedOnButton(&'static str),
     /// The keyboard is on the page.
     OnPage,
+    /// The page for a failure is shown and nothing loads; the field has its address.
+    Failed,
+    /// The load was stopped over the page for a failure, which is shown again.
+    StoppedOnFailed,
     /// The page had Escape, and after [`QUIET_REDRAWS`] redraws it is still loading.
     Kept,
 }
@@ -290,6 +303,19 @@ pub fn plan(server: &Server) -> Vec<Step> {
         Expect::Stopped(PICTURE_TITLE),
         "Stop ends the load of a page that is there",
     ));
+    steps.extend([
+        step(
+            typed(&server.refused),
+            Expect::Failed,
+            "an address where nothing listens gives the page for a failure",
+        ),
+        waiting("over the page for a failure, the address loads"),
+        step(
+            pointer(),
+            Expect::StoppedOnFailed,
+            "Stop brings the page for a failure back",
+        ),
+    ]);
     steps
 }
 
@@ -326,6 +352,8 @@ pub fn holds(step: &Step, server: &Server, facts: &Facts, waited: u64) -> bool {
             stopped && on(title) && facts.focus == Focus::Button(Command::Reload)
         },
         Expect::OnPage => loading && facts.focus == Focus::Page,
+        Expect::Failed => !loading && facts.failed && facts.field == server.refused,
+        Expect::StoppedOnFailed => stopped && facts.failed && facts.field == server.refused,
         Expect::Kept => loading && titled(KEEPER_GOT_IT) && waited >= QUIET_REDRAWS,
     }
 }
@@ -340,6 +368,7 @@ mod tests {
             never: "never".to_owned(),
             picture: "picture".to_owned(),
             keeper: "keeper".to_owned(),
+            refused: "refused".to_owned(),
         }
     }
 
@@ -361,6 +390,7 @@ mod tests {
             field: "plain".to_owned(),
             title: Some(PLAIN_TITLE.to_owned()),
             new_tab_page: false,
+            failed: false,
             focus: Focus::Page,
         };
         assert!(found(Expect::Stopped(PLAIN_TITLE), &stopped, 0));

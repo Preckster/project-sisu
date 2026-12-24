@@ -220,6 +220,7 @@ impl App {
                 .then(|| tab.page.title.clone())
                 .flatten(),
             new_tab_page: tab.content == Content::Start(StartPage::NewTab),
+            failed: self.ours().is_some(),
             focus: state.focus,
         }
     }
