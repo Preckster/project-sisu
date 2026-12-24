@@ -16,17 +16,18 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 ## How to use it
 
-1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`; read the tip of the release branch instead (`origin/release/<version>` for `origin/dev`; only step 16 stays with `dev`), which is what the tag will hold, so a fault is found before anything is public.
-2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (the build takes 25 to 40 minutes, and the whole run can take about 50), download them, and go through every step. Do this before the release is announced anywhere.
+1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of the release branch (`$release`, set below), which is what the tag will hold, so a fault is found before anything is public. Only step 16 reads `dev`.
+2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (about an hour, once it has begun), download them, and go through every step. Do this before the release is announced anywhere.
 3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
 4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.
 5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo preck-dev/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo preck-dev/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
 
-The commands are run in the root of a clone of the repository, and need `gh` (signed in; reading is enough), `unzip` and `sha256sum`. Start with these lines, which the steps below use. The downloaded files go into a directory of their own, outside the clone:
+The commands are run in the root of a clone of the repository, and need `gh` (signed in; reading is enough), `unzip` and `sha256sum`. Start with these lines, which the steps below use. Before the tag, only the first four: there is nothing to download yet. The downloaded files go into a directory of their own, outside the clone:
 
 ```sh
 repo=preck-dev/project-sisu
 tag=v1.2.3                                                # the tag of the release
+release=origin/release/${tag#v}                           # its branch, for the commands "before the tag"
 git fetch origin --tags
 dir=$(mktemp -d)
 gh release download "$tag" --repo "$repo" --dir "$dir"    # the zip and its .sha256 file
@@ -85,7 +86,7 @@ gh api "repos/Preckster/boa/compare/$rev...preck-0.22" --jq .status         # mu
 - **The fourth line** asks for more than that `main` holds the commit somewhere in its history: every commit of `dev` gets there with the next release. It asks whether the tag is one of the commits that `main` itself has stood at, which a tag cut from `main` after the release pull request is.
 - **The last line** asks whether the fork's branch holds the pinned commit. `preck-0.22` is the branch for Boa 0.22; a later line of Boa has a branch of its own ([decision record 0003](decisions/0003-boa-and-wasmtime.md#2-boa)).
 
-Before the tag, the Boa commit is checked for what the tag will hold: the two lines that set and print `rev`, with `origin/dev:Cargo.lock` in place of `"$tag:Cargo.lock"`, and then the last line.
+Before the tag, the Boa commit is checked for what the tag will hold: the two lines that set and print `rev`, with `"$release:Cargo.lock"` in place of `"$tag:Cargo.lock"`, and then the last line.
 
 **What keeps it so.** In the Boa fork, rulesets: its `preck-*` branches only move forward, and its tags never move (`gh api repos/Preckster/boa/rulesets --jq '.[].name'`). In this repository nothing enforces it: `gh api repos/preck-dev/project-sisu/rulesets` lists three rulesets, all for branches, and none for tags. It is a rule for people: no `git tag -f`, no forced push of a tag, no `git push --delete origin <tag>`, and no `gh release delete --cleanup-tag`. A release that turns out wrong is followed by the next version. The commit id written down with the tick is how a later reader can tell that the tag is where it was.
 
@@ -105,7 +106,7 @@ unzip -p "$zip" "$page" | grep -o 'at the tag or commit [^<]*'     # must print:
 
 The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. It is the line that shows the tag was filled in: the pages that are checked in say `at the tag or commit named in the release that holds this build.`, which holds no placeholder, so the third line passes on a page that was never filled. The release build closes that gap itself: `python3 etc/ci/licence_pages.py fill <tag>` fails unless each page holds that phrase exactly once, the build then checks that `preck/shell/LICENCES.html` holds `at the tag or commit <tag>.`, and the step that opens the zip fails unless `LICENCES.html` in it names the tag and holds no `PLACEHOLDER` ([checks.md](checks.md#releases)).
 
-**That the page is the one for this build, and not an older one,** is shown by the check that issue #189 added: the pages stay checked in, and `python3 etc/ci/licence_pages.py check`, which the `Dependencies` check runs on every pull request, fails when a page is not what `cargo-about` writes for the current `Cargo.lock`, manifests, `about.toml` and `etc/about.hbs` ([how the pages are made](building.md#how-the-licence-pages-are-made)). There is one page for each program (`resources/resource_protocol/license.html` for servoshell, `preck/shell/LICENCES.html`, `preck/headless/LICENCES.html`), each made from the packages and features of that program. Before the tag, run that check on the tip of `dev` (`git switch --detach origin/dev && python3 etc/ci/licence_pages.py check`, which needs `cargo-about`), and `git show origin/dev:preck/shell/LICENCES.html | grep -c 'Servo Project</a>'` must print `0`.
+**That the page is the one for this build, and not an older one,** is shown by the check that issue #189 added: the pages stay checked in, and `python3 etc/ci/licence_pages.py check`, which the `Dependencies` check runs on every pull request, fails when a page is not what `cargo-about` writes for the current `Cargo.lock`, manifests, `about.toml` and `etc/about.hbs` ([how the pages are made](building.md#how-the-licence-pages-are-made)). There is one page for each program (`resources/resource_protocol/license.html` for servoshell, `preck/shell/LICENCES.html`, `preck/headless/LICENCES.html`), each made from the packages and features of that program. Before the tag, run that check on the tip of the release branch (`git switch --detach "$release" && python3 etc/ci/licence_pages.py check`, which needs `cargo-about`), and `git show "$release:preck/shell/LICENCES.html" | grep -c 'Servo Project</a>'` must print `0`.
 
 **Today.** Met, once a release build has filled in the tag: the template has the paragraph (issue #188), the pages are written for each program and held to `Cargo.lock` by a check (issue #189), and the release build puts its tag in before it compiles. The pages of servoshell and `preck-shell` are made from the default features, so the page of servoshell may list a few packages that the published build does not hold (the Windows download builds it with `--media-stack dummy`): too many, never too few.
 
@@ -132,7 +133,7 @@ git cat-file -e "$tag:docs/licences-native.md" && echo "the document is there"  
 unzip -Z1 "$zip" | grep -i '\.dll$' | sort                                        # each of these has its place in the document
 ```
 
-Before the tag, the first line with `origin/dev` in place of `"$tag"`.
+Before the tag, the first line with `$release` in place of `$tag`.
 
 The document writes each file name out in full in its section 1.1, so that the second list can be read against it, and its last section, "How to check this page again", has the command for the code that is compiled into the programs (its section 1.2). One thing no command shows: the licence page has a part, "Libraries that are not Rust crates", that holds the notices of that code as they stood when it was written. If a crate of section 1.2 has another version than at the last release (`git diff <the last tag> "$tag" -- Cargo.lock`), that part is read again, and the tick says who read it.
 
@@ -191,7 +192,7 @@ git diff --name-only --diff-filter=A origin/servo-upstream "$tag" -- resources c
 
 The two lists compare names, and not what the files hold. The rest of the files in `in-package.txt` came with Servo. [licences.md](licences.md#files-from-other-projects-that-came-with-servo) says that such files keep the notices Servo left with them, and that it does not list them, so the commands do not settle them: whoever ticks reads the list and writes down, for each file that is another project's work, where the licence page names it.
 
-Before the tag, for what the tag will hold: `git ls-tree -r --name-only origin/dev resources components/default-resources/resources | grep -i -E '\.(ttf|otf|ttc|woff2?|pfb|bdf)$'` must print nothing, and the last command above, with `origin/dev` in place of `"$tag"`, lists what the fork has added.
+Before the tag, for what the tag will hold: `git ls-tree -r --name-only "$release" resources components/default-resources/resources | grep -i -E '\.(ttf|otf|ttc|woff2?|pfb|bdf)$'` must print nothing, and the last command above, with `"$release"` in place of `"$tag"`, lists what the fork has added.
 
 **Today.** Not met. There is no font in the package, and the 29 other files are all files of the tag (tried on `v0.2.0-rc.1`), none of them added by this fork. Nobody has yet gone through the 29 one by one against the licence page. At least three of them are data from other projects. For two, the commands that fetch them say so (`python/servo/bootstrap_commands.py`): `public_domains.txt`, the list of public suffixes from publicsuffix.org, and `hsts_preload.fstmap`, made from the Chromium project's list of sites that are reached over HTTPS only. The third, `gatt_blocklist.txt`, names in its own first lines the project it comes from and where that project's licence is.
 
@@ -218,7 +219,7 @@ The command prints each address of that kind in the note, to be read: a count wo
 
 ```sh
 run=$(unzip -p "$zip" SOURCE.txt | sed -n 's/.*run \([0-9][0-9]*\) of the release build.*/\1/p')
-job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[0].id')
+job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "Windows zip of the browser window") | .id')
 gh api "repos/$repo/actions/jobs/$job/logs" | grep 'Licence check passed'      # one line: five DLLs, and "no GStreamer"
 unzip -p "$zip" SOURCE.txt | grep -c -F "release $tag,"                        # must print: 1
 unzip -Z1 "$zip" | grep -c -i '\.dll$'                                         # must print: 5, the DLLs of docs/licences-native.md section 1.1
@@ -236,7 +237,7 @@ The check itself fails the build, and nothing is attached, if a DLL has no line 
 **Shown by.** Before the tag, on the commit that the tag will be cut from, with the tag that it will get:
 
 ```sh
-git switch --detach origin/dev      # for a security release: the release branch
+git switch --detach "$release"
 python3 etc/ci/check_release_version.py "$tag" preck/shell/Cargo.toml   # must print: The tag <tag> names the version of the program.
 ```
 

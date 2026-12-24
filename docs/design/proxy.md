@@ -62,7 +62,7 @@ A part of the engine that asks whether "the connection is direct" (XP10 to XP16)
 
 **XP1. One door.** One module of `components/net` opens every connection to another computer and makes every name lookup: the HTTP connector and WebSocket call it, and nothing else in the engine opens a socket. It is the only code that reads the configuration.
 
-**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later. A proxy that does not open the tunnel (`CONNECT` or SOCKS5) within the time limit of a connection (`network_connection_timeout`, 15 seconds) fails the request too. An `http:` request that an HTTP proxy forwards needs no tunnel, and waits for the proxy as it would for a server.
+**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later. A proxy that does not open the tunnel (`CONNECT` or SOCKS5) within the time limit of a connection (`network_connection_timeout`, 15 seconds), counted from when the connection has its place among the open ones, fails the request too. An `http:` request that an HTTP proxy forwards needs no tunnel, and waits for the proxy as it would for a server.
 
 **XP3. What cannot be read is `Refuse`.** An unknown scheme, a missing host, a port out of range, system settings that cannot be read or that need what the browser cannot do: all give `Refuse`, never `Direct`. An address in an environment variable or in the system's settings that names no scheme (`host:3128`) is an HTTP proxy, as it is read today.
 

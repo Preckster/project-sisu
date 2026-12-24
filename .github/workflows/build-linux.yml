@@ -398,7 +398,10 @@ jobs:
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
       # one is closed (Ctrl+W) and opened again in its place (Ctrl+Shift+T), and one is moved
       # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
-      # "the tabs from last time" on, and must find all three, in the order they were left. The
+      # "the tabs from last time" on, and must find all three, in the order they were left; that
+      # run ends the engine's drawing, and the window must say that the tabs will open again
+      # (issue #1032). A third start must have the three tabs beside a new tab, none
+      # loaded until it is gone to. The
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
@@ -407,6 +410,7 @@ jobs:
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -482,7 +486,8 @@ jobs:
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
       # the folder, must not need the network either.
-      # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
+      # The page test of the tabs (issue #344) is run three times, the second and third as the
+      # starts after it,
       # with its pages as files: three tabs opened, switched, closed, opened again and restored
       # must not need the network either.
       # The page of downloads (issue #348) is opened by its address, `about:downloads`, in the same
@@ -499,7 +504,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           mkdir -p "$RUNNER_TEMP/preck-history-profile"
           printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
-          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again tabs-restarted downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -511,6 +516,7 @@ jobs:
               history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              tabs-restarted) args="--check-tabs-restarted --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"

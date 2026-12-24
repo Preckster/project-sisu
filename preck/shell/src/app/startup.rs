@@ -22,6 +22,61 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
+        let (mut app, hook) = App::without_engine(options, system);
+
+        let start = app.choose_start_page();
+        let size = PhysicalSize::new(
+            app.options.size.0,
+            app.options
+                .size
+                .1
+                .saturating_sub(look::CHROME_HEIGHT)
+                .max(1),
+        );
+        limit::step("starting the engine");
+        // The engine starts with the proxy of the settings, so that nothing leaves before it is
+        // told of them.
+        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
+        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy), less_motion) {
+            Ok(engine) => {
+                limit::step("opening the window");
+                app.engine = Some(engine);
+                app.apply_zoom();
+                app.apply_source();
+                app.apply_place();
+                app.restore_tabs();
+            },
+            Err(error) => {
+                eprintln!("preck-shell: {error}");
+                app.problem = Some(error.to_string());
+                if app.script.is_some() {
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                    return (app, exit());
+                }
+            },
+        }
+        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
+        // page does not take the keyboard: the first Tab goes to its first choice.
+        let focus = match app.tabs.active().content {
+            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            Content::Settings => app.set_focus(Focus::Page),
+            Content::Bookmarks => app.set_focus(Focus::Page),
+            Content::History => app.set_focus(Focus::Page),
+            // The report page has the keyboard on its first stop (rule NK2).
+            Content::Report => app.set_focus(Focus::Stop(0)),
+            Content::Downloads => app.set_focus(Focus::Page),
+            _ => Task::none(),
+        };
+        (
+            app,
+            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+        )
+    }
+
+    /// The window as it is before its engine starts, and what the engine is to be given of the
+    /// content blocker. The tests of the window's wiring start here.
+    pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
         limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
         let mut context = settings_window::context();
@@ -116,6 +171,7 @@ impl App {
             hand: Hand::default(),
             tab_scroll: 0.0,
             restore: None,
+            after_restart: None,
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
@@ -127,6 +183,7 @@ impl App {
             ),
             downloads_open: false,
             menu: menu::MenuState::default(),
+            tab_menu: None,
             downloads_said: None,
             options,
         };
@@ -135,62 +192,23 @@ impl App {
         app.apply_proxy();
         app.apply_blocking();
         app.restyle();
-
-        let start = app.choose_start_page();
-        let size = PhysicalSize::new(
-            app.options.size.0,
-            app.options
-                .size
-                .1
-                .saturating_sub(look::CHROME_HEIGHT)
-                .max(1),
-        );
-        limit::step("starting the engine");
-        // The engine starts with the proxy of the settings, so that nothing leaves before it is
-        // told of them.
-        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
-        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy), less_motion) {
-            Ok(engine) => {
-                limit::step("opening the window");
-                app.engine = Some(engine);
-                app.apply_zoom();
-                app.apply_source();
-                app.apply_place();
-                app.restore_tabs();
-            },
-            Err(error) => {
-                eprintln!("preck-shell: {error}");
-                app.problem = Some(error.to_string());
-                if app.script.is_some() {
-                    EXIT_CODE.store(1, Ordering::Relaxed);
-                    return (app, exit());
-                }
-            },
-        }
-        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
-        // page does not take the keyboard: the first Tab goes to its first choice.
-        let focus = match app.tabs.active().content {
-            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
-            Content::Settings => app.set_focus(Focus::Page),
-            Content::Bookmarks => app.set_focus(Focus::Page),
-            Content::History => app.set_focus(Focus::Page),
-            // The report page has the keyboard on its first stop (rule NK2).
-            Content::Report => app.set_focus(Focus::Stop(0)),
-            Content::Downloads => app.set_focus(Focus::Page),
-            _ => Task::none(),
-        };
-        (
-            app,
-            Task::batch([focus, system::theme().map(Message::SystemMode)]),
-        )
+        (app, hook)
     }
 
     /// Decides which page to open, and sets up the script if there is one.
     pub(super) fn choose_start_page(&mut self) -> Url {
-        // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if (self.options.check_tabs || self.options.check_tabs_again) &&
-            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        // The page test of the tabs, or one of the runs after it (`check_tabs.rs`).
+        let tabs_run = if self.options.check_tabs {
+            Some(check_tabs::Run::First)
+        } else if self.options.check_tabs_again {
+            Some(check_tabs::Run::Again)
+        } else if self.options.check_tabs_restarted {
+            Some(check_tabs::Run::Restarted)
+        } else {
+            None
+        };
+        if let Some(run) = tabs_run &&
+            let Err(error) = self.start_tabs_check(run)
         {
             self.problem = Some(error);
             eprintln!(
@@ -316,10 +334,12 @@ impl App {
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): one
         // of them is this window's first tab, and the others are opened round it (rules TB11 and
-        // GR11).
+        // GR11). Not after a restart that the window asked for: then the tabs that were open are
+        // opened beside the first tab, unloaded (`restore_tabs`).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
+            !self.loaded.restarts_with_tabs() &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
             let Some(store) = &self.loaded.store
         {

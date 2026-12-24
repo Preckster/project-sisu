@@ -10,9 +10,11 @@ use http::{HeaderMap, HeaderValue};
 use net::download::{DownloadEvent, DownloadHead};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    CredentialsMode, Referrer, RequestBuilder, RequestPurpose, ServiceWorkersMode,
+    CredentialsMode, Referrer, RequestBuilder, RequestId, RequestPurpose, ServiceWorkersMode,
 };
-use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
+use net_traits::{
+    CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, ResourceThreads,
+};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_constellation::{PrivateSession, PrivateSessionThreads};
 use servo_constellation_traits::EmbedderToConstellationMessage;
@@ -124,6 +126,20 @@ impl NetworkManager {
     }
 }
 
+/// A file on its way that the embedder asked for. Dropping it stops the transfer.
+pub struct FetchedDownload {
+    pub events: Receiver<DownloadEvent>,
+    core: CoreResourceThread,
+    id: RequestId,
+}
+
+impl Drop for FetchedDownload {
+    /// At once, and not at the next chunk, which a server may never send.
+    fn drop(&mut self) {
+        let _ = self.core.send(CoreResourceMsg::Cancel(vec![self.id]));
+    }
+}
+
 /// A file that the embedder asks for itself, as a download (`NetworkManager::fetch_download`):
 /// to resume one that stopped, or to start one again.
 #[derive(Clone, Debug)]
@@ -145,9 +161,9 @@ pub struct DownloadFetch {
 impl NetworkManager {
     /// Asks for a file, with the cookies that the site has for the address, and with nothing of
     /// any page. The answer arrives as events: first [`DownloadEvent::Answer`], then the bytes,
-    /// then `Done` or `Failed`. Dropping the receiver stops the transfer. `Err` says that the
+    /// then `Done` or `Failed`. Dropping the [`FetchedDownload`] stops the transfer. `Err` says that the
     /// address cannot be fetched this way (a `blob:` address).
-    pub fn fetch_download(&self, fetch: DownloadFetch) -> Result<Receiver<DownloadEvent>, String> {
+    pub fn fetch_download(&self, fetch: DownloadFetch) -> Result<FetchedDownload, String> {
         let url = ServoUrl::from_url(fetch.url);
         let requested = url.to_string();
         let origin = url.origin();
@@ -189,12 +205,15 @@ impl NetworkManager {
                     let _ = events.send(DownloadEvent::Failed(
                         "the private session of this download has ended".to_string(),
                     ));
-                    return Ok(receiver);
+                    return Ok(FetchedDownload {
+                        events: receiver,
+                        core: self.public_resource_threads.core_thread.clone(),
+                        id,
+                    });
                 },
             },
             None => self.public_resource_threads.core_thread.clone(),
         };
-        let cancel = core.clone();
         let mut answered = false;
         let callback = GenericCallback::new(move |message: Result<FetchResponseMsg, _>| {
             let event = match message {
@@ -229,10 +248,7 @@ impl NetworkManager {
                 },
                 _ => return,
             };
-            if events.send(event).is_err() {
-                // Nobody reads the file any more.
-                let _ = cancel.send(CoreResourceMsg::Cancel(vec![id]));
-            }
+            let _ = events.send(event);
         })
         .map_err(|error| format!("{error:?}"))?;
         core.send(CoreResourceMsg::Fetch(
@@ -240,6 +256,10 @@ impl NetworkManager {
             FetchChannels::ResponseMsg(callback),
         ))
         .map_err(|error| format!("{error:?}"))?;
-        Ok(receiver)
+        Ok(FetchedDownload {
+            events: receiver,
+            core,
+            id,
+        })
     }
 }
