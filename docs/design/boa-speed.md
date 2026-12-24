@@ -96,7 +96,15 @@ Without the loop both free lists and mimalloc are 1.26 times faster (sum of the 
 | All else: lists of properties and elements, the syntax tree, the compiler, scopes | 64.6% | 72.9% |
 
 - **Free lists only for the collector and the texts would reach 16% of the blocks**, so they cannot be expected to keep most of the gain on real pages.
-- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is being counted.
+- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is written and not yet tested or counted.
+
+**The proposal for Windows, in this order.**
+
+1. **Ask for fewer blocks**, beginning with `few-arguments`. No unsafe code, nothing changes for the collector or the heap, and it should help on every system.
+2. **Then measure again**, on Windows, what the system's heap still costs.
+3. **Only if that is still 5% or more: free lists for the whole program**, with a second review for memory safety first. They weaken a protection: the system's heap makes it hard to foresee which freed block is given out next, and simple lists give the last one back at once. That makes a fault of the kind "used after it was freed" easier to exploit, in all code of the process and not only in Boa. At the least the links of the lists must not lie in the freed blocks, and the lists need an upper limit of memory.
+
+Not known yet: the peak of memory with the lists, and what lists only for the collector and the texts bring on Windows. A run that measures both is waiting for a machine.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
