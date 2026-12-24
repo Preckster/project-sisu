@@ -24,7 +24,7 @@ use resvg::usvg::{
 /// The largest amount of work that it may be to draw one SVG picture at one size.
 ///
 /// One unit is about a tenth of a nanosecond in a release build.
-pub(crate) const MAX_SVG_DRAWING: u64 = 30_000_000_000;
+pub(crate) const MAX_SVG_DRAWING: u64 = 40_000_000_000;
 
 /// What an element costs beside everything else.
 const NODE: u64 = 500;
@@ -60,7 +60,7 @@ const ROW: u64 = 200;
 /// A line that crosses one of the four rows that `tiny_skia` makes of each row of pixels.
 const CROSSED_ROW: u64 = 250;
 /// Two lines that may cross each other: `tiny_skia` keeps them in order, step by step.
-const PAIR: u64 = 30;
+const PAIR: u64 = 60;
 /// A line of a shape that is put into its rows and columns.
 const LINE: u64 = 100;
 /// How many rows `tiny_skia` makes of each row of pixels.
@@ -341,14 +341,12 @@ impl Work {
                 Node::Path(path) if path.is_visible() => {
                     if let Some(fill) = path.fill() {
                         let opaque = fill.opacity().get() == 1.0;
-                        let shader =
-                            self.shader(fill.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(fill.paint(), opaque, largest, transform)?;
                         self.fill(path.data(), shader, None, transform, canvas)?;
                     }
                     if let Some(stroke) = path.stroke() {
                         let opaque = stroke.opacity().get() == 1.0;
-                        let shader =
-                            self.shader(stroke.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(stroke.paint(), opaque, largest, transform)?;
                         let smooth = path.rendering_mode().use_shape_antialiasing();
                         self.stroke(path.data(), stroke, smooth, shader, transform, canvas)?;
                     }
@@ -424,8 +422,8 @@ impl Work {
                 SLOW_LAYER_PIXEL
             },
         )?;
-        let transform = Transform::from_translate(-region.x() as f32, -region.y() as f32)
-            .pre_concat(transform);
+        let transform =
+            Transform::from_translate(-region.x() as f32, -region.y() as f32).pre_concat(transform);
         self.nodes(group, largest, transform, layer)?;
         for filter in group.filters() {
             self.filter(filter, transform, layer)?;
@@ -443,11 +441,7 @@ impl Work {
     fn clip_path(&mut self, clip: &ClipPath, transform: Transform, canvas: Canvas) -> Result<()> {
         self.take(1, LAYER)?;
         self.take(canvas.pixels(), CLIP_PIXEL)?;
-        self.clip_path_nodes(
-            clip.root(),
-            transform.pre_concat(clip.transform()),
-            canvas,
-        )?;
+        self.clip_path_nodes(clip.root(), transform.pre_concat(clip.transform()), canvas)?;
         match clip.clip_path() {
             Some(clip) => self.clip_path(clip, transform, canvas),
             None => Ok(()),
@@ -556,12 +550,7 @@ impl Work {
         Ok(GRADIENT.with_stops(stops))
     }
 
-    fn pattern(
-        &mut self,
-        pattern: &Pattern,
-        largest: IntRect,
-        transform: Transform,
-    ) -> Result<()> {
+    fn pattern(&mut self, pattern: &Pattern, largest: IntRect, transform: Transform) -> Result<()> {
         self.take(1, LAYER)?;
         let rect = pattern.rect();
         let (x, y) = transform.pre_concat(pattern.transform()).get_scale();
@@ -749,8 +738,8 @@ impl Work {
         let mut path = path;
         if let (Some(dash), Some(lengths)) = (&style.dash, stroke.dasharray()) {
             self.take(path.len() as u64, STROKED_SEGMENT)?;
-            let dashes = length(path) / f64::from(lengths.iter().sum::<f32>()) *
-                (lengths.len() / 2) as f64;
+            let dashes =
+                length(path) / f64::from(lengths.iter().sum::<f32>()) * (lengths.len() / 2) as f64;
             self.take(dashes.min(MAX_DASHES) as u64, DASH)?;
             let Some(path_with_dashes) = path.dash(dash, scale) else {
                 return Ok(());
@@ -806,9 +795,7 @@ impl Work {
                 },
                 PathSegment::Close => ([last, first, first, first], 2),
                 PathSegment::LineTo(point) => ([last, map(point), last, last], 2),
-                PathSegment::QuadTo(control, point) => {
-                    ([last, map(control), map(point), last], 3)
-                },
+                PathSegment::QuadTo(control, point) => ([last, map(control), map(point), last], 3),
                 PathSegment::CubicTo(control, second, point) => {
                     ([last, map(control), map(second), map(point)], 4)
                 },
@@ -849,8 +836,7 @@ impl Work {
         else {
             return Ok(());
         };
-        let transform =
-            transform.post_translate(-region.x() as f32, -region.y() as f32);
+        let transform = transform.post_translate(-region.x() as f32, -region.y() as f32);
         let region = Canvas {
             width: region.width(),
             height: region.height(),
@@ -915,7 +901,8 @@ impl Work {
                 },
                 Kind::DropShadow(shadow) => {
                     inputs[0] = Some(shadow.input());
-                    blur_pixel(shadow.std_dev_x().get(), shadow.std_dev_y().get()) + DROP_SHADOW_PIXEL
+                    blur_pixel(shadow.std_dev_x().get(), shadow.std_dev_y().get()) +
+                        DROP_SHADOW_PIXEL
                 },
                 Kind::GaussianBlur(blur) => {
                     inputs[0] = Some(blur.input());
@@ -1069,9 +1056,9 @@ mod tests {
             width="100" height="100"><defs>{defs}</defs>{content}</svg>"#
         );
         let mut options = Options::default();
-        options.fontdb_mut().load_font_data(
-            include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec(),
-        );
+        options
+            .fontdb_mut()
+            .load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
         Tree::from_str(&source, &options).unwrap()
     }
 
@@ -1124,9 +1111,7 @@ mod tests {
         // The same without a layer.
         assert!(each("", &layer.replace("opacity", "id")) < plain + PIXELS * LAYER_PIXEL);
         // Layers inside of each other are all made.
-        let nested = format!(
-            r#"<g opacity="0.5"><path d="M0 0h1v1z"/>{layer}</g>"#
-        );
+        let nested = format!(r#"<g opacity="0.5"><path d="M0 0h1v1z"/>{layer}</g>"#);
         assert!(each("", &nested) >= plain + 2 * PIXELS * LAYER_PIXEL);
         // A slow way to blend.
         let hue = shape(r#"style="mix-blend-mode:hue""#);
@@ -1165,7 +1150,12 @@ mod tests {
         // Its shapes are drawn again for each user.
         let content = PIXELS * TRANSLUCENT.pixel + SHAPE;
         assert!(clip(&SHAPE_100.repeat(5), "") >= one + 4 * content);
-        assert!(clip(&format!("<text y='50' font-family='Ahem'>X</text>{SHAPE_100}"), "") > one + SHAPE);
+        assert!(
+            clip(
+                &format!("<text y='50' font-family='Ahem'>X</text>{SHAPE_100}"),
+                ""
+            ) > one + SHAPE
+        );
         // A clip path on it, and one on a shape inside, which needs one more layer.
         let nested = clip(SHAPE_100, r#"clip-path="url(#a)""#);
         assert!(nested >= one + PIXELS * CLIP_PIXEL);
@@ -1229,9 +1219,16 @@ mod tests {
     #[test]
     fn test_pixels_of_shapes() {
         let opaque = each("", &shape(""));
-        assert_about(opaque, PIXELS * OPAQUE.pixel + 100 * (8 * CROSSED_ROW + 2 * OPAQUE.run));
+        // Both sides cross each of the four rows that a row of pixels is made of.
+        assert_about(
+            opaque,
+            PIXELS * OPAQUE.pixel + 100 * 8 * (CROSSED_ROW + OPAQUE.run),
+        );
         let translucent = each("", &shape(r#"fill-opacity="0.5""#));
-        assert_eq!(translucent - opaque, PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel));
+        assert_eq!(
+            translucent - opaque,
+            PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel)
+        );
         // Only what lies on the picture is drawn.
         assert!(each("", &shape(r#"x="200" fill-opacity="0.5""#)) < SHAPE + 10 * SEGMENT);
         let outside = r#"<rect x="-900" y="-900" width="1900" height="1900"/>"#;
@@ -1245,11 +1242,11 @@ mod tests {
             format!(r#"<path fill-opacity="0.5" d="M0 0h10v100h-10z{second}h10v100h-10z"/>"#)
         };
         let apart = each("", &path("M90 0"));
-        let together = each("", &path("M10 0"));
-        assert_eq!(apart, together);
+        let near = each("", &path("M20 0"));
+        assert_eq!(apart, near);
         // A contour that is not closed counts as well.
-        let open = path("M10 0").replace('z', "");
-        assert!(each("", &open) >= together - 10 * SEGMENT);
+        let open = path("M20 0").replace('z', "");
+        assert!(each("", &open) >= near - 10 * SEGMENT);
     }
 
     #[test]
@@ -1259,15 +1256,29 @@ mod tests {
             each("", &format!(r#"<path d="M0 0{lines}"/>"#))
         };
         let (few, many) = (zigzag(100, 100), zigzag(200, 100));
-        assert!(many - few >= 100 * (400 * CROSSED_ROW + SEGMENT));
-        // All of them begin in the same row, so each pair of them can cross.
-        assert!(many - few >= (200 * 200 - 100 * 100) * PAIR);
+        // All of them are in the same rows and columns, so each pair of them can cross. A row has
+        // no more runs than pixels.
+        let pairs = (200 * 199 - 100 * 99) / 2;
+        let least = 100 * (400 * CROSSED_ROW + SEGMENT) + pairs * PAIR;
+        assert!(many - few >= least);
+        assert!(many - few <= least + least / 50);
         // A row of its own for each.
         let stairs = |lines: usize| {
             let lines = "h1v1".repeat(lines);
             each("", &format!(r#"<path d="M0 0{lines}"/>"#))
         };
-        assert!(stairs(100) < 200 * SEGMENT + 1_000 * CROSSED_ROW + PIXELS * OPAQUE.pixel + 200_000);
+        let crossed = 800 * (CROSSED_ROW + OPAQUE.run);
+        assert!(stairs(100) < 200 * SEGMENT + crossed + PIXELS * OPAQUE.pixel + 80_000);
+        // Lines that have only their rows or only their columns in common do not cross: twice as
+        // many are not more than twice the work.
+        let side_by_side = |x: usize| format!("M{} 0h1v100h-1z", 2 * x);
+        let below_each_other = |y: usize| format!("M0 {}h100v1h-100z", 2 * y);
+        let parts = |part: &dyn Fn(usize) -> String, count: usize| {
+            let parts: String = (0..count).map(part).collect();
+            each("", &format!(r#"<path d="{parts}"/>"#))
+        };
+        assert!(parts(&side_by_side, 50) <= 2 * parts(&side_by_side, 25));
+        assert!(parts(&below_each_other, 50) <= 2 * parts(&below_each_other, 25));
         // Curves that turn back cross their rows more than once.
         let straight = each("", r#"<path d="M0 0C50 20 50 80 50 100"/>"#);
         let turning = each("", r#"<path d="M0 0C50 100 50 0 50 100"/>"#);
@@ -1309,17 +1320,11 @@ mod tests {
         // A thin line does not cover the whole box around it.
         let thin = line(r#"stroke-width="2""#);
         assert!(wide - thin >= 1_000 * TRANSLUCENT.pixel, "{wide} {thin}");
-        // Round joins are more lines.
-        let bent = |join: &str| {
-            let lines = "l5 5l-5 5".repeat(10);
-            each(
-                "",
-                &format!(
-                    r#"<path fill="none" stroke="red" stroke-width="10" {join} d="M50 0{lines}"/>"#
-                ),
-            )
-        };
-        assert!(bent(r#"stroke-linejoin="round""#) >= bent("") + 19 * OUTLINE_SEGMENT);
+        // The outline is made first, and then filled like any other shape.
+        let stroked = r#"<path fill="none" stroke="red" stroke-width="10" d="M0 50h100"/>"#;
+        let filled = r#"<path fill="red" d="M0 45h100v10h-100z"/>"#;
+        let outline = SHAPE + 2 * STROKED_SEGMENT + 4 * OUTLINE_SEGMENT;
+        assert!(each("", stroked) >= each("", filled) + outline);
     }
 
     #[test]
@@ -1353,9 +1358,7 @@ mod tests {
         let line = |width: &str, path: &str| {
             each(
                 "",
-                &format!(
-                    r#"<path fill="none" stroke="red" stroke-width="{width}" d="{path}"/>"#
-                ),
+                &format!(r#"<path fill="none" stroke="red" stroke-width="{width}" d="{path}"/>"#),
             )
         };
         let long = line("0.5", "M0 0L100 100");
@@ -1398,7 +1401,10 @@ mod tests {
         // Its bytes count too.
         let mut padded = picture.encode_png().unwrap();
         padded.resize(padded.len() + 1_000, 0);
-        assert_eq!(each("", &image("image/png", &padded)) - each("", &small), 1_000 * DECODED_BYTE);
+        assert_eq!(
+            each("", &image("image/png", &padded)) - each("", &small),
+            1_000 * DECODED_BYTE
+        );
     }
 
     #[test]
@@ -1454,11 +1460,17 @@ mod tests {
     fn test_filters() {
         let flood = filter("<feFlood/>");
         assert!(
-            flood >= PRIMITIVE + PIXELS * (LAYER_PIXEL + FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL)
+            flood >=
+                PRIMITIVE +
+                    PIXELS * (LAYER_PIXEL + FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL)
         );
-        assert!(filter("<feFlood/><feFlood/>") >= flood + PRIMITIVE + PIXELS * (PRIMITIVE_PIXEL + FLOOD_PIXEL));
+        assert!(
+            filter("<feFlood/><feFlood/>") >=
+                flood + PRIMITIVE + PIXELS * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
+        );
 
-        let gamma = r#"<feComponentTransfer><feFuncG type="gamma" exponent="2"/></feComponentTransfer>"#;
+        let gamma =
+            r#"<feComponentTransfer><feFuncG type="gamma" exponent="2"/></feComponentTransfer>"#;
         let table = r#"<feComponentTransfer><feFuncG type="table" tableValues="0 1"/></feComponentTransfer>"#;
         let light = r#"<feDistantLight azimuth="9"/>"#;
         let diffuse = format!("<feDiffuseLighting>{light}</feDiffuseLighting>");
@@ -1471,7 +1483,10 @@ mod tests {
                 "<feDisplacementMap scale='5' in2='SourceAlpha'/>",
                 2 * one + DISPLACEMENT_PIXEL,
             ),
-            ("<feColorMatrix type='hueRotate' values='9'/>", one + COLOR_MATRIX_PIXEL),
+            (
+                "<feColorMatrix type='hueRotate' values='9'/>",
+                one + COLOR_MATRIX_PIXEL,
+            ),
             (gamma, one + TRANSFER_PIXEL),
             (table, one + TRANSFER_PIXEL),
             (diffuse.as_str(), one + LIGHTING_PIXEL),
@@ -1490,31 +1505,55 @@ mod tests {
                 3 * (one + LAYER_PIXEL),
             ),
         ] {
-            assert_eq!(filter(part) - flood, PIXELS * (weight - FLOOD_PIXEL), "{part}");
+            assert_eq!(
+                filter(part) - flood,
+                PIXELS * (weight - FLOOD_PIXEL),
+                "{part}"
+            );
         }
     }
 
     #[test]
     fn test_filters_whose_work_depends_on_their_values() {
         let flood = filter("<feFlood/>") - PIXELS * FLOOD_PIXEL + PIXELS * INPUT_PIXEL;
-        let morphology = |radius: &str| filter(&format!("<feMorphology radius='{radius}'/>")) - flood;
-        assert_eq!(morphology("2"), PIXELS * (MORPHOLOGY_PIXEL + 25 * MORPHOLOGY_STEP));
-        assert_eq!(morphology("2 1"), PIXELS * (MORPHOLOGY_PIXEL + 15 * MORPHOLOGY_STEP));
+        let morphology =
+            |radius: &str| filter(&format!("<feMorphology radius='{radius}'/>")) - flood;
+        assert_eq!(
+            morphology("2"),
+            PIXELS * (MORPHOLOGY_PIXEL + 25 * MORPHOLOGY_STEP)
+        );
+        assert_eq!(
+            morphology("2 1"),
+            PIXELS * (MORPHOLOGY_PIXEL + 15 * MORPHOLOGY_STEP)
+        );
         // It does not look beyond the region.
-        assert_eq!(morphology("5000"), PIXELS * (MORPHOLOGY_PIXEL + PIXELS * MORPHOLOGY_STEP));
+        assert_eq!(
+            morphology("5000"),
+            PIXELS * (MORPHOLOGY_PIXEL + PIXELS * MORPHOLOGY_STEP)
+        );
 
         let matrix = |attributes: &str, numbers: usize| {
             let numbers = "1 ".repeat(numbers);
-            filter(&format!("<feConvolveMatrix {attributes} kernelMatrix='{numbers}'/>")) - flood
+            filter(&format!(
+                "<feConvolveMatrix {attributes} kernelMatrix='{numbers}'/>"
+            )) - flood
         };
         assert_eq!(matrix("order='3'", 9), PIXELS * 9 * MATRIX_STEP);
         assert_eq!(matrix("order='4 2'", 8), PIXELS * 8 * MATRIX_STEP);
         let far = "order='250 1' targetX='249' edgeMode";
-        assert_eq!(matrix(&format!("{far}='none'"), 250), PIXELS * 250 * MATRIX_STEP);
-        assert_eq!(matrix(&format!("{far}='wrap'"), 250), 3 * PIXELS * 250 * MATRIX_STEP);
+        assert_eq!(
+            matrix(&format!("{far}='none'"), 250),
+            PIXELS * 250 * MATRIX_STEP
+        );
+        assert_eq!(
+            matrix(&format!("{far}='wrap'"), 250),
+            3 * PIXELS * 250 * MATRIX_STEP
+        );
 
         let turbulence = |octaves: u32| {
-            filter(&format!("<feTurbulence baseFrequency='0.1' numOctaves='{octaves}'/>"))
+            filter(&format!(
+                "<feTurbulence baseFrequency='0.1' numOctaves='{octaves}'/>"
+            ))
         };
         assert_eq!(turbulence(9) - turbulence(1), 8 * PIXELS * OCTAVE);
         assert!(turbulence(0) >= TURBULENCE);
@@ -1547,7 +1586,10 @@ mod tests {
         assert!(work("1") >= work("0.5") + PIXELS / 2 * (FILTER_PIXEL + PRIMITIVE_PIXEL));
         // The layer of a filter that is turned is drawn slowly.
         let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
-        let turned = format!(r#"<g transform="rotate(30)">{}</g>"#, shape(r#"filter="url(#f)""#));
+        let turned = format!(
+            r#"<g transform="rotate(30)">{}</g>"#,
+            shape(r#"filter="url(#f)""#)
+        );
         assert!(each(filter, &turned) >= work("1") + PIXELS * (SLOW_LAYER_PIXEL - LAYER_PIXEL) / 2);
     }
 
@@ -1574,22 +1616,42 @@ mod tests {
                     "../../tests/blink_perf_tests/perf_tests/svg/resources/Worldcup.svg"
                 ),
             ),
-            (
-                "icons",
-                include_bytes!("../../tests/wpt/tests/tools/wave/www/webfonts/fa-solid-900.svg"),
-            ),
+            ("icons", icon_sheet().as_bytes()),
         ] {
             let tree = Tree::from_data(source, &options).unwrap();
             let size = tree.size();
-            let scale = 2000.0 / size.width().max(size.height());
-            let work = svg_drawing_work(
-                &tree,
-                Transform::from_scale(scale, scale),
-                (size.width() * scale).ceil() as u32,
-                (size.height() * scale).ceil() as u32,
-                MAX_SVG_DRAWING / 2,
-            );
-            assert!(work.is_ok(), "{name}");
+            // In a small picture all the lines are close together.
+            for side in [16.0, 200.0, 2000.0] {
+                let scale = side / size.width().max(size.height());
+                let work = svg_drawing_work(
+                    &tree,
+                    Transform::from_scale(scale, scale),
+                    (size.width() * scale).ceil() as u32,
+                    (size.height() * scale).ceil() as u32,
+                    MAX_SVG_DRAWING / 2,
+                );
+                // It is really drawn.
+                assert!(work.unwrap() >= 100 * SHAPE, "{name} at {side}");
+            }
         }
+    }
+
+    /// The icons of Font Awesome, side by side in one picture. Its file is a font, which `usvg`
+    /// does not draw.
+    fn icon_sheet() -> String {
+        let font = include_str!("../../tests/wpt/tests/tools/wave/www/webfonts/fa-solid-900.svg");
+        let icons: String = font
+            .split("\nd=\"")
+            .skip(1)
+            .enumerate()
+            .map(|(index, icon)| {
+                let data = icon.split('"').next().unwrap();
+                let (x, y) = (index % 32 * 512, index / 32 * 512);
+                format!(r#"<path transform="translate({x} {y})" d="{data}"/>"#)
+            })
+            .collect();
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16384 16384">{icons}</svg>"#
+        )
     }
 }

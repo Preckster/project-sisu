@@ -964,12 +964,7 @@ impl ImageCacheStore {
                 self.evict_image_from_keycache(image_id, device_size);
                 // Nothing will come of this rasterization any more. Whoever waits for it would wait
                 // forever, and hold up screenshots and its own next picture.
-                notify_rasterization_listeners(
-                    entry.listeners,
-                    *image_id,
-                    *device_size,
-                    &mut None,
-                );
+                notify_rasterization_listeners(entry.listeners, *image_id, *device_size, &mut None);
             }
         } else {
             // If there is no corresponding rasterized_vector_image result,
