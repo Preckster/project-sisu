@@ -124,6 +124,7 @@ pub type BackpressureListener = watch::Receiver<u64>;
 #[derive(Debug, Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
+    session_ended: AtomicBool,
     notify: Arc<Notify>,
     /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
     kept_for_download: AtomicBool,
@@ -162,6 +163,17 @@ impl CancellationListener {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.notify.notify_waiters();
+    }
+
+    /// Cancel because the private session of the request is over. A body that is cut off by
+    /// this ends in a network error, so that a download is not taken for a whole file.
+    pub(crate) fn end_session(&self) {
+        self.session_ended.store(true, Ordering::Relaxed);
+        self.cancel();
+    }
+
+    fn session_ended(&self) -> bool {
+        self.session_ended.load(Ordering::Relaxed)
     }
 }
 
@@ -982,6 +994,9 @@ async fn wait_for_response(
                 },
                 Some(Data::Cancelled) => {
                     response.aborted.store(true, Ordering::Release);
+                    if context.cancellation_listener.session_ended() {
+                        response.set_network_error(NetworkError::LoadCancelled);
+                    }
                     break;
                 },
 

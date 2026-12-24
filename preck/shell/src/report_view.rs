@@ -16,12 +16,14 @@
 
 use iced::advanced::widget;
 use iced::widget::{
-    button, checkbox, column, container, radio, row, scrollable, text, text_editor, text_input,
+    button, column, container, radio, row, scrollable, text, text_editor, text_input,
 };
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
+use crate::check_box::check_box;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
 use crate::{fonts, look};
@@ -84,10 +86,28 @@ fn stop<'a, M: 'a>(
     body: impl Into<Element<'a, M>>,
     focus: Option<usize>,
 ) -> Element<'a, M> {
-    container(container(body).id(stop_id(index)))
-        .padding(look::RING_WIDTH + look::RING_GAP)
+    stop_box(index, body)
         .style(paint.ring(focus == Some(index)))
         .into()
+}
+
+/// A stop that is a text field: its ring is there after a click too.
+fn field_stop<'a, M: 'a>(
+    paint: Paint,
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+    focus: Option<usize>,
+) -> Element<'a, M> {
+    stop_box(index, body)
+        .style(paint.field_ring(focus == Some(index)))
+        .into()
+}
+
+fn stop_box<'a, M: 'a>(
+    index: usize,
+    body: impl Into<Element<'a, M>>,
+) -> iced::widget::Container<'a, M> {
+    container(container(body).id(stop_id(index))).padding(look::RING_WIDTH + look::RING_GAP)
 }
 
 /// The page: the heading, the sentences, then the parts in the order of doing (NK4): what goes
@@ -100,6 +120,7 @@ pub fn page<'a, M: Clone + 'a>(
     focus: Option<usize>,
     report: &'a text_editor::Content,
     handlers: Handlers<M>,
+    scale: f32,
 ) -> Element<'a, M> {
     let Handlers {
         choose,
@@ -146,7 +167,7 @@ pub fn page<'a, M: Clone + 'a>(
                 body = body.push(
                     column![
                         text(words::REP_DESCRIBE).size(look::TEXT).font(fonts::BOLD),
-                        stop(
+                        field_stop(
                             paint,
                             index,
                             text_input("", &screen.description)
@@ -179,12 +200,7 @@ pub fn page<'a, M: Clone + 'a>(
                 part = part.push(stop(
                     paint,
                     index,
-                    checkbox(ticked)
-                        .label(which.words())
-                        .size(look::SMALL_TARGET)
-                        .text_size(look::TEXT)
-                        .style(paint.checkbox())
-                        .on_toggle(move |_| tick(which)),
+                    check_box(paint, scale, ticked, which.words(), move |_| tick(which)),
                     focus,
                 ));
                 body = body.push(part);
@@ -193,7 +209,7 @@ pub fn page<'a, M: Clone + 'a>(
                 body = body.push(
                     column![
                         text(words::REP_TEXT).size(look::TEXT).font(fonts::BOLD),
-                        stop(
+                        field_stop(
                             paint,
                             index,
                             text_editor(report)
@@ -237,17 +253,18 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
 
-    scrollable(
-        container(
-            container(body)
-                .max_width(look::PAGE_COLUMN)
-                .id(widget::Id::new(REPORT_ID)),
+    repainted(
+        scrollable(
+            container(
+                container(body)
+                    .max_width(look::PAGE_COLUMN)
+                    .id(widget::Id::new(REPORT_ID)),
+            )
+            .padding(look::PAGE_PADDING)
+            .width(Fill),
         )
-        .padding(look::PAGE_PADDING)
-        .width(Fill),
+        .id(scroll_id())
+        .width(Fill)
+        .height(Fill),
     )
-    .id(scroll_id())
-    .width(Fill)
-    .height(Fill)
-    .into()
 }

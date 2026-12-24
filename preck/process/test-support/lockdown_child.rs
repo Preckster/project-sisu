@@ -21,7 +21,7 @@ mod linux {
 
     use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
+    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, THREAD_VARIABLE, Tries};
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -355,6 +355,65 @@ mod linux {
         report
     }
 
+    /// Calls that are not on the allow list of issue #935 and that the test lockdown does not
+    /// refuse, one of them with every signal blocked; one that it refuses; and a thread with a
+    /// name, whose calls are on the list.
+    fn make_unlisted_calls(path: &str) -> Vec<String> {
+        // Both calls return more than 0 when the kernel runs them; a call that was answered in
+        // its place returns 0 or an error.
+        let answer = |what: &str, value: libc::c_int| {
+            if value > 0 {
+                format!("{what}: ran")
+            } else {
+                format!(
+                    "{what}: returned {value} ({})",
+                    std::io::Error::last_os_error()
+                )
+            }
+        };
+        // SAFETY: these take only numbers.
+        let group = || unsafe { libc::getpgid(0) };
+        let mut report = vec![answer("getpgid", group())];
+        // SAFETY: as above.
+        report.push(answer("prctl get dumpable", unsafe {
+            libc::prctl(libc::PR_GET_DUMPABLE)
+        }));
+        // SAFETY: the sets are valid places, and the old one is put back.
+        let blocked = unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            let mut old: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
+            let blocked = group();
+            libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+            blocked
+        };
+        report.push(answer("getpgid with signals blocked", blocked));
+        report.push(result("open", std::fs::File::open(path).map(|_| ())));
+        report.push(result(
+            "a thread",
+            std::thread::Builder::new()
+                .name("named".to_owned())
+                .spawn(|| ())
+                .and_then(|thread| {
+                    thread
+                        .join()
+                        .map_err(|_| std::io::Error::other("it panicked"))
+                }),
+        ));
+        // A new process, which is not on the list, though a new thread is.
+        // SAFETY: the new process ends at once, with a call that is safe after `fork`.
+        let made = unsafe { libc::fork() };
+        if made == 0 {
+            // SAFETY: as above.
+            unsafe { libc::_exit(0) };
+        }
+        // SAFETY: `made` is the process that was just made; no place for the status is given.
+        let waited = unsafe { libc::waitpid(made, std::ptr::null_mut(), 0) };
+        report.push(format!("a process: {}", made > 0 && waited == made));
+        report
+    }
+
     /// For the test's control: the same child with nothing taken from it.
     struct NoLockdown;
 
@@ -386,6 +445,14 @@ mod linux {
         } else {
             &lockdown
         };
+        if std::env::var_os(THREAD_VARIABLE).is_some() {
+            // It lives as long as the process.
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::park();
+                }
+            });
+        }
         let bootstrap = match enter_with::<Tries>(token, Some(lockdown)) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
@@ -395,6 +462,11 @@ mod linux {
         };
         let tries = bootstrap.started().expect("the launcher is still there");
 
+        if tries.unlisted {
+            let report = make_unlisted_calls(&tries.path);
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
         if let Some(look) = &tries.look {
             let report = look_for(look);
             tries.reply.send(report).expect("the test is still there");

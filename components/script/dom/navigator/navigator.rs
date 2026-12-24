@@ -18,7 +18,7 @@ use js::rust::MutableHandleValue;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     CredentialsMode, Destination, RequestBuilder, RequestId, RequestMode,
-    is_cors_safelisted_request_content_type,
+    is_cors_safelisted_request_header,
 };
 use net_traits::{FetchMetadata, NetworkError, ResourceFetchTiming};
 use regex::Regex;
@@ -581,8 +581,9 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
                 cors_mode = RequestMode::CorsMode;
                 // If contentType value is a CORS-safelisted request-header value for the Content-Type header,
                 // set corsMode to "no-cors".
-                if is_cors_safelisted_request_content_type(
-                    content_type.as_bytes(cx.no_gc()).deref(),
+                if is_cors_safelisted_request_header(
+                    &header::CONTENT_TYPE,
+                    &content_type.as_bytes(cx.no_gc()).deref(),
                 ) {
                     cors_mode = RequestMode::NoCors;
                 }
@@ -605,6 +606,8 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
         .mode(cors_mode)
         .destination(Destination::None)
         .with_global_scope(&global)
+        // With mode "cors", a header that is not safelisted needs a preflight first.
+        .unsafe_request(true)
         .method(http::Method::POST)
         .body(request_body)
         .keep_alive(true)

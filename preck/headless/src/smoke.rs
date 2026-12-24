@@ -82,8 +82,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     }
     let server = Server::start(&options.pages_dir)?;
     let mut results = Vec::new();
+    // Each check is run as the argument of `report`, so the time since the line before is its own.
+    let mut since = Instant::now();
     let mut report = |result: CheckResult| {
-        print_result(&result);
+        println!("{}", result_line(&result, lap(&mut since, Instant::now())));
+        print_problems(&result);
         results.push(result);
     };
 
@@ -94,6 +97,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    report(check_frame_of_another_site_hears_unasked(
+        &server,
+        &options.load,
+    ));
     report(check_page_left_while_frames_load(&server, &options.load));
     report(check_scripts_of_frames_left_while_loading(
         &server,
@@ -1103,6 +1110,48 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame of another site hears that it came into view although nothing asks the browser for
+/// anything meanwhile (issue #711): being told so is reason enough for it to update its
+/// rendering. Only the server is watched, as every question to the browser over WebDriver updates
+/// the rendering of all frames.
+fn check_frame_of_another_site_hears_unasked(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame of another site hears that it came into view, unasked".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/unasked-frame.html");
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            let deadline = Instant::now() + PAGE_PATIENCE;
+            loop {
+                let heard = server
+                    .hits()
+                    .iter()
+                    .any(|hit| hit.path == "/unasked-frame-in-view");
+                if heard || Instant::now() >= deadline {
+                    break heard;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(true) => {},
+        Ok(false) => result
+            .problems
+            .push("the frame never said that its text was in view".to_owned()),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    result
+}
+
 /// A page that is left while its frames load does not crash, and the frames that arrive then are
 /// still frames of that page (issue #659): after Back, a frame of the page's origin and one of
 /// another site see the page as their parent, and `frame-ancestors 'none'` still refuses a frame.
@@ -1272,8 +1321,7 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses. On Windows each load
-            // from `localhost`, the other site, takes some seconds more.
+            // The page takes about 25 seconds by its own delays and pauses.
             let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
@@ -1333,14 +1381,20 @@ fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -
     result
 }
 
-fn print_result(result: &CheckResult) {
-    if result.passed() {
-        println!("ok    {}", result.name);
-    } else {
-        println!("FAIL  {}", result.name);
-        for problem in &result.problems {
-            println!("        {problem}");
-        }
+/// The time since `since`, which becomes `now`: the next time is counted from here.
+fn lap(since: &mut Instant, now: Instant) -> Duration {
+    now.duration_since(std::mem::replace(since, now))
+}
+
+/// The line of a check, with the time that it took.
+fn result_line(result: &CheckResult, took: Duration) -> String {
+    let mark = if result.passed() { "ok  " } else { "FAIL" };
+    format!("{mark}  {} ({:.1} s)", result.name, took.as_secs_f32())
+}
+
+fn print_problems(result: &CheckResult) {
+    for problem in &result.problems {
+        println!("        {problem}");
     }
 }
 
@@ -1932,6 +1986,21 @@ fn visit_twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_says_how_long_its_own_check_took() {
+        let start = Instant::now();
+        let mut since = start;
+        let first = lap(&mut since, start + Duration::from_millis(1500));
+        let second = lap(&mut since, start + Duration::from_millis(1750));
+        let mut result = CheckResult {
+            name: "a.html".to_owned(),
+            problems: Vec::new(),
+        };
+        assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
+        result.problems.push("broken".to_owned());
+        assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
 
     #[test]
     fn parses_probe_state() {

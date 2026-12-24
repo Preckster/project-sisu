@@ -207,6 +207,9 @@ pub struct StorageProxyMap {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ClientStorageThreadMessage {
+    /// Drop every database that private pages made; their session has ended. Only the
+    /// constellation sends this, and only to the thread of private pages.
+    EndPrivateSession,
     ObtainBottleMap {
         storage_type: StorageType,
         webview: Option<WebViewId>,
