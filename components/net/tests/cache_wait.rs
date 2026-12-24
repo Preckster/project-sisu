@@ -640,3 +640,13 @@ fn test_chunks_that_break_off_over_tls_are_a_failure() {
     let (response, _) = first.recv_timeout(WAIT).expect("the load did not end");
     assert!(response.actual_response().aborted.load(Ordering::Acquire));
 }
+
+/// So is a length that was not reached.
+#[test]
+fn test_a_length_that_is_not_reached_over_tls_is_a_failure() {
+    let (server, context) = unclosed_server("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n", "some");
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    let (response, _) = first.recv_timeout(WAIT).expect("the load did not end");
+    assert!(response.actual_response().aborted.load(Ordering::Acquire));
+}
