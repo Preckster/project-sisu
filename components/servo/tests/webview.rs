@@ -1063,7 +1063,8 @@ fn test_refused_svg_pictures_are_named_in_the_console() {
                 <path id='l0' d='M0 0h1v1z'/>{groups}</svg>"
         )
     };
-    let address = |name: &str| format!("data:image/svg%2Bxml,{}", picture(name).replace('%', "%25"));
+    let address =
+        |name: &str| format!("data:image/svg%2Bxml,{}", picture(name).replace('%', "%25"));
     let page = format!(
         "data:text/html,<!doctype html><img src=\"{}\">\
             <div style=\"width:9px;height:9px;background:url(&quot;{}&quot;)\"></div>{}",

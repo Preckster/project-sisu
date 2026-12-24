@@ -1804,7 +1804,9 @@ mod test {
                 .map(|level| {
                     let below = format!(r#"mask="url(#m{})""#, level - 1);
                     let (outer, inner) = if own { (&*below, "") } else { ("", &*below) };
-                    format!(r#"<mask id="m{level}" {outer}><rect width="1" height="1" {inner}/></mask>"#)
+                    format!(
+                        r#"<mask id="m{level}" {outer}><rect width="1" height="1" {inner}/></mask>"#
+                    )
                 })
                 .collect();
             let first = r#"<mask id="m0"><rect width="1" height="1"/></mask>"#;
