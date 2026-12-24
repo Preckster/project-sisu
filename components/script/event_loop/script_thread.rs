@@ -154,6 +154,7 @@ use crate::dom::document::{
 };
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::html::embedded_content::htmlmediaelement::{HTMLMediaElement, MediaElementWeakRef};
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
@@ -386,6 +387,9 @@ pub struct ScriptThread {
     js_runtime: Rc<Runtime>,
 
     mutation_observers: Rc<ScriptMutationObservers>,
+
+    /// The media elements that have asked for a player (issue #797).
+    media_elements: DomRefCell<Vec<MediaElementWeakRef>>,
 
     /// A handle to the WebGL thread
     #[no_trace]
@@ -639,6 +643,29 @@ impl ScriptThread {
     pub(crate) fn prepare_for_shutdown() {
         with_script_thread(|script_thread| {
             script_thread.prepare_for_shutdown_inner();
+        })
+    }
+
+    pub(crate) fn add_media_element(element: &HTMLMediaElement) {
+        with_script_thread(|script_thread| {
+            script_thread
+                .media_elements
+                .borrow_mut()
+                .push(MediaElementWeakRef::new(element))
+        })
+    }
+
+    /// The media elements that have asked for a player and are not collected.
+    pub(crate) fn media_elements() -> Vec<DomRoot<HTMLMediaElement>> {
+        with_script_thread(|script_thread| {
+            let mut elements = Vec::new();
+            script_thread.media_elements.borrow_mut().retain(|weak| {
+                let element = weak.root();
+                let alive = element.is_some();
+                elements.extend(element);
+                alive
+            });
+            elements
         })
     }
 
@@ -1061,6 +1088,7 @@ impl ScriptThread {
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
+                    media_elements: Default::default(),
                     system_font_service: SystemFontServiceProxy::new(&state.system_font_service),
                     #[cfg(feature = "webgl")]
                     webgl_chan: state.webgl_chan,
@@ -1413,6 +1441,8 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            // A media element that waits for a player may have been scrolled into view.
+            HTMLMediaElement::wake_what_came_into_view(cx, &document);
             updated_documents.push(DomRoot::from_ref(&*document));
 
             // > 23. For each doc of docs, process top layer removals given doc.

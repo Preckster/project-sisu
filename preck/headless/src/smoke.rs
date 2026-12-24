@@ -43,10 +43,9 @@ use crate::shell::{
 use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
-/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
-/// in seven turns of 1.5 seconds.
-const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+/// it. A page that is right at once costs none of it. The longest honest one is
+/// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
+const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -162,6 +161,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
+    // The built programs on Windows have no GStreamer.
+    #[cfg(not(windows))]
+    report(check_click_on_a_video(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         #[cfg(target_os = "linux")]
@@ -476,6 +478,52 @@ fn check_webdriver_cookies(server: &Server, options: &LoadOptions) -> CheckResul
             .push(format!("the first process refused: {refusals:?}"));
     }
     result
+}
+
+/// What a person clicks is played although every media player is taken (issue #797). Only a
+/// real click gives the page the activation that this needs, so WebDriver makes it.
+#[cfg(not(windows))]
+fn check_click_on_a_video(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clicked video plays when every player is taken".to_owned(),
+        problems: Vec::new(),
+    };
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = click_on_a_video(&mut run.client, server);
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(said) if said == "media click: all right" || said == "nothing is decoded here" => {},
+        Ok(said) => result.problems.push(format!("the page said {said:?}")),
+        Err(error) => result.problems.push(format!("the click failed: {error}")),
+    }
+    result
+}
+
+/// Loads `media-click.html`, clicks its button and returns what the page says then.
+#[cfg(not(windows))]
+fn click_on_a_video(client: &mut Client, server: &Server) -> Result<String> {
+    client.navigate(&server.url("/media-click.html"))?;
+    let out = client.find_element("#out")?;
+    let button = client.find_element("#play")?;
+    let wait_while = |client: &mut Client, waiting: &str| -> Result<String> {
+        let mut said = client.element_text(&out)?;
+        for _ in 0..300 {
+            if said != waiting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            said = client.element_text(&out)?;
+        }
+        Ok(said)
+    };
+    let said = wait_while(client, "loading")?;
+    if said != "ready" {
+        return Ok(said);
+    }
+    client.click_element(&button)?;
+    wait_while(client, "ready")
 }
 
 /// The names of the cookies in the answer to Get All Cookies.
