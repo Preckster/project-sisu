@@ -948,10 +948,7 @@ mod windows {
         // moved to. So nothing else is asked from there.
         let window = targets.window;
         let (moved, posted) = thread::spawn(move || match to_the_users_desktop() {
-            Ok(()) => (
-                outcome(Ok(())),
-                outcome(post_a_message(window)),
-            ),
+            Ok(()) => (outcome(Ok(())), outcome(post_a_message(window))),
             Err(error) => {
                 let refused = outcome::<()>(Err(error));
                 (refused.clone(), refused)

@@ -35,9 +35,7 @@ mod windows_lockdown_probe;
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::windows::io::{
-    AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle, RawHandle,
-};
+use std::os::windows::io::{AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
@@ -61,9 +59,9 @@ use crate::windows_lockdown_probe::{
     A_MESSAGE_FROM_THE_USERS_DESKTOP, A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer,
     CHANNELS_ASKED_FOR, CHANNELS_AT_STEP_TWO, CHANNELS_MADE_ITSELF, CHANNELS_TIMED, DONE,
     FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, HEARD, HOLD, NO_CHANNELS, NO_TOKEN, Probe,
-    Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
-    THE_PRIVILEGES_OF_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
-    THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
+    Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP, THE_PRIVILEGES_OF_THE_STARTING_TOKEN,
+    THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK,
+    THE_TOKEN_IS_TAKEN_OFF, Targets, WAITING, many_bytes,
 };
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-windows-lockdown-child");
