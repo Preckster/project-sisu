@@ -2533,15 +2533,25 @@ fn web_view_with_a_pending_forward(
     first: &Url,
 ) -> WebView {
     let webview = web_view_showing(servo_test, first);
+    leave_forward_pending(servo_test, slow, &webview, first);
+    webview
+}
+
+/// From the tab showing `first`: go to `/c`, back, and forward to a `/c` that does not come.
+fn leave_forward_pending(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    webview: &WebView,
+    first: &Url,
+) {
     webview.load(slow.url("/c"));
     slow.wait_for_requests(servo_test, "/c", 1);
     slow.answer("/c", "<!DOCTYPE html><title>c</title>");
-    wait_for_page(servo_test, &webview, &slow.url("/c"));
+    wait_for_page(servo_test, webview, &slow.url("/c"));
     webview.go_back(1);
-    wait_for_page(servo_test, &webview, first);
+    wait_for_page(servo_test, webview, first);
     webview.go_forward(1);
     slow.wait_for_requests(servo_test, "/c", 2);
-    webview
 }
 
 /// The page that is shown adds an entry while Forward waits for its page: a reload keeps it.
@@ -2600,9 +2610,26 @@ fn test_reload_keeps_a_fragment_followed_while_forward_is_pending() {
     reload_after_an_entry_added_while_forward_is_pending(follow_a_fragment, "/a");
 }
 
+/// A reload drops the frames of the page with their entries, so this looks while the embedder
+/// has not answered the reload yet: the frame's entry is still behind the tab, not ahead of it.
 #[test]
 fn test_reload_keeps_a_frame_navigation_made_while_forward_is_pending() {
-    reload_after_an_entry_added_while_forward_is_pending(navigate_a_frame, "/a");
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let (webview, delegate) = web_view_with_held_navigations(&servo_test, &first, "/a");
+    leave_forward_pending(&servo_test, &slow, &webview, &first);
+    navigate_a_frame(&servo_test, &webview);
+    spin_a_while(&servo_test);
+
+    webview.reload();
+    spin_for(&servo_test, "the reload", || {
+        !delegate.held.borrow().is_empty()
+    });
+    assert!(!webview.can_go_forward());
+    assert!(webview.can_go_back());
+    server.close();
 }
 
 /// Back after the shown page added an entry, while Forward waits, goes back by one entry only.
