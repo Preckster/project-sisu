@@ -4403,7 +4403,6 @@ impl ScriptThread {
     }
 
     /// Handle a "navigate an iframe" message from the constellation.
-    #[expect(clippy::too_many_arguments)]
     fn handle_navigate_iframe(
         &self,
         cx: &mut JSContext,
