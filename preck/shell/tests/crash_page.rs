@@ -216,6 +216,17 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "another page after a crash", |engine| {
         loaded(engine, 0, "fourth")
     });
+
+    // An empty page is not fetched, but the page for its crash is.
+    engine.load(Url::parse("about:blank").unwrap());
+    until(&engine, "an empty page", |engine| text(engine).is_empty());
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "the tab is told of the third crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for a crashed empty page", shown);
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program

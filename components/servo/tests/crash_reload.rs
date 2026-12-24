@@ -52,6 +52,10 @@ fn body_of(path: &str) -> &'static str {
         },
         "/opener" => "<iframe sandbox='allow-scripts allow-popups' src='/popper'></iframe>",
         "/popper" => "<script>window.open('/popup')</script>",
+        "/blank-opener" => {
+            "<iframe sandbox='allow-scripts allow-popups' src='/blank-popper'></iframe>"
+        },
+        "/blank-popper" => "<script>window.open()</script>",
         "/popup" => {
             "<!DOCTYPE html><title>no script</title>
              <script>document.title = 'popup ' + self.origin</script>"
@@ -92,10 +96,15 @@ fn server() -> (Server, Url, Seen) {
 
 /// A browser in which a page can crash itself with `ServoTestUtils.panic()`.
 fn crashing_servo_test() -> ServoTest {
+    crashing_servo_test_with(|_| {})
+}
+
+fn crashing_servo_test_with(set: fn(&mut Preferences)) -> ServoTest {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_servo_helpers_enabled = true;
+        set(&mut preferences);
         let opts = Opts {
             hard_fail: false,
             ..Default::default()
@@ -258,4 +267,89 @@ fn test_loads_from_a_crash_page() {
     let other = url.join("other").unwrap();
     until_says(&servo_test, &webview, "location.href", other.as_str());
     until_says(&servo_test, &webview, "document.title", "ran");
+}
+
+/// A page that a `javascript:` address made gets the crash page too, not its own markup again,
+/// and a reload then asks the server for the address.
+#[test]
+fn test_reload_of_a_crashed_page_from_a_javascript_url() {
+    let servo_test = crashing_servo_test();
+    let (_server, url, seen) = server();
+    let (webview, delegate) = open(&servo_test, url.join("plain").unwrap());
+    until_says(&servo_test, &webview, "document.title", "ran");
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "location.href = `javascript:'<title>from js</title>\
+         <script>document.title = \"js ran\"</script>'`; null",
+    );
+    until_says(&servo_test, &webview, "document.title", "js ran");
+
+    crash(&servo_test, &webview, &delegate);
+    assert_ne!(
+        evaluate_javascript(&servo_test, webview.clone(), "document.title"),
+        Ok(JSValue::String("js ran".into()))
+    );
+    seen.lock().unwrap().clear();
+    webview.reload();
+    until_says(&servo_test, &webview, "document.title", "ran");
+    assert_eq!(
+        seen.lock().unwrap().first().map(|request| request.0.clone()),
+        Some("GET /plain".to_owned())
+    );
+}
+
+/// A window that is still on its first `about:blank` gets the crash page too.
+#[test]
+fn test_reload_of_a_crashed_blank_window() {
+    let servo_test = crashing_servo_test();
+    let (_server, url, _seen) = server();
+    let delegate = Rc::new(OpenerDelegate::default());
+    *delegate.rendering_context.borrow_mut() = Some(servo_test.rendering_context.clone());
+    // The frame is sandboxed, so that the window has an event loop of its own.
+    let _opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.join("blank-opener").unwrap())
+        .build();
+    until(&servo_test, "the window", || {
+        !delegate.opened.borrow().is_empty()
+    });
+    let (popup, popup_delegate) = delegate.opened.borrow()[0].clone();
+    until_says(&servo_test, &popup, "location.href", "about:blank");
+
+    crash(&servo_test, &popup, &popup_delegate);
+    popup.reload();
+    until_says(
+        &servo_test,
+        &popup,
+        "location.href + ' [' + document.body?.textContent + ']'",
+        "about:blank []",
+    );
+}
+
+/// A crash page that was discarded and made again from the history still brings the page back.
+#[test]
+fn test_reload_of_a_crash_page_from_the_history() {
+    let servo_test =
+        crashing_servo_test_with(|preferences| preferences.session_history_max_length = 1);
+    let (_server, url, _seen) = server();
+    let (webview, delegate) = open(&servo_test, url.join("frames").unwrap());
+    let said = "frame null, page true";
+    until_says(&servo_test, &webview, "document.title", said);
+    crash(&servo_test, &webview, &delegate);
+    for path in ["second", "third"] {
+        let next = url.join(path).unwrap();
+        webview.load(next.clone());
+        until_says(&servo_test, &webview, "location.href", next.as_str());
+        until_says(&servo_test, &webview, "document.title", "ran");
+    }
+    webview.go_back(2);
+    until_says(
+        &servo_test,
+        &webview,
+        "String(document.body?.textContent.includes('Servo crashed!'))",
+        "true",
+    );
+    press_button(&servo_test, &webview);
+    until_says(&servo_test, &webview, "document.title", said);
 }

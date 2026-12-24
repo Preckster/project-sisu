@@ -4121,6 +4121,8 @@ where
             creation_sandboxing_flag_set: SandboxingFlagSet::all() -
                 SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG,
             before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
+            // An initial `about:blank` is not parsed, and the crash page has to be.
+            is_initial_about_blank: false,
             ..old_load_data.clone()
         };
 

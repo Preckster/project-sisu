@@ -243,12 +243,15 @@ impl LoadData {
 
     /// The load that brings this page back after a crash: the page as it was asked for, with its
     /// own limits. A page that came from a form is asked for with GET, and what the form sent is
-    /// not kept.
+    /// not kept. Nor is what a `javascript:` address gave: the address of the page is asked for.
     pub fn for_reload_after_crash(&self) -> Self {
         let mut load_data = self.clone();
         load_data.method = Method::GET;
         load_data.data = None;
         load_data.headers.remove(http::header::CONTENT_TYPE);
+        load_data.js_eval_result = None;
+        load_data.is_initial_about_blank = false;
+        load_data.history_navigation = false;
         load_data.reload_navigation = true;
         load_data
     }
