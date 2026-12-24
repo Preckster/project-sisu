@@ -25,7 +25,7 @@ use net_traits::{
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
-use resvg::usvg::{Font, fontdb};
+use resvg::usvg::Font;
 use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_base::threadpool::ThreadPool;
 use servo_url::ServoUrl;
@@ -35,27 +35,40 @@ use webrender_api::ImageKey;
 use crate::mock_origin;
 
 #[derive(MallocSizeOf)]
-struct DummyFontResolver;
+struct DummyFontResolver(
+    #[ignore_malloc_size_of = "Only for tests"] Arc<resvg::usvg::FontdbResolver>,
+);
 
-impl FontResolver for DummyFontResolver {
-    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
-        None
+impl DummyFontResolver {
+    fn new() -> Self {
+        DummyFontResolver(Arc::new(resvg::usvg::FontdbResolver::system()))
+    }
+}
+
+impl FontResolver for DummyFontResolver {}
+impl resvg::usvg::FontResolver for DummyFontResolver {
+    fn select_font(&self, font: &Font) -> Option<resvg::usvg::FontKey> {
+        self.0.select_font(font)
     }
 
-    fn resolve_fallback(
+    fn select_fallback(
         &self,
-        _: char,
-        _: &[fontdb::ID],
-        _: &mut Arc<fontdb::Database>,
-    ) -> Option<fontdb::ID> {
-        None
+        c: char,
+        font: &Font,
+        used: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        self.0.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
+        self.0.load(key)
     }
 }
 
 fn create_test_image_cache() -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
     create_test_image_cache_with(
         Arc::new(DefaultImageCodec::default()),
-        Arc::new(DummyFontResolver),
+        Arc::new(DummyFontResolver::new()),
     )
 }
 
@@ -709,17 +722,22 @@ impl ImageCodec for PanickingCodec {
 #[derive(MallocSizeOf)]
 struct PanickingFontResolver;
 
-impl FontResolver for PanickingFontResolver {
-    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+impl FontResolver for PanickingFontResolver {}
+impl resvg::usvg::FontResolver for PanickingFontResolver {
+    fn select_font(&self, _: &Font) -> Option<resvg::usvg::FontKey> {
         panic!("wanted by the test");
     }
 
-    fn resolve_fallback(
+    fn select_fallback(
         &self,
         _: char,
-        _: &[fontdb::ID],
-        _: &mut Arc<fontdb::Database>,
-    ) -> Option<fontdb::ID> {
+        _: &Font,
+        _: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        panic!("wanted by the test");
+    }
+
+    fn load(&self, _: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
         panic!("wanted by the test");
     }
 }
@@ -728,7 +746,7 @@ impl FontResolver for PanickingFontResolver {
 #[test]
 fn test_picture_whose_decoder_panics_is_broken() {
     let (cache, receiver) =
-        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver));
+        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver::new()));
     let is_shown =
         |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_JPEG, source);
     assert!(!is_shown("bad.jpeg", b"a file that makes a decoder panic"));

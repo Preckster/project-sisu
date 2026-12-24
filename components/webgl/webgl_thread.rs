@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::{slice, thread};
 
-use bitflags::bitflags;
 use byteorder::{ByteOrder, NativeEndian, WriteBytesExt};
 use euclid::default::Size2D;
 use glow::{
@@ -673,15 +672,29 @@ impl WebGLThread {
             device.context_id(&ctx),
         );
 
+        let descriptor = device.context_descriptor(&ctx);
+        let descriptor_attributes = device.context_descriptor_attributes(&descriptor);
+        let gl_version = descriptor_attributes.version;
+
+        // On macOS, OpenGL.framework exports the core vertex array entry points even in
+        // a legacy (GL 2.1) context, where calling them fails with GL_INVALID_OPERATION.
+        // glow only falls back to the *APPLE entry points when the core ones fail to load,
+        // so hand it the APPLE ones under the core names.
+        // <https://github.com/servo/servo/issues/50104>
+        // <https://github.com/grovesNL/glow/issues/377>
+        let use_apple_vertex_array =
+            cfg!(target_os = "macos") && api_type == GlType::Gl && gl_version.major < 3;
         let gl = unsafe {
-            Rc::new(match api_type {
-                GlType::Gl => glow::Context::from_loader_function(|symbol_name| {
-                    device.get_proc_address(&ctx, symbol_name)
-                }),
-                GlType::Gles => glow::Context::from_loader_function(|symbol_name| {
-                    device.get_proc_address(&ctx, symbol_name)
-                }),
-            })
+            Rc::new(glow::Context::from_loader_function(|symbol_name| {
+                let symbol_name = match symbol_name {
+                    "glGenVertexArrays" if use_apple_vertex_array => "glGenVertexArraysAPPLE",
+                    "glBindVertexArray" if use_apple_vertex_array => "glBindVertexArrayAPPLE",
+                    "glDeleteVertexArrays" if use_apple_vertex_array => "glDeleteVertexArraysAPPLE",
+                    "glIsVertexArray" if use_apple_vertex_array => "glIsVertexArrayAPPLE",
+                    symbol_name => symbol_name,
+                };
+                device.get_proc_address(&ctx, symbol_name)
+            }))
         };
 
         let limits = GLLimits::detect(&gl, webgl_version);
@@ -696,9 +709,6 @@ impl WebGLThread {
                 .map_err(|err| format!("Failed to resize swap chain: {:?}", err))?;
         }
 
-        let descriptor = device.context_descriptor(&ctx);
-        let descriptor_attributes = device.context_descriptor_attributes(&descriptor);
-        let gl_version = descriptor_attributes.version;
         let has_alpha = requested_flags.contains(ContextAttributeFlags::ALPHA);
 
         device.make_context_current(&ctx).unwrap();
@@ -2045,22 +2055,6 @@ impl WebGLImpl {
                     internal_format,
                     (width, height, depth),
                 )
-            },
-            WebGLCommand::DrawingBufferWidth(ref sender) => {
-                let size = device
-                    .context_surface_info(ctx)
-                    .unwrap()
-                    .expect("Where's the front buffer?")
-                    .size;
-                sender.send_or_warn(size.width)
-            },
-            WebGLCommand::DrawingBufferHeight(ref sender) => {
-                let size = device
-                    .context_surface_info(ctx)
-                    .unwrap()
-                    .expect("Where's the front buffer?")
-                    .size;
-                sender.send_or_warn(size.height)
             },
             WebGLCommand::Finish(ref sender) => Self::finish(gl, sender),
             WebGLCommand::Flush => unsafe { gl.flush() },
@@ -3922,76 +3916,65 @@ impl SurfmanContextAttributeFlagsConvert for GLContextAttributes {
     }
 }
 
-bitflags! {
-    struct FramebufferRebindingFlags: u8 {
-        const REBIND_READ_FRAMEBUFFER = 0x1;
-        const REBIND_DRAW_FRAMEBUFFER = 0x2;
-    }
-}
-
 struct FramebufferRebindingInfo {
-    flags: FramebufferRebindingFlags,
+    read_framebuffer: Option<gl::Framebuffer>,
+    draw_framebuffer: Option<gl::Framebuffer>,
+    surface_framebuffer: Option<gl::Framebuffer>,
     viewport: [GLint; 4],
 }
 
 impl FramebufferRebindingInfo {
+    /// Snapshot the current READ/DRAW framebuffer bindings, surface FBO, and viewport rectngle.
     fn detect(device: &Device, context: &Context, gl: &Gl) -> FramebufferRebindingInfo {
         unsafe {
             let read_framebuffer = gl.get_parameter_framebuffer(gl::READ_FRAMEBUFFER_BINDING);
             let draw_framebuffer = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
-
-            let context_surface_framebuffer = device
+            let surface_framebuffer = device
                 .context_surface_info(context)
                 .unwrap()
                 .unwrap()
                 .framebuffer_object;
 
-            let mut flags = FramebufferRebindingFlags::empty();
-            if context_surface_framebuffer == read_framebuffer {
-                flags.insert(FramebufferRebindingFlags::REBIND_READ_FRAMEBUFFER);
-            }
-            if context_surface_framebuffer == draw_framebuffer {
-                flags.insert(FramebufferRebindingFlags::REBIND_DRAW_FRAMEBUFFER);
-            }
-
             let mut viewport = [0; 4];
             gl.get_parameter_i32_slice(gl::VIEWPORT, &mut viewport);
 
-            FramebufferRebindingInfo { flags, viewport }
+            FramebufferRebindingInfo {
+                read_framebuffer,
+                draw_framebuffer,
+                surface_framebuffer,
+                viewport,
+            }
         }
     }
 
+    /// Restore the saved framebuffer bindings and viewport rectngle.
+    /// Remap old surface FBO binding to the current surface FBO.
     fn apply(self, device: &Device, context: &Context, gl: &Gl) {
-        if self.flags.is_empty() {
-            return;
-        }
-
-        let context_surface_framebuffer = device
+        let current_surface_framebuffer = device
             .context_surface_info(context)
             .unwrap()
             .unwrap()
             .framebuffer_object;
-        if self
-            .flags
-            .contains(FramebufferRebindingFlags::REBIND_READ_FRAMEBUFFER)
-        {
-            unsafe { gl.bind_framebuffer(gl::READ_FRAMEBUFFER, context_surface_framebuffer) };
-        }
-        if self
-            .flags
-            .contains(FramebufferRebindingFlags::REBIND_DRAW_FRAMEBUFFER)
-        {
-            unsafe { gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, context_surface_framebuffer) };
-        }
+        // If previously bound to surface FBO, bind to current one.
+        // Don't change Offscreen FBO.
+        let remap = |framebuffer| {
+            if framebuffer == self.surface_framebuffer {
+                current_surface_framebuffer
+            } else {
+                framebuffer
+            }
+        };
 
         unsafe {
+            gl.bind_framebuffer(gl::READ_FRAMEBUFFER, remap(self.read_framebuffer));
+            gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, remap(self.draw_framebuffer));
             gl.viewport(
                 self.viewport[0],
                 self.viewport[1],
                 self.viewport[2],
                 self.viewport[3],
-            )
-        };
+            );
+        }
     }
 }
 

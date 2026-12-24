@@ -122,7 +122,7 @@ gstreamer-sys = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 half = "2"
-hashlink = "0.11"
+hashlink = "0.12"
 harfrust = "0.15"
 headers = "0.4"
 hilog = "0.2.2"
@@ -147,7 +147,7 @@ inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
 ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "662fa1fe5ab4d5be1876cf38cc58ca9db3370523" }
 ipnet = "2"
-itertools = "0.15"
+itertools = "0.16"
 jiff = "1.0.0"
 jni = "0.22"
 k12 = "0.5"
@@ -236,10 +236,10 @@ rayon = "1"
 read-fonts = "0.46"
 realfft = "3.5.0"
 regex = "1.12"
-resvg = "0.50.0"
+resvg = "0.51.0"
 rfd = "0.18.0"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustc-demangle = "0.1"
 rustc-hash = "2.1.2"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
@@ -249,7 +249,6 @@ rustls-platform-verifier = "0.7.0"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
-sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
 selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
 serde = "1.0.228"
@@ -370,6 +369,7 @@ script_bindings = { package = "servo-script-bindings", version = "=0.9.0", path 
 script_traits = { package = "servo-script-traits", version = "=0.9.0", path = "components/shared/script" }
 script_webcrypto = { package = "servo-script-webcrypto", version = "=0.9.0", path = "components/script_webcrypto", default-features = false }
 script_webgpu = { package = "servo-script-webgpu", version = "=0.9.0", path = "components/script_webgpu", default-features = false }
+sea-query-rusqlite = { package = "servo-sea-query-rusqlite", version = "=0.9.0", path = "third_party/sea-query-rusqlite" }
 servo = { version = "=0.9.0", path = "components/servo", default-features = false }
 servo-allocator = { version = "=0.9.0", path = "components/allocator" }
 servo-background-hang-monitor = { version = "=0.9.0", path = "components/background_hang_monitor" }
@@ -550,6 +550,8 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "a63
 #
 # Or for mozjs:
 #
+# mozjs = { path = "../mozjs/mozjs" }
+# mozjs_sys = { path = "../mozjs/mozjs-sys" }
 #
 # Or for CSP crate:
 # content-security-policy = { path = "../rust-content-security-policy" }

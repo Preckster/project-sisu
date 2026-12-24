@@ -96,7 +96,7 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId,
-    ServiceWorkerId, WebViewId, WorkerId,
+    ServiceWorkerId, ServiceWorkerRegistrationId, WebViewId, WorkerId,
 };
 use servo_base::threadboost::{BoostAffinity, ThreadPriority};
 use servo_base::{Epoch, generic_channel};
@@ -2110,8 +2110,42 @@ impl ScriptThread {
             .queue(task);
     }
 
+    /// <https://w3c.github.io/ServiceWorker/#install>
+    fn handle_service_worker_update_found(
+        &self,
+        pipeline_id: PipelineId,
+        registration_id: ServiceWorkerRegistrationId,
+    ) {
+        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
+            log::warn!(
+                "Received update sw worker state for unknown pipeline: {:?}",
+                pipeline_id
+            );
+            return;
+        };
+
+        let trusted_global = Trusted::new(&*global);
+
+        // Step 4. For each settingsObject of settingsObjects,
+        // queue a task on settingsObject’s responsible event loop in the
+        // DOM manipulation task source to run the following steps:
+        let task = task!(fire_update_found: move |cx| {
+            trusted_global.root().fire_update_found(cx, registration_id);
+        });
+        global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue(task);
+    }
+
     fn handle_msg_from_constellation(&self, cx: &mut JSContext, msg: ScriptThreadMessage) {
         match msg {
+            ScriptThreadMessage::ServiceWorkerUpdateFound {
+                pipeline_id,
+                registration_id,
+            } => {
+                self.handle_service_worker_update_found(pipeline_id, registration_id);
+            },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
                 state,
@@ -2259,6 +2293,7 @@ impl ScriptThread {
                 self.handle_css_error_reporting(pipeline_id, filename, line, column, msg)
             },
             ScriptThreadMessage::Reload(pipeline_id) => self.handle_reload(cx, pipeline_id),
+            ScriptThreadMessage::Stop(pipeline_id) => self.handle_stop(cx, pipeline_id),
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
@@ -4627,7 +4662,9 @@ impl ScriptThread {
                 LoadOrigin::Script(ref snapshot) => {
                     Some(MutableOrigin::from_snapshot(snapshot.clone()))
                 },
-                _ => None,
+                // Step 3 of <https://html.spec.whatwg.org/multipage/#navigate>.
+                // Step 6.3 doesn't apply, as no document started this load.
+                _ => Some(MutableOrigin::new(ImmutableOrigin::new_opaque())),
             }
         };
 
@@ -5056,9 +5093,14 @@ impl ScriptThread {
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
-        let window = self.documents.borrow().find_window(pipeline_id);
-        if let Some(window) = window {
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.Location(cx).reload_without_origin_check(cx, &window);
+        }
+    }
+
+    fn handle_stop(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+            window.stop_loading(cx);
         }
     }
 
