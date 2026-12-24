@@ -27,6 +27,7 @@
 //! * [`counter`] counts what the blocker stopped on a page, and keeps the list behind "Show".
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
+//! * [`drawing`] is what draws the window: the graphics card, or else the processor.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
@@ -102,10 +103,12 @@ pub mod cli;
 pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
+pub mod data_folder;
 pub mod download;
 pub mod download_list;
 pub mod download_page;
 pub mod download_transfer;
+pub mod drawing;
 pub mod ellipsis;
 pub mod field;
 pub mod find;

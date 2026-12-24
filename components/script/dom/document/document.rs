@@ -609,6 +609,10 @@ pub(crate) struct Document {
     page_showing: Cell<bool>,
     /// Whether the document is salvageable.
     salvageable: Cell<bool>,
+    /// How far the load of this top-level page is, as the embedder was last told, or will be
+    /// told when the page is shown again (issue #1245).
+    #[no_trace]
+    load_status: Cell<LoadStatus>,
     /// Whether the document was aborted with an active parser
     active_parser_was_aborted: Cell<bool>,
     /// Whether the unload event has already been fired.
@@ -1224,6 +1228,43 @@ impl Document {
         self.selection.get()
     }
 
+    /// Tells the embedder how far the load of this top-level page is. A page that is kept in the
+    /// history while another one is shown only remembers it, and says it when it is shown again:
+    /// the status of the tab is that of the page in it (issue #1245).
+    pub(crate) fn report_load_status(&self, status: LoadStatus) {
+        self.tell_load_status(status, false);
+    }
+
+    fn tell_load_status(&self, status: LoadStatus, shown_again: bool) {
+        // A body that is put in after the load has ended does not start a load.
+        if !self.window.is_top_level() ||
+            (status == LoadStatus::HeadParsed && self.load_status.get() == LoadStatus::Complete)
+        {
+            return;
+        }
+        self.load_status.set(status);
+        if self.activity.get() == DocumentActivity::FullyActive {
+            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                self.webview_id(),
+                status,
+                shown_again,
+            ));
+        }
+    }
+
+    /// Says the load status of a page that has become the tab's page, which for a page that was
+    /// kept in the history is the only time it is said. A load that was ended while the page
+    /// was on screen, as by a link that was followed before the page had loaded, is over.
+    pub(crate) fn report_load_status_again(&self) {
+        let mut status = self.load_status.get();
+        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) &&
+            self.loader.borrow().aborted()
+        {
+            status = LoadStatus::Stopped;
+        }
+        self.tell_load_status(status, true);
+    }
+
     pub(crate) fn set_activity(&self, cx: &mut JSContext, activity: DocumentActivity) {
         // This function should only be called on documents with a browsing context
         assert!(self.has_browsing_context);
@@ -1677,10 +1718,7 @@ impl Document {
 
     pub(crate) fn notify_embedder_of_load_completion(&self) {
         if self.window().is_top_level() && !self.loader().aborted() {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Complete,
-            ));
+            self.report_load_status(LoadStatus::Complete);
             self.maybe_fetch_fallback_favicon();
         }
     }
@@ -1704,10 +1742,7 @@ impl Document {
 
         if self.window.is_top_level() {
             let webview_id = self.webview_id();
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            self.report_load_status(LoadStatus::Started);
             self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
             self.send_to_embedder(EmbedderMsg::SetFavicon(webview_id, None));
         }
@@ -3644,7 +3679,6 @@ impl Document {
 
         // The renderer should wait to display the frame until all canvas images are
         // uploaded. This allows canvas image uploading to happen asynchronously.
-        let pipeline_id = self.window().pipeline_id();
         if !image_keys.is_empty() {
             phases.insert(ReflowPhasesRun::UpdatedImageData);
             self.waiting_on_canvas_image_updates.set(true);
@@ -3659,13 +3693,19 @@ impl Document {
         let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
         let phases = phases.union(reflow_phases);
 
+        (phases, statistics)
+    }
+
+    /// Tells painting the epoch of the last [`Self::update_the_rendering`]. A caller that asks
+    /// for a frame does that first: painting takes a screenshot once it has the epoch and no
+    /// frame is on its way, so an epoch that arrived before its `GenerateFrame` gave a picture of
+    /// the frame before (issue #1169).
+    pub(crate) fn send_rendering_epoch(&self) {
         self.window().paint_api().update_epoch(
             self.webview_id(),
-            pipeline_id,
-            current_rendering_epoch,
+            self.window().pipeline_id(),
+            self.current_rendering_epoch(),
         );
-
-        (phases, statistics)
     }
 
     pub(crate) fn handle_no_longer_waiting_on_asynchronous_image_updates(&self) {
@@ -4789,6 +4829,7 @@ impl Document {
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
             page_showing: Cell::new(false),
             salvageable: Cell::new(true),
+            load_status: Cell::new(LoadStatus::Complete),
             active_parser_was_aborted: Cell::new(false),
             fired_unload: Cell::new(false),
             responsive_images: Default::default(),

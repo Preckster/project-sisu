@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
 
 pub const USAGE: &str = concat!(
@@ -99,10 +100,17 @@ Options:
   --lists FILE         Put every request of a page to the content blocker, with the lists file
                        FILE (the form of docs/design/blocker-lists.md). Without it nothing is
                        blocked: no lists file is shipped with the program yet.
-  --profile DIR        Keep the sites where blocking was turned off in the folder DIR (one file
-                       in it). Without it they are forgotten when the window closes.
+  --profile DIR        Keep bookmarks, history, settings, the open tabs and what websites store
+                       in the folder DIR instead of the account's own folder
+                       (%LOCALAPPDATA%\\web-browser on Windows, ~/.local/share/web-browser or
+                       $XDG_DATA_HOME/web-browser elsewhere). One window at a time uses a
+                       folder: a second start hands its address to the first window.
+  --no-profile         Keep nothing: all of it is gone when the window closes. A run of a check
+                       or for a picture does this too, unless --profile names a folder.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --software           Draw the window on the processor. Without it the graphics card draws it,
+                       and the processor where there is no card that can.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
@@ -165,8 +173,15 @@ pub struct Options {
     pub stats: bool,
     /// A lists file for the content blocker (issue #248). With none, nothing is blocked.
     pub lists: Option<PathBuf>,
-    /// A folder to keep the choices of the site button in: the sites where blocking is off.
+    /// The folder where what a person does is kept (`data_folder.rs`): what `--profile` names,
+    /// and, when the window starts, the folder that is in use; none where nothing is kept.
     pub profile: Option<PathBuf>,
+    /// Keep nothing (`--no-profile`).
+    pub no_profile: bool,
+    /// Why nothing is kept, set at the start, and not by the command line.
+    pub keeps_nothing: Option<Nothing>,
+    /// The window holds its folder, and takes what a second start hands over. Set at the start.
+    pub takes_second_starts: bool,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
     /// Keep the system's title bar (`--system-title-bar`), and do not draw one.
@@ -194,6 +209,8 @@ pub struct Options {
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
+    /// `--software`: the processor draws the window (`drawing.rs`).
+    pub software: bool,
 }
 
 impl Default for Options {
@@ -213,6 +230,9 @@ impl Default for Options {
             stats: false,
             lists: None,
             profile: None,
+            no_profile: false,
+            keeps_nothing: None,
+            takes_second_starts: false,
             size: (1100, 800),
             system_title_bar: false,
             colours: Choice::System,
@@ -226,6 +246,7 @@ impl Default for Options {
             check_place: false,
             check_stop: false,
             multiprocess: false,
+            software: false,
         }
     }
 }
@@ -248,6 +269,10 @@ impl Options {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value, made once at the start of the program"
+)]
 pub enum Command {
     Run(Options),
     Help,
@@ -285,6 +310,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.downloads_folder = Some(PathBuf::from(path));
             },
             "--multiprocess" => options.multiprocess = true,
+            "--software" => options.software = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
@@ -298,6 +324,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 let path = args.next().ok_or("--profile needs the path of a folder")?;
                 options.profile = Some(PathBuf::from(path));
             },
+            "--no-profile" => options.no_profile = true,
             "--licences" => options.licences = true,
             "--write-licences" => {
                 let file = args
@@ -336,6 +363,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.address = Some(arg);
             },
         }
+    }
+    if options.no_profile && options.profile.is_some() {
+        return Err(
+            "--no-profile keeps nothing and --profile names a folder: give one of them".to_string(),
+        );
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
@@ -799,6 +831,16 @@ mod tests {
         assert!(parse_all(&["--check-start-pages", "a.org"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--check"]).is_err());
         assert!(parse_all(&["--check-start-pages", "--welcome"]).is_err());
+    }
+
+    #[test]
+    fn keeping_nothing_is_asked_for_and_is_not_a_folder_too() {
+        let Ok(Command::Run(options)) = parse_all(&["--no-profile"]) else {
+            panic!("--no-profile is a run");
+        };
+        assert!(options.no_profile);
+        assert!(!Options::default().no_profile);
+        assert!(parse_all(&["--no-profile", "--profile", "folder"]).is_err());
     }
 
     #[test]

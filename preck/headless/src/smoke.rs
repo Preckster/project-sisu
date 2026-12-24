@@ -116,6 +116,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    // A frame of the page's own site is `a`, of another site `b`; the outermost first.
+    for chain in ["b", "a,b", "b,a"] {
+        report(check_frame_navigates_itself(&server, chain, &options.load));
+    }
     report(check_frame_of_another_site_hears_unasked(
         &server,
         &options.load,
@@ -193,7 +197,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_windows_pieces(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
-                report(check_text_under_the_first_shape(&server, page, options));
+                report(check_text_under_the_lockdown(&server, page, options));
             }
         }
     }
@@ -1154,6 +1158,64 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame reloads itself, follows a link in itself, sends a form with `GET` and with `POST`, sets
+/// `location` to a page of its site and to one of another, and Back shows the page before (issue
+/// #843). With page content in several processes a frame of another site is in a process of its
+/// own, and the parent's process, which makes the number of the new page, must not be the one
+/// that says what is loaded: it does not hold the frame's site. `chain` names the sites of the
+/// frames from the outside in. It is run in one process too, where it must give the same text.
+fn check_frame_navigates_itself(
+    server: &Server,
+    chain: &str,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("frames: a frame navigates itself, sites {chain}"),
+        problems: Vec::new(),
+    };
+    let url = server.url(&format!("/self-navigation.html?chain={chain}"));
+    // The history is 2 long at the start: the tab showed `about:blank` before this page.
+    let wanted = format!(
+        "frame {}: first: first GET - length 2 events 1; reload: first GET - length 2 events 2; \
+         link: link GET - length 3 events 3; get: form GET - length 4 events 4; post: post POST \
+         q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
+         7 events 7; back: loc GET - length 7 events 7{}.",
+        chain.replace(',', " in "),
+        // Two loads asked for in a row: the second alone is shown. Then one that the frame has
+        // gone Back from before it was answered: nothing loads, and the next load works.
+        if chain == "b" {
+            "; twice: two GET - length 7 events 8; left: loc GET - length 7 events 8; \
+             link: link GET - length 7 events 9"
+        } else {
+            ""
+        }
+    );
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
 /// A frame of another site hears that it came into view although nothing asks the browser for
 /// anything meanwhile (issue #711): being told so is reason enough for it to update its
 /// rendering. Only the server is watched, as every question to the browser over WebDriver updates
@@ -1446,7 +1508,7 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
         .push("session_history_max_length=1".to_owned());
     let sandboxed = "null under own";
     let free = "own under own";
-    let mut cases = vec![
+    let cases = vec![
         ("no-scripts", "first nothing; back nothing".to_owned()),
         ("scripts", format!("first {sandboxed}; back {sandboxed}")),
         // The attribute is changed after the last load, before Back.
@@ -1472,15 +1534,13 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
             "popup-escape",
             "first own under none; back own under none".to_owned(),
         ),
-    ];
-    // A frame of another site does not see its own `<iframe>`, so only its parent's page knows
-    // the flags. In content processes such a frame cannot reload itself yet (issue #843).
-    if !options.shell.multiprocess {
-        cases.push((
+        // A frame of another site does not see its own `<iframe>`, so only its parent's page
+        // knows the flags, also when the frame asks for itself from another process.
+        (
             "reload-other",
             "first other under own; reloaded null under own".to_owned(),
-        ));
-    }
+        ),
+    ];
     let (outcome, refusals) = refusals_caused_by(|| {
         let mut run = Run::start(&options)?;
         for (case, wanted) in &cases {
@@ -2053,8 +2113,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
-        windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
+        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2095,6 +2155,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
         let mut content = Vec::new();
         for pid in run.content_processes()? {
             content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+            result
+                .problems
+                .extend(window_system_in(pid, &loaded_libraries(pid)?));
         }
         Ok((engine_level, content))
     });
@@ -2158,23 +2221,24 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
-/// the first shape of the lockdown that is proposed, in which the content process can open no
-/// file and load no library (issue #943). The page's rules must hold in both runs, so that two
-/// empty pictures do not pass, and each content process of the second run must be at untrusted
-/// integrity, so that two runs without the shape do not pass either.
+/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// that are turned on, in which the content process can open no file and load no library
+/// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
+/// do not pass, and each content process of the second run must be at untrusted integrity, so
+/// that two runs without the lockdown do not pass either.
 #[cfg(windows)]
-fn check_text_under_the_first_shape(
+fn check_text_under_the_lockdown(
     server: &Server,
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
     use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
+        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
     };
 
     let mut result = CheckResult {
-        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
         problems: Vec::new(),
     };
     let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
@@ -2203,28 +2267,34 @@ fn check_text_under_the_first_shape(
         })
         .and_then(|page| {
             let mut levels = Vec::new();
+            let mut windows = Vec::new();
             for pid in run.content_processes()? {
                 levels.push(integrity_level(pid)?);
+                windows.extend(window_system_in(pid, &loaded_libraries(pid)?));
             }
-            Ok((page, levels))
+            Ok((page, levels, windows))
         });
         run.finish();
         read
     };
-    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
-        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+    // Without the variable the second run has what the engine itself turns on. A variable that a
+    // person has set, to try other pieces, must not decide what this check compares with.
+    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
+    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+        (Ok((plain, ..)), Ok((locked, levels, windows))) => {
+            result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
                 result.problems.push(format!(
-                    "the content processes of the second run are not under the first shape: \
+                    "the content processes of the second run are not under the lockdown: \
                      integrity levels {levels:x?}"
                 ));
             }
-            (turned_on, first_shape)
+            (plain, locked)
         },
-        (turned_on, first_shape) => {
+        (plain, locked) => {
             for (which, run) in [
-                ("with the pieces that are turned on", turned_on),
-                ("under the first shape", first_shape),
+                ("without the lockdown", plain),
+                ("under the lockdown", locked),
             ] {
                 if let Err(error) = run {
                     result
@@ -2237,26 +2307,26 @@ fn check_text_under_the_first_shape(
     };
     if let Some(out_dir) = &options.out_dir {
         let _ = fs::write(
-            out_dir.join(format!("{name}-first-shape.png")),
-            &first_shape.screenshot_png,
+            out_dir.join(format!("{name}-lockdown.png")),
+            &locked.screenshot_png,
         );
     }
-    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+    for problem in expectation.check(&locked.text, &locked.screenshot_png) {
         result
             .problems
-            .push(format!("under the first shape: {problem}"));
+            .push(format!("under the lockdown: {problem}"));
     }
-    if first_shape.text != turned_on.text {
+    if locked.text != plain.text {
         result.problems.push(format!(
-            "the text differs: {:?} under the first shape, {:?} without it",
-            shortened(&first_shape.text),
-            shortened(&turned_on.text)
+            "the text differs: {:?} under the lockdown, {:?} without it",
+            shortened(&locked.text),
+            shortened(&plain.text)
         ));
     }
-    if first_shape.screenshot_png != turned_on.screenshot_png {
+    if locked.screenshot_png != plain.screenshot_png {
         result
             .problems
-            .push("the picture differs from the one without the shape".to_owned());
+            .push("the picture differs from the one without the lockdown".to_owned());
     }
     result
 }
