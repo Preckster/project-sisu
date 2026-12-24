@@ -2495,6 +2495,27 @@ where
         request.creation.browsing_context_id = pipeline.browsing_context_id;
         let (resource_threads, storage_threads) =
             self.shared_worker_threads(&key, &origin, is_private);
+        // A claim on a blob URL goes with the worker, which may outlive the page.
+        #[cfg(feature = "multiprocess")]
+        {
+            let handed_over = match (
+                self.shared_worker_channels.get(&key),
+                self.pipelines
+                    .get(&pipeline_id)
+                    .and_then(|pipeline| pipeline.event_loop.process_record()),
+            ) {
+                (Some(channels), Some(page)) => preck_broker::files::hand_over_claim(
+                    page,
+                    &channels.admitted.record,
+                    &request.creation.url,
+                ),
+                _ => true,
+            };
+            if !handed_over {
+                self.reject_shared_worker_connection(*request);
+                return;
+            }
+        }
         request.creation.init.resource_threads = resource_threads.clone();
         request.creation.init.storage_threads = storage_threads;
         request.creation.init.script_to_constellation_chan =
