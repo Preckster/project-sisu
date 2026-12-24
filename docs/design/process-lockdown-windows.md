@@ -76,7 +76,7 @@ pub trait Lockdown: Send + Sync {
 }
 ```
 
-The default of `start`, which is also the start of a child with no lockdown, makes the process with the list of `inherited` and nothing else on it (issue #1066; [3.3](#33-what-a-child-inherits-since-1066)). `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
+The default of `start`, which is also the start of a child with no lockdown, makes the process with the list of `inherited` and nothing else on it (issue #1066; [3.6](#36-what-a-child-inherits-since-1066)). `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
 
 - is made **suspended**: not one instruction of it runs until the lockdown has looked at it from outside and resumed its first thread;
 - inherits **only the handles that are listed** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), whatever else in the first process happens to be inheritable at that moment;
@@ -136,8 +136,8 @@ What this costs is said in [the risks](#10-risks): between the moment the first 
 ### 3.5 Asking for pieces
 
 The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` was the test token of #91 when this note was written, and since issue #270 it is the pieces that are turned on, `WindowsLockdown::TURNED_ON` ([5.10](#510-what---sandbox-is-since-270)). A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
-\n
-### 3.3 What a child inherits (since #1066)
+
+### 3.6 What a child inherits (since #1066)
 
 On Windows a handle that may be inherited goes to every process that is made with inheritance and no list, for as long as it may be. Before #1066 only `WindowsLockdown` gave a list: a child with no lockdown, or under the test token, was started with `Command::spawn` and held every such handle of the first process, a socket for one. Now:
 
@@ -912,6 +912,8 @@ Five more, of [`trial/leaked_pipe.py`](process-lockdown-windows/trial/leaked_pip
 | `--sandbox` without `job-ui` | `what_a_child_can_still_do_under_each_piece` (the message from the user's desktop works) |
 | The first process keeps a copy of the end of the control pipe that it puts into the child | `every_handle_of_a_content_process_is_on_the_written_list` (an object of the first process), `what_a_child_can_still_do_under_each_piece` (a child that Windows ended was not seen to end within 60 seconds) |
 | The content process inherits a copy of the first process's handle of the directory of the session's names | `every_handle_of_a_content_process_is_on_the_written_list` (2 handles of the directory) |
+
+One more, on Windows Server 2022 (run 51554188035): where the launcher keeps a copy of the end of the child's output pipe that the child writes to, `every_handle_of_a_content_process_is_on_the_written_list` fails under all three descriptions (an object of the first process).
 
 **The open questions of item 11.**
 
