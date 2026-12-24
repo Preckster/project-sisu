@@ -8,7 +8,7 @@
 //! `docs/design/process-broker.md`).
 //!
 //! WebGL runs in **a thread of the first process** that owns every GL context: a page's script sends
-//! `WebGLMsg`s, among them `WebGLCommand`, which is 227 commands, and each message that is for one
+//! `WebGLMsg`s, among them `WebGLCommand`, which is 228 commands, and each message that is for one
 //! context names it by a number (`WebGLContextId`, a counter that the thread makes). The sender
 //! was the same one for every process, and the thread believed the number. A content process that
 //! had been taken over could:
@@ -180,7 +180,7 @@ const PACK_SKIP_PIXELS: u32 = 0x0D04;
 /// shorter than what it names: GL reads as many bytes as the size, depth, format, type and
 /// alignment call for, however long the data is.
 ///
-/// A wildcard arm is right here: 227 commands, and what these do inside a context that the
+/// A wildcard arm is right here: 228 commands, and what these do inside a context that the
 /// process holds is for F34.
 fn check_command(command: &WebGLCommand) -> Result<(), Refused> {
     match command {
