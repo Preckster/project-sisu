@@ -63,7 +63,7 @@
 | History row, more | "More for " and the page's name | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in a 30 x 30 button, in `placeholder` | `ellipsis` | |
 | History row, open in a new tab | "Open in a new tab" | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in the row's menu | `external-link` | |
 | History row, the square at its start | None | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in a 32 x 32 square | `globe` | The list keeps no icons of sites |
-| Error page, "Try again" | Load the page again | [A broken site](broken-site.md) section 5; sketches 9 | **yes**: `notice_view.rs` `page` | Words; no icon | `rotate-cw` | #552 |
+| Error page, "Try again" | Load the page again | [A broken site](broken-site.md) section 5; sketches 9 | **yes**: `notice_view.rs` `page` | Lucide, 15, before the words | `rotate-cw` | #552 |
 | Menu button | Open the menu ("Menu") | [Menu](menu.md) MN1, MN13; sketches 1, 6 | **yes**: `menu_view.rs` `menu_button` | Lucide, 18, in a 32 x 32 button. Button colours | `menu` | MN1: three plain lines |
 | Menu button, update dot | "An update is waiting." | [Menu](menu.md) MN9; sketches 6 | **yes**: `menu_view.rs` `menu_button` | A dot of 7 in `text`, with a ring in `background` | | A plain dot; no Lucide icon needed |
 | Menu, Open a new tab | "Open a new tab" | [Menu](menu.md) MN2; sketches 6 | **yes**: `menu_view.rs` `before_words` | Lucide, 16, in `placeholder`; in high contrast and while greyed, the colour of the words | `plus` | MN2 names the entries; the entry icons come from the design (#547) |
@@ -91,7 +91,8 @@
 | Window, minimise | "Minimise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `minus` | #546 |
 | Window, maximise | "Maximise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `square` | #546 |
 | Window, close | "Close" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `x` | #546 |
-| Failed page heading and its tab | The page could not be loaded | [A broken site](broken-site.md) section 5; `main-window.md` section 5 | **not built, no code** | | `circle-exclamation-point` | Formerly `circle-alert` |
+| Failed page heading | The page could not be loaded | [A broken site](broken-site.md) section 5; `main-window.md` section 5 | **yes**: `notice_view.rs` `page` | Lucide, 28, above the heading. Quiet colour; the text's in high contrast. No name. A warning's page has `triangle-exclamation-point` there | `circle-exclamation-point` | Formerly `circle-alert` |
+| Tab of a failed page | The page could not be loaded | [A broken site](broken-site.md) section 5; `main-window.md` section 5 | **not built, no code** | | `circle-exclamation-point` | |
 | Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
 | Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
