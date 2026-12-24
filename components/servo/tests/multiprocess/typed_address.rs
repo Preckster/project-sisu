@@ -11,6 +11,7 @@
 //! The two sites are one server under its two names, `localhost` and `127.0.0.1`.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,6 +28,102 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
+use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes};
+
+tests![
+    test_typed_address_cuts_ties_in_one_process,
+    test_typed_address_cuts_ties_in_several_processes,
+    test_typed_address_of_openers_in_one_process,
+    test_typed_address_of_openers_in_several_processes,
+    test_typed_address_late_ties_in_one_process,
+    test_typed_address_late_ties_in_several_processes,
+    test_typed_address_left_page_in_one_process,
+    test_typed_address_left_page_in_several_processes,
+    test_typed_address_left_frame_in_one_process,
+    test_typed_address_left_frame_in_several_processes,
+    test_typed_address_saved_openers_in_one_process,
+    test_typed_address_saved_openers_in_several_processes,
+    test_typed_address_frames_across_sites_in_one_process,
+    test_typed_address_frames_across_sites_in_several_processes,
+    test_typed_address_discarded_pages_in_one_process,
+    test_typed_address_discarded_pages_in_several_processes,
+];
+
+fn test_typed_address_cuts_ties_in_one_process() {
+    in_one_process(Part::KeepsAndCuts);
+}
+
+fn test_typed_address_cuts_ties_in_several_processes() {
+    in_several_processes(Part::KeepsAndCuts);
+}
+
+fn test_typed_address_of_openers_in_one_process() {
+    in_one_process(Part::OpenersAndEmptyPages);
+}
+
+fn test_typed_address_of_openers_in_several_processes() {
+    in_several_processes(Part::OpenersAndEmptyPages);
+}
+
+fn test_typed_address_late_ties_in_one_process() {
+    in_one_process(Part::LateTies);
+}
+
+fn test_typed_address_late_ties_in_several_processes() {
+    in_several_processes(Part::LateTies);
+}
+
+fn test_typed_address_left_page_in_one_process() {
+    in_one_process(Part::LeftPage);
+}
+
+fn test_typed_address_left_page_in_several_processes() {
+    in_several_processes(Part::LeftPage);
+}
+
+fn test_typed_address_left_frame_in_one_process() {
+    in_one_process(Part::LeftFrame);
+}
+
+fn test_typed_address_left_frame_in_several_processes() {
+    in_several_processes(Part::LeftFrame);
+}
+
+fn test_typed_address_saved_openers_in_one_process() {
+    in_one_process(Part::SavedOpenersAndHistory);
+}
+
+fn test_typed_address_saved_openers_in_several_processes() {
+    in_several_processes(Part::SavedOpenersAndHistory);
+}
+
+fn test_typed_address_frames_across_sites_in_one_process() {
+    in_one_process(Part::FramesAcrossSites);
+}
+
+fn test_typed_address_frames_across_sites_in_several_processes() {
+    in_several_processes(Part::FramesAcrossSites);
+}
+
+fn test_typed_address_discarded_pages_in_one_process() {
+    in_one_process(Part::DiscardedBeforeTheCut);
+}
+
+fn test_typed_address_discarded_pages_in_several_processes() {
+    in_several_processes(Part::DiscardedBeforeTheCut);
+}
+
+fn in_one_process(part: Part) {
+    test(part, false, || 0);
+}
+
+fn in_several_processes(part: Part) {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of content processes"),
+    );
+    test(part, true, || content_processes(&list).len());
+}
 
 /// A frame that answers its parent about the frames next to it, or focuses the parent.
 const ASKS: &[u8] = b"<!DOCTYPE html><body><script>
@@ -285,7 +382,7 @@ impl Browser {
 /// The parts of the test. Each is a test of its own, because together they take longer than one
 /// test may.
 #[derive(Clone, Copy)]
-pub(crate) enum Part {
+enum Part {
     /// Which navigations keep the ties, and what a cut leaves of them.
     KeepsAndCuts,
     /// The opener sent away, empty pop-ups and the process of the new page.
@@ -305,7 +402,7 @@ pub(crate) enum Part {
 }
 
 /// Run `part`. `content_processes` counts the content processes started so far.
-pub(crate) fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
+fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
     let history = matches!(part, Part::DiscardedBeforeTheCut).then_some(1);
     let browser = Browser::new(multiprocess, history);
     match part {

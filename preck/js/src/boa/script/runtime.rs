@@ -296,15 +296,15 @@ pub mod heap {
 pub mod limits {
     use super::super::super::context::JSContext;
 
-    /// The value stack of one script: Boa's `stack_size_limit`, in values. SpiderMonkey's quota for script on the
-    /// stack of the script thread is 6 MiB of native stack, which Boa has no counterpart for (its calls from
-    /// script to script run in one loop of the machine and keep their frames in a vector of values); a value of Boa
-    /// is 16 bytes, so 6 MiB is this many.
+    /// The value stack of one script: Boa's `stack_size_limit`, in values. Calls from script to script run in one
+    /// loop of the machine and keep their frames in a vector of values, not on the native stack, so SpiderMonkey's
+    /// quota of native stack (1 MiB in `mozjs` 0.29.2) has no counterpart here. This many values take 6 MiB if a
+    /// value has 16 bytes.
     pub const STACK_SIZE_LIMIT: usize = 6 * 1024 * 1024 / 16;
 
     /// How deep calls may nest before Boa throws a `RangeError` ("Maximum call stack size exceeded", which script
     /// can catch, as it can SpiderMonkey's): Boa's own default, which the test of this module shows holds for a
-    /// thread of 2 MiB (less than the script thread's 8 MiB) with native functions in the chain.
+    /// thread of 2 MiB (less than the 8 MiB of the threads that run scripts) with native functions in the chain.
     pub const RECURSION_LIMIT: usize = 512;
 
     /// Applies the limits to the runtime of `cx`. Called by `Runtime::new` of `script`.
@@ -824,8 +824,8 @@ mod tests {
 
     /// The limits are what keep a script from using up the stack of a thread: recursion in script and recursion
     /// through native functions both end in a `RangeError`, which script can catch, and the runtime goes on. The
-    /// thread of a test has the smallest stack that a thread of ours has (2 MiB; the script thread's is 8 MiB), so
-    /// a run that passes here passes there.
+    /// thread of a test has 2 MiB, and the threads that run scripts have 8 MiB, so a run that passes here passes
+    /// there.
     #[test]
     fn deep_recursion_stops_the_script_and_is_not_a_crash() {
         with_runtime(|cx| {
@@ -872,6 +872,39 @@ mod tests {
             );
             // The runtime is usable afterwards.
             check(cx, global.handle(), "1 + 1 === 2");
+        });
+    }
+
+    /// Functions are parsed when they are first called (`docs/design/boa-speed.md`, section 8). A page must not
+    /// notice: an error of the syntax in a function that nobody calls still stops the script before it runs, a
+    /// function keeps its text and sees the variables around it, and recursion still ends in a `RangeError`.
+    #[test]
+    fn functions_wait_for_their_first_call_and_a_page_does_not_notice() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            assert!(cx.state().ctx.late_functions());
+            assert!(
+                run(
+                    cx,
+                    global.handle(),
+                    "globalThis.ran = true; function never() { let a; let a; }"
+                )
+                .is_err()
+            );
+            for code in [
+                "typeof ran === 'undefined'",
+                "function f(a) { /* kept */ return a + 1; } f.toString() === 'function f(a) { /* kept */ return a + 1; }' && f(1) === 2",
+                "(function () { let n = 1; function add() { n += 1; } add(); add(); return n; })() === 3",
+                "function r() { return r() + 1; } let kind; try { r(); } catch (e) { kind = e instanceof RangeError; } kind",
+                // `using` in the head of a `for` loop (issue #885), where the check has to tell it from a name.
+                "function u() { const log = [], r = n => ({ [Symbol.dispose]() { log.push('-' + n); } }); for (using x of [r(1), r(2)]) log.push('body'); for (using y = r(3); ; ) break; return log.join(' '); } u() === 'body -1 body -2 -3'",
+                "function o() { var using, n = 0; for (using of [1, 2]) n += using; return n; } o() === 3",
+                "function w() { const log = []; async function a() { for (await using x = { [Symbol.asyncDispose]() { log.push('-1'); } }; ; ) { log.push('body'); break; } } return a() instanceof Promise && log.join(' '); } w() === 'body -1'",
+            ] {
+                check(cx, global.handle(), code);
+            }
         });
     }
 
