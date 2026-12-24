@@ -1623,7 +1623,10 @@ fn answer_refresh(network: &mpsc::Receiver<CoreResourceMsg>, token: Uuid) {
 fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     let (page, manager) = (holding_one_site(), holding_one_site());
     let blob = Uuid::new_v4();
-    let address = url(&format!("blob:{}/{blob}", origin(&own()).ascii_serialization()));
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
     let (network_revoke, revoked) = watched::<CoreResourceMsg>();
     let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
 
@@ -1660,7 +1663,10 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     assert!(page.holds_token(blob, sent));
 
     assert!(files::hand_over_claim(&page, &manager, &transfer));
-    assert!(!page.holds_token(blob, sent), "the page keeps nothing of it");
+    assert!(
+        !page.holds_token(blob, sent),
+        "the page keeps nothing of it"
+    );
     assert!(manager.holds_token(blob, sent));
     assert!(!manager.holds_token(blob, first), "no other");
     refused_as(
