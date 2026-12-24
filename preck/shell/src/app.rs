@@ -55,7 +55,7 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
-use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk, forget_websites};
 use crate::field::{self, Caret};
 use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
@@ -112,6 +112,8 @@ mod find;
 mod focus_keys;
 mod group_menu;
 mod history_page;
+#[cfg(test)]
+mod kept_tests;
 mod location;
 mod menu;
 mod notices;
@@ -811,6 +813,9 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
+    /// panel over the page until the next key.
+    kept_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -844,6 +849,19 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     let shared = site.shared();
     let hook = Hook::new(blocker).with_exception(Arc::new(move |page| shared.is_off_for(page)));
     (Some(hook), site, Some(failed))
+}
+
+/// Has the window look when a second start has handed something over (rule DF5): a thread looks
+/// in the folder's inbox a few times a second, and wakes the window only when something is there.
+fn watch_for_second_starts(folder: PathBuf) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if crate::data_folder::has_requests(&folder) {
+                wake();
+            }
+        }
+    });
 }
 
 /// Whether the window draws its own title bar on this system.
@@ -998,7 +1016,8 @@ impl App {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
-                self.pump()
+                let second = self.take_second_starts();
+                Task::batch([second, self.pump()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -1122,6 +1141,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.kept_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },
@@ -1416,9 +1436,24 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether the setting `site_data.clear_on_close` is in force as "on": "Privacy first"
+    /// turns it on.
+    fn deletes_site_data_on_close(&self) -> bool {
+        self.loaded
+            .profile
+            .in_force(&self.context, "site_data.clear_on_close") ==
+            "on"
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.downloads.stop_all();
+        // The value at the close counts, so that a change during the run works.
+        if let Some(engine) = &self.engine {
+            engine.forget_websites_at_close(self.deletes_site_data_on_close());
+        }
         self.print_stats();
     }
 }

@@ -482,6 +482,15 @@ impl Paint {
         }
     }
 
+    /// The line under the toolbar: a band on the surface, with no edge of its own (sketch 12).
+    pub fn line_band(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Panel))),
+            ..container::Style::default()
+        }
+    }
+
     /// A row of the sidebar: the chosen one has the face of the band.
     pub fn category(self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         let tool = self.tool_button(look::BUTTON_RADIUS);

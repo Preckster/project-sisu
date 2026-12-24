@@ -421,7 +421,7 @@ impl App {
         // A page of the web goes to the window's edges; the window's own pages, among them the
         // one for a load that failed, keep their room, and so does what hangs over the page.
         let find_bar = self.find_row(&state);
-        let inset = page_area::inset(state.line.is_some() || find_bar.is_some());
+        let inset = page_area::inset();
         let room = page_area::room(tab.content, state.ours.is_some(), inset);
         let ringed = focus == Focus::Page &&
             state.page_stops == 0 &&
@@ -631,11 +631,11 @@ impl App {
         } else {
             strip.into()
         };
-        let mut rows = Vec::new();
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            rows.push(watch(
+            let line = watch(
                 notice_view::line(
                     paint,
                     shown,
@@ -645,21 +645,21 @@ impl App {
                     },
                     Message::LinePressed,
                     crate::toolbar::rows_are_stacked(self.window_width),
+                    self.pixel_scale(),
                 ),
                 close_menu.clone(),
-            ));
+            );
+            rows.push(line.into());
+            rows.push(bar_rule(paint));
         }
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
         if let Some(bar) = find_bar {
-            rows.push(watch(bar, close_menu));
+            rows.push(watch(bar, close_menu).into());
+            rows.push(bar_rule(paint));
         }
         let below = page_area::below(rows, page.into());
-        let rule = container(Space::new())
-            .width(Fill)
-            .height(look::EDGE_WIDTH)
-            .style(paint.rule());
-        let window: Element<'_, Message> = column![strip, toolbar, rule, below].into();
+        let window: Element<'_, Message> = column![strip, toolbar, bar_rule(paint), below].into();
         let edge = self.window_edge();
         let window = if edge > 0.0 {
             container(window)
@@ -748,6 +748,15 @@ impl App {
     }
 }
 
+/// The thin line under the toolbar, and under each bar that stands below it.
+fn bar_rule(paint: Paint) -> Element<'static, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(look::EDGE_WIDTH)
+        .style(paint.rule())
+        .into()
+}
+
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
 pub(super) fn icon_button(
@@ -760,7 +769,8 @@ pub(super) fn icon_button(
     let face = button(center(icon))
         .width(look::TARGET)
         .height(look::TARGET)
-        .padding(0);
+        .padding(0)
+        .style(paint.tool_button(look::BUTTON_RADIUS));
     with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
@@ -770,7 +780,8 @@ fn stop_button(paint: Paint, focused: bool, scale: f32) -> Element<'static, Mess
     let face = button(center(Picture::new(Icon::Stop, look::ICON_RELOAD, scale)))
         .width(look::TARGET)
         .height(look::TARGET)
-        .padding(0);
+        .padding(0)
+        .style(paint.tool_button(look::BUTTON_RADIUS));
     with_hint(
         paint,
         Command::Reload,
@@ -794,6 +805,7 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
+    let face = face.style(paint.button());
     with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
@@ -808,8 +820,7 @@ fn with_hint(
     ring(
         paint,
         container(tooltip(
-            face.style(paint.tool_button(look::BUTTON_RADIUS))
-                .on_press_maybe(enabled.then_some(Message::Pressed(command))),
+            face.on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(hint).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),

@@ -22,7 +22,7 @@ use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
 use crate::tab::group::GroupId;
-use crate::{group_view, title_bar};
+use crate::{data_folder, group_view, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -317,6 +317,52 @@ impl App {
         } else {
             Task::none()
         }
+    }
+
+    /// Opens what second starts of the program handed over (rule DF5): each in a new tab, and
+    /// the window asks to be in front.
+    pub(super) fn take_second_starts(&mut self) -> Task<Message> {
+        if !self.options.takes_second_starts || self.engine.is_none() {
+            return Task::none();
+        }
+        let Some(folder) = self.options.profile.clone() else {
+            return Task::none();
+        };
+        let addresses = data_folder::take_requests(&folder);
+        if addresses.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for address in addresses {
+            tasks.push(self.open_tab(None, true));
+            if address.is_empty() {
+                tasks.push(self.set_focus(Focus::Address));
+            } else {
+                // What the command line would refuse is refused here too, and not searched for
+                // as words typed in the field are.
+                match parse_address(&address) {
+                    Ok(_) => {
+                        self.tabs.active_mut().address = address;
+                        tasks.push(self.submit_address());
+                    },
+                    Err(error @ AddressError::CannotOpen(_)) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        self.notice.sent_to(address);
+                    },
+                    Err(error) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        let tab = self.tabs.active_mut();
+                        tab.address = address;
+                        tab.refuse_address(&error);
+                    },
+                }
+            }
+        }
+        tasks.push(
+            window::oldest()
+                .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
+        );
+        Task::batch(tasks)
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
