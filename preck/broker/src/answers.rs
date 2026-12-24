@@ -342,7 +342,7 @@ impl Answers {
     }
 
     /// The scope of `channel`, for a sender that is replaced by a rule and not by a read (the body
-    /// of a request, the font keys of painting).
+    /// of a request).
     pub fn scope_of(self: &Arc<Self>, channel: &'static str) -> Arc<dyn AnswerScope> {
         Arc::clone(&self.channel(channel).0) as Arc<dyn AnswerScope>
     }
