@@ -71,7 +71,8 @@ A small file can use a part of itself thousands of times, and `usvg` writes the 
 | Visits | At its end `usvg` goes through the whole picture several times, and through a shared resource again for each element that has it, with all the resources inside of it. Each element counts 4 units for each such visit. |
 | Markers | For each corner of each line. |
 | Gradients | The stops for each shape. |
-| Text | Each character, again for each style in the same piece of text, and the square of its length. |
+| Text | Each character, again for each style in the same piece of text, and the square of its length. Spaces count one by one if `xml:space` keeps them. |
+| Paint of a text | Once for each path that the text becomes: one for each character with an `x` or `y` of its own, one more for each emoji, and as many again for each line of `text-decoration`, with the paint of the element that asks for the line. `usvg` keeps a text in three forms, so a pattern or a gradient that cannot be shared counts three times for each path. |
 | Style sheets | The matching of each selector, the copies of the declarations for a list of selectors, and the search for the line at the end of each value. |
 | SVG pictures inside | All their own work, each time they are used. |
 | Depth | 500 levels of elements, together with the SVG pictures inside. A mask, pattern, marker, filter or clip path inside of another one counts for ten more, and an SVG picture inside for twenty more. A shared resource counts as deep as each place where it is used. |
