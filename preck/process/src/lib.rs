@@ -47,6 +47,13 @@
 //! A child that is not to be locked down skips the hooks and the reply of step 3; the rest is the
 //! same.
 
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod call_names;
 mod child;
 #[cfg(any(windows, test))]
 mod command_line;
@@ -64,6 +71,13 @@ mod lifetime;
 ))]
 mod linux;
 mod lockdown;
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod lockdown_log;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -96,6 +110,13 @@ pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
 ))]
 pub use crate::linux::LinuxLockdown;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
+#[cfg(all(
+    debug_assertions,
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use crate::lockdown_log::LogCalls;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

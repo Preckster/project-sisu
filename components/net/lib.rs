@@ -11,6 +11,8 @@ pub mod cookie_storage;
 mod decoder;
 mod devtools;
 mod disk_cache;
+#[cfg(windows)]
+pub mod distrust_list;
 pub mod door;
 pub mod download;
 pub mod embedder;
