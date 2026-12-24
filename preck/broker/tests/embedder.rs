@@ -28,11 +28,11 @@ use embedder_traits::{
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
+use preck_broker::embedder::Timing;
 use preck_broker::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
     UserInput, WRITE_WINDOW, embedder,
 };
-use preck_broker::embedder::Timing;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -249,10 +249,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             "SetCursor",
             EmbedderMsg::SetCursor(webview, Cursor::default()),
         ),
-        (
-            "UnusedMiddlePress",
-            EmbedderMsg::UnusedMiddlePress(webview),
-        ),
+        ("UnusedMiddlePress", EmbedderMsg::UnusedMiddlePress(webview)),
         (
             "MiddleClickedLink",
             EmbedderMsg::MiddleClickedLink(
