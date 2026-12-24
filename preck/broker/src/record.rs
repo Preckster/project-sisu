@@ -314,7 +314,7 @@ enum InTab {
 
 /// Whether a web view shows a page of the process: what every message is asked that shows
 /// something in a web view, or asks the person something there (`docs/design/process-broker.md`,
-/// section 4.1x). In the order of how much it allows.
+/// section 4.1aa). In the order of how much it allows.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Shown {
     /// It shows none, and has not for longer than [`RELEASED_GRACE`].
@@ -1752,7 +1752,7 @@ impl ProcessRecord {
     /// that its web view shows now, within `window` before now (an activation only: a command of
     /// the window is not an act that asks for a session). It is not used up by being read
     /// (check 38). The act on a page that was left since does not count: the click may have been
-    /// the one on the link that led away from it (check 43).
+    /// the one on the link that led away from it (check 44).
     pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
         let held = self.held();
         let now = Instant::now();

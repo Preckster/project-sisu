@@ -207,7 +207,7 @@ fn iframe(
     load_data(record, message, &load.load_data)
 }
 
-/// **Check 43, what the tab shows now**, for the messages that change what a tab shows, open a
+/// **Check 44, what the tab shows now**, for the messages that change what a tab shows, open a
 /// window for it or show something with it: whether the tab shows the page that one is sent for,
 /// and how much is needed for it to go on. `None` for every other message.
 ///
@@ -244,14 +244,14 @@ fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown,
     }
 }
 
-/// Whether `message`, which [`check`] let by, comes too late to be passed on (check 43): it is
+/// Whether `message`, which [`check`] let by, comes too late to be passed on (check 44): it is
 /// dropped, answered and not counted.
 fn too_late(record: &ProcessRecord, message: &Message) -> bool {
     shown_and_needed(record, message).is_some_and(|(shown, needed)| shown < needed)
 }
 
 /// Whether the process that `record` stands for may send `message`: checks 13 to 16
-/// ([`check_what_it_names`]) and check 43 ([`shown_and_needed`]).
+/// ([`check_what_it_names`]) and check 44 ([`shown_and_needed`]).
 pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     check_what_it_names(record, message)?;
     if let Some((Shown::No, _)) = shown_and_needed(record, message) {

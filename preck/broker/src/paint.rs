@@ -154,7 +154,7 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
     }
 }
 
-/// **Check 43, what the window shows now**, for the messages that draw or scroll: the page that
+/// **Check 44, what the window shows now**, for the messages that draw or scroll: the page that
 /// one names, or some page of the process if it names none. `None` for what shows nothing: the
 /// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
 /// list of a page, and the word that a page is gone.
@@ -458,7 +458,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
-    // Asked last: the page may have been left while its list was on its way (check 43).
+    // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
         Shown::Lately | Shown::MadeOutOfTab => return None,
@@ -477,7 +477,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
 }
 
 /// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
-/// just been left is dropped and not counted (check 43): when the page is shown again it draws
+/// just been left is dropped and not counted (check 44): when the page is shown again it draws
 /// itself anew. One `GenerateFrame` is for all windows in which a script thread drew something, so
 /// a window whose page was just left is taken out of it, and the others get their frame. What has
 /// someone waiting for an answer (a blocking request for an image key) has its reply channel

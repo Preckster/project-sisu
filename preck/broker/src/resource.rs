@@ -13,9 +13,12 @@
 
 use std::sync::Arc;
 
+use http::{HeaderName, HeaderValue};
+use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId, RequestMode,
+    RequestPurpose, ResponseTainting,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -594,10 +597,16 @@ fn every_field_is_known(builder: &RequestBuilder) {
         preload_id: _,
         body: _,
         target_webview_id: _,
-        // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process.
-        method: _,
+        // The first process's or the network's to say, and refused if the process says it (43,
+        // `nothing_that_the_first_process_says`): why the request is made, how its answer is
+        // filtered, the headers that only the network writes, and a method that no script may use.
+        purpose: _,
+        response_tainting: _,
         headers: _,
+        method: _,
+        // No rule looks at these. None of them holds a sender or a number that the first process
+        // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
+        // what a process gains by writing it.
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
@@ -617,11 +626,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         cryptographic_nonce_metadata: _,
         parser_metadata: _,
         initiator: _,
-        response_tainting: _,
         crash: _,
         is_internal_request: _,
         backpressure_mode: _,
-        purpose: _,
     } = builder;
     if let Some(client) = client {
         let RequestClient {
@@ -642,6 +649,142 @@ fn every_field_is_known(builder: &RequestBuilder) {
     }
 }
 
+/// The headers that the network writes, and that no script may: the names of the Fetch Standard's
+/// "forbidden request-header", with the one that Private Network Access adds. The script crate
+/// keeps the same list for `Headers` and `XMLHttpRequest` (`is_forbidden_request_header`), so a
+/// page's script gets none of them into a request. The names that begin with `sec-` and `proxy-`
+/// are in [`only_the_network_writes`].
+const HEADERS_OF_THE_NETWORK: [&str; 22] = [
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "access-control-request-private-network",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+/// Whether only the network writes a header of this name (a [`HeaderName`] is in small letters).
+fn only_the_network_writes(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    HEADERS_OF_THE_NETWORK.contains(&name) || name.starts_with("sec-") || name.starts_with("proxy-")
+}
+
+/// The headers that ask a server to take the request for one of another method. A script may write
+/// them, but not with a method that it may not use itself.
+const HEADERS_THAT_NAME_A_METHOD: [&str; 3] = [
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
+/// Whether a header asks for a method that no script may use: the third step of the Fetch
+/// Standard's "forbidden request-header", as in the script crate's `is_forbidden_request_header`.
+fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
+    HEADERS_THAT_NAME_A_METHOD.contains(&name.as_str()) &&
+        get_decode_and_split_header_value(value.as_bytes().to_vec())
+            .iter()
+            .any(|method| is_forbidden_method(method.as_bytes()))
+}
+
+/// **Check 43, what only the first process says of a request.** The content process writes the
+/// whole request, also what is not its to say. The engine's own code in a content process never
+/// writes any of these, so a request that has one is refused and not mended:
+///
+/// - **Why it is made** (`purpose`). The window's own download is marked so, and the content
+///   blocker is not asked about it; the network marks what is read ahead and what refreshes a
+///   kept copy, and the blocker does not count what it stops of these.
+/// - **How its answer is filtered** (`response_tainting`), which the network works out.
+/// - **A header that only the network writes** ([`only_the_network_writes`]). The network does not
+///   write each of them on every request (a `GET` that is not for CORS has no `Origin`), and what
+///   the process wrote would go out: another origin than the one that check 7 looked at, or a
+///   cookie of its choice. A **navigation** may have them: the window can give a load any header
+///   (`UrlRequest::headers`), and it is the page's process that sends it.
+/// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
+///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
+///   method. A navigation may have neither: it is a `GET` or a `POST`.
+fn nothing_that_the_first_process_says(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.purpose != RequestPurpose::Normal {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with a request marked as {:?}, which only the first process says",
+                fetched_address(builder),
+                builder.purpose
+            ),
+        ));
+    }
+    if builder.response_tainting != ResponseTainting::Basic {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} and said how its answer is to be filtered ({:?}), which the \
+                 network works out",
+                fetched_address(builder),
+                builder.response_tainting
+            ),
+        ));
+    }
+    if is_forbidden_method(builder.method.as_str().as_bytes()) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the method {}, which no script may use",
+                fetched_address(builder),
+                builder.method
+            ),
+        ));
+    }
+    if let Some((name, _)) = builder
+        .headers
+        .iter()
+        .find(|(name, value)| names_a_forbidden_method(name, value))
+    {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name} and a method that no script may use",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    if builder.mode == RequestMode::Navigate {
+        return Ok(());
+    }
+    match builder
+        .headers
+        .keys()
+        .find(|name| only_the_network_writes(name))
+    {
+        None => Ok(()),
+        Some(name) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name}, which only the network writes",
+                fetched_address(builder)
+            ),
+        )),
+    }
+}
+
 /// Everything that is checked of a request.
 fn request_rules(
     record: &ProcessRecord,
@@ -650,6 +793,7 @@ fn request_rules(
     channels: &FetchChannels,
 ) -> Result<(), Refused> {
     every_field_is_known(builder);
+    nothing_that_the_first_process_says(message, builder)?;
     no_address_of_the_browser(message, builder)?;
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;

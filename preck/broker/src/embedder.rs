@@ -123,7 +123,7 @@ fn window_held(
     ))
 }
 
-/// **Check 43, what the window shows now.** What shows something in a window, or asks the person
+/// **Check 44, what the window shows now.** What shows something in a window, or asks the person
 /// something there, is passed on only while the window shows a page of the process (`shown` says
 /// so, of the page that the message names, or of any if it names none). A page that another page
 /// took the place of stays in the session history, held, and the window may show another site.
@@ -694,7 +694,7 @@ fn watch_the_answer(
 /// Whether `message`, which [`check`] let by, comes too late to be passed on: it sets the tab's
 /// title, icon or load status, and no page of the process has the tab now (check 26); or it shows
 /// something in the tab, or asks the person something there, and the tab does not show the page any
-/// more (check 43).
+/// more (check 44).
 ///
 /// No wildcard arm, as in [`check`]: a new message has to be put on one of the two sides.
 fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
@@ -731,7 +731,7 @@ fn too_late(record: &ProcessRecord, message: &EmbedderMsg) -> bool {
         EmbedderMsg::RequestPermission(webview, _, source, _) => {
             record.shown_page(source.pipeline_id, *webview)
         },
-        // What shows nothing in the tab and asks nobody (section 4.1x), or is checked by more than
+        // What shows nothing in the tab and asks nobody (section 4.1aa), or is checked by more than
         // the tab (the accessibility tree, a paste, what follows an "allow").
         EmbedderMsg::AccessibilityTreeUpdate(..) |
         EmbedderMsg::ClearClipboard(..) |

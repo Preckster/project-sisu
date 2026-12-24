@@ -874,7 +874,7 @@ fn check_38_an_immersive_session_needs_an_act_of_the_person_in_a_page_of_its_win
 }
 
 /// The person clicks on a link, and the next page is shown: the click is no act for a session of
-/// the page that was left (check 43).
+/// the page that was left (check 44).
 #[test]
 fn check_38_an_act_on_a_page_that_was_left_does_not_ask_for_an_immersive_session() {
     let main = Main::new();

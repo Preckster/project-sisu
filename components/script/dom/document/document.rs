@@ -1246,7 +1246,7 @@ impl Document {
         self.notify_embedder_favicon();
         self.dirty_all_nodes(cx.no_gc());
         // What was sent to be painted while the page was being left may not have been taken
-        // (docs/design/process-broker.md, section 4.1x), and then nobody says that the pictures of
+        // (docs/design/process-broker.md, section 4.1aa), and then nobody says that the pictures of
         // its canvases are there: the page would wait for that and never be painted again.
         self.waiting_on_canvas_image_updates.set(false);
         self.window().resume(cx);

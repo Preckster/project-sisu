@@ -481,7 +481,7 @@ impl Trail {
 /// before a page can act on it: for a navigation to another site, a frame that is made in a page
 /// while it is left, Back, a frame that is removed and a process that is lost.
 ///
-/// The checks 26, 42 and 43 of `docs/design/process-broker.md` go by what the records were told.
+/// The checks 26, 42 and 44 of `docs/design/process-broker.md` go by what the records were told.
 fn test_records_are_told_what_a_tab_shows() {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)

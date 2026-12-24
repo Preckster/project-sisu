@@ -4528,7 +4528,7 @@ where
         // left meanwhile, the page's own update came before the constellation knew the frame, so
         // the frame has to be told here. Otherwise Back would be no change for it, and it would
         // not draw again what was not taken from it while it was out of the tab
-        // (docs/design/process-broker.md, section 4.1x).
+        // (docs/design/process-broker.md, section 4.1aa).
         let activity = self.get_activity(new_pipeline_id);
         if activity != DocumentActivity::FullyActive {
             self.set_activity(new_pipeline_id, activity);

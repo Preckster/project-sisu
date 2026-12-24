@@ -138,7 +138,7 @@ fn picker_of_a_page_of_the_process(
             ),
         ));
     }
-    // Check 43: the picker comes up in the window, which may show another site by now.
+    // Check 44: the picker comes up in the window, which may show another site by now.
     if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
         return Err(Refused::new(
             "SelectFiles",
@@ -205,7 +205,7 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
 }
 
 /// Whether `message`, which [`check`] let by, comes too late to be passed on: it asks for a picker
-/// for a page that has just been left, or for a frame that was made in one (check 43). It is
+/// for a page that has just been left, or for a frame that was made in one (check 44). It is
 /// answered as if the person had chosen nothing, and not counted.
 pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -> bool {
     match message {

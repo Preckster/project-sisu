@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What shows something in a tab, or asks the person something there, comes from a page that the tab
-//! shows now (issue #802, check 43, section 4.1x of `docs/design/process-broker.md`).
+//! shows now (issue #802, check 44, section 4.1aa of `docs/design/process-broker.md`).
 //!
 //! A page that another page took the place of stays in its process, in the session history, and the
 //! tab may show another site. One table has a row for each message that is asked about, on every
@@ -486,7 +486,7 @@ fn each_has(record: &Arc<ProcessRecord>, tab: WebViewId, when: &str, wanted: fn(
 }
 
 #[test]
-fn check_43_a_page_in_the_session_history_shows_nothing_until_the_person_goes_back() {
+fn check_44_a_page_in_the_session_history_shows_nothing_until_the_person_goes_back() {
     let [tab] = tabs();
     let record = process_with_a_page_in(tab);
     record.activate_top_level(page(1), Epoch(1));
@@ -514,7 +514,7 @@ fn check_43_a_page_in_the_session_history_shows_nothing_until_the_person_goes_ba
 /// A process that has another page in the tab, or a page in another tab, does not get by with it
 /// where a message names its page or its tab.
 #[test]
-fn check_43_another_page_does_not_speak_for_one_that_was_left() {
+fn check_44_another_page_does_not_speak_for_one_that_was_left() {
     let [tab, other] = tabs();
     let record = process_with_a_page_in(tab);
     record.leave_tab_at(page(1), long_ago());
@@ -553,7 +553,7 @@ fn check_43_another_page_does_not_speak_for_one_that_was_left() {
 }
 
 #[test]
-fn check_43_a_page_that_was_closed_shows_nothing() {
+fn check_44_a_page_that_was_closed_shows_nothing() {
     let [tab] = tabs();
     // Closed while it was shown: it may not have heard.
     let record = process_with_a_page_in(tab);
@@ -579,7 +579,7 @@ fn check_43_a_page_that_was_closed_shows_nothing() {
 /// A frame shows what it likes while the pages above it are shown, but the things that are the top
 /// page's.
 #[test]
-fn check_43_a_frame_shows_things_while_its_page_is_shown() {
+fn check_44_a_frame_shows_things_while_its_page_is_shown() {
     let [tab] = tabs();
     let frame = page(2);
     let held = |is_in_its_tab| {
@@ -625,7 +625,7 @@ fn check_43_a_frame_shows_things_while_its_page_is_shown() {
 /// A frame that the process has just made, of which the constellation does not know yet, is shown
 /// as much as the pages of the process in that tab.
 #[test]
-fn check_43_a_number_that_nobody_knows_is_shown_with_the_page_that_it_is_in() {
+fn check_44_a_number_that_nobody_knows_is_shown_with_the_page_that_it_is_in() {
     let [tab, other] = tabs();
     let record = process_with_a_page_in(tab);
     record.hold_pipeline(page(2), other, &url(OWN));
@@ -650,7 +650,7 @@ fn check_43_a_number_that_nobody_knows_is_shown_with_the_page_that_it_is_in() {
 /// One message asks for a frame for every window in which the process drew something. A window
 /// whose page was just left gets none, and the others get theirs.
 #[test]
-fn check_43_a_window_whose_page_was_left_does_not_cost_another_its_frame() {
+fn check_44_a_window_whose_page_was_left_does_not_cost_another_its_frame() {
     let [tab, other] = tabs();
     let both = [PainterId::from(tab), PainterId::from(other)];
     let record = process_with_a_page_in(tab);
@@ -679,7 +679,7 @@ fn check_43_a_window_whose_page_was_left_does_not_cost_another_its_frame() {
 /// What a message that comes too late is answered, where its sender waits: as when the person says
 /// no.
 #[test]
-fn check_43_what_comes_too_late_is_answered() {
+fn check_44_what_comes_too_late_is_answered() {
     fn got<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>(
         receiver: &GenericReceiver<T>,
     ) -> T {
@@ -750,7 +750,7 @@ fn check_43_what_comes_too_late_is_answered() {
 /// A question that comes too late is not asked, so it takes none of the places for open questions,
 /// and a read that comes too late does not use up the act of the person.
 #[test]
-fn check_43_what_comes_too_late_uses_up_nothing() {
+fn check_44_what_comes_too_late_uses_up_nothing() {
     let [tab] = tabs();
     let record = process_with_a_page_in(tab);
     let ask = || Said::Embedder(permission(tab, page(1), false, callback()));
@@ -776,7 +776,7 @@ fn check_43_what_comes_too_late_uses_up_nothing() {
 /// What shows nothing and asks nobody goes on for a page in the session history: it keeps its
 /// pictures and fonts, takes away its own menu, and gives back the events that it did not get to.
 #[test]
-fn check_43_what_shows_nothing_goes_on_for_a_page_in_the_history() {
+fn check_44_what_shows_nothing_goes_on_for_a_page_in_the_history() {
     let [tab] = tabs();
     let record = process_with_a_page_in(tab);
     record.leave_tab_at(page(1), long_ago());

@@ -596,7 +596,7 @@ fn a_display_list_for_another_processes_page_is_refused() {
     assert_eq!(sender.record.refused(), 1);
 }
 
-/// Check 43 (issue #802): the page that a list is for comes with its information, so what the
+/// Check 44 (issue #802): the page that a list is for comes with its information, so what the
 /// window shows is asked again when the list is there. The process has another page in the window
 /// all the time, so the message itself passes.
 #[test]
