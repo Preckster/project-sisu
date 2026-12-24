@@ -19,9 +19,7 @@ use net_traits::request::{
     RequestMode,
 };
 use net_traits::response::ResponseInit;
-use net_traits::{
-    CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata,
-};
+use net_traits::{CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata};
 use preck_broker::{
     PageAddress, ProcessRecord, RELEASED_GRACE, UserInput, WRITE_WINDOW, constellation, resource,
 };
@@ -194,12 +192,17 @@ fn check_44_a_load_of_a_process_has_only_the_headers_of_a_form() {
         &[("content-type", "multipart/form-data")][..],
         // A header of the engine's beside one that is not, and a second value.
         &[("content-type", "text/plain"), ("x-anything", "1")][..],
-        &[("content-type", "text/plain"), ("content-type", "application/json")][..],
+        &[
+            ("content-type", "text/plain"),
+            ("content-type", "application/json"),
+        ][..],
     ] {
         for (name, message) in loads(&world, &load(written)) {
             let refused = constellation::check(&world.record, &message).expect_err(name);
             assert!(
-                refused.reason.contains("the engine writes only the type of a form"),
+                refused
+                    .reason
+                    .contains("the engine writes only the type of a form"),
                 "{name}: {written:?}: {}",
                 refused.reason
             );
@@ -214,7 +217,11 @@ fn check_44_a_load_of_a_process_has_no_crash_report() {
     crashed.crash = Some("Call 555 to repair your computer".to_owned());
     for (name, message) in loads(&world, &crashed) {
         let refused = constellation::check(&world.record, &message).expect_err(name);
-        assert!(refused.reason.contains("crash report"), "{name}: {}", refused.reason);
+        assert!(
+            refused.reason.contains("crash report"),
+            "{name}: {}",
+            refused.reason
+        );
     }
 }
 
@@ -295,7 +302,9 @@ fn passed(world: &World, message: CoreResourceMsg) -> Result<RequestBuilder, Str
 fn navigate(with: &[(&str, &str)], load_has: &[(&str, &str)]) -> [Result<(), String>; 2] {
     let ask = |followed: bool| {
         let world = world();
-        world.record.note_load(world.page, &headers(load_has), false);
+        world
+            .record
+            .note_load(world.page, &headers(load_has), false);
         world
             .record
             .hold_answer(world.page, &url(OWN), Some(&url(NEXT)));
@@ -315,10 +324,19 @@ fn check_44_a_navigation_has_the_headers_of_its_load() {
     let form = ("content-type", "text/plain");
     let window = ("referer", "https://window.example/");
     for (with, load_has) in [
-        (&[("accept", "text/html"), ("accept-language", "en")][..], &[][..]),
+        (
+            &[("accept", "text/html"), ("accept-language", "en")][..],
+            &[][..],
+        ),
         (&[form][..], &[form][..]),
-        (&[window, ("x-window", "1")][..], &[window, ("x-window", "1")][..]),
-        (&[("accept", "application/pdf")][..], &[("accept", "application/pdf")][..]),
+        (
+            &[window, ("x-window", "1")][..],
+            &[window, ("x-window", "1")][..],
+        ),
+        (
+            &[("accept", "application/pdf")][..],
+            &[("accept", "application/pdf")][..],
+        ),
         // A redirect may drop the type with the body.
         (&[][..], &[form][..]),
     ] {
@@ -331,10 +349,16 @@ fn check_44_a_navigation_has_the_headers_of_its_load() {
         (&[("origin", "https://other.example")][..], &[][..]),
         (&[form][..], &[][..]),
         (&[("content-type", "application/json")][..], &[form][..]),
-        (&[form, ("content-type", "application/json")][..], &[form][..]),
+        (
+            &[form, ("content-type", "application/json")][..],
+            &[form][..],
+        ),
         (&[("referer", "https://other.example/")][..], &[window][..]),
         // The window gave another `Accept` than the one that goes out.
-        (&[("accept", "text/html")][..], &[("accept", "application/pdf")][..]),
+        (
+            &[("accept", "text/html")][..],
+            &[("accept", "application/pdf")][..],
+        ),
     ] {
         for result in navigate(with, load_has) {
             let reason = result.expect_err("refused");
@@ -379,7 +403,8 @@ fn check_45_the_first_process_writes_the_page_of_a_request() {
         Some(url(NEXT))
     );
     // A frame that the process has only just made a number for: the page that the tab shows.
-    let unknown = request(&world, RequestMode::NoCors).pipeline_id(Some(pipeline(OWN_NAMESPACE, 3)));
+    let unknown =
+        request(&world, RequestMode::NoCors).pipeline_id(Some(pipeline(OWN_NAMESPACE, 3)));
     assert_eq!(judged_by(unknown), Some(url(NEXT)));
     let none = request(&world, RequestMode::NoCors).pipeline_id(None);
     assert_eq!(judged_by(none), Some(url(NEXT)));
@@ -399,7 +424,9 @@ fn check_45_a_request_is_judged_by_the_tab_of_its_own_page() {
         .record
         .set_page_of(other, PageAddress::new(&url(NEXT)));
     assert_eq!(
-        world.record.page_of_request(Some(other), Some(world.webview)),
+        world
+            .record
+            .page_of_request(Some(other), Some(world.webview)),
         Some(url(NEXT))
     );
     assert_eq!(
@@ -419,7 +446,10 @@ fn check_45_a_request_is_judged_by_the_tab_of_its_own_page() {
         third,
         Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
     );
-    assert_eq!(world.record.page_of_request(Some(third), Some(second)), None);
+    assert_eq!(
+        world.record.page_of_request(Some(third), Some(second)),
+        None
+    );
     // A page that was left does not say what the tab shows.
     world.record.leave_tab(world.page);
     assert_eq!(
@@ -449,7 +479,11 @@ fn answer(world: &World, is_frame: bool, to: Option<&str>) -> Option<ServoUrl> {
         .set_page_of(world.page, PageAddress::new(&url(TAB)));
     let (process, reached) = callback();
     let mut builder = request(world, RequestMode::Navigate);
-    builder.client.as_mut().expect("a client").is_nested_browsing_context = is_frame;
+    builder
+        .client
+        .as_mut()
+        .expect("a client")
+        .is_nested_browsing_context = is_frame;
     let Some(CoreResourceMsg::Fetch(_, FetchChannels::ResponseMsg(network))) = resource::rule(
         &world.record,
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(process)),

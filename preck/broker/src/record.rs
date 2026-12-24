@@ -840,14 +840,11 @@ impl ProcessRecord {
     /// act.
     pub fn person_activated(&self, window: Duration) -> bool {
         let now = Instant::now();
-        self.held()
-            .inputs
-            .values()
-            .any(|inputs| {
-                inputs
-                    .activation
-                    .is_some_and(|stamp| stamp.is_within(window, now))
-            })
+        self.held().inputs.values().any(|inputs| {
+            inputs
+                .activation
+                .is_some_and(|stamp| stamp.is_within(window, now))
+        })
     }
 
     /// The constellation says which address is that of the tab that `pipeline` is in (check 45).
@@ -868,13 +865,11 @@ impl ProcessRecord {
         webview: Option<WebViewId>,
     ) -> Option<ServoUrl> {
         let held = self.held();
-        let of_pipeline = pipeline.and_then(|pipeline| {
-            match held.pipelines.get(&pipeline) {
-                Some(info) => info.page.as_ref(),
-                None => Self::released_within_grace(&held)
-                    .find(|gone| gone.pipeline == pipeline)
-                    .and_then(|gone| gone.page.as_ref()),
-            }
+        let of_pipeline = pipeline.and_then(|pipeline| match held.pipelines.get(&pipeline) {
+            Some(info) => info.page.as_ref(),
+            None => Self::released_within_grace(&held)
+                .find(|gone| gone.pipeline == pipeline)
+                .and_then(|gone| gone.page.as_ref()),
         });
         of_pipeline
             .or_else(|| {

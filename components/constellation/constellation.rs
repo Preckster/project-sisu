@@ -2628,10 +2628,10 @@ where
                     self.belongs_to_its_tab(pipeline_id),
                 );
                 if let Some(tab_page) = &pipeline.tab_page {
-                    channels.admitted.record.set_page_of(
-                        pipeline_id,
-                        tab_page.address().clone(),
-                    );
+                    channels
+                        .admitted
+                        .record
+                        .set_page_of(pipeline_id, tab_page.address().clone());
                 }
             }
             return channels.script_to_constellation.clone();
