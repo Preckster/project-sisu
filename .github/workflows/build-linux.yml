@@ -368,6 +368,9 @@ jobs:
           # The device is taken away under the window, which must go on with a new one.
           check --lose-card
           grep -q 'a new one draws the window' "$log"
+          # The engine on the system's adapter: Mesa's software renderer stands in.
+          check --card-for-pages
+          grep -q "pages are drawn on the system's graphics adapter" "$log"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
       # network request (docs/shell.md). Both steps run the program as built, with its window, and
