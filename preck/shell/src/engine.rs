@@ -506,6 +506,11 @@ impl WebViewDelegate for Delegate {
             // What the old document was told of the place goes with it (rule LQ3).
             self.0.location.new_document(&webview);
         }
+        // A document has arrived, so a reading that was put away is of a page that has gone. The
+        // engine's own page for a failure reports no `Started`, only these two.
+        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+            *self.0.replaced_failure.borrow_mut() = None;
+        }
         // A page that was stopped has loaded all that it is going to.
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.0.loads.set(self.0.loads.get() + 1);
