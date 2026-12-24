@@ -2401,13 +2401,7 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     parent.record.carry_body(frame, &load);
 
     let back = || {
-        let mut loaded = iframe_load(
-            parent.page,
-            parent.webview,
-            PipelineId::new(),
-            frame,
-            own(),
-        );
+        let mut loaded = iframe_load(parent.page, parent.webview, PipelineId::new(), frame, own());
         // What the parent writes in the report is not used.
         loaded.load_data.data = body_saying(victim.unreadable_report());
         passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
