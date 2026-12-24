@@ -1088,17 +1088,13 @@ fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> Check
 /// A request ends when its document can no longer be shown or throws the rest of the answer
 /// away, and a `keepalive` request goes on (issue #795).
 fn check_requests_end_with_their_documents(server: &Server, options: &LoadOptions) -> CheckResult {
-    // The Windows build has no media engine, so its video element may ask for nothing.
-    let video = if cfg!(windows) { "none" } else { "true" };
     check_left_page(
         server,
         options,
         "network: a request ends when its document can no longer be shown",
         "/unending.html",
-        &format!(
-            "unending: refused true; media document true; stopped true; late true; removed true; \\
-             quiet true; video {video}; tab true; picture 1; keepalive true."
-        ),
+        "unending: refused true; media document true; stopped true; late true; removed true; \
+         quiet true; video true; tab true; picture 1; keepalive true.",
     )
 }
 
