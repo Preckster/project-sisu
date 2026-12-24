@@ -28,13 +28,23 @@ fn nm(arguments: &[&str]) -> String {
 fn defined_zlib_names(lines: &str) -> Vec<&str> {
     lines
         .lines()
-        .filter_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
-            [_address, _kind, name] => Some(name),
-            _ => None,
-        })
+        .filter_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                [_address, _kind, name] => Some(name),
+                _ => None,
+            },
+        )
         .filter(|name| {
             [
-                "adler32", "compress", "crc32", "deflate", "inflate", "uncompress", "zlib",
+                "adler32",
+                "compress",
+                "crc32",
+                "deflate",
+                "get_crc_table",
+                "inflate",
+                "uncompress",
+                "zError",
+                "zlib",
             ]
             .iter()
             .any(|start| name.starts_with(start))
