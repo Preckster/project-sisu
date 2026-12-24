@@ -117,7 +117,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
     assert_eq!(found, ["Rust book reviews"]);
 
     // And through the address field, with the words "History" at the end of the row.
-    let rows = suggest(&Bookmarks::default(), &page.history, "rust", NOW);
+    let rows = suggest(&[], &Bookmarks::default(), &page.history, "rust", NOW);
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
     assert_eq!(titles.len(), 2);
     assert!(titles.contains(&"The Rust Book") && titles.contains(&"Rust book reviews"));
@@ -127,7 +127,7 @@ fn three_pages_are_visited_found_deleted_and_taken_back_across_restarts() {
             .any(|row| row.name() == "The Rust Book, doc.rust-lang.org/book, history")
     );
     // Nothing typed, nothing suggested (rule G3).
-    assert!(suggest(&Bookmarks::default(), &page.history, "", NOW).is_empty());
+    assert!(suggest(&[], &Bookmarks::default(), &page.history, "", NOW).is_empty());
 
     // One page is deleted with the keys a person uses: Tab to its "Delete", Enter. The line says
     // so, and "Undo" is there.
@@ -204,7 +204,7 @@ fn a_page_that_is_a_bookmark_is_offered_once_and_as_the_bookmark() {
         NOW - 60,
     );
     visit(&store, &mut page, REVIEWS, "Example reviews", NOW - 30);
-    let rows = suggest(&bookmarks, &page.history, "example", NOW);
+    let rows = suggest(&[], &bookmarks, &page.history, "example", NOW);
     let kinds: Vec<(Kind, &str)> = rows
         .iter()
         .map(|row| (row.kind, row.url.as_str()))

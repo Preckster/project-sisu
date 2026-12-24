@@ -104,6 +104,9 @@ pub struct Tab {
     pub return_to: Content,
     /// What the history was last told of this tab's page (rule HI1).
     pub recorded: Recorded,
+    /// When it was last in front: a larger number is later, and 0 is never (rule G7 of the
+    /// address field).
+    pub used: u64,
 }
 
 /// What the history was told of a tab's page: the number of loads then, its address and title.
@@ -345,6 +348,8 @@ pub struct Tabs {
     /// The tabs that were closed, the last one last. They live in memory and are not written
     /// anywhere (rule TB8).
     closed: Vec<Closed>,
+    /// How many times another tab was put in front.
+    switches: u64,
     /// The groups of the tabs (`group.rs`).
     groups: Vec<Group>,
     /// The number that the next group is given.
@@ -358,6 +363,7 @@ impl Default for Tabs {
             active: 0,
             next_id: 1,
             closed: Vec::new(),
+            switches: 0,
             groups: Vec::new(),
             next_group: 1,
         }
@@ -422,6 +428,10 @@ impl Tabs {
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.list.len() {
             return false;
+        }
+        self.switches += 1;
+        if let Some(left) = self.list.get_mut(self.active) {
+            left.used = self.switches;
         }
         self.active = index;
         self.open_shown_group();
