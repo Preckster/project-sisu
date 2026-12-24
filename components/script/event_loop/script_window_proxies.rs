@@ -80,8 +80,10 @@ impl ScriptWindowProxies {
             return Some(window_proxy);
         }
 
-        let parent_browsing_context = parent_pipeline_id.and_then(|parent_id| {
-            self.remote_window_proxy(
+        let parent_browsing_context = match parent_pipeline_id {
+            // Without an answer the page that asks is being closed. A proxy without its parent
+            // would stay in the map, and other pages would take it for a top-level one.
+            Some(parent_id) => Some(self.remote_window_proxy(
                 cx,
                 senders,
                 global_to_clone,
@@ -89,8 +91,9 @@ impl ScriptWindowProxies {
                 asking_pipeline_id,
                 parent_id,
                 opener,
-            )
-        });
+            )?),
+            None => None,
+        };
 
         let opener_browsing_context = opener.and_then(|id| self.find_window_proxy(id));
 
