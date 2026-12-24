@@ -138,13 +138,17 @@ impl App {
             &self.surveyable_state(),
             self.history_items.len(),
         ));
-        // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on. The history page scrolls as one, all but the bar under it, and is the only
-        // one of the two that is shown when it has items.
-        let list_at = self
+        // The pages of bookmarks and of history scroll as one, all but the bar under them.
+        // Only one of the two is shown when it has items.
+        let bookmarks_scrolls = self
             .bookmarks_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+            .enumerate()
+            .filter(|(_, item)| {
+                item.kind != crate::bookmarks::describe::Kind::Status &&
+                    item.stop != Some(crate::bookmarks::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
         let history_scrolls = self
             .history_items
             .iter()
@@ -166,7 +170,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
-                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
+                .chain(bookmarks_scrolls)
                 .chain(history_scrolls)
                 .collect(),
             scroll: 0.0,

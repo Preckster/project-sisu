@@ -215,6 +215,9 @@ list_row_gap = 12.0
 list_time_width = 36.0
 list_tile = 32.0
 list_tile_icon = 16.0
+# The arrow before a folder, and how far in what a folder holds stands.
+list_chevron = 16.0
+list_indent = 40.0
 list_button = 30.0
 list_button_icon = 16.0
 list_cross_icon = 15.0

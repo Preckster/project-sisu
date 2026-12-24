@@ -25,7 +25,7 @@ impl App {
             self.suggestions = None;
         }
         if focus != Focus::Page {
-            self.leave_history_menu();
+            self.leave_row_menus();
         }
         let moved = self
             .report_focus_task(focus)

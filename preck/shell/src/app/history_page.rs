@@ -239,7 +239,11 @@ impl App {
 
     /// The menu of a row closes when the keyboard leaves the page another way than by the
     /// page's own keys and presses: to the address field, or to another tab.
-    pub(super) fn leave_history_menu(&mut self) {
+    pub(super) fn leave_row_menus(&mut self) {
+        if self.bookmarks.menu.is_some() {
+            self.bookmarks.close_menu();
+            self.refresh_bookmarks();
+        }
         if self.history.menu.is_some() {
             self.history.close_menu();
             self.refresh_history();

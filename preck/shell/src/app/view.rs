@@ -334,6 +334,11 @@ impl App {
                 Message::BookmarksAct,
                 focus == Focus::Page,
                 rows,
+                bookmarks_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::BookmarksMenuClose,
+                },
             ),
             Content::History => history_view::page(
                 paint,

@@ -352,6 +352,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
             |_| (),
             true,
             None,
+            around(),
         ));
         assert_eq!(lines, [look::TARGET], "bookmarks, {stop:?}");
     }
@@ -397,14 +398,13 @@ fn every_stop_of_bookmarks_draws_one_ring() {
     import.click(bookmarks_page::Stop::Import);
     let mut export = filled.clone();
     export.click(bookmarks_page::Stop::Export);
-    let mut edit = filled.clone();
-    let row = edit
-        .stops()
-        .into_iter()
-        .find(|stop| matches!(stop, bookmarks_page::Stop::Edit(_)))
-        .expect("a row");
-    edit.click(row);
-    for mut page in [empty, filled, import, export, edit] {
+    let mut menu = filled.clone();
+    menu.click(bookmarks_page::Stop::More(vec![0]));
+    let mut edit = menu.clone();
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
+    let mut closed = filled.clone();
+    closed.click(bookmarks_page::Stop::Open(vec![1]));
+    for mut page in [empty, filled, import, export, menu, edit, closed] {
         for _ in 0..page.stops().len() {
             let items = crate::bookmarks::describe::describe(&page);
             for paint in looks() {
@@ -416,6 +416,7 @@ fn every_stop_of_bookmarks_draws_one_ring() {
                         |_| (),
                         true,
                         None,
+                        around(),
                     ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);

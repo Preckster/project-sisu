@@ -87,6 +87,9 @@ icons! {
     Site => "globe",
     OpenOutside => "external-link",
     Delete => "trash",
+    Folder => "folder",
+    NewFolder => "folder-plus",
+    Upload => "upload",
 }
 
 impl From<Shape> for Icon {

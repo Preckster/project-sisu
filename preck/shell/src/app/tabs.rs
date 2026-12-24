@@ -189,7 +189,7 @@ impl App {
         ) else {
             return Task::none();
         };
-        self.leave_history_menu();
+        self.leave_row_menus();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
