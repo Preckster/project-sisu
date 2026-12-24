@@ -23,11 +23,35 @@
   var video = document.getElementById("video");
   var target = 6;
   var done = false;
+  var step = "waiting";
   function say(what) {
     if (!done) {
+      step = what;
       document.getElementById("state").textContent = what;
     }
   }
+  // While it waits, the text also says what the element has and has not got, so that a run that
+  // never ends says what was missing (issue #1371).
+  function ranges(list) {
+    var all = [];
+    for (var i = 0; i < list.length; i++) {
+      all.push(list.start(i).toFixed(1) + "-" + list.end(i).toFixed(1));
+    }
+    return all.join(",") || "none";
+  }
+  var events = [];
+  ["loadedmetadata", "suspend", "seeking", "seeked", "stalled", "waiting", "playing", "ended"]
+    .forEach(function (name) {
+      document.addEventListener(name, function () { events.push(name); }, true);
+    });
+  setInterval(function () {
+    if (!done) {
+      document.getElementById("state").textContent = step + " (at " + video.currentTime +
+        ", seeking " + video.seeking + ", readyState " + video.readyState + ", networkState " +
+        video.networkState + ", buffered " + ranges(video.buffered) + ", events " +
+        events.join(" ") + ")";
+    }
+  }, 1000);
   var kept = location.search === "?kept";
   var loaded = false;
   var arrived = !kept;
