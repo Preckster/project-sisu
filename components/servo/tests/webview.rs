@@ -2519,7 +2519,7 @@ fn test_a_new_frame_address_does_not_end_a_traversal_of_the_tab() {
 }
 
 /// The new page of a frame comes while the tab's page from history does not: the page that the
-/// frame showed until then is in the past of the history, and stays.
+/// frame showed until then is in the past of the history, and Back loads it again.
 #[test]
 fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
     let servo_test = servo_test_keeping_one_document();
@@ -2534,7 +2534,8 @@ fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
     navigate_frame(&servo_test, &webview, &slow, 0, "/c");
 
     webview.go_back(1);
-    // Kept alive, so it is shown without being asked for again.
+    // A document that a frame has left is closed, so it is asked for again.
+    answer_page(&servo_test, &slow, "/a3", 2);
     wait_for_frame(&servo_test, &webview, 0, "/a3");
 }
 
@@ -2559,6 +2560,7 @@ fn test_a_new_frame_address_after_a_frame_of_the_way_back_is_removed() {
         ("/top".into(), 4.0)
     );
     webview.go_back(1);
+    answer_page(&servo_test, &slow, "/a3", 2);
     wait_for_frame(&servo_test, &webview, 0, "/a3");
 }
 
