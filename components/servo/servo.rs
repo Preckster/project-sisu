@@ -58,6 +58,7 @@ use servo_config::{opts, pref, prefs};
 use servo_constellation::UnprivilegedContent;
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
+    NewPrivateSessionThreads, PrivateSessionThreads,
 };
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
@@ -70,7 +71,7 @@ use servo_geometry::{
 use servo_media::ServoMedia;
 use servo_media::player::context::GlContext;
 use servo_wakelock::DefaultWakeLockDelegate;
-use storage::{DataDirectory, new_storage_threads};
+use storage::{DataDirectory, new_private_storage_threads, new_storage_threads};
 use storage_traits::StorageThreads;
 #[cfg(feature = "multiprocess")]
 use style::global_style_data::StyleThreadPool;
@@ -1123,21 +1124,39 @@ impl Servo {
             Some(cache_directory) => DataDirectory::from_path(cache_directory.clone()),
             None => DataDirectory::temporary_with_fallback(None),
         };
-        let (public_resource_threads, private_resource_threads, async_runtime) =
-            new_resource_threads(
-                devtools_sender.clone(),
-                time_profiler_chan.clone(),
-                mem_profiler_chan.clone(),
-                net_embedder_proxy,
-                storage_directory.path(),
-                cache_directory.path(),
-                opts.certificate_path.clone(),
-                opts.ignore_certificate_errors,
-                protocols.clone(),
-            );
+        let (
+            public_resource_threads,
+            private_resource_threads,
+            mut private_resource_thread_factory,
+            async_runtime,
+        ) = new_resource_threads(
+            devtools_sender.clone(),
+            time_profiler_chan.clone(),
+            mem_profiler_chan.clone(),
+            net_embedder_proxy,
+            storage_directory.path(),
+            cache_directory.path(),
+            opts.certificate_path.clone(),
+            opts.ignore_certificate_errors,
+            protocols.clone(),
+        );
 
         let (private_storage_threads, public_storage_threads) =
             new_storage_threads(mem_profiler_chan.clone(), &storage_directory);
+
+        let private_session_threads = PrivateSessionThreads::new(
+            private_resource_threads.clone(),
+            private_storage_threads.clone(),
+        );
+        let new_private_session_threads: NewPrivateSessionThreads = {
+            let mem_profiler_chan = mem_profiler_chan.clone();
+            Box::new(move |session| {
+                (
+                    private_resource_thread_factory.spawn(),
+                    new_private_storage_threads(mem_profiler_chan.clone(), session),
+                )
+            })
+        };
 
         create_constellation(
             embedder_to_constellation_receiver,
@@ -1151,11 +1170,14 @@ impl Servo {
             devtools_sender,
             protocols,
             public_resource_threads.clone(),
-            private_resource_threads.clone(),
+            private_resource_threads,
             async_runtime,
             public_storage_threads.clone(),
-            private_storage_threads.clone(),
+            private_storage_threads,
+            private_session_threads.clone(),
+            new_private_session_threads,
             builder.image_decoder,
+            builder.wake_lock_delegate,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
@@ -1172,14 +1194,13 @@ impl Servo {
             paint,
             network_manager: Rc::new(RefCell::new(NetworkManager::new(
                 public_resource_threads.clone(),
-                private_resource_threads.clone(),
+                private_session_threads.clone(),
                 constellation_proxy.clone(),
             ))),
             site_data_manager: SiteDataManager::new(
                 public_resource_threads,
-                private_resource_threads,
                 public_storage_threads,
-                private_storage_threads,
+                private_session_threads,
             ),
             storage_directory,
             // TODO: Let embedders choose the SQL implementation used for storage,
@@ -1413,7 +1434,10 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    private_session_threads: PrivateSessionThreads,
+    new_private_session_threads: NewPrivateSessionThreads,
     image_codec: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1442,6 +1466,8 @@ fn create_constellation(
         private_resource_threads,
         public_storage_threads,
         private_storage_threads,
+        private_session_threads,
+        new_private_session_threads,
         time_profiler_chan,
         mem_profiler_chan,
         #[cfg(feature = "webxr")]
@@ -1456,7 +1482,7 @@ fn create_constellation(
         async_runtime,
         privileged_urls,
         connection_is_direct: net::door::configured_as_direct(),
-        wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        wake_lock_provider: wake_lock_delegate,
         image_codec,
     };
 
@@ -1648,6 +1674,7 @@ pub struct ServoBuilder {
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
     image_decoder: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 }
 
 impl Default for ServoBuilder {
@@ -1658,6 +1685,7 @@ impl Default for ServoBuilder {
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
             image_decoder: Arc::new(DefaultImageCodec),
+            wake_lock_delegate: Box::new(DefaultWakeLockDelegate),
         }
     }
 }
@@ -1691,6 +1719,13 @@ impl ServoBuilder {
     /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
     pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
         self.image_decoder = image_decoder;
+        self
+    }
+
+    /// Set what keeps the system awake while a page holds a screen wake lock. The default
+    /// does nothing.
+    pub fn wake_lock_delegate(mut self, wake_lock_delegate: Box<dyn WakeLockDelegate>) -> Self {
+        self.wake_lock_delegate = wake_lock_delegate;
         self
     }
 }

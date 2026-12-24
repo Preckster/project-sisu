@@ -1447,14 +1447,15 @@ jobs:
           @"
           Test build of the browser's Windows programs (not for everyday use)
 
-          Built from commit $env:GITHUB_SHA of https://github.com/Preckster/project-sisu
+          Built from commit $env:GITHUB_SHA of https://github.com/preck-dev/project-sisu
           by run $env:GITHUB_RUN_ID of the Windows build and test check.
 
           These programs are unsigned. Windows may say "Windows protected your PC"
           (SmartScreen): choose "More info", then "Run anyway". They are debug builds of
           an unfinished browser and cannot yet run real web sites well.
 
-          preck-shell.exe    the browser window (address bar and the three buttons)
+          preck-shell.exe    the browser window, with tabs, bookmarks, history, downloads and
+                             settings
           servoshell.exe     the engine's own test shell
           LICENCES-preck-shell.html
                              the licences of the parts of the browser window, and where its
