@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use content_security_policy::CspList;
 use crossbeam_channel::Sender;
 #[cfg(feature = "devtools")]
@@ -181,6 +181,12 @@ pub(crate) struct GlobalScope {
 
     /// The message-port router id for this global, if it is managing ports.
     message_port_state: DomRefCell<MessagePortState>,
+
+    /// What a worker has posted through its message ports and not yet passed on, in order, each
+    /// with the port it is for. A task of the worker passes each one on, and `close()` discards
+    /// tasks, but not what is for a port elsewhere. See `send_held_port_messages`.
+    #[no_trace]
+    held_port_messages: DomRefCell<VecDeque<(MessagePortId, PortMessageTask)>>,
 
     /// The broadcast channels state this global, if it is managing any.
     broadcast_channel_state: DomRefCell<BroadcastChannelState>,
@@ -377,7 +383,13 @@ impl GlobalScope {
         }
 
         // Dedicated and shared workers have their own font context (service workers share one),
-        // so free the WebRender font resources it created.
+        // so end its web font loads: the network ends those of a page only, not those of a
+        // worker that no page owns.
+        if self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>() {
+            self.font_context().end_web_font_loads();
+        }
+
+        // Free the WebRender font resources that the font context created, too.
         if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>()) &&
             let Some(webview_id) = self.webview_id()
         {
@@ -462,6 +474,7 @@ impl GlobalScope {
         let resource_threads_sender = resource_threads.sender();
         Self {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
+            held_port_messages: Default::default(),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
@@ -771,6 +784,9 @@ impl GlobalScope {
     /// Remove the routers for ports and broadcast-channels.
     /// Drain the list of workers.
     pub(crate) fn remove_web_messaging_and_dedicated_workers_infra(&self) {
+        // Before the router goes: what is for a port that has left this global since.
+        self.send_held_port_messages();
+        self.held_port_messages.borrow_mut().clear();
         self.remove_message_ports_router();
         self.remove_broadcast_channel_router();
 
@@ -984,33 +1000,70 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#message-port-post-message-steps>
     // Steps 6 and 7
     pub(crate) fn post_messageport_msg(&self, port_id: MessagePortId, task: PortMessageTask) {
-        if let MessagePortState::Managed(_id, message_ports) =
-            &mut *self.message_port_state.borrow_mut()
-        {
-            let entangled_port = match message_ports.get_mut(&port_id) {
-                None => panic!("post_messageport_msg called on an unknown port."),
-                Some(managed_port) => {
-                    if let Some(port_impl) = managed_port.port_impl.as_mut() {
-                        port_impl.entangled_port_id()
-                    } else {
-                        panic!("managed-port has no port-impl.");
-                    }
-                },
-            };
-            if let Some(entangled_id) = entangled_port {
-                // Step 7
-                let this = Trusted::new(self);
-                self.task_manager()
-                    .port_message_queue()
-                    .queue(task!(post_message: move |cx| {
-                        let global = this.root();
-                        // Note: we do this in a task, as this will ensure the global and constellation
-                        // are aware of any transfer that might still take place in the current task.
-                        global.route_task_to_port(cx, entangled_id, task);
-                    }));
-            }
+        let entangled_port = match &mut *self.message_port_state.borrow_mut() {
+            MessagePortState::Managed(_id, message_ports) => {
+                match message_ports.get_mut(&port_id) {
+                    None => panic!("post_messageport_msg called on an unknown port."),
+                    Some(managed_port) => {
+                        if let Some(port_impl) = managed_port.port_impl.as_mut() {
+                            port_impl.entangled_port_id()
+                        } else {
+                            panic!("managed-port has no port-impl.");
+                        }
+                    },
+                }
+            },
+            MessagePortState::UnManaged => {
+                return warn!("post_messageport_msg called on a global not managing any ports.");
+            },
+        };
+        let Some(entangled_id) = entangled_port else {
+            return;
+        };
+
+        // Step 7
+        // Note: we do this in a task, as this will ensure the global and constellation
+        // are aware of any transfer that might still take place in the current task.
+        let this = Trusted::new(self);
+        let Some(worker) = self.downcast::<WorkerGlobalScope>() else {
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    global.route_task_to_port(cx, entangled_id, task);
+                }));
+            return;
+        };
+        self.held_port_messages
+            .borrow_mut()
+            .push_back((entangled_id, task));
+        if worker.is_closing() {
+            self.send_held_port_messages();
         } else {
-            warn!("post_messageport_msg called on a global not managing any ports.");
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    let held = global.held_port_messages.borrow_mut().pop_front();
+                    if let Some((entangled_id, task)) = held {
+                        global.route_task_to_port(cx, entangled_id, task);
+                    }
+                }));
+        }
+    }
+
+    /// For a worker that runs no more tasks: pass on what it has posted to ports that are not its
+    /// own. What is for its own ports stays, in case the running script still transfers the port.
+    pub(crate) fn send_held_port_messages(&self) {
+        let held = std::mem::take(&mut *self.held_port_messages.borrow_mut());
+        for (port_id, task) in held {
+            if self.is_managing_port(&port_id) {
+                self.held_port_messages
+                    .borrow_mut()
+                    .push_back((port_id, task));
+            } else {
+                self.re_route_port_task(port_id, task);
+            }
         }
     }
 
@@ -1559,17 +1612,15 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#serialization-steps>
     /// defined at <https://w3c.github.io/FileAPI/#blob-section>.
     /// Get the snapshot state and underlying bytes of the blob.
-    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> BlobImpl {
+    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> Result<BlobImpl, ()> {
         // Note: we combine the snapshot state and underlying bytes into one call,
         // which seems spec compliant.
         // See https://w3c.github.io/FileAPI/#snapshot-state
-        let bytes = self
-            .get_blob_bytes(blob_id)
-            .expect("Could not read bytes from blob as part of serialization steps.");
+        let bytes = self.get_blob_bytes(blob_id)?;
         let type_string = self.get_blob_type_string(blob_id);
 
         // Note: the new BlobImpl is a clone, but with it's own BlobId.
-        BlobImpl::new_from_bytes(bytes, type_string)
+        Ok(BlobImpl::new_from_bytes(bytes, type_string))
     }
 
     fn track_blob_info(&self, blob_info: BlobInfo, blob_id: BlobId) {
@@ -1832,13 +1883,13 @@ impl GlobalScope {
         rel_pos: &RelativePos,
         parent_len: u64,
     ) -> Uuid {
-        let origin = self.origin().immutable().clone();
-
-        let (tx, rx) = profile_generic_channel::channel(self.time_profiler_chan().clone()).unwrap();
-        let msg = FileManagerThreadMsg::AddSlicedURLEntry(*parent_file_id, *rel_pos, tx, origin);
-        self.send_to_file_manager(msg);
-        match rx.recv().expect("File manager thread is down.") {
-            Ok(new_id) => {
+        match self.resource_threads().add_sliced_blob_url_entry(
+            *parent_file_id,
+            *rel_pos,
+            self.origin().immutable().clone(),
+            self.time_profiler_chan().clone(),
+        ) {
+            Some(new_id) => {
                 *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
                     new_id,
                     None,
@@ -1849,7 +1900,7 @@ impl GlobalScope {
                 // Return the indirect id reference
                 new_id
             },
-            Err(_) => {
+            None => {
                 // Return dummy id
                 Uuid::new_v4()
             },
@@ -1898,19 +1949,17 @@ impl GlobalScope {
                         return self.promote_memory_entry(blob_info, cached_bytes, true);
                     }
 
-                    let origin = self.origin().immutable().clone();
-                    let (tx, rx) =
-                        profile_generic_channel::channel(self.time_profiler_chan().clone())
-                            .unwrap();
-
-                    let msg = FileManagerThreadMsg::ActivateBlobURL(f.get_id(), tx, origin);
-                    self.send_to_file_manager(msg);
-
-                    match rx.recv().unwrap() {
-                        Ok(_) => return f.get_id(),
-                        // Return a dummy id on error
-                        Err(_) => return Uuid::new_v4(),
-                    }
+                    let activated = self.resource_threads().activate_blob_url(
+                        f.get_id(),
+                        self.origin().immutable().clone(),
+                        self.time_profiler_chan().clone(),
+                    );
+                    // Return a dummy id on error
+                    return if activated {
+                        f.get_id()
+                    } else {
+                        Uuid::new_v4()
+                    };
                 } else {
                     // no need to activate
                     return f.get_id();
@@ -1934,14 +1983,11 @@ impl GlobalScope {
     }
 
     fn read_file(&self, id: Uuid) -> Result<Vec<u8>, ()> {
-        let (chan, recv) = profile_generic_callback::GenericCallback::new_blocking(
+        self.resource_threads().read_blob_file(
+            id,
+            self.origin().immutable().clone(),
             self.time_profiler_chan().clone(),
         )
-        .expect("Couldn't create read_file callback");
-
-        self.send_msg(id, chan);
-
-        GlobalScope::read_msg(recv)
     }
 
     /// <https://w3c.github.io/FileAPI/#blob-get-stream>
@@ -2014,27 +2060,6 @@ impl GlobalScope {
         let origin = self.origin().immutable().clone();
         let msg = FileManagerThreadMsg::ReadFile(chan, id, origin);
         let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
-    }
-
-    fn read_msg(
-        receiver: profile_generic_channel::GenericReceiver<FileManagerResult<ReadFileProgress>>,
-    ) -> Result<Vec<u8>, ()> {
-        let mut bytes = BytesMut::new();
-
-        loop {
-            match receiver.recv().unwrap() {
-                Ok(ReadFileProgress::Meta(blob_buf)) => {
-                    bytes.put(blob_buf.bytes);
-                },
-                Ok(ReadFileProgress::Partial(bytes_in)) => {
-                    bytes.extend_from_slice(&bytes_in);
-                },
-                Ok(ReadFileProgress::EOF) => {
-                    return Ok(bytes.into());
-                },
-                Err(_) => return Err(()),
-            }
-        }
     }
 
     pub(crate) fn permission_state_invocation_results(

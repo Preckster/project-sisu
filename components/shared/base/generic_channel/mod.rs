@@ -153,20 +153,6 @@ impl<T: Serialize> Serialize for GenericSender<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> GenericSender<T> {
-    /// For a sender that a thread of the first process read **without** a scope (a gate that
-    /// reads through the IPC router, as the paint gate does, whose timing the page depends on):
-    /// the sender that the first process answers into instead, which never waits for the
-    /// process (F31, [`proxy_ipc_sender`]). A sender that is not between processes is itself.
-    pub fn proxied(self, scope: &std::sync::Arc<dyn AnswerScope>) -> Result<Self, String> {
-        match self.0 {
-            GenericSenderVariants::Ipc(sender) => proxy_ipc_sender(scope, sender)
-                .map(|sender| GenericSender(GenericSenderVariants::Ipc(sender))),
-            other @ GenericSenderVariants::Crossbeam(_) => Ok(GenericSender(other)),
-        }
-    }
-}
-
 struct GenericSenderVisitor<T> {
     marker: PhantomData<T>,
 }

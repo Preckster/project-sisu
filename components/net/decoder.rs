@@ -20,6 +20,8 @@ use std::error::Error;
 use std::fmt;
 use std::io::{self};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder, ZstdDecoder};
 use bytes::Bytes;
@@ -29,9 +31,9 @@ use futures::{Future, Stream};
 use futures_util::StreamExt;
 use headers::{ContentLength, HeaderMapExt};
 use http_body_util::BodyExt;
-use hyper::Response;
 use hyper::body::Body;
-use hyper::header::{CONTENT_ENCODING, HeaderValue, TRANSFER_ENCODING};
+use hyper::header::{CONTENT_ENCODING, CONTENT_LENGTH, HeaderValue, TRANSFER_ENCODING};
+use hyper::{Response, Version};
 use tokio_util::codec::{BytesCodec, FramedRead};
 use tokio_util::io::StreamReader;
 
@@ -54,6 +56,12 @@ impl Error for BodyStreamError {
         Some(self.0.as_ref())
     }
 }
+
+/// An extension of the response that [`Decoder::detect`] returns. It is set when the body has
+/// ended and nothing shows whether it was whole: it had neither a length nor chunks, and the
+/// TLS connection was closed without `close_notify`.
+#[derive(Clone, Default)]
+pub struct EndUnknown(pub Arc<AtomicBool>);
 
 /// Normalize errors produced by the decompressors to `ErrorKind::InvalidData`
 /// so that `http_loader` reports them as `NetworkError::DecompressionError`.
@@ -127,9 +135,15 @@ impl Decoder {
         body: BoxedBody,
         is_secure_scheme: bool,
         content_length: Option<ContentLength>,
+        end_unknown: Option<EndUnknown>,
     ) -> Decoder {
         Decoder {
-            inner: Inner::PlainText(BodyStream::new(body, is_secure_scheme, content_length)),
+            inner: Inner::PlainText(BodyStream::new(
+                body,
+                is_secure_scheme,
+                content_length,
+                end_unknown,
+            )),
         }
     }
 
@@ -142,10 +156,12 @@ impl Decoder {
         type_: DecoderType,
         is_secure_scheme: bool,
         content_length: Option<ContentLength>,
+        end_unknown: Option<EndUnknown>,
     ) -> Decoder {
         Decoder {
             inner: Inner::Pending(Pending {
-                body: BodyStream::new(body, is_secure_scheme, content_length).peekable(),
+                body: BodyStream::new(body, is_secure_scheme, content_length, end_unknown)
+                    .peekable(),
                 type_,
             }),
         }
@@ -184,12 +200,31 @@ impl Decoder {
             })
         });
         let content_length = response.headers().typed_get::<ContentLength>();
-        match decoder {
-            Some(type_) => {
-                response.map(|r| Decoder::pending(r, type_, is_secure_scheme, content_length))
-            },
-            None => response.map(|r| Decoder::plain_text(r, is_secure_scheme, content_length)),
+        // Only the end of the connection ends such a body. HTTP/2 marks the end by itself.
+        let ends_with_connection = response.version() <= Version::HTTP_11 &&
+            !response.headers().contains_key(CONTENT_LENGTH) &&
+            !response
+                .headers()
+                .get_all(TRANSFER_ENCODING)
+                .iter()
+                .next_back()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.rsplit(',').next())
+                .is_some_and(|coding| coding.trim().eq_ignore_ascii_case("chunked"));
+        let end_unknown = ends_with_connection.then(EndUnknown::default);
+        let body_end_unknown = end_unknown.clone();
+        let mut response = match decoder {
+            Some(type_) => response.map(|r| {
+                Decoder::pending(r, type_, is_secure_scheme, content_length, body_end_unknown)
+            }),
+            None => response.map(|r| {
+                Decoder::plain_text(r, is_secure_scheme, content_length, body_end_unknown)
+            }),
+        };
+        if let Some(end_unknown) = end_unknown {
+            response.extensions_mut().insert(end_unknown);
         }
+        response
     }
 }
 
@@ -291,6 +326,8 @@ struct BodyStream {
     is_secure_scheme: bool,
     content_length: Option<ContentLength>,
     total_read: u64,
+    /// `Some` if only the end of the connection ends this body.
+    end_unknown: Option<EndUnknown>,
 }
 
 impl BodyStream {
@@ -302,15 +339,22 @@ impl BodyStream {
             is_secure_scheme: false,
             content_length: None,
             total_read: 0,
+            end_unknown: None,
         }
     }
 
-    fn new(body: BoxedBody, is_secure_scheme: bool, content_length: Option<ContentLength>) -> Self {
+    fn new(
+        body: BoxedBody,
+        is_secure_scheme: bool,
+        content_length: Option<ContentLength>,
+        end_unknown: Option<EndUnknown>,
+    ) -> Self {
         BodyStream {
             body,
             is_secure_scheme,
             content_length,
             total_read: 0,
+            end_unknown,
         }
     }
 }
@@ -334,13 +378,20 @@ impl Stream for BodyStream {
                 //
                 // The error can be safely ignored if we known that all content was received or is explicitly
                 // set in preferences.
+                //
+                // A body that only the end of the connection ends is taken for whole too, as
+                // other browsers do: many servers close that way. But it is marked.
                 let all_content_read = self.content_length.is_some_and(|c| c.0 == self.total_read);
-                if self.is_secure_scheme && all_content_read {
-                    let source = err.source();
-                    let is_unexpected_eof = source
-                        .and_then(|e| e.downcast_ref::<io::Error>())
-                        .is_some_and(|e| e.kind() == io::ErrorKind::UnexpectedEof);
-                    if is_unexpected_eof {
+                let is_unexpected_eof = err
+                    .source()
+                    .and_then(|e| e.downcast_ref::<io::Error>())
+                    .is_some_and(|e| e.kind() == io::ErrorKind::UnexpectedEof);
+                if self.is_secure_scheme && is_unexpected_eof {
+                    if all_content_read {
+                        return Poll::Ready(None);
+                    }
+                    if let Some(ref end_unknown) = self.end_unknown {
+                        end_unknown.0.store(true, Ordering::Release);
                         return Poll::Ready(None);
                     }
                 }

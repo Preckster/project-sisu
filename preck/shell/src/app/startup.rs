@@ -93,6 +93,7 @@ impl App {
         let history_store = options.profile.as_deref().map(HistoryStore::new);
         let mut history = history::open(history_store.as_ref());
         history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
@@ -123,6 +124,7 @@ impl App {
             notice_shown: None,
             report_text: text_editor::Content::new(),
             load: Load::default(),
+            load_began_at: 0,
             load_phase: 0.0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
@@ -171,6 +173,7 @@ impl App {
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
             downloads: Downloads::new(
                 options.profile.as_deref(),
                 downloads_folder,
@@ -226,6 +229,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(
