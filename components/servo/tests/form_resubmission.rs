@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use accesskit::{Action, ActionRequest, Role};
 use servo::{
-    InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton, NamedKey, WebView,
-    WebViewBuilder,
+    InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton, NamedKey, Opts,
+    WebView, WebViewBuilder,
 };
 use servo_config::prefs::Preferences;
 use url::Url;
@@ -374,6 +374,56 @@ fn test_the_embedder_is_asked_before_the_button_sends_the_form() {
     tab.delegate.deny_navigations.set(false);
     tab.press_the_button();
     tab.wait_for("answer");
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+/// The process of the notice itself crashes. Reload of the page shown for the crash brings the
+/// notice back, with what its button sends.
+#[test]
+fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.session_history_max_length = 0;
+        preferences.dom_servo_helpers_enabled = true;
+        let opts = Opts {
+            hard_fail: false,
+            ..Default::default()
+        };
+        builder.preferences(preferences).opts(opts)
+    });
+    servo_test.servo().setup_logging();
+    let tab = Tab::showing_in(Rc::new(servo_test), "/form?answer");
+    tab.run("document.forms[0].submit()");
+    tab.wait_for("answer");
+    tab.load("/away");
+    tab.wait_for("away");
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    // The panic reaches the constellation through the log. The hook goes back to what it was,
+    // so that a failure after the crash is printed.
+    std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+    tab.webview
+        .evaluate_javascript("ServoTestUtils.panic()", |_| {});
+    spin_for(&tab.servo_test, "the crash", || {
+        tab.delegate.crashes.get() > 0
+    });
+    let _ = std::panic::take_hook();
+    spin_for(&tab.servo_test, "the page shown for the crash", || {
+        tab.run("document.body.textContent.includes('Servo crashed!')") ==
+            Some(JSValue::Boolean(true))
+    });
+
+    tab.webview.reload();
+    spin_for(&tab.servo_test, "the notice after the crash", || {
+        tab.run("document.title") == Some(JSValue::String(NOTICE.into()))
+    });
+    tab.assert_notice("Reload after the crash");
+
+    tab.press_the_button();
+    tab.wait_for("answer");
+    spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
