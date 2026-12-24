@@ -8267,6 +8267,7 @@ dependencies = [
  "dpi",
  "euclid",
  "iced",
+ "iced_renderer",
  "iced_tiny_skia",
  "image",
  "jiff 1.0.3",

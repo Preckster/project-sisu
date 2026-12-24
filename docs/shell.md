@@ -61,7 +61,7 @@ target/debug/preck-shell https://example.org/
 
 `./mach build -p preck-shell` is a debug build, like `./mach build`. The window is built without GStreamer, so `<audio>` and `<video>` play nothing in it, as in the download; [building.md](building.md#building-with-gstreamer) says how to build it with GStreamer, for testing media on your own machine. It is built without `--use-crown`: the engine's features are not quite servoshell's, so Cargo builds the engine again for it, and crown (Servo's own lints, which the first build in the checks has run) fails on a second build of the engine. A first build of the engine takes as long as building.md says (about six minutes with 8 jobs). The window's own code, Iced and its dependencies add a few minutes to that the first time.
 
-It needs a display (X11 or Wayland, as for any window) and no graphics card: the engine draws in software, and so does Iced.
+It needs a display (X11 or Wayland, as for any window) and no graphics card: the engine draws in software, and Iced draws the window with the graphics card where there is one and on the processor where there is none ([What draws the window](#what-draws-the-window)).
 
 ```sh
 target/debug/preck-shell                    # the new tab page
@@ -557,7 +557,6 @@ Servo draws a page with OpenGL (through WebRender and the `surfman` library). Ic
 **1. A shared texture.** Servo draws into a texture, and Iced shows that same texture, without the pixels ever leaving the graphics card. This is the fastest way, and what a finished browser should do. It was not done here, for these reasons:
 
 - Servo's GL and Iced's `wgpu` do not share a graphics API, so there is no portable way to hand a texture from one to the other. Each system needs its own: on Linux a DMA-BUF exported from GL and imported into Vulkan; on Windows a DXGI shared handle from the Direct3D device behind ANGLE, imported into Direct3D 12 or Vulkan; on macOS an IOSurface. `wgpu` exposes the import only through its low-level `wgpu-hal` layer, which is `unsafe` and ties the code to one graphics API at a time. Each of the three needs its own code and its own tests on real graphics hardware, of which this project's build machines have none.
-- It needs Iced's GPU renderer, `wgpu`. That adds `wgpu`, `naga` and the rest of the graphics stack to the build (the lock file already lists them, because Iced's own manifest does), and the build machines can only run it in software. It was left out of the first slice and is a feature that can be turned on later (`iced/wgpu`).
 - Servo's side of the hand-over exists: `RenderingContext::create_texture` gives a `surfman` surface texture. The work is on Iced's side, and has to be done once for each system.
 
 **2. A child surface.** The engine draws straight into a native window (an X11 child window, a Win32 child, an `NSView`, a Wayland subsurface) that is placed over the page area. It costs no copying, but the toolkit cannot draw over it: a menu, a tooltip or a dialog of Iced's that overlaps the page would be hidden behind it (the "airspace" problem), it moves and resizes out of step with the rest of the window, and each system does it differently. A browser's interface is made of things that overlap the page. Rejected for that reason first.
@@ -570,9 +569,18 @@ Servo draws a page with OpenGL (through WebRender and the `surfman` library). Ic
 - **The interface can draw over the page**, which is what a child surface would have made impossible. A shared texture would keep that, because the texture would be drawn by Iced too.
 - It keeps the engine and the toolkit apart: only `engine.rs` knows the engine, only `page_view.rs` knows how a picture is shown. Replacing the copy by a shared texture later changes those two places.
 
+### What draws the window
+
+Iced draws the window, with the page's picture in it, with its GPU renderer `wgpu` (issue #1221): Direct3D 12 on Windows, Vulkan or else GL on Linux. Where that renderer cannot start (no adapter, or no device), Iced takes its software renderer `tiny-skia` by itself and the window opens as before. `--software` chooses the processor by hand. The window writes on standard error which of the two draws it. On a computer with two cards the one that saves power is taken, unless Windows' graphics settings give this program the fast one (`src/drawing.rs`). A person who sets `ICED_BACKEND`, `WGPU_BACKEND` or `WGPU_POWER_PREF` is obeyed.
+
+- **Without a graphics card** Windows offers Direct3D 12's software adapter (WARP), and Linux may offer Mesa's: `wgpu` then draws, on the processor.
+- **The engine is unchanged.** It still draws the page in software, so web content reaches no graphics driver: what `wgpu` is given of a page is the finished picture.
+- **Not handled yet: a card that is lost while the window is open** (a driver that is updated or fails, at times after sleep). The window may then stop being drawn or end. Start it with `--software` if that happens.
+- The page's picture is copied to the card before it is drawn (`src/page_view.rs`): left to itself, `wgpu`'s renderer copies a picture of this size on a thread of its own and shows nothing in its place meanwhile.
+
 ### What the copy costs
 
-Measured with `preck-shell --check --stats`, which prints how long each part of getting the pictures into the window took, on a Debian 13 machine (8 cores, no graphics card, so the engine draws in software; **a debug build**; a virtual display). Each size was run three times, on 10 December 2026, with the tab row in the window. With the window at 1100x800 logical pixels the page is 1088x718 physical pixels, 3.12 MB (3,124,736 bytes) of RGBA per picture:
+Measured with `preck-shell --check --stats`, which prints how long each part of getting the pictures into the window took, on a Debian 13 machine (8 cores, no graphics card, so the engine draws in software; **a debug build**; a virtual display), when `tiny-skia` was the only renderer. Each size was run three times, on 10 December 2026, with the tab row in the window. With the window at 1100x800 logical pixels the page is 1088x718 physical pixels, 3.12 MB (3,124,736 bytes) of RGBA per picture:
 
 | Window (logical pixels) | The page's picture | The engine draws it | Reading it back, flipping it | Making the Iced image | The whole window drawn again, with the picture in it |
 | --- | --- | --- | --- | --- | --- |
@@ -613,7 +621,7 @@ What the window on `dev` has, checked on 24 December 2026. What the open issues 
 | **Not there: feedback** | A stop button (the engine has no call for it). The moving line under the toolbar is there ([The report page and a slow page](#the-report-page-and-a-slow-page-issue-291-second-part)). The pointer's shape over links and text. A message for a page that failed to load is there only in part: see [When a site does not work](#when-a-site-does-not-work-issue-291) (most kinds of failure cannot be told apart yet, and there is no way past a certificate warning). |
 | **Search** | Words are searched for with Qwant when Enter is pressed. There is no other engine to choose yet, and no suggestions from Qwant. |
 | **Not there: looks** | The restyling of issues #549 and #552 (see [Using it](#using-it)). The window has been looked at only at a scale factor of 1, and its title bar has not been tried by hand on Windows 11 ([the title bar](design/ux/title-bar.md), section 9). On Windows the window follows a contrast theme ([the palette](design/ux/palette.md)). |
-| **Not there: rendering** | The GPU: Iced draws in software and so does the engine, and the picture is copied. See [How the page gets into the window](#how-the-page-gets-into-the-window). |
+| **Not there: rendering** | The GPU for the engine: it draws in software, and the picture is copied. A lost graphics card is not handled. See [How the page gets into the window](#how-the-page-gets-into-the-window). |
 | **Not there: systems** | macOS and Android (not built, not tried). Wayland (it is built in; it was not run). A display with a scale factor other than 1 (it is passed on; it was not run). |
 | **Not there: engine settings** | The window starts the engine with its default settings (`ServoBuilder::default()` in `engine.rs`) and sets no configuration or storage directory. Servo's web storage then opens an in-memory database (`components/storage/webstorage/engines/sqlite.rs`), so that store keeps nothing between runs; the other stores (cookies, cache) were not looked at. Multiprocess mode is there behind `--multiprocess`, off by default and not locked down ([Running pages in content processes](building.md#running-pages-in-content-processes)). The engine's sandbox is not turned on. |
 
@@ -673,7 +681,7 @@ None has been opened. They are in the order that I would do them.
 1. **The keyboard on the page, the rest of it:** Tab inside the page (the engine would have to say when the last field is passed, so that Tab can come back to the window), and the pickers and drop-downs of the engine (item 3). The keys and the text of an input method are there ([Typing into a page](#typing-into-a-page-issue-331)).
 2. **Tabs**, and pages that ask for a new window (`WebViewDelegate::request_create_new`).
 3. **Dialogs and the engine's controls** (`show_embedder_control`: `<select>`, pickers, context menus, authentication, permissions) drawn by Iced.
-4. **The GPU path.** Turn on Iced's `wgpu` renderer, and measure a shared texture (DMA-BUF on Linux, a DXGI shared handle on Windows, IOSurface on macOS) against the copy, on real graphics hardware.
+4. **The GPU path.** Measure a shared texture (DMA-BUF on Linux, a DXGI shared handle on Windows, IOSurface on macOS) against the copy, on real graphics hardware.
 5. **Measure the copy in a release build, on real hardware**, at 1080p and 4K, and put the figures in this page.
 6. **HiDPI, zoom and the pointer's shape**, tested on a screen with a scale factor above 1.
 7. **Loading feedback**: stop, a progress indicator, the page's icon, a message for failed loads.

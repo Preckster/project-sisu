@@ -19,17 +19,13 @@ yanked = "allow"
 # Advisories of the kind "unsound" for every crate that is built. The default, "workspace", looks
 # only at the crates that our own packages name themselves, and most of ours come through others.
 unsound = "all"
-# Not on the list, because the check leaves out packages that no feature turns on, and an entry
-# that matches nothing is a warning: RUSTSEC-2026-0253, `lru` 0.16.4, a use after free if the
-# `Drop` of a key panics in `pop()`. If the check ever reports it, the GPU renderer has been
-# turned on. It does not concern us:
-# - Only `cryoglyph` uses `lru`, only `iced_wgpu` uses `cryoglyph`, and `iced_wgpu` is Iced's GPU
-#   renderer, which is turned off (preck/shell/Cargo.toml). They are in Cargo.lock and in no program.
-# - With that renderer on it could not happen either: the key (`CacheKey` of `cosmic-text`) is
-#   `Copy`, so it has no `Drop`, and `cryoglyph` does not call `pop()`.
-# It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for 0.16.
-# Look again when Iced is raised or its GPU renderer is turned on.
 ignore = [
+    # `lru` 0.16.4: a use after free if the `Drop` of a key panics in `pop()`. It does not
+    # concern us: only `cryoglyph`, the text of Iced's GPU renderer (preck/shell), uses it, the
+    # key (`CacheKey` of `cosmic-text`) is `Copy` and so has no `Drop`, and `cryoglyph` does not
+    # call `pop()`. It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for
+    # 0.16. Look again when Iced is raised.
+    "RUSTSEC-2026-0253",
     # The crate `paste` is no longer maintained.
     "RUSTSEC-2024-0436",
     # The crate `bincode` is unmaintained. This crate is now pinned in Servo.

@@ -382,6 +382,19 @@ jobs:
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
 
+      # Issue #1221: the graphics card draws the window, and the processor where it cannot.
+      # No adapter of Metal exists on Linux, so the GPU renderer cannot start.
+      - name: The window falls back to the processor, and --software chooses it
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          log="$RUNNER_TEMP/preck-shell-drawer.log"
+          check() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check "$@" > "$log" 2>&1 || { cat "$log"; return 1; }; cat "$log"; }
+          WGPU_BACKEND=metal check
+          grep -q 'the window is drawn by the processor' "$log"
+          check --software
+          grep -q 'the window is drawn by the processor' "$log"
+
       # The test of issue #78 that opening the new tab page and the welcome page causes no
       # network request (docs/shell.md). Both steps run the program as built, with its window, and
       # fail if a request is made; nothing about them can be skipped by leaving a feature out of

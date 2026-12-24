@@ -502,8 +502,24 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
         run: |
-          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png"
+          target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png" 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed' }
+          # The runner has no graphics card: Direct3D 12's software adapter stands in (issue #1221).
+          if (-not ($said -match 'the window is drawn with wgpu')) { throw 'the window was not drawn with wgpu' }
+
+      # No adapter of Metal exists on Windows, so the GPU renderer cannot start.
+      - name: The window falls back to the processor, and --software chooses it
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $env:WGPU_BACKEND = 'metal'
+          target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with no GPU renderer' }
+          if (-not ($said -match 'drawn by the processor')) { throw 'the window did not fall back' }
+          Remove-Item Env:WGPU_BACKEND
+          target\debug\preck-shell.exe --check --software 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
+          if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and

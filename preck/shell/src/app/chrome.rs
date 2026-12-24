@@ -207,7 +207,7 @@ mod tests {
         let size = Size::new(600.0, 500.0);
         let page = PageView::new(None, 1.0, Message::Page);
         let mut window = edged(page.into(), false);
-        let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0));
         let mut tree = Tree::new(&window);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
