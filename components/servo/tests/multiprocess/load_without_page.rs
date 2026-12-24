@@ -66,8 +66,8 @@ impl Server {
                         held.lock().unwrap().push(stream);
                         return;
                     }
-                    let without_page = path.starts_with("/none/") ||
-                        (path.starts_with("/later/") && before > 0);
+                    let without_page =
+                        path.starts_with("/none/") || (path.starts_with("/later/") && before > 0);
                     let answer = if without_page && path.contains("/204") {
                         "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
                     } else if without_page && path.contains("/205") {
