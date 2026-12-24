@@ -628,6 +628,16 @@ mod linux {
             ));
 
             report.push(call("getpgid", libc::getpgid(0).into()));
+            // `ARCH_GET_FS` of `asm/prctl.h`: only x86-64 has the call.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let get_fs: libc::c_long = 0x1003;
+                let mut base: libc::c_ulong = 0;
+                report.push(call(
+                    "arch_prctl",
+                    libc::syscall(libc::SYS_arch_prctl, get_fs, &raw mut base),
+                ));
+            }
             report.push(call("a call of the future", libc::syscall(500)));
 
             let mut limit: libc::rlimit = std::mem::zeroed();

@@ -150,7 +150,6 @@ fn common_calls() -> Vec<c_long> {
         libc::SYS_epoll_wait,
         libc::SYS_pipe,
         libc::SYS_time,
-        libc::SYS_arch_prctl,
     ]);
     calls
 }

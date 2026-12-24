@@ -160,6 +160,8 @@ Each call is written **once for each process and each set of those arguments**, 
 
 **The list** that calls are measured against is that of [2.9](#29-the-allow-list). While the mode is on, the list is **not enforced**: a call that is not on it is written and goes on, and only the calls of the table above that name files, sockets and programs are refused. So the mode is for a developer and for measuring, and never for a run that is to hold anything.
 
+`etc/ci/lockdown_calls.sh` measures with this mode. With `LOCKDOWN_CALLS_ENFORCED=1` it runs the same pages and directories with the list **enforced**, and `refused.tsv` names what was refused.
+
 **What the log cannot see.**
 
 - A call that the lockdown's own filters answer first with an error code is never written, not even with `all`: `clone3` (`ENOSYS`, after which the C library calls `clone`) and `rt_sigaction` that sets the action for `SIGSYS`. So an entry of the list that `all` never shows is not necessarily unused. `clone3` in particular stays on the list of [#937](https://github.com/preck-dev/project-sisu/issues/937): a trap goes before an error code, so a list without it would trap the call, and no thread could be made.
@@ -195,12 +197,13 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 | `sched_setaffinity` of the calling thread | Servo's thread booster, on machines with small and large cores |
 
 - **Sockets that there are** (in the common base, so the media process too): the six calls that send and receive are refused with `MSG_OOB` (out-of-band data, which nothing here uses). `getsockopt` reads only `SO_SNDBUF` of `SOL_SOCKET`, which `ipc-channel` asks for. `setsockopt` is not listed: `ipc-channel` sets `SO_LINGER` only after `accept`, which is not listed either.
+- **`arch_prctl`** (x86-64) is not listed: the C library uses it while a program starts, before the lockdown, and none was seen afterwards.
 - **A call that is not listed** is answered with a trap, so it gets `EPERM` and a line in the log, and nothing is killed. **One exception:** a trapped call that a thread makes while it blocks `SIGSYS` ends the process.
 - **A call with a number above 469** (`file_setattr`, Linux 6.17) gets `ENOSYS`, so that a newer C library falls back. The number is raised when the list is read against a newer table of the kernel.
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.
 - **Limits:** 1 TiB of addresses (`RLIMIT_AS`), and 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) where the process has a user namespace of its own, from Linux 5.14. The most that a content process held in a measurement (x86-64, debug builds, the smoke test and directories of web platform tests) was 50 threads and 72 GiB of addresses with SpiderMonkey (16 directories, of which `encoding` and `webaudio` were cut off), and 12 threads and 29 GiB with Boa (8 directories, and `encoding` cut off; its smoke test had failures).
 
-**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
+**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. (A control group for each content process could hold one there; it would need the first process to ask the service manager for it, and is not done.) A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
 
 ## 3. The crate
 

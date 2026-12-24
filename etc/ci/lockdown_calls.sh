@@ -18,6 +18,14 @@
 #     refused.tsv  the calls that the lockdown refused, by name only, in how many processes
 #     peaks.txt    the most addresses (VmPeak), memory (VmHWM) and threads of any content process
 #     summary.md   what ran, with its exit status
+#
+# With LOCKDOWN_CALLS_ENFORCED=1 the list is enforced, as for a user: the smoke test runs once with
+# --sandbox and once without it (a check that fails in both is not the lockdown's), and the web
+# platform tests run with no logging mode. refused.tsv is then what counts; the tables of the
+# logging modes stay empty or are not written.
+# LOCKDOWN_CALLS_DIRECTORIES (names under tests/wpt/tests, with spaces between) takes the place of
+# the list of directories, and LOCKDOWN_CALLS_DIRECTORY_SECONDS (default 1500) is the most one
+# directory may take.
 
 set -o errexit
 set -o nounset
@@ -26,6 +34,8 @@ set -o pipefail
 results=${JOB_RESULTS:?set JOB_RESULTS to a directory for the results}
 part=${JOB_PART:-1}
 minutes=${LOCKDOWN_CALLS_MINUTES:-200}
+enforced=${LOCKDOWN_CALLS_ENFORCED:-}
+most=${LOCKDOWN_CALLS_DIRECTORY_SECONDS:-1500}
 work=$(mktemp -d)
 mkdir -p "${results}"
 start=$(date +%s)
@@ -89,15 +99,27 @@ calls() {
         sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#'
 }
 
-for mode in unlisted all; do
-    status=0
-    PRECK_LOCKDOWN_LOG=${mode} timeout 1800 target/debug/preck-headless smoke --sandbox --timeout 240 \
-        > "${work}/smoke-${mode}.log" 2>&1 || status=$?
-    calls "${work}/smoke-${mode}.log" > "${results}/smoke-${mode}.tsv"
-    echo "- smoke test, mode ${mode}: exit status ${status}" >> "${results}/summary.md"
-    grep -aE '^(ok|FAIL) ' "${work}/smoke-${mode}.log" | sed 's/^/    /' >> "${results}/summary.md" || true
+# smoke NAME MODE [FLAG...]: one run of the smoke test, MODE being the logging mode or nothing.
+smoke() {
+    local name=$1 mode=$2 status=0
+    shift 2
+    env -u PRECK_LOCKDOWN_LOG ${mode:+PRECK_LOCKDOWN_LOG=${mode}} \
+        timeout 1800 target/debug/preck-headless smoke "$@" --timeout 240 \
+        > "${work}/${name}.log" 2>&1 || status=$?
+    echo "- ${name}: exit status ${status}" >> "${results}/summary.md"
+    grep -aE '^(ok|FAIL) ' "${work}/${name}.log" | sed 's/^/    /' >> "${results}/summary.md" || true
     peaks
-done
+}
+
+if [[ ${enforced} ]]; then
+    smoke smoke-sandbox "" --sandbox
+    smoke smoke-without-sandbox ""
+else
+    for mode in unlisted all; do
+        smoke "smoke-${mode}" "${mode}" --sandbox
+        calls "${work}/smoke-${mode}.log" > "${results}/smoke-${mode}.tsv"
+    done
+fi
 
 # The directories that reach furthest into the engine come first: a run that is out of time leaves
 # out the last ones, and says so.
@@ -107,6 +129,13 @@ directories=(
     webaudio webgl streams WebCryptoAPI url performance-timeline compression webidl html/browsers
     html/semantics/scripting-1 cookies css/css-grid css/css-flexbox svg
 )
+if [[ ${LOCKDOWN_CALLS_DIRECTORIES:-} ]]; then
+    read -r -a directories <<< "${LOCKDOWN_CALLS_DIRECTORIES}"
+fi
+logging=unlisted
+if [[ ${enforced} ]]; then
+    logging=
+fi
 for directory in "${directories[@]}"; do
     left=$((minutes * 60 - ($(date +%s) - start)))
     if ((left < 120)); then
@@ -116,7 +145,8 @@ for directory in "${directories[@]}"; do
     name=${directory//\//-}
     began=$(date +%s)
     status=0
-    PRECK_LOCKDOWN_LOG=unlisted timeout -k 30 $((left < 1500 ? left : 1500)) \
+    env -u PRECK_LOCKDOWN_LOG ${logging:+PRECK_LOCKDOWN_LOG=${logging}} \
+        timeout -k 30 $((left < most ? left : most)) \
         ./mach test-wpt --processes 4 --bin target/debug/servoshell --binary target/debug/servoshell \
         --binary-arg=--multiprocess --binary-arg=--sandbox --log-raw "${work}/${name}.raw" \
         "tests/wpt/tests/${directory}" > "${work}/${name}.out" 2>&1 || status=$?
@@ -144,6 +174,7 @@ peaks
     sort -u | cut -f1,2 | uniq -c | sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#' > "${results}/refused.tsv"
 
 for file in peaks.txt smoke-unlisted.tsv refused.tsv wpt-unlisted.tsv; do
+    [[ -e ${results}/${file} ]] || continue
     printf '\n## %s\n\n~~~\n' "${file}" >> "${results}/summary.md"
     head -n 200 "${results}/${file}" >> "${results}/summary.md" || true
     echo '~~~' >> "${results}/summary.md"
