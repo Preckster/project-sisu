@@ -917,10 +917,12 @@ mod tests {
 
     #[test]
     fn a_tab_that_is_not_loaded_keeps_and_shows_its_address() {
+        // The field leaves out a user name and a password (rule D3); what is loaded, offered
+        // and kept is the whole address.
         let mut tab = Tab {
             content: Content::Web,
             address: "https://example.org/a".to_owned(),
-            unloaded: Some("https://example.org/a".to_owned()),
+            unloaded: Some("https://ana:secret@example.org/a".to_owned()),
             ..Tab::default()
         };
         // The engine's page stands on its blank page until the person goes to the tab.
@@ -932,10 +934,13 @@ mod tests {
         });
         assert_eq!(tab.content, Content::Web);
         assert_eq!(tab.label("New tab"), "https://example.org/a");
-        assert_eq!(tab.open_address().as_deref(), Some("https://example.org/a"));
+        assert_eq!(
+            tab.open_address().as_deref(),
+            Some("https://ana:secret@example.org/a")
+        );
         assert_eq!(
             tab.closed_address().as_deref(),
-            Some("https://example.org/a")
+            Some("https://ana:secret@example.org/a")
         );
         assert_eq!(tab.take_visited(), None);
     }
