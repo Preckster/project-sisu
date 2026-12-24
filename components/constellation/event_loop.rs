@@ -453,9 +453,8 @@ impl EventLoop {
     }
 
     /// The constellation makes the page `page` in a frame of `parent`, a page of this event loop:
-    /// the display lists of `parent` may embed it (docs/design/process-broker.md, check 18). This
-    /// must happen before the page is put into an event loop.
-    pub(crate) fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
+    /// the display lists of `parent` may embed it (docs/design/process-broker.md, check 18).
+    fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
             record.hold_frame(parent, page);
@@ -464,12 +463,12 @@ impl EventLoop {
         let _ = (parent, page);
     }
 
-    /// The constellation closed `page`, which may have been in a frame of a page of this event
-    /// loop.
-    pub(crate) fn release_frame(&self, page: PipelineId) {
+    /// The constellation makes a page with the number `page`: an earlier one with that number may
+    /// have been in a frame of a page of this event loop.
+    fn forget_frame(&self, page: PipelineId) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.release_frame(page);
+            record.forget_frame(page);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = page;
@@ -698,6 +697,23 @@ impl EventLoop {
     }
 }
 
+/// The constellation makes the page `page`, in a frame of the page `parent` of an event loop if
+/// there is one: from now on the display lists of `parent` may embed it, and those of no other page
+/// in `event_loops`, which are all that there are (docs/design/process-broker.md, check 18). This
+/// must happen before the page is put into an event loop.
+pub(crate) fn place_page(
+    event_loops: &[Rc<EventLoop>],
+    parent: Option<(&EventLoop, PipelineId)>,
+    page: PipelineId,
+) {
+    for event_loop in event_loops {
+        event_loop.forget_frame(page);
+    }
+    if let Some((event_loop, parent)) = parent {
+        event_loop.hold_frame(parent, page);
+    }
+}
+
 /// All of the information necessary to create a new script [`EventLoop`] in a new process.
 #[derive(Deserialize, Serialize)]
 #[cfg(feature = "multiprocess")]
@@ -717,6 +733,7 @@ pub struct NewScriptEventLoopProcessInfo {
 /// loop of a process whose script port and hang monitor's port are never read.
 #[cfg(all(test, feature = "multiprocess"))]
 pub(crate) mod tests {
+    use std::rc::Rc;
     use std::sync::{Arc, Once, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -725,10 +742,12 @@ pub(crate) mod tests {
     use preck_broker::ProcessRecord;
     use script_traits::ScriptThreadMessage;
     use servo_base::generic_channel::{GenericReceiver, channel, use_ipc};
-    use servo_base::id::{TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID};
+    use servo_base::id::{
+        Index, PipelineId, PipelineNamespaceId, TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID,
+    };
     use servo_config::opts::{self, Opts};
 
-    use super::EventLoop;
+    use super::{EventLoop, place_page};
 
     /// Channels between processes, as in the engine with several processes: with crossbeam
     /// channels there is no socket to fill, and a plain send would never wait.
@@ -765,6 +784,30 @@ pub(crate) mod tests {
             Some(record),
         );
         (event_loop, script_port, hang_monitor_port)
+    }
+
+    /// A process may use the number of a closed page again, for a page elsewhere.
+    #[test]
+    fn a_page_is_in_the_frame_that_it_was_made_in_last_and_in_no_other() {
+        let page = |index| PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        };
+        let records = [ProcessRecord::quiet("one"), ProcessRecord::quiet("two")];
+        let (one, _script_one, _hang_one) = event_loop_of(records[0].clone());
+        let (two, _script_two, _hang_two) = event_loop_of(records[1].clone());
+        let event_loops = [Rc::new(one), Rc::new(two)];
+        let [one, two] = &event_loops;
+        let framed = page(3);
+
+        place_page(&event_loops, Some((one, page(1))), framed);
+        assert!(records[0].holds_frame(page(1), framed));
+        place_page(&event_loops, Some((two, page(2))), framed);
+        assert!(!records[0].holds_frame(page(1), framed));
+        assert!(records[1].holds_frame(page(2), framed));
+        // At the top of a tab.
+        place_page(&event_loops, None, framed);
+        assert!(!records[1].holds_frame(page(2), framed));
     }
 
     /// What the constellation does to a process that has stopped reading both of its ports: 100

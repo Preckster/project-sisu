@@ -786,22 +786,56 @@ fn check_18_a_frame_that_the_constellation_never_hears_of_is_refused() {
     assert_eq!(process.record.refused(), 1);
 }
 
+/// The page of a frame is closed and another takes its place, and the page that it is in may never
+/// hear of that: a script that sends the frame to a third address in between has it wait for that
+/// one. The constellation says nothing of a frame's page when it closes it, so what a page may
+/// embed does not depend on the time.
 #[test]
-fn check_18_a_frame_that_was_closed_is_embedded_for_ten_seconds_and_no_longer() {
+fn check_18_a_page_whose_frame_was_closed_is_painted() {
     let (process, painted) = process_with_frames();
-    let frame = numbered(PipelineNamespaceId(2), 1);
-    process.record.hold_frame(process.page, frame);
-    process.record.release_frame(frame);
-    send_embedding(&process, process.page, 1, &[frame]);
-    assert!(is_painted(&process, &painted, 1));
-    assert_eq!(process.record.refused(), 0);
-
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    // One that this process held itself, closed 11 seconds ago, and one of another process.
+    let own = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, own);
+    process.record.hold_pipeline(own, process.webview, &url);
     process
         .record
-        .release_frame_at(frame, Instant::now() - Duration::from_secs(11));
-    send_embedding(&process, process.page, 2, &[frame]);
-    assert!(!is_painted(&process, &painted, 2));
+        .release_pipeline_at(own, Instant::now() - Duration::from_secs(11));
+    let foreign = numbered(PipelineNamespaceId(2), 1);
+    process.record.hold_frame(process.page, foreign);
+    // The pages that took their places.
+    for index in 2..4 {
+        let next = numbered(PipelineNamespaceId(2), index);
+        process.record.forget_frame(next);
+        process.record.hold_frame(process.page, next);
+    }
+    send_embedding(&process, process.page, 1, &[own, foreign]);
+    assert!(is_painted(&process, &painted, 1));
+    assert_eq!(process.record.refused(), 0);
+}
+
+/// A process may use the number of a closed page again. The new page is not in the old one's frame.
+#[test]
+fn check_18_a_number_that_is_used_again_is_not_in_its_old_frame() {
+    let (process, painted) = process_with_frames();
+    let foreign = numbered(PipelineNamespaceId(2), 1);
+    process.record.hold_frame(process.page, foreign);
+    process.record.forget_frame(foreign);
+    send_embedding(&process, process.page, 1, &[foreign]);
+    assert!(!is_painted(&process, &painted, 1));
     assert_eq!(process.record.refused(), 1);
+
+    // In a frame of another page of the same process. When the first page closes, that stays.
+    let second = numbered(PipelineNamespaceId(1), 2);
+    let url = ServoUrl::parse("http://www.own.example/").expect("an address");
+    process.record.hold_pipeline(second, process.webview, &url);
+    process.record.hold_frame(process.page, foreign);
+    process.record.hold_frame(second, foreign);
+    send_embedding(&process, process.page, 2, &[foreign]);
+    assert!(!is_painted(&process, &painted, 2));
+    assert_eq!(process.record.refused(), 2);
+    process.record.release_pipeline(process.page);
+    assert!(process.record.holds_frame(second, foreign));
 }
 
 /// The process may not have heard that a page is closed. Its list is of no use, and no offence.

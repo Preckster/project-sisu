@@ -351,21 +351,42 @@ struct HeldPipeline {
     pushed_urls: Vec<String>,
 }
 
-/// What the first process knows of a page that the constellation made in a frame of a page of the
-/// process (check 18). The page in the frame may be another process's.
-struct HeldFrame {
-    /// The number of the page that the frame is in. It never changes: the constellation makes a
-    /// page for one frame.
-    parent: u64,
-    /// When the constellation closed the page in the frame, if it has. The process may not have
-    /// heard, and may draw it for [`RELEASED_GRACE`] longer.
-    closed_at: Option<Instant>,
+/// The pages that the constellation made in frames of the process's pages (check 18), by their
+/// numbers. The page in a frame may be another process's.
+///
+/// A page stays here when the constellation closes it, for as long as the page that it was in a
+/// frame of is held: that page may never hear that another took its place, and goes on embedding
+/// it. WebRender has no list for a closed page and draws nothing there.
+#[derive(Default)]
+struct Frames {
+    /// For each page in a frame, the page that the frame is in.
+    parent_of: HashMap<u64, u64>,
+    /// The same the other way round.
+    in_frames_of: HashMap<u64, HashSet<u64>>,
 }
 
-impl HeldFrame {
-    fn is_held(&self, now: Instant) -> bool {
-        self.closed_at
-            .is_none_or(|at| now.saturating_duration_since(at) <= RELEASED_GRACE)
+impl Frames {
+    fn hold(&mut self, parent: u64, page: u64) {
+        self.forget(page);
+        self.parent_of.insert(page, parent);
+        self.in_frames_of.entry(parent).or_default().insert(page);
+    }
+
+    fn forget(&mut self, page: u64) {
+        if let Some(parent) = self.parent_of.remove(&page) &&
+            let Some(pages) = self.in_frames_of.get_mut(&parent)
+        {
+            pages.remove(&page);
+            if pages.is_empty() {
+                self.in_frames_of.remove(&parent);
+            }
+        }
+    }
+
+    fn forget_those_of(&mut self, parent: u64) {
+        for page in self.in_frames_of.remove(&parent).unwrap_or_default() {
+            self.parent_of.remove(&page);
+        }
     }
 }
 
@@ -610,9 +631,8 @@ struct Held {
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
     given_away: VecDeque<PipelineId>,
-    /// The pages that the constellation made in the frames of this process's pages, by the number
-    /// of each (check 18).
-    frames: HashMap<u64, HeldFrame>,
+    /// The pages that the constellation made in the frames of this process's pages (check 18).
+    frames: Frames,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -932,8 +952,7 @@ impl ProcessRecord {
     pub fn release_pipeline_at(&self, pipeline: PipelineId, when: Instant) {
         let mut held = self.held();
         held.inputs.remove(&pipeline);
-        held.frames
-            .retain(|_, frame| frame.parent != u64::from(pipeline));
+        held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
@@ -1246,36 +1265,25 @@ impl ProcessRecord {
     }
 
     /// The constellation makes the page `page` in a frame of `parent`, a page of this process, in
-    /// the same web view: from now on a display list of `parent` may embed it (check 18). `page`
-    /// may be put into another process. This must happen before any record hears that `page` is
-    /// put into a process, or a list that embeds it could be refused in between.
+    /// the same web view: a display list of `parent` may embed it for as long as `parent` is held
+    /// (check 18). `page` may be put into another process. This must happen before any record
+    /// hears that `page` is put into a process, or a list that embeds it could be refused in
+    /// between.
     pub fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
-        self.held().frames.insert(
-            page.into(),
-            HeldFrame {
-                parent: parent.into(),
-                closed_at: None,
-            },
-        );
+        self.held().frames.hold(parent.into(), page.into());
         self.frames_changed.notify_all();
     }
 
-    /// The constellation closed `page`. If it was in a frame of a page of this process, that page
-    /// may embed it for [`RELEASED_GRACE`] longer.
-    pub fn release_frame(&self, page: PipelineId) {
-        self.release_frame_at(page, Instant::now());
+    /// The constellation makes a page with the number `page`, here or in another process. If an
+    /// earlier page with that number was in a frame of a page of this process, that page may not
+    /// embed the new one.
+    pub fn forget_frame(&self, page: PipelineId) {
+        self.held().frames.forget(page.into());
     }
 
-    /// As [`release_frame`](ProcessRecord::release_frame), at a time that the caller says.
-    pub fn release_frame_at(&self, page: PipelineId, when: Instant) {
-        let mut held = self.held();
-        // What was closed longer ago than the grace is forgotten here, and is not seen by the
-        // reader either.
-        let now = Instant::now();
-        held.frames.retain(|_, frame| frame.is_held(now));
-        if let Some(frame) = held.frames.get_mut(&page.into()) {
-            frame.closed_at = Some(when);
-        }
+    /// Whether the constellation made `page` in a frame of `parent`, a page of this process.
+    pub fn holds_frame(&self, parent: PipelineId, page: PipelineId) -> bool {
+        self.held().frames.parent_of.get(&page.into()) == Some(&parent.into())
     }
 
     /// Whether a display list for `page` may embed the pages `embedded` (check 18): each must be
@@ -1339,21 +1347,24 @@ impl ProcessRecord {
                 Ok(Embedding::Late)
             };
         };
-        let now = Instant::now();
-        let mut unknown = None;
         for named in embedded {
-            match held.frames.get(&number(*named)) {
-                Some(frame) if frame.parent == number(page) && frame.is_held(now) => {},
-                None if is_made_and_unknown(*named) => unknown = Some(*named),
+            match held.frames.parent_of.get(&number(*named)) {
+                Some(parent) if *parent == number(page) => {},
+                // The rest is not looked at before this one is known. The search for a number
+                // that is in no frame is slow, the constellation waits for this lock, and the
+                // process says how many numbers there are.
+                None if is_made_and_unknown(*named) => {
+                    // The constellation makes no frame in a page that it is closing.
+                    return Err(if info.in_tab == InTab::Yes {
+                        Embedding::Refused(named.0, named.1)
+                    } else {
+                        Embedding::Late
+                    });
+                },
                 _ => return Ok(Embedding::Refused(named.0, named.1)),
             }
         }
-        match unknown {
-            None => Ok(Embedding::Allowed),
-            // The constellation makes no frame in a page that it is closing.
-            Some(_) if info.in_tab != InTab::Yes => Err(Embedding::Late),
-            Some((namespace, index)) => Err(Embedding::Refused(namespace, index)),
-        }
+        Ok(Embedding::Allowed)
     }
 
     /// A page that the constellation put into the process, in `webview`, if there is one: the
@@ -2829,6 +2840,36 @@ mod tests {
         let foreign = another_webview();
         record.note_allowed(foreign, Allowed::Notifications);
         assert!(!record.was_allowed(foreign, Allowed::Notifications));
+    }
+
+    /// The constellation's thread takes the record's lock whenever it makes or closes a page, so
+    /// a display list may not keep the lock, however many pages it names.
+    #[test]
+    fn check_18_a_list_that_embeds_many_unknown_pages_does_not_hold_up_the_constellation() {
+        let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        let page = pipeline(1);
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+        for index in 0..MOST_GIVEN_AWAY_PIPELINES as u32 {
+            record.give_away_pipeline(pipeline(1_000_000 + index));
+        }
+        let unknown: Vec<_> = (0..50_000).map(|index| (1, 2_000_000 + index)).collect();
+        let answer = std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| record.may_embed((1, 1), &unknown, Duration::from_secs(3)));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "it waits for the constellation");
+            let start = Instant::now();
+            // Each wakes the thread that waits, which looks at the list again.
+            for index in 0..20 {
+                record.hold_frame(page, pipeline(3_000_000 + index));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let taken = start.elapsed();
+            assert!(taken < Duration::from_secs(1), "{taken:?}");
+            waiting.join().expect("an answer")
+        });
+        assert_eq!(answer, Embedding::Refused(1, 2_000_000));
     }
 
     #[test]
