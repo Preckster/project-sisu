@@ -74,7 +74,7 @@ fn test_link_opens_in_new_tab_in_several_processes() {
         !spin_for_at_most(&servo_test, Duration::from_secs(10), || !pictured.get()),
         "no picture of the page could be taken"
     );
-    click_at_point(&webview, DevicePoint::new(50.0, 50.0), MouseButton::Middle);
+    click_at_point(&webview, DevicePoint::new(50.0, 50.0), MouseButton::Auxiliary);
 
     let no_tab = || delegate.opened.borrow().is_none();
     assert!(
