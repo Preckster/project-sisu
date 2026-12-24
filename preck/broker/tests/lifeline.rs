@@ -149,8 +149,7 @@ fn main() {
 // ---- The content processes --------------------------------------------------------------------
 
 fn child(token: String) {
-    let bootstrap = enter_with::<Role>(token, Some(&ThreadLimit(0)))
-        .expect("the child enters");
+    let bootstrap = enter_with::<Role>(token, Some(&ThreadLimit(0))).expect("the child enters");
     match bootstrap.started().expect("the launcher is still there") {
         Role::Lifeline {
             lifeline,
