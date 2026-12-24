@@ -83,9 +83,9 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
     let mut tree = Tree::new(&page);
     // The window's edge, where it draws its own title bar.
     let room = Size::new(width - 2.0 * look::EDGE_WIDTH, 2000.0);
-    let node = page
-        .as_widget_mut()
-        .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, room));
+    let node =
+        page.as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, room));
     let mut places = Places::default();
     page.as_widget_mut()
         .operate(&mut tree, Layout::new(&node), &renderer, &mut places);
@@ -152,11 +152,7 @@ fn the_field_gets_narrower_before_the_words_give_way() {
     let field = |width| bar(width).of(Id::new(FIELD_ID)).width;
     assert!(field(2000.0) > field(660.0));
     assert!(field(660.0) >= 100.0);
-    let sign = |width| {
-        bar(width)
-            .of(Id::new(Command::FindNext.name()))
-            .width
-    };
+    let sign = |width| bar(width).of(Id::new(Command::FindNext.name())).width;
     assert!(sign(640.0) > look::TARGET);
     assert!((sign(639.0) - look::TARGET).abs() < 0.5);
 }
@@ -164,7 +160,10 @@ fn the_field_gets_narrower_before_the_words_give_way() {
 #[test]
 fn the_line_under_the_toolbar_is_in_the_window() {
     let shown = Row {
-        sentence: fill(LINE_REFUSED_ASKED, &[("site", "a-rather-long-name.example")]),
+        sentence: fill(
+            LINE_REFUSED_ASKED,
+            &[("site", "a-rather-long-name.example")],
+        ),
         buttons: vec![line::Button::Copy, line::Button::Close],
         copied: true,
     };

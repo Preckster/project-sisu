@@ -258,9 +258,7 @@ fn find_bar<'a>(
             )
         }
     });
-    let items = row![field, count]
-        .spacing(look::GAP)
-        .align_y(iced::Center);
+    let items = row![field, count].spacing(look::GAP).align_y(iced::Center);
     let items: Element<'a, Message> = if shape == FindShape::TwoRows {
         column![items, row(buttons).spacing(look::GAP)]
             .spacing(look::GAP)
