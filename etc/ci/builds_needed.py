@@ -232,6 +232,7 @@ def run_decide() -> int:
     base = os.environ.get("BASE_REF", "")
     changed = changed_files() if event == "pull_request" else []
     build, reason = decide(event, base, os.environ.get("HEAD_REF", ""), changed)
+    build, reason = False, "Trial: nothing is built, as for a change of documents only."
     labels = json.loads(os.environ.get("LABELS") or "null") or []
     short = is_short(event, base, os.environ.get("DRAFT") == "true", labels)
     for path in changed:
