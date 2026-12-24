@@ -30,7 +30,11 @@ var told = [];
 var pictures = 0;
 addEventListener('mousemove', (event) => told.push('move ' + event.clientX));
 addEventListener('mousedown', (event) => told.push('down ' + event.clientX));
-requestAnimationFrame(function next() { pictures++; requestAnimationFrame(next); });
+// Each picture changes the page, so that the engine has something to draw.
+requestAnimationFrame(function next() {
+  document.body.textContent = ++pictures;
+  requestAnimationFrame(next);
+});
 </script></head><body></body></html>"#;
 
 /// The screen that the test says the window is on. While it is held, its next picture does not
@@ -79,9 +83,21 @@ fn answer(mut stream: TcpStream) {
     );
 }
 
+/// Runs the engine as the window does: each picture that is ready is taken. An animating page asks
+/// the clock for its next picture only when one is painted.
 fn spin_for(engine: &Engine, time: Duration) {
     let started = Instant::now();
     while started.elapsed() < time {
+        engine.spin();
+        let _ = engine.take_frame();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs the engine and takes no picture, so that one is left ready.
+fn leave_a_frame(engine: &Engine) {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(300) {
         engine.spin();
         thread::sleep(Duration::from_millis(5));
     }
@@ -214,7 +230,7 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
 
     // Hidden: a picture that the engine has ready is not taken, and the animation stands.
     assert!(takes_a_frame(&engine), "no picture of the tab");
-    spin_for(&engine, Duration::from_millis(300));
+    leave_a_frame(&engine);
     screen.hidden.store(true, Ordering::SeqCst);
     assert!(
         engine.take_frame().is_none(),
