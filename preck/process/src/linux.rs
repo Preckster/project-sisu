@@ -1180,7 +1180,13 @@ mod tests {
 
     #[test]
     fn threads_are_counted_in_each_user_namespace_from_linux_5_14() {
-        for release in ["5.14.0", "5.14.0-70.el9.x86_64", "5.15.0-1-generic", "6.1", "10.0"] {
+        for release in [
+            "5.14.0",
+            "5.14.0-70.el9.x86_64",
+            "5.15.0-1-generic",
+            "6.1",
+            "10.0",
+        ] {
             assert!(counts_threads_per_namespace(release), "{release}");
         }
         for release in ["5.13.19", "5.4.0-150-generic", "4.19.0", "5", "", "linux"] {

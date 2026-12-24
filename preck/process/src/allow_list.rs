@@ -355,9 +355,8 @@ pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::R
 /// with `EINVAL`.
 fn kernel_knows_noexec_seal() -> bool {
     // SAFETY: a NUL-terminated name and flags.
-    let made = unsafe {
-        libc::memfd_create(c"probe".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL)
-    };
+    let made =
+        unsafe { libc::memfd_create(c"probe".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL) };
     if made < 0 {
         return std::io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL);
     }
@@ -374,9 +373,7 @@ fn content_rules_for(
 ) -> std::io::Result<Rules> {
     let mut rules = common_rules()?;
     // `ipc-channel` asks again without the flag where the kernel does not know it.
-    if !knows_noexec_seal &&
-        let Some(memory) = rules.get_mut(&libc::SYS_memfd_create)
-    {
+    if !knows_noexec_seal && let Some(memory) = rules.get_mut(&libc::SYS_memfd_create) {
         memory.push(rule(vec![masked(
             1,
             (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
