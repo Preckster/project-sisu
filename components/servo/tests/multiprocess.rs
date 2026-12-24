@@ -452,11 +452,17 @@ fn test_records_are_told_what_a_tab_shows() {
         url.set_path(path);
         url
     };
-    let limit = Duration::from_secs(20);
+    // The test runner ends a test after 20 seconds and shows only what it wrote until then. So the
+    // waits end before that, and each step is written down.
+    let limit = Duration::from_secs(12);
+    servo_test.set_deadline(Duration::from_secs(16));
+    let begun = Instant::now();
+    let step = |what: &str| eprintln!("after {:?}: {what}", begun.elapsed());
     let trail = Trail::default();
     trail::keep();
 
     // The first page, with a frame of another site.
+    step("the first page");
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(on("localhost", "/first"))
@@ -493,6 +499,7 @@ fn test_records_are_told_what_a_tab_shows() {
     trail.assert_pages_wake_in_their_tab();
 
     // A navigation to a page of another site. The first page makes a frame while it is left.
+    step("the second page");
     trail.begin();
     tab.load(on("127.0.0.2", "/second"));
     assert!(shows("second"), "the second page did not load");
@@ -500,6 +507,7 @@ fn test_records_are_told_what_a_tab_shows() {
         trail.read();
         trail.pages(|told| told.step == Step::SentToProcess && told.shown == Shown::MadeOutOfTab)
     };
+    step("the frames that are made late");
     spin_for_at_most(&servo_test, limit, || late_frames().is_empty());
     let [late] = late_frames()[..] else {
         panic!("the frame that was made late: {:#?}", trail.0);
@@ -536,6 +544,7 @@ fn test_records_are_told_what_a_tab_shows() {
 
     // Back: the first page and its frames are alive, and are shown before they are woken. The page
     // says its title as it wakes, and the tab has it.
+    step("back");
     trail.begin();
     tab.go_back(1);
     assert!(
@@ -556,6 +565,7 @@ fn test_records_are_told_what_a_tab_shows() {
     trail.assert_pages_wake_in_their_tab();
 
     // The page removes the frame: it leaves the tab without waiting for its process.
+    step("the frame is removed");
     trail.begin();
     let result = evaluate_javascript(
         &servo_test,
@@ -571,6 +581,7 @@ fn test_records_are_told_what_a_tab_shows() {
     assert!(trail.place(first, Step::LeftTab).is_none());
 
     // A process that is lost: its page leaves the tab, and then the page in its place comes.
+    step("a page whose process will be lost");
     trail.begin();
     let before = content_processes(&list);
     let delegate_of_lost = Rc::new(WebViewDelegateImpl::default());
@@ -592,6 +603,7 @@ fn test_records_are_told_what_a_tab_shows() {
         panic!("the page should have a process of its own: {before:?} then {after:?}");
     };
     trail.begin();
+    step("its process is lost");
     kill(*process);
     let next = || {
         trail.read();
@@ -613,6 +625,7 @@ fn test_records_are_told_what_a_tab_shows() {
     // Nothing that these pages did was refused, also while they were left.
     assert_eq!(trail::refusals(), Vec::<String>::new());
     assert_eq!(delegate.crashes.get(), 0);
+    step("all is as it should be, and the engine shuts down");
 }
 
 /// What a content process does first: write its process id into the list that the test program
