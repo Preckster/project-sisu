@@ -474,6 +474,12 @@ const note = (what) => {
 addEventListener('pagehide', (event) => note(`pagehide-${event.persisted}`));
 document.addEventListener('visibilitychange', () => note(document.visibilityState));
 addEventListener('pageshow', (event) => note(`pageshow-${event.persisted}`));
+// A frame is told neither of these when the page around it is left or closed, so a beacon from
+// here is one too many. `a` is left out: it is itself unloaded when it goes on to another page.
+if (who !== 'top' && who !== 'a') {
+  addEventListener('beforeunload', () => note('beforeunload'));
+  addEventListener('unload', () => note('unload'));
+}
 // Ignored while a page is being left. If it were not, it would take the listeners with it.
 addEventListener('pagehide', () => document.open());
 if (location.search.includes('hang') && who === 'c') {
