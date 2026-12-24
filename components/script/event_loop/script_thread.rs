@@ -5065,6 +5065,10 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
+        // A page that was to take this one's place may have said that it loads just before it
+        // was told to exit, after the embedder asked to stop. So this page says its own status
+        // once more, or the tab would load for good (issue #1245).
+        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 

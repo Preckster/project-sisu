@@ -2180,6 +2180,46 @@ fn test_stop_drops_a_navigation_that_waits_for_its_answer() {
     server.close();
 }
 
+/// Stop, while the answer for the next page already waits for a busy script thread. That page
+/// may then say that it loads before it is told to exit, and the page shown has to say again
+/// that it has loaded (issue #1245). Which of the two the thread takes first is random, so
+/// this is tried several times.
+#[test]
+fn test_stop_as_the_answer_arrives_leaves_the_page_shown_complete() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let first = slow.url("/a");
+    let webview = web_view_loading(&servo_test, first.clone());
+    answer_page(&servo_test, &slow, "/a", 1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    let spin_for_time = |time: Duration| {
+        let start = Instant::now();
+        servo_test.spin(move || start.elapsed() < time);
+    };
+    for round in 0..6 {
+        let path = format!("/b{round}");
+        webview.load(slow.url(&path));
+        slow.wait_for_requests(&servo_test, &path, 1);
+        let done = Rc::new(Cell::new(false));
+        let set_done = done.clone();
+        webview.evaluate_javascript(
+            "const end = Date.now() + 1000; while (Date.now() < end) {}",
+            move |_| set_done.set(true),
+        );
+        spin_for_time(Duration::from_millis(300));
+        slow.answer(&path, "<!DOCTYPE html><title>b</title>");
+        spin_for_time(Duration::from_millis(300));
+        assert!(!done.get(), "the page was to be busy still");
+        webview.stop();
+
+        spin_for(&servo_test, "the busy script", || done.get());
+        spin_for_time(Duration::from_millis(500));
+        assert_eq!(webview.load_status(), LoadStatus::Complete, "round {round}");
+        assert_eq!(webview.url(), Some(first.clone()), "round {round}");
+    }
+}
+
 /// Back that has to load its document again: the history returns to the page that is shown.
 #[test]
 fn test_stop_ends_a_pending_traversal() {
