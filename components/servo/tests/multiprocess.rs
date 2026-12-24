@@ -27,22 +27,22 @@ use base64::Engine;
 use common::{
     ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
 };
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http::header::{CONTENT_TYPE, HeaderValue};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http_body_util::combinators::BoxBody;
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::body::{Bytes, Incoming};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use net::test_util::{Server, make_body, make_server};
+use net::test_util::Server;
+use net::test_util::{make_body, make_server};
+use preck_broker::Shown;
+use preck_broker::trail::{self, Step, Told};
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
     ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
     WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
 };
 use servo_base::generic_channel::GenericCallback;
+use servo_base::id::PipelineId;
 use servo_config::{opts, prefs};
 use url::Url;
 
@@ -103,12 +103,24 @@ const TESTS: &[(&str, fn())] = &[
         test_media_process_that_ends_by_itself,
     ),
     (
+        "test_records_are_told_what_a_tab_shows",
+        test_records_are_told_what_a_tab_shows,
+    ),
+    (
         "test_bitmaprenderer_after_an_empty_bitmap_in_one_process",
         test_bitmaprenderer_after_an_empty_bitmap_in_one_process,
     ),
     (
         BITMAPRENDERER_IN_SEVERAL_PROCESSES,
         test_bitmaprenderer_after_an_empty_bitmap_in_several_processes,
+    ),
+    (
+        "test_bitmaprenderer_canvases_that_go_in_one_process",
+        test_bitmaprenderer_canvases_that_go_in_one_process,
+    ),
+    (
+        CANVASES_THAT_GO_IN_SEVERAL_PROCESSES,
+        test_bitmaprenderer_canvases_that_go_in_several_processes,
     ),
 ];
 
@@ -1075,8 +1087,8 @@ fn page_with_a_web_font(title: &str) -> Url {
     .expect("The URL of the page should be valid")
 }
 
-/// The bytes of the fonts that WebRender holds.
-fn font_bytes(servo_test: &ServoTest) -> usize {
+/// The bytes that WebRender holds of `kind`: `fonts` or `images`.
+fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -1094,9 +1106,14 @@ fn font_bytes(servo_test: &ServoTest) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", "fonts"])
+        .filter(|report| report.path == ["webrender", kind])
         .map(|report| report.size)
         .sum()
+}
+
+/// The bytes of the fonts that WebRender holds.
+fn font_bytes(servo_test: &ServoTest) -> usize {
+    webrender_bytes(servo_test, "fonts")
 }
 
 /// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
@@ -1195,6 +1212,298 @@ fn test_fonts_of_pages_that_go_in_one_process() {
 
 fn test_fonts_of_pages_that_go_in_several_processes() {
     test_fonts_of_pages_that_go(true);
+}
+
+/// The steps of the constellation that a test has seen so far (`preck_broker::trail`).
+#[derive(Default)]
+struct Trail(RefCell<Vec<Told>>);
+
+impl Trail {
+    /// Take in the steps since the last call.
+    fn read(&self) {
+        self.0.borrow_mut().extend(trail::take());
+    }
+
+    /// Forget the steps so far: what comes next is about another navigation.
+    fn begin(&self) {
+        self.read();
+        self.0.borrow_mut().clear();
+    }
+
+    /// Where `step` of `page` is, the first time.
+    fn place(&self, page: PipelineId, step: Step) -> Option<usize> {
+        self.0
+            .borrow()
+            .iter()
+            .position(|told| told.pipeline == page && told.step == step)
+    }
+
+    /// That `page` had both steps, and the first one first.
+    fn assert_order(&self, first: (PipelineId, Step), then: (PipelineId, Step)) {
+        let places = (self.place(first.0, first.1), self.place(then.0, then.1));
+        assert!(
+            matches!(places, (Some(first), Some(then)) if first < then),
+            "{first:?} should come before {then:?}: {:#?}",
+            self.0.borrow()
+        );
+    }
+
+    /// Every page that was woken could show itself in its tab at that moment, and one at the top
+    /// could set the tab's title.
+    fn assert_pages_wake_in_their_tab(&self) {
+        for told in self.0.borrow().iter() {
+            if told.step != Step::Woken {
+                continue;
+            }
+            assert_eq!(told.shown, Shown::Now, "{told:?}");
+            assert!(
+                told.speaks_for_the_top || told.is_frame != Some(false),
+                "{told:?}"
+            );
+        }
+    }
+
+    /// The pages for which `is_asked` holds of some step, in the order of those steps.
+    fn pages(&self, is_asked: impl Fn(&Told) -> bool) -> Vec<PipelineId> {
+        let mut pages = Vec::new();
+        for told in self.0.borrow().iter().filter(|told| is_asked(told)) {
+            if !pages.contains(&told.pipeline) {
+                pages.push(told.pipeline);
+            }
+        }
+        pages
+    }
+}
+
+/// Issue #802: the constellation tells the records of the content processes what each tab shows
+/// before a page can act on it: for a navigation to another site, a frame that is made in a page
+/// while it is left, Back, a frame that is removed and a process that is lost.
+///
+/// The checks 26, 42 and 44 of `docs/design/process-broker.md` go by what the records were told.
+fn test_records_are_told_what_a_tab_shows() {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of content processes"),
+    );
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.hard_fail = false;
+        builder.opts(opts)
+    });
+    let (_server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let port = request
+                .headers()
+                .get("host")
+                .and_then(|host| host.to_str().ok())
+                .and_then(|host| host.rsplit(':').next())
+                .unwrap_or_default()
+                .to_owned();
+            let body = match request.uri().path() {
+                "/first" => format!(
+                    "<!DOCTYPE html><title>first</title>\
+                     <iframe id=frame src='http://127.0.0.1:{port}/frame'></iframe>\
+                     <script>addEventListener('pagehide', () => {{\
+                       document.body.append(document.createElement('iframe'));\
+                       const late = document.createElement('iframe');\
+                       late.src = 'http://127.0.0.1:{port}/late';\
+                       document.body.append(late);\
+                     }});</script>"
+                ),
+                "/second" => "<!DOCTYPE html><title>second</title>second".to_owned(),
+                "/lost" => "<!DOCTYPE html><title>lost</title>lost".to_owned(),
+                _ => "<!DOCTYPE html><p>a frame</p>".to_owned(),
+            };
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    // Three sites, so three content processes for one tab.
+    let on = |host: &str, path: &str| {
+        let mut url = url.url().into_url();
+        url.set_host(Some(host)).expect("a host");
+        url.set_path(path);
+        url
+    };
+    // The test runner ends a test after 20 seconds and shows only what it wrote until then. So the
+    // waits end before that, and each step is written down.
+    let limit = Duration::from_secs(12);
+    servo_test.set_deadline(Duration::from_secs(16));
+    let begun = Instant::now();
+    let step = |what: &str| eprintln!("after {:?}: {what}", begun.elapsed());
+    let trail = Trail::default();
+    trail::keep();
+
+    // The first page, with a frame of another site.
+    step("the first page");
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(on("localhost", "/first"))
+        .delegate(delegate.clone())
+        .build();
+    let shows = |title: &str| {
+        !spin_for_at_most(&servo_test, limit, || {
+            tab.page_title().as_deref() != Some(title) || tab.load_status() != LoadStatus::Complete
+        })
+    };
+    assert!(shows("first"), "the first page did not load");
+    trail.read();
+    let [first] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    let process_of = |page: PipelineId| {
+        let steps = trail.0.borrow();
+        let held = steps.iter().find(|told| told.pipeline == page);
+        held.expect("a step of the page").process.clone()
+    };
+    let first_process = process_of(first);
+    let [frame] = trail.pages(|told| {
+        told.step == Step::SentToProcess &&
+            told.is_frame == Some(true) &&
+            told.process != first_process
+    })[..] else {
+        panic!("one frame of another site should be there: {:#?}", trail.0);
+    };
+    for told in trail.0.borrow().iter() {
+        if told.step == Step::SentToProcess {
+            assert_eq!(told.shown, Shown::Now, "{told:?}");
+        }
+    }
+    trail.assert_pages_wake_in_their_tab();
+
+    // A navigation to a page of another site. The first page makes a frame while it is left.
+    step("the second page");
+    trail.begin();
+    tab.load(on("127.0.0.2", "/second"));
+    assert!(shows("second"), "the second page did not load");
+    let late_frames = || {
+        trail.read();
+        trail.pages(|told| told.step == Step::SentToProcess && told.shown == Shown::MadeOutOfTab)
+    };
+    step("the frames that are made late");
+    spin_for_at_most(&servo_test, limit, || late_frames().is_empty());
+    let [late] = late_frames()[..] else {
+        panic!("the frame that was made late: {:#?}", trail.0);
+    };
+    let [second] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    assert_ne!(process_of(second), first_process);
+    for left in [first, frame] {
+        trail.assert_order((left, Step::LeftTab), (second, Step::Woken));
+        trail.assert_order((left, Step::LeftTab), (second, Step::MadeActive));
+    }
+    trail.assert_pages_wake_in_their_tab();
+    for told in trail.0.borrow().iter() {
+        if told.pipeline == first && told.step == Step::LeftTab {
+            assert_eq!(told.shown, Shown::Lately);
+            assert!(!told.speaks_for_the_top);
+        }
+    }
+
+    // The page also made a frame without an address, before the late one (which began as such a
+    // frame too). Its document was there at once, and has to hear that it is not in the tab: only
+    // then does it draw itself anew when it is woken.
+    let empty_frames = trail.pages(|told| {
+        told.step == Step::Held &&
+            told.shown == Shown::MadeOutOfTab &&
+            told.process == first_process
+    });
+    let [empty, _] = empty_frames[..] else {
+        panic!("the two frames in the first process: {:#?}", trail.0);
+    };
+    trail.assert_order((empty, Step::Held), (empty, Step::ToldNotActive));
+    assert!(trail.place(empty, Step::Woken).is_none());
+
+    // Back: the first page and its frames are alive, and are shown before they are woken. The page
+    // says its title as it wakes, and the tab has it.
+    step("back");
+    trail.begin();
+    tab.go_back(1);
+    assert!(
+        !spin_for_at_most(&servo_test, limit, || {
+            trail.read();
+            tab.page_title().as_deref() != Some("first") ||
+                trail.place(first, Step::MadeActive).is_none()
+        }),
+        "the tab should have the title of the page that it went back to: {:#?}",
+        trail.0
+    );
+    trail.assert_order((second, Step::LeftTab), (first, Step::Woken));
+    trail.assert_order((second, Step::LeftTab), (first, Step::MadeActive));
+    for shown in [first, frame, empty] {
+        trail.assert_order((shown, Step::EnteredTab), (shown, Step::Woken));
+    }
+    assert!(trail.place(late, Step::EnteredTab).is_some());
+    trail.assert_pages_wake_in_their_tab();
+
+    // The page removes the frame: it leaves the tab without waiting for its process.
+    step("the frame is removed");
+    trail.begin();
+    let result = evaluate_javascript(
+        &servo_test,
+        tab.clone(),
+        "document.getElementById('frame').remove(); 1",
+    );
+    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    spin_for_at_most(&servo_test, limit, || {
+        trail.read();
+        trail.place(frame, Step::Released).is_none()
+    });
+    trail.assert_order((frame, Step::LeftTab), (frame, Step::Released));
+    assert!(trail.place(first, Step::LeftTab).is_none());
+
+    // A process that is lost: its page leaves the tab, and then the page in its place comes.
+    step("a page whose process will be lost");
+    trail.begin();
+    let before = content_processes(&list);
+    let delegate_of_lost = Rc::new(WebViewDelegateImpl::default());
+    let lost_tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(on("localhost", "/lost"))
+        .delegate(delegate_of_lost.clone())
+        .build();
+    spin_for_at_most(&servo_test, limit, || {
+        lost_tab.page_title().as_deref() != Some("lost") ||
+            lost_tab.load_status() != LoadStatus::Complete
+    });
+    trail.read();
+    let [lost] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    let after = content_processes(&list);
+    let new: Vec<&u32> = after.iter().filter(|pid| !before.contains(pid)).collect();
+    let [process] = new[..] else {
+        panic!("the page should have a process of its own: {before:?} then {after:?}");
+    };
+    trail.begin();
+    step("its process is lost");
+    kill(*process);
+    let next = || {
+        trail.read();
+        trail.pages(|told| told.step == Step::MadeActive)
+    };
+    spin_for_at_most(&servo_test, limit, || {
+        delegate_of_lost.crashes.get() == 0 || next().is_empty()
+    });
+    let [in_its_place] = next()[..] else {
+        panic!(
+            "a page should have taken the place of the lost one: {:#?}",
+            trail.0
+        );
+    };
+    trail.assert_order((lost, Step::LeftTab), (in_its_place, Step::Woken));
+    trail.assert_order((lost, Step::LeftTab), (in_its_place, Step::MadeActive));
+    trail.assert_pages_wake_in_their_tab();
+
+    // Nothing that these pages did was refused, also while they were left.
+    assert_eq!(trail::refusals(), Vec::<String>::new());
+    assert_eq!(delegate.crashes.get(), 0);
+    step("all is as it should be, and the engine shuts down");
 }
 
 /// Two canvases beside each other, and `show`, which gives each of them an `ImageBitmap`: one of a
@@ -1301,22 +1610,29 @@ fn test_bitmaprenderer_after_an_empty_bitmap_in_one_process() {
 const BITMAPRENDERER_IN_SEVERAL_PROCESSES: &str =
     "test_bitmaprenderer_after_an_empty_bitmap_in_several_processes";
 
-/// Set in the program that [`test_bitmaprenderer_after_an_empty_bitmap_in_several_processes`]
-/// starts.
+/// Set in the program that [`no_image_is_refused`] starts.
 const REFUSALS_ARE_READ_VARIABLE: &str = "SERVO_TEST_REFUSALS_ARE_READ";
 
 /// The same with the process split, and the first process refuses none of the page's images. It
 /// writes a refusal to standard error, so the test runs in a program of its own whose standard
 /// error is a file that is read afterwards.
 fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
+    no_image_is_refused(BITMAPRENDERER_IN_SEVERAL_PROCESSES, || {
+        test_bitmaprenderer_after_an_empty_bitmap(true)
+    });
+}
+
+/// Run `test`, whose name is `name`, in a program of its own, and fail if the first process
+/// refused an image in it.
+fn no_image_is_refused(name: &str, test: fn()) {
     if std::env::var_os(REFUSALS_ARE_READ_VARIABLE).is_some() {
-        return test_bitmaprenderer_after_an_empty_bitmap(true);
+        return test();
     }
 
     let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
     let program = std::env::current_exe().expect("The test program should know its path");
     let status = Command::new(program)
-        .arg(BITMAPRENDERER_IN_SEVERAL_PROCESSES)
+        .arg(name)
         .env(REFUSALS_ARE_READ_VARIABLE, "1")
         .stderr(errors.reopen().expect("The file should open again"))
         .status()
@@ -1332,6 +1648,148 @@ fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
         !written.contains("refused paint::UpdateImages"),
         "An image of an honest page was refused"
     );
+}
+
+/// How many canvases each step of [`test_bitmaprenderer_canvases_that_go`] makes.
+const CANVASES: usize = 100;
+
+/// `fill` gives each canvas a new size and a picture of that size, `make` makes such canvases in a
+/// document, and `run` does some work and then makes the step's name the title.
+const CANVASES_PAGE: &str = "data:text/html,<!DOCTYPE html><title>canvases</title><body><script>\
+    async function fill(canvases, size) {\
+        for (const canvas of canvases) {\
+            canvas.width = canvas.height = size;\
+            const bitmap = await createImageBitmap(new ImageData(size, size));\
+            canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);\
+        }\
+    }\
+    async function make(owner, count, size) {\
+        const canvases = Array.from({ length: count }, () => owner.createElement('canvas'));\
+        await fill(canvases, size);\
+        return canvases;\
+    }\
+    async function run(step, work) {\
+        try { await work(); document.title = step; }\
+        catch (error) { document.title = 'error: ' + error; }\
+    }\
+    </script></body>";
+
+/// Issue #1128: WebRender keeps one picture for each `bitmaprenderer` canvas, and none of a canvas
+/// that was collected or whose page has ended.
+fn test_bitmaprenderer_canvases_that_go(multiprocess: bool) {
+    const LARGE: usize = 100 * 100 * 4;
+    const SMALL: usize = 50 * 50 * 4;
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.dom_testutils_enabled = true;
+        builder.opts(opts).preferences(preferences)
+    });
+    let open = |url: Url, title: &str| {
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(url)
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+    // Wait until the pictures take as many bytes as `wanted` accepts.
+    let wait = |step: &str, wanted: &dyn Fn(usize) -> bool| {
+        let start = Instant::now();
+        loop {
+            let bytes = webrender_bytes(&servo_test, "images");
+            if wanted(bytes) {
+                eprintln!("{step}: WebRender holds {bytes} bytes of images");
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "{step}: WebRender holds {bytes} bytes of images, which is wrong"
+            );
+            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
+        }
+    };
+
+    // A tab that stays: WebRender does not end with the other one.
+    let staying = open(page("staying"), "staying");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    let before = webrender_bytes(&servo_test, "images");
+    // One picture of `size` bytes for each canvas. The allocator may round a size up.
+    let one_for_each = |bytes: usize, size: usize| {
+        let pictures = CANVASES * size;
+        bytes >= before + pictures && bytes < before + pictures + pictures / 4
+    };
+
+    let url = Url::parse(CANVASES_PAGE).expect("The URL of the page should be valid");
+    let tab = open(url, "canvases");
+    let script = |script: &str| {
+        let result = evaluate_javascript(&servo_test, tab.clone(), format!("{script}; 0"));
+        assert_eq!(result, Ok(JSValue::Number(0.0)));
+    };
+    let run = |step: &str, work: &str| {
+        script(&format!("run('{step}', async () => {{ {work} }})"));
+        assert!(
+            wait_for_title(&servo_test, &tab, step),
+            "{step}: the title is {:?}",
+            tab.page_title()
+        );
+    };
+    let make = format!("window.made = await make(document, {CANVASES}, 100)");
+
+    run("made", &make);
+    wait("made", &|bytes| one_for_each(bytes, LARGE));
+
+    // Another size: the new picture takes the place of the old one.
+    run("smaller", "await fill(made, 50)");
+    wait("smaller", &|bytes| one_for_each(bytes, SMALL));
+
+    // All but one are let go. The collector may take a number on the stack for the address of a
+    // canvas, so a few may stay for a while.
+    let few_are_left = |bytes: usize| {
+        script("TestUtils.gc()");
+        bytes < before + CANVASES * SMALL / 10
+    };
+    script("made.length = 1");
+    let one_is_left = |bytes: usize| few_are_left(bytes) && bytes >= before + SMALL;
+    wait("let go", &one_is_left);
+
+    // The canvases of a frame, whose page ends while the page around it stays.
+    let frame = format!(
+        "made.length = 0; \
+         const frame = document.createElement('iframe'); \
+         frame.srcdoc = 'a frame'; \
+         const loaded = new Promise(resolve => frame.onload = resolve); \
+         document.body.append(frame); \
+         await loaded; \
+         frame.contentWindow.made = await make(frame.contentDocument, {CANVASES}, 100)"
+    );
+    run("in a frame", &frame);
+    wait("in a frame", &|bytes| bytes >= before + CANVASES * LARGE);
+    script("document.querySelector('iframe').remove()");
+    wait("the frame was removed", &few_are_left);
+
+    // The tab is closed. The test asks for no collection here.
+    run("made again", &make);
+    wait("made again", &|bytes| bytes >= before + CANVASES * LARGE);
+    drop(tab);
+    wait("the tab was closed", &|bytes| bytes <= before);
+}
+
+fn test_bitmaprenderer_canvases_that_go_in_one_process() {
+    test_bitmaprenderer_canvases_that_go(false);
+}
+
+const CANVASES_THAT_GO_IN_SEVERAL_PROCESSES: &str =
+    "test_bitmaprenderer_canvases_that_go_in_several_processes";
+
+/// The same with the process split, and the first process refuses none of the page's messages
+/// about its images, the last ones of a process that ends included.
+fn test_bitmaprenderer_canvases_that_go_in_several_processes() {
+    no_image_is_refused(CANVASES_THAT_GO_IN_SEVERAL_PROCESSES, || {
+        test_bitmaprenderer_canvases_that_go(true)
+    });
 }
 
 /// What a content process does first: write its process id into the list that the test program

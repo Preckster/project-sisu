@@ -52,9 +52,12 @@
 //! same.
 
 #[cfg(all(
-    debug_assertions,
     target_os = "linux",
-    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod allow_list;
+#[cfg(all(
+    target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod call_names;
@@ -94,6 +97,8 @@ mod protocol;
 mod windows;
 #[cfg(windows)]
 mod windows_create;
+#[cfg(windows)]
+mod windows_desktop;
 #[cfg(windows)]
 mod windows_lockdown;
 

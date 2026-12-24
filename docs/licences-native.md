@@ -63,7 +63,7 @@ The files in this section are the ones in the Windows download of a published bu
 | zlib | the sources in `libz-sys` 1.1.33 (their header says 1.4) | `libz-sys` | zlib licence | On Windows the sources of the crate are compiled in; on Linux the system's library is used (section 2) |
 | Zstandard | 1.6.0 | `zstd-sys` 2.2.0 | BSD 3-clause (taken from the BSD or GPL 2.0 dual licence) | `zstd/LICENSE` |
 | SQLite | 3.51.1 | `libsqlite3-sys` 0.36.0 (feature `bundled`) | Public domain | The source files say so; the page repeats the sentence |
-| OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.7.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff` |
+| OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.8.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff` |
 | GLSL Optimizer | the copy in `glslopt` 0.1.14 | `glslopt` | MIT (Brian Paul, Unity Technologies) | `glsl-optimizer/license.txt` |
 
 What is **not** in the table, and why:
