@@ -208,6 +208,8 @@ impl Script {
 struct Seen {
     began: Duration,
     ended: Duration,
+    /// Whether the page stood still at its end before a turn of the wheel.
+    stood_still: bool,
     /// Inputs that no picture has shown yet, and whether the next picture will.
     waiting: Vec<(Duration, bool)>,
     /// When each picture was drawn.
@@ -217,8 +219,6 @@ struct Seen {
     engine: Vec<Duration>,
     copy: Vec<Duration>,
     window: Vec<Duration>,
-    /// Whether the page stood still at its end before a turn of the wheel.
-    stood_still: bool,
 }
 
 /// Takes down what happened, part by part. What happens between parts is not counted.
