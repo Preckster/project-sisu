@@ -1720,7 +1720,7 @@ impl XMLHttpRequest {
                 match worker {
                     Some(worker) => {
                         if !worker.process_event_of_running_script(message, cx) {
-                            return Err(Error::Abort(None));
+                            return Err(Error::Abort(Some("The worker is closing".into())));
                         }
                     },
                     None => {
