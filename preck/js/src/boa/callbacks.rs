@@ -92,7 +92,7 @@ pub mod wrappers2 {
     use super::super::context::{JSContext, with_thread_context};
     use super::super::gc::{HandleValue, MutableHandleObject, MutableHandleValue};
     use super::super::jsapi::{JSObject, Realm};
-    use super::super::object::{object_from_raw, realm_of};
+    use super::super::object::{object_from_raw, realm_to_enter};
     use super::super::value::{from_jsval, set_pending, set_pending_type_error, to_jsval};
     use super::jsapi::HandleValueArray;
 
@@ -158,7 +158,7 @@ pub mod wrappers2 {
         // script.
         let old = unsafe {
             with_thread_context(|ctx| {
-                let realm = realm_of(ctx, &object);
+                let realm = realm_to_enter(ctx, &object);
                 ctx.enter_realm(realm)
             })
         };

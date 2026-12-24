@@ -27,7 +27,7 @@ pub enum Block {
 fn alone(item: &Item) -> bool {
     match item.kind {
         Kind::ModeGroup => true,
-        // A line of the page, or what is said under the two modes.
+        // A line of the page.
         Kind::Status => item.depth == 1,
         Kind::Heading(_) => item.depth == 1,
         // "Put all settings back", "Undo" and the button under the results of a search.
@@ -43,6 +43,17 @@ fn alone(item: &Item) -> bool {
 /// the row, and the whole row can be pressed.
 pub fn opens(item: &Item) -> bool {
     item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
+}
+
+/// The item that a press anywhere on a row acts on, when nothing in the row took it: the
+/// chevron of a row that opens a page, the switch of a setting, or a mode. A row that holds a
+/// list or a field has none.
+pub fn taps(row: &[Item]) -> Option<&Item> {
+    if stacked(row) {
+        return None;
+    }
+    row.iter()
+        .find(|item| opens(item) || matches!(item.kind, Kind::Switch { .. } | Kind::Mode { .. }))
 }
 
 /// Whether a row begins with a line of text that names its setting. A line that is a stop of the
@@ -79,13 +90,7 @@ pub fn blocks(items: &[Item]) -> Vec<Block> {
     // Whether the last block is a card that the next row may join.
     let mut open = false;
     for (index, item) in main {
-        // What is said after a switch of the mode is of both modes, and so of neither row.
-        let after_the_modes = item.kind == Kind::Status &&
-            matches!(blocks.last(), Some(Block::Card(rows))
-            if open && rows.last().is_some_and(|row| {
-                matches!(items[row.start].kind, Kind::Mode { .. })
-            }));
-        if question || alone(item) || after_the_modes {
+        if question || alone(item) {
             blocks.push(Block::Alone(index));
             open = false;
             continue;
@@ -93,7 +98,8 @@ pub fn blocks(items: &[Item]) -> Vec<Block> {
         match blocks.last_mut() {
             Some(Block::Card(rows)) if open => match rows.last_mut() {
                 // What is said of all the choices of a group (the palette's sentence and its
-                // mark) is not of the last one: it has a row of its own below them.
+                // mark, the lines after a switch of the mode) is not of the last one: it has a
+                // row of its own below them.
                 Some(row)
                     if item.depth > 1 &&
                         !matches!(item.kind, Kind::Mode { .. }) &&
@@ -119,9 +125,9 @@ mod tests {
     use super::*;
     use crate::settings::describe::{Act, describe};
     use crate::settings::keys::Keymap;
-    use crate::settings::page::{Facts, OpenAt, Page};
+    use crate::settings::page::{Facts, Key, OpenAt, Page};
     use crate::settings::profile::{Context, Profile};
-    use crate::settings::tree::Cat;
+    use crate::settings::tree::{Cat, Mode};
     use crate::strings::settings as words;
 
     fn item(depth: u8, region: Region, kind: Kind) -> Item {
@@ -189,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn each_mode_has_a_row_and_what_is_said_after_stands_under_the_card() {
+    fn each_mode_has_a_row_and_what_is_said_after_has_one_below_them() {
         let mode = Kind::Mode {
             chosen: false,
             moved: false,
@@ -199,17 +205,41 @@ mod tests {
             main(2, mode),
             main(2, mode),
             main(2, Kind::Status),
+            main(2, Kind::Status),
+            main(2, Kind::Status),
             main(1, Kind::Switch { on: true }),
         ];
         assert_eq!(
             blocks(&items),
-            [
-                Block::Alone(0),
-                Block::Card(vec![1..2, 2..3]),
-                Block::Alone(3),
-                Block::Card(std::iter::once(4..5).collect()),
-            ]
+            [Block::Alone(0), Block::Card(vec![1..2, 2..3, 3..6, 6..7])]
         );
+    }
+
+    #[test]
+    fn both_lines_after_a_switch_of_the_mode_stand_in_the_card_of_the_modes() {
+        let context = Context::model();
+        let profile = Profile::new(&context).in_mode(Mode::PrivacyFirst);
+        let mut page = Page::open(
+            context,
+            Keymap::model(),
+            profile,
+            Facts::default(),
+            OpenAt::ChangeMode,
+        );
+        page.press(Key::Up);
+        page.press(Key::Space);
+        let items = describe(&page);
+        let cards = cards(&items);
+        let card = cards
+            .iter()
+            .find(|card| matches!(items[card[0].start].kind, Kind::Mode { .. }))
+            .expect("the card of the modes");
+        assert_eq!(card.len(), 3, "two modes and what is said of them");
+        let said: Vec<&str> = items[card[2].clone()]
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(said, [words::MODE_UF_ON, words::MODE_PAGES]);
     }
 
     /// The Appearance page with this palette chosen.
@@ -332,6 +362,31 @@ mod tests {
             ("Your place", Some("No place chosen"))
         );
         assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
+    }
+
+    #[test]
+    fn a_press_on_a_row_is_for_its_switch_its_mode_or_its_chevron() {
+        let mode = Kind::Mode {
+            chosen: false,
+            moved: false,
+        };
+        let switch = Kind::Switch { on: true };
+        for row in [
+            vec![main(1, switch), main(2, Kind::Text)],
+            vec![main(1, Kind::Text), main(2, switch)],
+            vec![main(2, mode)],
+        ] {
+            let found = taps(&row).expect("an item");
+            assert!(matches!(
+                found.kind,
+                Kind::Switch { .. } | Kind::Mode { .. }
+            ));
+        }
+        let mut button = main(1, Kind::Button);
+        button.stop = Some(Stop::Thing("clear data"));
+        assert!(taps(std::slice::from_ref(&button)).is_some());
+        assert!(taps(&[main(1, Kind::Choice { open: false })]).is_none());
+        assert!(taps(&[main(1, switch), main(2, Kind::List)]).is_none());
     }
 
     #[test]

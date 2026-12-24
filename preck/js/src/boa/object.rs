@@ -309,6 +309,16 @@ pub(crate) fn realm_of(ctx: &mut Context, object: &JsObject) -> Realm {
         .unwrap_or_else(|| ctx.realm().clone())
 }
 
+/// The realm that `AutoRealm::new` and `EnterRealm` enter for `object`: [`realm_of`] it, but the current realm for a
+/// window proxy whose window the current realm may not reach, so that entering never gives what a read would not.
+pub(crate) fn realm_to_enter(ctx: &mut Context, object: &JsObject) -> Realm {
+    #[cfg(target_pointer_width = "64")]
+    if super::dom::is_unreachable_window_proxy(ctx, object) {
+        return ctx.realm().clone();
+    }
+    realm_of(ctx, object)
+}
+
 /// Forgets what the thread holds outside Boa's heap for the pointers: the strings that were
 /// handed out and the map of realms. Called when a runtime ends, before the thread's other
 /// state goes.

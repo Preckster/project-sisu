@@ -258,7 +258,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     let place = 1;
     let closed_tab = tabs.close(place).expect("a tab that can be closed");
     assert_eq!(closed_tab.address, address("two"));
-    assert!(engine.close_tab(place));
+    assert!(engine.close_tab(place, 0), "the first tab stays shown");
     parked.remove(place);
     assert_eq!(tabs.len(), 2);
     assert_eq!(
@@ -313,6 +313,26 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         [address("one"), address("two"), address("three")]
     );
     loaded.remember_tabs(&written);
+
+    // Closing the shown tab shows the tab that the list names and no other, also not for a
+    // moment the neighbour, which may be in a folded group (rule GR9).
+    // A page does not learn that it is out of sight (the engine only throttles it), so the
+    // engine's count of changes is read: showing a page raises it, and nothing else does while
+    // the engine is not spun.
+    engine.select_tab(0);
+    let changes = |engine: &Engine, index| engine.page_of(index).expect("a page").changes;
+    let neighbour = changes(&engine, 1);
+    let coming = changes(&engine, 2);
+    assert!(engine.close_tab(0, 1), "the third tab comes");
+    assert!(changes(&engine, 1) > coming, "the third tab is shown");
+    assert_eq!(
+        changes(&engine, 0),
+        neighbour,
+        "the neighbour was not shown"
+    );
+    // Showing it does raise the count.
+    engine.select_tab(0);
+    assert!(changes(&engine, 0) > neighbour);
     drop(engine);
 
     let again = window::load(Some(folder.path()), None, &BTreeSet::new());

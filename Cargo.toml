@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "5167f338fc4f48d5f1ad4cb4571829cb6f6be279", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "5167f338fc4f48d5f1ad4cb4571829cb6f6be279", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "3dbbac5c7f5e18cc900b1108704688b52ef42daa", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "3dbbac5c7f5e18cc900b1108704688b52ef42daa", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -245,6 +245,7 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 rustls-native-certs = "0.8"
 rustls-pki-types = "1.14"
 rustls-platform-verifier = "0.7.0"
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 sea-query-rusqlite = "0.8.0"
@@ -517,10 +518,10 @@ codegen-units = 1
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f0049d39239bb609088a6125000c536fca74ead4" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "7fdbdda39621db3446f1c8e4d15cfaad4d6a425d" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
