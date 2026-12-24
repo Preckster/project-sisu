@@ -171,7 +171,11 @@ fn the_field_gets_narrower_before_the_words_give_way() {
     // Sketch 12's field, with the ring round it.
     let face = look::FIND_FIELD_WIDTH - 2.0 * (look::RING_WIDTH + look::RING_GAP);
     for width in [720.0, 1000.0, 2000.0] {
-        assert!((field(width) - face).abs() < 0.5, "at {width}: {}", field(width));
+        assert!(
+            (field(width) - face).abs() < 0.5,
+            "at {width}: {}",
+            field(width)
+        );
     }
     assert!(field(2000.0) > field(660.0));
     assert!(field(660.0) >= 100.0);
