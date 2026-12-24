@@ -199,6 +199,30 @@ fn the_innermost_area_that_can_scroll_is_taken() {
 }
 
 #[test]
+fn an_area_behind_what_was_pressed_is_not_taken() {
+    // The page cannot scroll. A fixed box lies over an area that can.
+    let page = Page::open_document(
+        "<!DOCTYPE html>\
+         <style>\
+           body { margin: 0; }\
+           #area { position: absolute; top: 0; left: 0; width: 300px; height: 300px; overflow: auto; }\
+           #area div { height: 1000px; }\
+           #box { position: fixed; top: 0; left: 0; width: 100px; height: 100px; background: blue; }\
+         </style>\
+         <div id=\"area\"><div></div></div>\
+         <div id=\"box\"></div>",
+    );
+    assert_eq!(page.start((50., 50.)), None);
+    assert_eq!(
+        page.start((200., 200.)),
+        Some(AutoscrollAxes {
+            sideways: false,
+            up_and_down: true,
+        })
+    );
+}
+
+#[test]
 fn a_page_that_cannot_scroll_is_not_taken() {
     let page = Page::open_document("<!DOCTYPE html><p>a short page</p>");
     assert_eq!(page.start((100., 100.)), None);

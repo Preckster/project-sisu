@@ -990,8 +990,13 @@ impl WebViewRenderer {
         point: DevicePoint,
     ) -> Option<(bool, bool)> {
         self.stop_autoscroll();
+        // Only the first hit of each pipeline, as for the wheel: the further ones lie behind it.
+        let mut previous_pipeline_id = None;
         for hit_test_result in self.hit_test(render_api, point) {
             let pipeline_id = hit_test_result.pipeline_id;
+            if previous_pipeline_id.replace(pipeline_id) == Some(pipeline_id) {
+                continue;
+            }
             let found = self.pipelines.get(&pipeline_id).and_then(|details| {
                 details
                     .scroll_tree

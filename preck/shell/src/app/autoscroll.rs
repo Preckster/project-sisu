@@ -197,4 +197,72 @@ mod tests {
         assert!(!opens_behind(&url("javascript:alert(1)"), Some(&web)));
         assert!(!opens_behind(&url("data:text/html,a"), Some(&web)));
     }
+
+    /// A window with no engine.
+    fn window() -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        App::without_engine(Options::default(), system).0
+    }
+
+    /// Scrolling that began with a click at `place`. With no engine the window shows no
+    /// page, which is the place `None`.
+    fn scroll_at(app: &mut App, place: Option<(TabId, u64)>) {
+        app.middle.model = Default::default();
+        app.middle.model.press((100.0, 100.0), place);
+        app.middle.model.release();
+        app.middle.model.start(Some(Axes {
+            sideways: true,
+            up_and_down: true,
+        }));
+        assert!(app.middle.model.is_scrolling());
+    }
+
+    #[test]
+    fn the_window_ends_scrolling_for_each_thing_that_ends_it() {
+        let point = Point::new(10.0, 10.0);
+        let button = Message::Page(PageEvent::Button {
+            button: mouse::Button::Left,
+            pressed: true,
+            point,
+        });
+        let ends = [
+            Message::Unfocused,
+            Message::Page(PageEvent::PressedOutside),
+            Message::Page(PageEvent::Wheel {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                point,
+            }),
+            button.clone(),
+            Message::Chord("Escape".into()),
+        ];
+        let mut app = window();
+        for message in ends {
+            scroll_at(&mut app, None);
+            let name = format!("{message:?}");
+            let _ = app.update(message);
+            assert!(app.middle.model.is_idle(), "{name}");
+        }
+
+        // The click that ended it is nobody's: its release is taken too.
+        scroll_at(&mut app, None);
+        let _ = app.update(button);
+        assert!(app.middle.model.takes(mouse::Button::Left, false));
+    }
+
+    #[test]
+    fn the_window_ends_scrolling_when_it_shows_another_place() {
+        let mut app = window();
+        // A message that ends nothing by itself.
+        scroll_at(&mut app, None);
+        let _ = app.update(Message::Page(PageEvent::Left));
+        assert!(app.middle.model.is_scrolling());
+
+        let place = Some((app.tabs.active().id, 0));
+        scroll_at(&mut app, place);
+        let _ = app.update(Message::Page(PageEvent::Left));
+        assert!(app.middle.model.is_idle());
+    }
 }
