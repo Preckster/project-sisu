@@ -484,6 +484,13 @@ jobs:
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
 
+      # A load is stopped in the window, with the button and with Escape, by pointer and by keys,
+      # on a server of the program's own that never answers one of its addresses (issue #826).
+      - name: A load is stopped with the button and with Escape (preck-shell --check-stop)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-stop
+
       # A page must not learn which palette the window has (issue #550): the window is started
       # with each palette, light and dark, on a page of a server on the loopback address, which
       # must be told the same each time. About a minute (eight starts).
@@ -812,8 +819,8 @@ jobs:
         run: cargo test --locked -p preck-js-measure --no-default-features --features boa
 
       # The protocol between a content process and its media process (issue #460, section 8.4 of
-      # docs/design/process-broker.md). Its tests run both ends with a pretended player; they need
-      # no media library. About a minute on top of what preck-broker builds.
+      # docs/design/process-broker/454-media-process.md). Its tests run both ends with a pretended
+      # player; they need no media library. About a minute on top of what preck-broker builds.
       - name: Unit tests of preck-media (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:

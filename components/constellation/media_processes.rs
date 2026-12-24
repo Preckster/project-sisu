@@ -4,9 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The media processes of the content processes (issue #460, `docs/design/process-broker.md`,
-//! section 8). The first process starts one when a content process asks, gives the content
-//! process its ends of the channel, keeps neither, and ends the media process when the content
+//! The media processes of the content processes (issue #460,
+//! `docs/design/process-broker/454-media-process.md`). The first process starts one when a content
+//! process asks, gives the content process its ends of the channel, keeps neither, and ends the media process when the content
 //! process reports it or is gone. It reads nothing that a media process says: it sees that one
 //! has ended by the process itself (a pidfd).
 
