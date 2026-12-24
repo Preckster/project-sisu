@@ -566,18 +566,16 @@ mod linux {
             for (name, level, option) in [
                 ("getsockopt SO_SNDBUF", libc::SOL_SOCKET, libc::SO_SNDBUF),
                 ("getsockopt SO_TYPE", libc::SOL_SOCKET, libc::SO_TYPE),
-                ("getsockopt at another level", libc::IPPROTO_IP, libc::SO_SNDBUF),
+                (
+                    "getsockopt at another level",
+                    libc::IPPROTO_IP,
+                    libc::SO_SNDBUF,
+                ),
             ] {
                 report.push(call(
                     name,
-                    libc::getsockopt(
-                        pair[0],
-                        level,
-                        option,
-                        (&raw mut value).cast(),
-                        &mut length,
-                    )
-                    .into(),
+                    libc::getsockopt(pair[0], level, option, (&raw mut value).cast(), &mut length)
+                        .into(),
                 ));
             }
             // A socket filter that lets everything through.
