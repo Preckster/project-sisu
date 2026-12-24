@@ -899,7 +899,7 @@ The code that this job ran was from before the two entries of Windows Server 202
 - **Which events and semaphores with no name a child holds.** The list has no way to tell one from another, so one more of them would pass.
 - **The handles of servoshell's content process.** The list is of the probe's child. servoshell's content process holds what the engine opens, and its list is a matter for the switch (item 12), when its shape no longer changes.
 - **servoshell under the `lockdown` token with a desktop.** The smoke test of the Windows check runs with `desktop` as part of `--sandbox`, which is the token at low integrity.
-- **What the desktop does not separate.** The clipboard and the atom table belong to the window station, which the children share with the user; what keeps a child from them is its job (`job-ui`). The content processes share one desktop with each other.
+- **What the desktop does not separate.** The clipboard and the atom table belong to the window station, which the children share with the user; what keeps a child from them is its job (`job-ui`). The content processes share one desktop with each other. The desktop has the list of who may open it of the user's desktop and a low label, so every process of the user's logon session can open it, one at low integrity too.
 
 ## 6. The design
 
