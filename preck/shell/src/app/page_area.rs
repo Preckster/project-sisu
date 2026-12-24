@@ -40,6 +40,17 @@ pub(super) fn room(content: Content, ours: bool, inset: Padding) -> Padding {
     }
 }
 
+/// How far in from the page area's inset what hangs from the site button begins, so that its
+/// left edge is under the button (rules SP1 and PQ5): at the address field's left edge, and
+/// further left where a panel of this `width` would not fit in the window.
+pub(super) fn under_the_button(window_width: f32, width: f32) -> f32 {
+    let edge = PAGE_INSET + look::GAP;
+    look::ADDRESS_FIELD_LEFT
+        .min(window_width - edge - width)
+        .max(edge)
+        - PAGE_INSET
+}
+
 /// What hangs over the page (a panel, a card, a message), in from the edges by `inset`.
 pub(super) fn hung<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
@@ -337,6 +348,20 @@ mod tests {
             node.children()[0].bounds(),
             Rectangle::new(Point::new(10.0, 10.0), Size::new(580.0, 480.0))
         );
+    }
+
+    /// The site panel and the question begin at the address field, and further left only where
+    /// their right edge would leave the window.
+    #[test]
+    fn what_hangs_from_the_site_button_is_under_it() {
+        for width in [look::SITE_PANEL_WIDTH, look::QUESTION_WIDTH] {
+            let left = |window| PAGE_INSET + under_the_button(window, width);
+            assert_eq!(left(1000.0), 126.0);
+            assert_eq!(left(600.0), 126.0);
+            assert_eq!(left(400.0), 16.0);
+        }
+        // Between the two, the right edge stays where the window ends.
+        assert_eq!(PAGE_INSET + under_the_button(560.0, 440.0), 104.0);
     }
 
     #[test]

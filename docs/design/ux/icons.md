@@ -85,7 +85,6 @@
 | Suggestion row, search engine | "Suggestion from" and the engine | [Address field](address-field.md#41-the-rules) G9 | **not built, no code** | | `search` | |
 | Enter line | What Enter will do | [Address field 4.2](address-field.md#42-the-enter-line-and-what-happens-with-no-match); sketches 2 | **not built, no code** | | `search` | |
 | Mark "in use" on a tab | Camera or microphone in use (in the tab's name) | [Permissions](permission-prompts.md) PI3; [tabs](tabs.md) TB10; sketches 1 | **not built, no code** | | `video` | Microphone alone has no name; candidate `mic`. Beside the site button the mark is words (PI2) |
-| Permission question, its kind | Which permission is asked for | [Permissions](permission-prompts.md) PQ5; sketches 4 | **not built, no code** (the question is built without an icon, `question_view.rs` `card`) | | `map-pin` | For the location. Notifications have no name; candidate `bell` |
 | New tab page, pin a site | "Pin a site" | Sketches 5 | **not built, no code** | | `plus` | |
 | New tab page, blocked line | What was blocked | [Settings](settings.md) EG5; sketches 5 | `start_view.rs` `new_tab` | | `shield` | |
 | Window, minimise | "Minimise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `minus` | #546 |
