@@ -14,7 +14,7 @@
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
-//! search engine, the colours, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! search engine, the bookmarks bar, motion, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
 //! shown: it opens the page that `--licences` opens, in the window (issue #179).
@@ -25,11 +25,13 @@ use std::path::{Path, PathBuf};
 use super::fixed::{self, Read};
 use super::keys::{CommandKeys, Keymap, SYSTEM_KEYS};
 use super::page::Facts;
-use super::profile::{Context, Profile};
+use super::profile::{Context, Engine, Profile};
 use super::store::Store;
 use super::tree::Build;
 use crate::commands::Command;
+use crate::look::Scheme;
 use crate::strings::settings as words;
+use crate::tab::saved::SavedTabs;
 
 /// The things of the page that this browser carries out today.
 pub const SHOWN: &[&str] = &[
@@ -41,6 +43,8 @@ pub const SHOWN: &[&str] = &[
     "history.keep",
     "clear data",
     "search.engine",
+    "appearance.palette",
+    "appearance.theme",
     "appearance.text_size",
     "keys.changed",
     "accessibility.zoom",
@@ -69,13 +73,17 @@ const FIXED_COMMANDS: [Command; 4] = [
     Command::Cancel,
 ];
 
-/// What this copy of the browser is (rule EE10). It has no list of search engines: which engine
-/// is the default is the owner's decision, and the setting waits for it.
+/// What this copy of the browser is (rule EE10). Qwant is the one search engine and the default
+/// (decision 2 of the UX direction): text in the address field that is not an address is searched
+/// for with it (`crate::address::search_address`).
 pub fn context() -> Context {
     Context {
         build: Build::only(SHOWN),
-        engines: Vec::new(),
-        default_engine: None,
+        engines: vec![Engine {
+            id: "qwant".to_owned(),
+            name: crate::address::ENGINE_NAME.to_owned(),
+        }],
+        default_engine: Some("qwant".to_owned()),
         // The two checks are off until a qualified lawyer has answered (own requests, #233).
         release_checks: (false, false),
     }
@@ -181,20 +189,21 @@ impl Loaded {
     }
 
     /// Remembers the addresses of the tabs that show a page of the web, in the order of the row,
-    /// for the setting `startup.open` (rule TB11 of `docs/design/ux/tabs.md`). Only while the
-    /// setting asks for the tabs of last time: otherwise nothing of them is kept on disk, and a
-    /// file left from a time when it did is taken away, as it is when there is no tab to keep.
-    /// Nothing is touched where the file of the settings could not be read.
-    pub fn remember_tabs(&self, addresses: &[String]) {
+    /// and their groups (rule GR11 of `docs/design/ux/tab-groups.md`), for the setting
+    /// `startup.open` (rule TB11 of `docs/design/ux/tabs.md`). Only while the setting asks for the
+    /// tabs of last time: otherwise nothing of them is kept on disk, and a file left from a time
+    /// when it did is taken away, as it is when there is no tab to keep. Nothing is touched where
+    /// the file of the settings could not be read.
+    pub fn remember_tabs(&self, tabs: &SavedTabs) {
         let Some(store) = &self.store else {
             return;
         };
         if self.unreadable.is_some() {
             return;
         }
-        if !opens_last_tabs(&self.profile, &context()) || addresses.is_empty() {
+        if !opens_last_tabs(&self.profile, &context()) || tabs.is_empty() {
             self.forget_tabs();
-        } else if let Err(error) = store.write_last_tabs(addresses) {
+        } else if let Err(error) = store.write_last_tabs(tabs) {
             eprintln!("preck-shell: the tabs could not be remembered: {error}");
         }
     }
@@ -228,6 +237,7 @@ impl Loaded {
             private: false,
             file_lines: fixed::unread_lines(&self.fixed),
             notices,
+            contrast_theme: false,
         }
     }
 }
@@ -236,6 +246,22 @@ impl Loaded {
 pub fn fixed_file_beside_the_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join(fixed::FILE))
+}
+
+/// The palette of the browser's own windows (`appearance.palette`); Fjord for a value that is
+/// not one of the four.
+pub fn palette(profile: &Profile, context: &Context) -> Scheme {
+    Scheme::parse(&profile.in_force(context, "appearance.palette")).unwrap_or_default()
+}
+
+/// Whether the browser's own windows are dark (`appearance.theme`), given what the system is
+/// set to.
+pub fn dark(profile: &Profile, context: &Context, system_dark: bool) -> bool {
+    match profile.in_force(context, "appearance.theme").as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => system_dark,
+    }
 }
 
 /// How large the browser's own windows are drawn: the setting `appearance.text_size`, as a
@@ -318,6 +344,25 @@ pub const SOURCE: &str = "location.source";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_profile_is_fjord_and_follows_the_system() {
+        let context = super::context();
+        let profile = super::Profile::new(&context);
+        assert_eq!(super::palette(&profile, &context), super::Scheme::Fjord);
+        assert!(super::dark(&profile, &context, true));
+        assert!(!super::dark(&profile, &context, false));
+        for scheme in super::Scheme::ALL {
+            let chosen = profile
+                .clone()
+                .with_own(&[("appearance.palette", scheme.name())]);
+            assert_eq!(super::palette(&chosen, &context), scheme);
+        }
+        let light = profile.clone().with_own(&[("appearance.theme", "light")]);
+        assert!(!super::dark(&light, &context, true));
+        let dark = profile.with_own(&[("appearance.theme", "dark")]);
+        assert!(super::dark(&dark, &context, false));
+    }
+
     use super::*;
     use crate::settings::tree::thing;
 

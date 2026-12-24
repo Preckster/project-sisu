@@ -14,6 +14,8 @@ mod encoding_detection;
 ))]
 mod glue;
 #[cfg(test)]
+mod held_responses;
+#[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
 mod origin;
@@ -21,6 +23,8 @@ mod origin;
 mod size_of;
 #[cfg(test)]
 mod srcset;
+#[cfg(test)]
+mod svg_file;
 #[cfg(test)]
 mod textinput;
 #[cfg(test)]

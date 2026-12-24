@@ -1,0 +1,138 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The window proxy on Boa across two origins and a navigation (issue #625). run.py serves this folder on two
+     origins and loads this page with the address of the second one as its query. Every line "W625 ..." that the
+     pages log must say PASS, and the last one DONE. -->
+<meta charset="utf-8">
+<title>window</title>
+<body>
+<script>
+function say(name, ok) { console.log("W625 " + (ok ? "PASS " : "FAIL ") + name); }
+function tried(name, f) {
+  try { say(name, f() === true); } catch (e) { say(name + " threw " + e, false); }
+}
+function refused(name, f) {
+  try { f(); say(name + " was not refused", false); }
+  catch (e) { say(name + " (" + e.name + ")", e.name === "SecurityError"); }
+}
+// The errors that listeners threw: what a listener object of another origin gives.
+var reports = [];
+window.addEventListener("error", e => { reports.push(String(e.error && e.error.name)); e.preventDefault(); });
+var variable = 7;
+function aFunction() { return 8; }
+say("this === window at the top level", this === window);
+say("self === globalThis", self === globalThis && window === self && frames === window);
+say("top and parent are window", top === window && parent === window);
+window.x = 1;
+say("window.x = 1; x === 1", x === 1);
+say("window.variable and window.aFunction", window.variable === 7 && window.aFunction() === 8);
+say("window.document", window.document === document);
+say("length, closed", length === 0 && window.closed === false);
+tried("an accessor read by a name alone gets window", () => {
+  Object.defineProperty(window, "me", {
+    get() { return this; }, set(value) { value.seen = this; }, configurable: true });
+  const box = {};
+  me = box;
+  return me === window && typeof me === "object" && box.seen === window;
+});
+tried("event.target === window", () => {
+  let seen;
+  window.addEventListener("probe", function (e) { seen = e.target === window && e.currentTarget === window && this === window; });
+  window.dispatchEvent(new Event("probe"));
+  return seen === true;
+});
+tried("an accessor of Window.prototype and window", () => Object.getPrototypeOf(window) === Window.prototype);
+tried("defaultView", () => document.defaultView === window);
+tried("close, focus, blur, postMessage are functions", () => [close, focus, blur, postMessage].every(f => typeof f === "function"));
+tried("opener, frames, focus(), blur()", () => { focus(); blur(); return window.opener === null && frames === window; });
+
+function frame(src) {
+  const element = document.createElement("iframe");
+  element.src = src;
+  document.body.appendChild(element);
+  return element;
+}
+function loaded(element) {
+  return new Promise(resolve => element.addEventListener("load", resolve, { once: true }));
+}
+function nextTask() { return new Promise(resolve => setTimeout(resolve, 0)); }
+async function frames_() {
+  const same = frame("child.html?first");
+  await loaded(same);
+  const w = same.contentWindow;
+  tried("same origin: contentWindow reads", () => w.childName === "?first" && w.document.title === "child?first");
+  tried("same origin: parent", () => w.parent === window && w.top === window && w.parentSaw === 7);
+  tried("same origin: identity", () => w === same.contentWindow && w !== window && window.length === 1);
+  tried("same origin: a member of this window on the frame", () => window.Object.getOwnPropertyDescriptor(window, "document").get.call(w) === w.document);
+  w.written = 3;
+  tried("same origin: write", () => w.readWritten() === 3);
+  tried("same origin: a listener object", () => {
+    window.addEventListener("ping", w);
+    window.dispatchEvent(new Event("ping"));
+    window.removeEventListener("ping", w);
+    return w.heard === 1;
+  });
+  // The load event calls the listener, with no script running.
+  same.addEventListener("load", w, { once: true });
+  same.src = "child.html?second";
+  await loaded(same);
+  tried("same origin: a listener object that the browser calls", () => w.heard === 1);
+  tried("navigation: the same object", () => same.contentWindow === w);
+  tried("navigation: reaches the new window", () => w.childName === "?second" && w.written === undefined);
+  tried("navigation: this is window in the new one", () => w.thisWasWindow === true && w.parent === window);
+
+  const otherAddress = document.URL.slice(document.URL.indexOf("?") + 1) + "other.html";
+  const other = frame(otherAddress);
+  await loaded(other);
+  const o = other.contentWindow;
+  say("another origin: contentWindow is an object", typeof o === "object" && o !== null);
+  refused("another origin: read a variable", () => o.theirs);
+  refused("another origin: write a variable", () => { o.theirs = 1; });
+  refused("another origin: document", () => o.document);
+  refused("another origin: a function", () => o.theirFunction());
+  refused("another origin: the global", () => o.window);
+  refused("another origin: keys", () => Object.keys(o));
+  refused("another origin: prototype", () => Object.getPrototypeOf(o));
+  refused("another origin: define", () => Object.defineProperty(o, "planted", { value: 1 }));
+  refused("another origin: delete", () => { delete o.theirs; });
+  refused("another origin: a member called on it", () => Object.getOwnPropertyDescriptor(window, "document").get.call(o));
+  refused("another origin: addEventListener called on it", () => window.addEventListener.call(o, "x", () => {}));
+  tried("another origin: no argument of an interface type", () => {
+    try { new UIEvent("x", { view: o }); } catch (e) { return e instanceof TypeError; }
+    return false;
+  });
+  tried("same origin: an argument of an interface type", () => new UIEvent("x", { view: w }).view === w);
+
+  // The browser reads `handleEvent`, `acceptNode` and the callbacks of a custom element itself: as this page.
+  refused("another origin: a node filter", () => document.createTreeWalker(document.body, NodeFilter.SHOW_ALL, o).nextNode());
+  refused("another origin: a custom element's prototype", () => {
+    function Planted() {}
+    Planted.prototype = o;
+    customElements.define("x-planted", Planted);
+  });
+  const refusals = () => reports.filter(name => name === "SecurityError").length;
+  // A failing line says which errors this page was told of.
+  const told = (name, ok) => say(ok ? name : name + " [" + reports + "]", ok);
+  window.addEventListener("ping2", o);
+  window.dispatchEvent(new Event("ping2"));
+  window.removeEventListener("ping2", o);
+  told("another origin: a listener object", refusals() === 1);
+  await Promise.resolve();
+  window.addEventListener("ping3", o);
+  await nextTask();
+  window.dispatchEvent(new Event("ping3"));
+  window.removeEventListener("ping3", o);
+  told("another origin: a listener object added by a job", refusals() === 2);
+  other.addEventListener("load", o, { once: true });
+  other.src = otherAddress + "?again";
+  await loaded(other);
+  told("another origin: a listener object that the browser calls", refusals() === 3 && reports.length === 3);
+  console.log("W625 DONE");
+}
+frames_().catch(e => console.log("W625 FAIL " + e));
+</script>

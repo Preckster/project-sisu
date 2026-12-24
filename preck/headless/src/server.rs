@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{Result, ResultExt};
 
@@ -56,6 +56,11 @@ const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-fr
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
 const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
+/// The pages of the check of the scripts of frames that arrive while their page is away (issue
+/// #736).
+const LEFT_SCRIPTS_PAGE: &str = include_str!("../tests/broker/left-scripts.html");
+const LEFT_SCRIPTS_FRAME: &str = include_str!("../tests/broker/left-scripts-frame.html");
+const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
@@ -249,25 +254,31 @@ fn handle(
         });
     }
 
-    if method == "POST" && (path == UPLOAD_PATH || redirect_status(&path).is_some()) {
-        // What came after the headers in the first read, and then the rest up to the length that
-        // the request announced.
-        let header_end = raw
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .map_or(raw.len(), |position| position + 4);
-        let wanted = content_length.min(LARGEST_UPLOAD);
-        let mut body = raw[header_end..].to_vec();
-        while body.len() < wanted {
-            let read = stream.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&buffer[..read]);
+    // The whole body is read before any answer, also one that is refused or too long to keep:
+    // closing a connection with bytes of the request still unread resets it, and the client may
+    // then never see the answer (issue #709).
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map_or(raw.len(), |position| position + 4);
+    // What came after the headers in the first read, and then the rest up to the length that the
+    // request announced. Only the first `LARGEST_UPLOAD` bytes are kept.
+    let mut body = raw[header_end..].to_vec();
+    let mut received = body.len();
+    while received < content_length {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
         }
-        body.truncate(wanted);
+        received += read;
+        let kept = read.min(LARGEST_UPLOAD.saturating_sub(body.len()));
+        body.extend_from_slice(&buffer[..kept]);
+    }
+    body.truncate(content_length.min(LARGEST_UPLOAD));
+
+    if method == "POST" && (path == UPLOAD_PATH || redirect_status(&path).is_some()) {
         if let Some(status) = redirect_status(&path) {
-            // The body was read first, as a server does that answers after it has it. The client
+            // The body was read, as by a server that answers after it has it. The client
             // asks for the body again (a 307 and a 308 keep the method and the body).
             return respond(
                 &mut stream,
@@ -433,6 +444,74 @@ fn handle(
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
         ),
+        "/left-scripts.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_PAGE.as_bytes(),
+        ),
+        "/left-big.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_BIG_PAGE.as_bytes(),
+        ),
+        "/left-scripts-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_FRAME.as_bytes(),
+        ),
+        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-big.html" => respond_left_big(&mut stream),
+        "/left-big-dropped" => {
+            // The page that the left page went to asks for this. It says that the left page is
+            // away now, and is answered when the engine has closed the connection of the frame's
+            // response (issue #736).
+            LEFT_BIG_AWAY.store(true, Ordering::SeqCst);
+            let dropped = wait_for(&LEFT_BIG_DROPPED);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                dropped.to_string().as_bytes(),
+            )
+        },
+        "/left-refused.html" => {
+            REFUSED_REQUESTS.fetch_add(1, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store"), ("X-Frame-Options", "DENY")],
+                " ".repeat(LARGER_THAN_KEPT).as_bytes(),
+            )
+        },
+        "/left-refused-count" => respond(
+            &mut stream,
+            200,
+            "text/plain",
+            &[("Cache-Control", "no-store")],
+            REFUSED_REQUESTS
+                .load(Ordering::SeqCst)
+                .to_string()
+                .as_bytes(),
+        ),
+        "/left-scripts.js" => {
+            // A script of that frame: it says its name, which the address gives, and the time.
+            let name = target.split_once("name=").map_or("", |(_, name)| name);
+            respond(
+                &mut stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                format!("(window.ran = window.ran || []).push([{name:?}, Date.now()]);").as_bytes(),
+            )
+        },
         "/left-frame.html" => respond(
             &mut stream,
             200,
@@ -576,6 +655,93 @@ fn handle(
     }
 }
 
+/// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
+const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
+
+/// The requests for `/left-refused.html`.
+static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the page of the check of a large frame has been left, and whether the engine has closed
+/// the connection of the frame's response.
+static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
+static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// The longest the check of a large frame waits for either of the two.
+const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
+
+/// Waits until `flag` is set, and says whether it was set in time.
+fn wait_for(flag: &AtomicBool) -> bool {
+    let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+    while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    flag.load(Ordering::SeqCst)
+}
+
+/// The frame's page, made larger than what is kept of a response for a document, with the count of
+/// the requests for it. The first answer begins when the page that holds the frame has been left,
+/// and does not end before the engine closes the connection. So the page does not go Back before
+/// the limit is passed, however slowly the bytes go.
+fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    let request = REQUESTS.fetch_add(1, Ordering::SeqCst) + 1;
+    let (first, rest) = LEFT_SCRIPTS_FRAME
+        .split_once("<!-- cut -->")
+        .unwrap_or((LEFT_SCRIPTS_FRAME, ""));
+    let first = format!(
+        "{first}<script>window.request = {request};</script><!--{}",
+        "x".repeat(LARGER_THAN_KEPT)
+    );
+    if request > 1 {
+        return respond(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            format!("{first}-->{rest}").as_bytes(),
+        );
+    }
+    wait_for(&LEFT_BIG_AWAY);
+    // No length: the response ends when the connection does.
+    let mut send = || -> std::io::Result<()> {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Cache-Control: no-store\r\nConnection: close\r\n\r\n{first}"
+        )?;
+        // A byte now and then: the engine sees that it has cancelled the fetch when more
+        // arrives, and a write fails once it has closed the connection.
+        let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            stream.write_all(b"x")?;
+        }
+        write!(stream, "-->{rest}")
+    };
+    if send().is_err() {
+        LEFT_BIG_DROPPED.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
+/// second and a half.
+fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+    let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
+    // The engine reads this much of a response before it parses any of it.
+    let padding = " ".repeat(2000);
+    let length = first.len() + padding.len() + rest.len();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
+    )?;
+    stream.flush()?;
+    thread::sleep(Duration::from_millis(1500));
+    stream.write_all(rest.as_bytes())?;
+    stream.flush()
+}
+
 /// The longest pause a request may ask for with `?delay=`.
 const LONGEST_DELAY: Duration = Duration::from_secs(5);
 
@@ -704,6 +870,68 @@ mod tests {
         )
         .expect("request");
         assert_eq!(refused.status, 405);
+    }
+
+    // A connection that is closed while bytes of the request are unread is reset, and the client
+    // may then never see the answer (issue #709). So the server reads the whole body first.
+
+    #[test]
+    fn a_refused_post_with_a_long_body_is_answered_without_a_reset() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        // Longer than the server's first read, so that some of it is surely still unread then.
+        let body = "x".repeat(5000);
+        let refused = http::request(
+            &address,
+            "POST",
+            "/data.json",
+            Some(body.as_bytes()),
+            Duration::from_secs(5),
+        )
+        .expect("request");
+        assert_eq!(refused.status, 405);
+    }
+
+    /// Sends a `POST` of `length` bytes but holds the last byte back for a moment, in which no
+    /// answer may come. Returns the answer that comes after the last byte.
+    fn post_holding_back_the_last_byte(path: &str, length: usize) -> http::Response {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = Server::start(dir.path()).expect("start");
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).expect("connect");
+        let head = format!("POST {path} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n");
+        stream.write_all(head.as_bytes()).expect("write the head");
+        stream
+            .write_all(&vec![b'x'; length - 1])
+            .expect("write the body");
+
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("timeout");
+        let early = stream.read(&mut [0u8; 1]);
+        assert!(
+            early.is_err(),
+            "answered before the body was whole: {early:?}"
+        );
+
+        stream.write_all(b"x").expect("write the last byte");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read the answer");
+        http::parse_response(&raw).expect("parse the answer")
+    }
+
+    #[test]
+    fn a_refused_post_is_answered_after_its_body() {
+        assert_eq!(post_holding_back_the_last_byte("/data.json", 2).status, 405);
+    }
+
+    #[test]
+    fn an_upload_over_the_limit_is_read_whole_and_cut() {
+        let answer = post_holding_back_the_last_byte("/upload", LARGEST_UPLOAD + 1);
+        assert_eq!((answer.status, answer.body.len()), (200, LARGEST_UPLOAD));
     }
 
     #[test]

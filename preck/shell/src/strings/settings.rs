@@ -126,10 +126,29 @@ pub const Q_ANSWERS_ALL_BODY: &str =
     "Sites you blocked will be able to ask again, and sites you allowed will have to ask again.";
 pub const G_ENGINE: &str = "Search engine";
 pub const ENGINE_SAYS: &str = "What you type in the address field that is not an address is sent to this search engine when you press Enter.";
+/// The heading over light or dark and the text size.
+pub const COLOURS_AND_TEXT: &str = "Colours and text size";
 pub const THEME_NAME: &str = "Colours";
 pub const THEME_LIGHT: &str = "Light";
 pub const THEME_DARK: &str = "Dark";
-pub const THEME_SAYS: &str = "Sets the colours of the browser's own windows; pages are told whether light or dark is in use, so that they can match.";
+pub const THEME_SAYS: &str =
+    "Sets the colours of the browser's own windows; web pages are not changed.";
+pub const THEME_KAAMOS: &str =
+    "Kaamos is dark only, so this choice does nothing while Kaamos is chosen.";
+pub const PALETTE_NAME: &str = "Palette";
+pub const PALETTE_SAYS: &str =
+    "Sets which palette the browser's own windows are drawn in; web pages are not told.";
+pub const PALETTE_FJORD: &str = "Fjord";
+pub const PALETTE_FJORD_SAYS: &str = "Cool slate greys with a clear blue. Calm and familiar.";
+pub const PALETTE_BIRCH: &str = "Birch";
+pub const PALETTE_BIRCH_SAYS: &str =
+    "Warm paper greys with a forest green. Soft and Nordic, easy on the eyes.";
+pub const PALETTE_AURORA: &str = "Aurora";
+pub const PALETTE_AURORA_SAYS: &str =
+    "Neutral greys with a violet accent. A little more playful and distinct.";
+pub const PALETTE_KAAMOS: &str = "Kaamos";
+pub const PALETTE_KAAMOS_SAYS: &str = "For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only.";
+pub const CONTRAST_THEME: &str = "Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off.";
 pub const TEXT_NAME: &str = "Text size of the browser's own windows";
 pub const TEXT_SAYS: &str = "Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages.";
 pub const BAR_NAME: &str = "Show the bookmarks bar";

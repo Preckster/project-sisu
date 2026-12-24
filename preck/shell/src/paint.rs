@@ -19,6 +19,12 @@ use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
 
+#[cfg(test)]
+thread_local! {
+    /// How many lit rings this thread has styled, for `ring_tests.rs`.
+    pub(crate) static LIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The colours of the variant that is on. It is `Copy`, and each style is a closure that holds a
 /// copy, so a window page and the toolbar are drawn from the same one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +40,19 @@ impl Paint {
     pub fn colour(&self, role: Role) -> Color {
         let [red, green, blue, opaque] = self.colours.get(role);
         Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
+    }
+
+    /// A square of one colour with the palette's line round it: a sample of a palette.
+    pub fn swatch(self, role: Role) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(self.colour(role).into()),
+            border: Border {
+                color: self.colour(Role::Edge),
+                width: look::EDGE_WIDTH,
+                radius: look::SMALL_RADIUS.into(),
+            },
+            ..container::Style::default()
+        }
     }
 
     /// Iced's theme, made of the same colours.
@@ -66,6 +85,44 @@ impl Paint {
             background: Some(Background::Color(self.colour(Role::Panel))),
             border: self.edge(Role::Edge, look::CARD_RADIUS),
             ..container::Style::default()
+        }
+    }
+
+    /// Whether a window with no title bar draws a border of its own: only in high contrast,
+    /// where nothing else marks its edge.
+    pub fn has_window_edge(self) -> bool {
+        self.colours.high_contrast()
+    }
+
+    /// That border.
+    pub fn window_edge(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            border: self.edge(Role::Edge, 0.0),
+            ..container::Style::default()
+        }
+    }
+
+    /// One of the three buttons of the window. It has no room round it, so the ring of the
+    /// keyboard is its own edge.
+    pub fn window_button(
+        self,
+        hovered: bool,
+        keyboard: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let band = self.band_button(Role::ButtonPressed);
+        move |theme, status| {
+            // Windows says where the pointer is; Iced never sees it there.
+            let status = if hovered {
+                button::Status::Hovered
+            } else {
+                status
+            };
+            let mut style = band(theme, status);
+            if keyboard {
+                style.border.color = self.colour(Role::Ring);
+                style.border.width = look::RING_WIDTH;
+            }
+            style
         }
     }
 
@@ -151,6 +208,10 @@ impl Paint {
     /// The ring that shows which control has the keyboard. It is there, transparent, when the
     /// control does not have it, so that nothing moves when it does.
     pub fn ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         move |_| container::Style {
             border: Border {
                 color: if focused {
@@ -162,6 +223,73 @@ impl Paint {
                 radius: look::RING_RADIUS.into(),
             },
             ..container::Style::default()
+        }
+    }
+
+    /// The square with a picture at the start of a row of a list.
+    pub fn tile(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            border: self.edge(Role::Edge, look::BUTTON_RADIUS),
+            ..container::Style::default()
+        }
+    }
+
+    /// The bar at the bottom of a list: the text's colour as its ground, and the background's for
+    /// its words. In high contrast it is a panel with its line.
+    pub fn bar(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let (ground, words) = self.bar_colours();
+            container::Style {
+                text_color: Some(self.colour(words)),
+                background: Some(Background::Color(self.colour(ground))),
+                border: self.edge(Role::Edge, look::FIELD_RADIUS),
+                ..container::Style::default()
+            }
+        }
+    }
+
+    fn bar_colours(self) -> (Role, Role) {
+        if self.colours.high_contrast() {
+            (Role::Panel, Role::Text)
+        } else {
+            (Role::Text, Role::Background)
+        }
+    }
+
+    /// The button on that bar. Under the pointer it is turned round: the words' colour becomes
+    /// its ground.
+    pub fn bar_button(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        let whole = self.button_of(look::BUTTON_RADIUS);
+        move |theme, status| {
+            if self.colours.high_contrast() {
+                return whole(theme, status);
+            }
+            let (ground, words) = self.bar_colours();
+            let (ground, words) = match status {
+                button::Status::Hovered | button::Status::Pressed => (words, ground),
+                button::Status::Active | button::Status::Disabled => (ground, words),
+            };
+            button::Style {
+                background: Some(Background::Color(self.colour(ground))),
+                text_color: self.colour(words),
+                border: self.edge(Role::Edge, look::BUTTON_RADIUS),
+                ..button::Style::default()
+            }
+        }
+    }
+
+    /// The ring of the button on that bar, in the colour of the bar's words, which is read
+    /// against the bar's ground.
+    pub fn bar_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        let ring = self.ring(focused);
+        move |theme| {
+            let mut style = ring(theme);
+            if focused && !self.colours.high_contrast() {
+                style.border.color = self.colour(self.bar_colours().1);
+            }
+            style
         }
     }
 
@@ -275,6 +403,10 @@ impl Paint {
     /// rows stand as close as the design draws them; in high contrast too it has no other line,
     /// which the ring could be taken for.
     pub fn menu_row(self, focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+        #[cfg(test)]
+        if focused {
+            LIT.set(LIT.get() + 1);
+        }
         let tool = self.tool_button(look::BUTTON_RADIUS);
         move |theme, status| {
             // The key beside the words is in the quieter colour, which a pressed face is too
@@ -290,6 +422,39 @@ impl Paint {
                 radius: look::BUTTON_RADIUS.into(),
             };
             style
+        }
+    }
+
+    /// A line of the panel under the address field. The line that Enter is about has the face
+    /// of the band; the row that the arrow keys are on has the ring as well, so that it is not
+    /// told by a colour alone (rule A8); the pointer marks a line by its face only. In high
+    /// contrast no face changes, and the lines are told by their edges.
+    pub fn suggestion_row(
+        self,
+        marked: bool,
+        lit: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, status| {
+            let pointed = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let high = self.colours.high_contrast();
+            let width = if lit {
+                look::RING_WIDTH
+            } else if high && (marked || pointed) {
+                look::EDGE_WIDTH
+            } else {
+                0.0
+            };
+            button::Style {
+                text_color: self.colour(Role::Text),
+                background: (!high && (marked || pointed))
+                    .then(|| Background::Color(self.colour(Role::Strip))),
+                border: Border {
+                    color: self.colour(Role::Ring),
+                    width,
+                    radius: look::BUTTON_RADIUS.into(),
+                },
+                ..button::Style::default()
+            }
         }
     }
 
@@ -626,6 +791,40 @@ mod tests {
                 button::Status::Hovered,
             ));
             assert_ne!(on_shown, shown, "{scheme:?} {variant:?}");
+        }
+    }
+
+    #[test]
+    fn the_line_between_tabs_is_drawn_except_in_high_contrast() {
+        let light = paint(Variant::Light);
+        assert!(light.tab_line()(&light.theme()).background.is_some());
+        assert!(!light.has_window_edge());
+        let high = paint(Variant::HighContrast);
+        assert!(high.tab_line()(&high.theme()).background.is_none());
+        assert!(high.has_window_edge());
+        assert_eq!(
+            high.window_edge()(&high.theme()).border.width,
+            look::EDGE_WIDTH
+        );
+    }
+
+    #[test]
+    fn a_window_button_shows_the_pointer_and_the_keyboard() {
+        for variant in Variant::ALL {
+            let paint = paint(variant);
+            let theme = paint.theme();
+            let face = |hovered, keyboard| {
+                paint.window_button(hovered, keyboard)(&theme, button::Status::Active)
+            };
+            let resting = face(false, false);
+            let pointed = face(true, false);
+            assert!(
+                pointed.background != resting.background || pointed.border != resting.border,
+                "{variant:?}"
+            );
+            let ringed = face(false, true);
+            assert_eq!(ringed.border.width, look::RING_WIDTH, "{variant:?}");
+            assert_eq!(ringed.border.color, paint.colour(Role::Ring), "{variant:?}");
         }
     }
 

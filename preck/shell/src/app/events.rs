@@ -15,7 +15,7 @@ impl App {
             Subscription::run(wake_messages),
             window::events().filter_map(|(_, event)| match event {
                 window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
-                window::Event::Resized(size) => Some(Message::Width(size.width)),
+                window::Event::Resized(size) => Some(Message::Width(size.width, size.height)),
                 _ => None,
             }),
         ];
@@ -34,11 +34,20 @@ impl App {
         // second (a scripted pointer, a touchpad tap), the drag then never ends, and the next
         // move of the pointer carries the tab along (issue #471).
         subscriptions.push(event::listen_with(left_release));
+        // Listened for at all times too, for the same reason.
+        subscriptions.push(event::listen_with(press_over));
         if self.load != Load::Idle {
             subscriptions.push(Subscription::run(load_steps));
         }
         subscriptions.push(Subscription::run(bridge::events).map(Message::Platform));
         subscriptions.push(system::theme_changes().map(Message::SystemMode));
+        #[cfg(windows)]
+        if self.chrome.is_some() {
+            subscriptions.push(
+                Subscription::run(frame::events)
+                    .map(|button| Message::Chrome(ChromeMessage::Hover(button))),
+            );
+        }
         #[cfg(windows)]
         subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
         if self.script.is_some() {
@@ -164,6 +173,19 @@ fn left_release(
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
     )
     .then_some(Message::PointerReleased)
+}
+
+/// Reads the end of a press, by mouse or by finger, for the panel under the address field. It
+/// comes after what the widgets said at the lift.
+fn press_over(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) |
+            iced::Event::Touch(
+                touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }
+            )
+    )
+    .then_some(Message::SuggestionsLet)
 }
 
 /// Reads any press or release of a key or of a mouse button, whatever it was for, so that the

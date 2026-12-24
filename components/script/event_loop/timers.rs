@@ -28,6 +28,7 @@ use timers::{BoxedTimerCallback, TimerEventRequest};
 
 use crate::dom::bindings::callback::ExceptionHandling::Report;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
 use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::inheritance::Castable;
@@ -215,6 +216,8 @@ pub(crate) enum OneshotTimerCallback {
     #[cfg(feature = "testbinding")]
     TestBindingCallback(TestBindingCallback),
     RefreshRedirectDue(RefreshRedirectDue),
+    /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
+    IntersectionObserverDelayEnded,
     /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
     RunStepsAfterTimeout {
         /// Step 1. timerKey
@@ -239,6 +242,11 @@ impl OneshotTimerCallback {
             #[cfg(feature = "testbinding")]
             OneshotTimerCallback::TestBindingCallback(callback) => callback.invoke(cx),
             OneshotTimerCallback::RefreshRedirectDue(callback) => callback.invoke(cx, global),
+            OneshotTimerCallback::IntersectionObserverDelayEnded => {
+                if let Some(window) = global.downcast::<Window>() {
+                    window.Document().intersection_observer_delay_ended();
+                }
+            },
             OneshotTimerCallback::RunStepsAfterTimeout { completion, .. } => {
                 // <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
                 // Step 4.4 Perform completionSteps.
@@ -752,6 +760,11 @@ pub(crate) struct JsTimerTaskData {
     nesting_level: u32,
     duration: Duration,
     is_user_interacting: bool,
+    /// The script that set the timer. A function that compiles a string (`setTimeout(eval, 0, text)`) does it for
+    /// this one, which Boa has to be told.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    #[ignore_malloc_size_of = "Boa"]
+    initiator: js::jobs::Initiator,
 }
 
 // Holder for the various JS values associated with setTimeout
@@ -908,6 +921,8 @@ impl JsTimers {
             is_user_interacting: ScriptThread::is_user_interacting(),
             nesting_level: 0,
             duration: Duration::ZERO,
+            #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+            initiator: js::jobs::initiator(cx),
         };
 
         // Step 4. If timeout is less than 0, then set timeout to 0.
@@ -1035,7 +1050,12 @@ fn invoke_js_timer(
         RootedInternalTimerCallback::FunctionTimerCallback(ref function, ref arguments) => {
             let arguments = collect_heap_args(arguments);
             rooted!(&in(cx) let mut value: JSVal);
+            #[cfg(feature = "spidermonkey")]
             let _ = function.Call_(cx, global, arguments, value.handle_mut(), Report);
+            #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+            js::jobs::run_for(cx, &data.initiator, |cx| {
+                let _ = function.Call_(cx, global, arguments, value.handle_mut(), Report);
+            });
         },
     };
 

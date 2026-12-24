@@ -16,7 +16,7 @@ use embedder_traits::{
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
 use image::RgbaImage;
-use log::{debug, error, info, warn};
+use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
     PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
@@ -26,6 +26,7 @@ use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
     SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    check_image_descriptor,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -41,8 +42,8 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, ResourceUpdate,
-    SceneBuilderHooks, ShaderPrecacheFlags, Transaction, UploadMethod,
+    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
+    ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
     DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
@@ -51,14 +52,15 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData, ImageKey,
-    NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding, PropertyBindingKey,
-    PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset, SpaceAndClipInfo,
-    SpatialId, TransformStyle,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
+    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
+    SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
+use crate::font_resources::transaction_adding_font;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
@@ -639,6 +641,11 @@ impl Painter {
 
     pub(crate) fn send_transaction(&mut self, transaction: Transaction) {
         let _ = self.rendering_context.make_current();
+        // With the line in `RenderNotifier`, tells a frame never made from a report lost (#805).
+        trace!(
+            "Sending a transaction, {} frames pending.",
+            self.pending_frames.get()
+        );
         self.webrender_api
             .send_transaction(self.webrender_document, transaction);
     }
@@ -1047,6 +1054,9 @@ impl Painter {
             .prepare_screenshot_requests_for_render(&*self);
     }
 
+    /// A display list whose data follows on two channels. Waits for it without limit, so it is
+    /// only for a sender in this process: what a content process sends, the first process reads
+    /// on a thread of that process and passes on as `DisplayListReceived`.
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_new_display_list(
         &mut self,
@@ -1061,7 +1071,21 @@ impl Painter {
         let Ok(display_list_data) = display_list_data_receiver.recv() else {
             return log::error!("Could not receive display list data");
         };
+        self.install_display_list(
+            webview_id,
+            display_list_descriptor,
+            display_list_info,
+            display_list_data,
+        );
+    }
 
+    pub(crate) fn install_display_list(
+        &mut self,
+        webview_id: WebViewId,
+        display_list_descriptor: BuiltDisplayListDescriptor,
+        display_list_info: PaintDisplayListInfo,
+        display_list_data: SerializableDisplayListPayload,
+    ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
 
@@ -1216,16 +1240,12 @@ impl Painter {
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
-                    let Some(image) = self.animation_image_cache.get(&image_key) else {
-                        error!("Could not find image key in image cache.");
+                    let Some(image) =
+                        animation_frame(&self.animation_image_cache, image_key, &desc)
+                    else {
                         continue;
                     };
-                    txn.update_image(
-                        image_key,
-                        desc,
-                        ImageData::new_shared(image.clone()),
-                        &DirtyRect::All,
-                    );
+                    txn.update_image(image_key, desc, image, &DirtyRect::All);
                 },
             }
         }
@@ -1267,17 +1287,16 @@ impl Painter {
         // In single process mode, this avoids a copy, as it only clones the
         // GenericSharedMemory which has cheap clones.
         let data = Arc::unwrap_or_clone(data).into_arc_vec();
-        let mut transaction = Transaction::new();
-        transaction.update_resources(vec![ResourceUpdate::AddFont(webrender::AddFont::Raw(
+        self.send_transaction(transaction_adding_font(webrender::AddFont::Raw(
             font_key, data, index,
-        ))]);
-        self.send_transaction(transaction);
+        )));
     }
 
     pub(crate) fn add_system_font(&mut self, font_key: FontKey, native_handle: NativeFontHandle) {
-        let mut transaction = Transaction::new();
-        transaction.add_native_font(font_key, native_handle);
-        self.send_transaction(transaction);
+        self.send_transaction(transaction_adding_font(webrender::AddFont::Native(
+            font_key,
+            native_handle,
+        )));
     }
 
     pub(crate) fn add_font_instance(
@@ -1754,4 +1773,48 @@ impl SceneBuilderHooks for BoostWebRenderThread {
     fn poke(&self) {}
 
     fn deregister(&self) {}
+}
+
+/// The pixels of an animated image for the frame that `descriptor` describes. `None` if there is
+/// no such image, or if the frame does not lie within it: a content process says where the frame
+/// is, and only the painter knows how long the image is.
+fn animation_frame(
+    images: &FxHashMap<ImageKey, Arc<Vec<u8>>>,
+    key: ImageKey,
+    descriptor: &ImageDescriptor,
+) -> Option<ImageData> {
+    let Some(image) = images.get(&key) else {
+        error!("Could not find image key in image cache.");
+        return None;
+    };
+    if let Err(reason) = check_image_descriptor(descriptor, image.len()) {
+        error!("Leaving out a frame of an animated image: {reason}");
+        return None;
+    }
+    Some(ImageData::new_shared(image.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+
+    use super::*;
+
+    #[test]
+    fn a_frame_of_an_animation_lies_within_its_image() {
+        // Two frames of 2 by 2 pixels.
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let images = FxHashMap::from_iter([(key, Arc::new(vec![0; 32]))]);
+        let has_frame_at = |key, offset| {
+            let mut descriptor =
+                ImageDescriptor::new(2, 2, ImageFormat::BGRA8, ImageDescriptorFlags::empty());
+            descriptor.offset = offset;
+            animation_frame(&images, key, &descriptor).is_some()
+        };
+        assert!(has_frame_at(key, 0));
+        assert!(has_frame_at(key, 16));
+        assert!(!has_frame_at(key, 17));
+        assert!(!has_frame_at(key, -1));
+        assert!(!has_frame_at(ImageKey::new(IdNamespace(1), 2), 0));
+    }
 }

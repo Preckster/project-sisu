@@ -71,6 +71,12 @@ Options:
                        coordinates as three decimals, and the page, told nothing while Settings
                        is in front of it, is told the place when Back shows it again. Needs
                        --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing       Open two pages of the program's own and type in the address field, one
+                       character at a time, with a bookmark and open tabs to suggest. Nothing may
+                       be sent while typing; the automated checks watch that with strace. Needs
+                       --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing-enter TEXT
+                       With --check-typing: at the end, type TEXT and press Enter.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -87,6 +93,8 @@ Options:
                        in it). Without it they are forgotten when the window closes.
   --stats              Print, on exit, how long getting each picture of the page into the window
                        took.
+  --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
+                       the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
   --licences           Open the window on the page of third-party licences: the licences of the
                        packages this program is built from, with the tag or commit that its source
@@ -97,12 +105,14 @@ Options:
                        Write that page (HTML) to FILE and exit. No window is opened. With `-`, the
                        page is printed on standard output. It cannot be combined with another
                        option.
-  --colours NAME       The colours to draw the window in: system (the default: what the system
-                       says, which is light or dark, or a contrast theme on Windows), light,
+  --colours NAME       The colours to draw the window in: system (the default: what Settings
+                       says, or else the system, which is light or dark, or a contrast theme
+                       on Windows), light,
                        dark or high-contrast. The window's own colours only; pages are not
                        changed. docs/design/ux/palette.md says more.
-  --palette NAME       The palette of those colours: fjord (the default), birch, aurora or
-                       kaamos, which is dark only. High contrast is the same in every one.
+  --palette NAME       The palette of those colours, in place of the one chosen in Settings:
+                       fjord (the usual), birch, aurora or kaamos, which is dark only. High
+                       contrast is the same in every one.
   -h, --help           Print this text.
   -V, --version        Print the version.
 
@@ -128,6 +138,10 @@ pub struct Options {
     /// (`check_tabs.rs`).
     pub check_tabs: bool,
     pub check_tabs_again: bool,
+    /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
+    /// control, send this text with Enter at the end.
+    pub check_typing: bool,
+    pub check_typing_enter: Option<String>,
     pub screenshot: Option<PathBuf>,
     /// With a screenshot of a page: wait until a notification is shown before taking it (issue
     /// #333).
@@ -139,10 +153,12 @@ pub struct Options {
     pub profile: Option<PathBuf>,
     /// The size of the window, in logical pixels.
     pub size: (u32, u32),
+    /// Keep the system's title bar (`--system-title-bar`), and do not draw one.
+    pub system_title_bar: bool,
     /// Which colours to draw the window in: the system's choice, or one of the three variants.
     pub colours: Choice,
     /// Which of the four palettes (`--palette`).
-    pub palette: Scheme,
+    pub palette: Option<Scheme>,
     /// Open the window on the page of third-party licences (`licences.rs`).
     pub licences: bool,
     /// Write that page to this file, or to standard output for `-`, and exit with no window.
@@ -169,14 +185,17 @@ impl Default for Options {
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
+            check_typing: false,
+            check_typing_enter: None,
             screenshot: None,
             after_notification: false,
             stats: false,
             lists: None,
             profile: None,
             size: (1100, 800),
+            system_title_bar: false,
             colours: Choice::System,
-            palette: Scheme::Fjord,
+            palette: None,
             licences: false,
             write_licences: None,
             downloads_folder: None,
@@ -197,6 +216,7 @@ impl Options {
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
+            self.check_typing ||
             self.check_downloads ||
             self.check_place
     }
@@ -222,6 +242,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-typing" => options.check_typing = true,
+            "--check-typing-enter" => {
+                let text = args.next().ok_or("--check-typing-enter needs a text")?;
+                options.check_typing_enter = Some(text);
+            },
             "--check-downloads" => options.check_downloads = true,
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
@@ -232,6 +257,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .ok_or("--downloads-folder needs the path of a folder")?;
                 options.downloads_folder = Some(PathBuf::from(path));
             },
+            "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
@@ -271,6 +297,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .next()
                     .ok_or_else(|| format!("--palette needs one of: {}", Scheme::NAMES))?;
                 options.palette = Scheme::parse(&name)
+                    .map(Some)
                     .ok_or_else(|| format!("{name:?} is not one of: {}", Scheme::NAMES))?;
             },
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -327,6 +354,34 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
                  --profile DIR"
                     .to_string(),
+            );
+        }
+    }
+    if options.check_typing_enter.is_some() && !options.check_typing {
+        return Err("--check-typing-enter is a part of --check-typing".to_string());
+    }
+    if options.check_typing {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_downloads ||
+            options.check_place ||
+            options.check_location ||
+            options.check_system_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-typing opens its own pages, and runs alone: leave the address and the \
+                 other checks out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() {
+            return Err(
+                "--check-typing keeps its bookmark in a profile: give --profile DIR".to_string(),
             );
         }
     }
@@ -446,6 +501,16 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_title_bar_is_kept_only_when_it_is_asked_for() {
+        let kept = |args: &[&str]| match parse(args.iter().map(|arg| arg.to_string())) {
+            Ok(Command::Run(options)) => options.system_title_bar,
+            other => panic!("{other:?}"),
+        };
+        assert!(!kept(&[]));
+        assert!(kept(&["--system-title-bar"]));
+    }
 
     fn parse_all(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|arg| arg.to_string()))
@@ -714,9 +779,9 @@ mod tests {
             Ok(other) => panic!("not a run: {other:?}"),
             Err(why) => Err(why),
         };
-        assert_eq!(palette(&[]), Ok(Scheme::Fjord));
+        assert_eq!(palette(&[]), Ok(None), "Settings chooses");
         for scheme in Scheme::ALL {
-            assert_eq!(palette(&["--palette", scheme.name()]), Ok(scheme));
+            assert_eq!(palette(&["--palette", scheme.name()]), Ok(Some(scheme)));
         }
         assert!(palette(&["--palette"]).is_err());
         assert!(palette(&["--palette", "blue"]).is_err());

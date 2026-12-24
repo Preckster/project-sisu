@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>What a use element of an inline SVG refers to comes later</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+</style>
+<div id="sprites"></div>
+<svg class="sprite">
+  <symbol id="no-name-yet" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+  <symbol id="outer" viewBox="0 0 10 10"><use href="#inner"/></symbol>
+  <symbol id="green" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+  <symbol id="twice" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol>
+  <symbol id="twice" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol>
+</svg>
+
+<!-- The sprite is added, a symbol gets its id, and a symbol gets what it uses itself. -->
+<svg viewBox="0 0 10 10"><use xlink:href="#added"/></svg>
+<svg viewBox="0 0 10 10"><use href="#named"/></svg>
+<svg viewBox="0 0 10 10"><use href="#outer"/></svg>
+<!-- A use element is added below the top level, and one gets its attribute. -->
+<svg viewBox="0 0 10 10"><g id="group"></g></svg>
+<svg viewBox="0 0 10 10"><g><use id="without"/></g></svg>
+<!-- The first of two symbols with this id goes. -->
+<svg viewBox="0 0 10 10"><use href="#twice"/></svg>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  const byId = id => document.getElementById(id);
+  const square = '<rect width="10" height="10" fill="#00aa00"/>';
+  window.onload = async () => {
+    await drawn();
+    byId("sprites").innerHTML = `<svg class="sprite">
+      <symbol id="added" viewBox="0 0 10 10">${square}</symbol>
+      <symbol id="inner" viewBox="0 0 10 10">${square}</symbol>
+    </svg>`;
+    byId("no-name-yet").id = "named";
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#green");
+    byId("group").append(use);
+    byId("without").setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#green");
+    byId("twice").remove();
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

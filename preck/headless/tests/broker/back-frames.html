@@ -12,8 +12,14 @@
      pages 2 and 3, then the page goes back two steps. With one step of history kept, page 1 has
      to be loaded again. `?first=` says whether page 1 is of this origin (`same`) or of another
      site (`other`, `localhost`), `?mid=` says it for pages 2 and 3. Before, during and after that
-     load, only the frame that is shown may answer through `contentWindow`. The test reads the
-     text. -->
+     load, only the frame that is shown may answer through `contentWindow`. Each load gives the
+     `<iframe>` one `load` event (issue #792). Going back to a page that was kept gives none, nor
+     does a load during which the frame is removed.
+
+     A new address for the frame while history loads a page again (issue #793) takes the place of
+     that load: Back then leads to the page that was shown when the address was given, going back
+     or forward in history, and the `<iframe>` gets one event, for the new page only. The test
+     reads the text. -->
 <pre id="state">back frame: waiting</pre>
 <script>
   const state = document.getElementById("state");
@@ -23,6 +29,8 @@
   const frame = document.createElement("iframe");
   let heard = [];
   addEventListener("message", event => heard.push(event.data));
+  let loads = 0;
+  frame.addEventListener("load", () => loads++);
   const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
   async function until(done) {
@@ -31,6 +39,26 @@
     }
   }
   const loaded = n => until(() => heard.some(said => said.kind === "loaded" && said.n === n));
+
+  // The `load` events of the `<iframe>` since `loads` was last set to 0, once page `n` has loaded.
+  // It waits a moment longer, so that a second event would be counted too.
+  async function events(n) {
+    await loaded(n);
+    await until(() => loads > 0);
+    await sleep(300);
+    return loads;
+  }
+
+  // What is shown, once page `n` answers or after some seconds.
+  async function showing(n) {
+    const end = Date.now() + 5000;
+    let now = await shown();
+    while (!now.startsWith("answer " + n + ",") && Date.now() < end) {
+      await sleep(100);
+      now = await shown();
+    }
+    return now;
+  }
 
   // Which pages answer a message to `contentWindow`, and which page `contentDocument` is.
   async function shown() {
@@ -45,22 +73,104 @@
   }
 
   (async () => {
+    const open = (page, which) => {
+      loads = 0;
+      frame.src = origin(which) + "/back-frame.html?n=" + page;
+    };
+    const goBack = steps => {
+      heard = [];
+      loads = 0;
+      history.go(-steps);
+    };
+
     // Page 1 is slow, so that there is a time during which history loads it.
-    frame.src = origin("first") + "/back-frame.html?n=1&delay=1000";
+    open("1&delay=1000", "first");
     document.body.append(frame);
-    await loaded("1");
+    const counts = [await events("1")];
     const before = await shown();
     for (const n of ["2", "3"]) {
-      frame.src = origin("mid") + "/back-frame.html?n=" + n;
-      await loaded(n);
+      open(n, "mid");
+      counts.push(await events(n));
     }
-    heard = [];
-    history.go(-2);
+    goBack(2);
     await sleep(200);
     const during = await shown();
-    await loaded("1");
+    counts.push(await events("1"));
     const after = await shown();
+
+    // One step back: page 1 was kept, so it is shown again without a load.
+    open("4", "mid");
+    await events("4");
+    goBack(1);
+    let kept = "";
+    for (let i = 0; i < 20 && !kept.startsWith("answer 1,"); i++) {
+      kept = await shown();
+    }
+    await sleep(500);
+    const keptEvents = loads;
+    const keptLoads = heard.filter(said => said.kind === "loaded").length;
+
+    // Opens the pages one after the other.
+    const visit = async (...pages) => {
+      for (const page of pages) {
+        open(page, "mid");
+        await events(page.split("&")[0]);
+      }
+    };
+    const stillLoading = () =>
+      heard.some(said => said.kind === "loaded") ? "too late" : "during the load";
+
+    // A new address while history loads a page again, going back. Page 6 is still shown then.
+    await visit("5", "6");
+    goBack(2);
+    await sleep(200);
+    const backGiven = stillLoading();
+    open("7&delay=1000", "mid");
+    const backEvents = await events("7");
+    const backNew = await shown();
+    goBack(1);
+    const backOld = await showing("6");
+    history.go(1);
+    await showing("7");
+
+    // The same, going forward. Page 7 is still shown then.
+    await visit("8&delay=1000", "9&delay=1000");
+    goBack(2);
+    await events("7");
+    heard = [];
+    history.go(2);
+    await sleep(200);
+    const forwardGiven = stillLoading();
+    open("10", "mid");
+    const forwardEvents = await events("10");
+    const forwardNew = await shown();
+    goBack(1);
+    const forwardOld = await showing("7");
+
+    // The new address comes when page 11 is shown again and still loads: its load is no longer
+    // waited for, so the only event is that of page 14.
+    await visit("11&slow=1500", "12", "13");
+    goBack(2);
+    await showing("11");
+    const shownGiven = stillLoading();
+    open("14&delay=3000", "mid");
+    const shownEvents = await events("14");
+
+    // The frame is removed while history loads page 15 again.
+    await visit("15&delay=1000", "16", "17");
+    goBack(2);
+    await sleep(200);
+    const tooLate = heard.some(said => said.kind === "loaded");
+    frame.remove();
+    await sleep(2000);
+
     state.textContent = "back frame: before " + before + "; during " + during + "; after " +
-      after + ".";
+      after + "; load events " + counts.join(" ") + "; kept " + kept + ", load events " +
+      keptEvents + ", loaded again " + keptLoads + " times; new address going back " + backGiven +
+      ", " + backNew + ", load events " + backEvents + ", Back " + backOld +
+      "; going forward " + forwardGiven + ", " + forwardNew + ", load events " + forwardEvents +
+      ", Back " + forwardOld + "; over a shown page " + shownGiven + ", load events " +
+      shownEvents + "; removed " +
+      (tooLate ? "too late" : "during the load") + ", load events " + loads + ".";
   })();
 </script>

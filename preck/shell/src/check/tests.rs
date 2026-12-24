@@ -137,10 +137,10 @@ fn a_whole_run_passes() {
         script.screenshot_taken(Ok("saved".to_string())),
         Some(Action::Finish(Ok(())))
     );
-    // Seven steps of the pages loading and going back and forth, twenty-one moves of the
-    // keyboard (twelve of them with a picture), seven edits of the address field, four of the
+    // Seven steps of the pages loading and going back and forth, twenty-four moves of the
+    // keyboard (fifteen of them with a picture), seven edits of the address field, four of the
     // page's tree, and the last picture.
-    assert_eq!(script.report().len(), 7 + 21 + 12 + 7 + 4 + 1);
+    assert_eq!(script.report().len(), 7 + 24 + 15 + 7 + 4 + 1);
 }
 
 /// What the reader of the window's tree finds on the second test page.
@@ -491,6 +491,9 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
         [
             "tab",
             "new-tab",
+            "minimize",
+            "maximize",
+            "close-window",
             "back",
             "forward",
             "reload",
@@ -512,6 +515,7 @@ fn the_tour_visits_every_control_and_the_pictures_are_named_for_them() {
         .map(|step| step.expect)
         .collect();
     let state = crate::access::State {
+        window_buttons: Some(false),
         tabs: vec!["Page".to_owned()],
         can_go_back: true,
         can_go_forward: true,
@@ -708,13 +712,10 @@ fn the_start_page_check_passes_when_the_engine_is_asked_for_nothing() {
     // Tab, three times, each time to the next stop; the last of them is Continue.
     let tab = Some(Action::Key(press(Key::Tab)));
     observe(&mut script, &asked, StartPage::Welcome);
-    assert_eq!(
-        script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page),
-        tab.clone()
-    );
+    assert_eq!(script.poll(&blank(), 1, SETTLE_REDRAWS, Focus::Page), tab);
     // The key has not moved the keyboard yet: the script waits.
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Page), None);
-    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab.clone());
+    assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), tab);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(0)), None);
     assert_eq!(script.poll(&blank(), 1, 11, Focus::Stop(1)), tab);
     observe(&mut script, &asked, StartPage::Welcome);

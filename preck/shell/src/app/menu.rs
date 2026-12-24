@@ -55,7 +55,7 @@ impl App {
         }
         self.site.close_panel();
         self.downloads_open = false;
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.menu.on = Some(self.tabs.active().id);
         let here = self
             .open_menu_data()

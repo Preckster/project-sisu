@@ -22,7 +22,10 @@ impl App {
         self.focus = focus;
         // The suggestions close when the keyboard leaves the address field (rule G3).
         if focus != Focus::Address {
-            self.suggestions = None;
+            self.close_panel_of_field();
+        }
+        if focus != Focus::Page {
+            self.leave_history_menu();
         }
         let moved = self
             .report_focus_task(focus)
@@ -136,7 +139,18 @@ impl App {
                 return task;
             }
         }
-        // The suggestions under the address field: Down and Up move the highlight, and Escape
+        // Down with the panel closed and text that was not sent opens it again (section 7.1).
+        if self.suggestions.is_none() &&
+            (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) ==
+                (false, false, false, Key::Down) &&
+            self.tabs.active().address_edited &&
+            self.access_state().focus == Focus::Address
+        {
+            let typed = self.tabs.active().address.clone();
+            self.open_panel(&typed);
+            return Task::none();
+        }
+        // The panel under the address field: Down and Up move the highlight, and Escape
         // closes them (section 7.1 of the address field's specification). Shift+Delete takes a
         // page of the history out of the list (rule HI7).
         if self.suggestions.is_some() && self.access_state().focus == Focus::Address {
@@ -147,7 +161,7 @@ impl App {
                     return Task::none();
                 },
                 (false, false, false, Key::Escape) => {
-                    self.suggestions = None;
+                    self.close_panel_of_field();
                     return Task::none();
                 },
                 _ => {},
@@ -168,6 +182,7 @@ impl App {
             Some(Command::GoToAddress) => match self.access_state().focus {
                 Focus::Tab(index) => self.show_tab(index),
                 Focus::Button(command) => self.press(command),
+                Focus::Window(button) => self.window_button(button),
                 Focus::Stop(index) => self.activate(index),
                 Focus::Line(index) => self.line_press(index),
                 Focus::Site => self.toggle_site_panel(),
@@ -295,6 +310,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
             operation::select_all(find::FIELD_ID),
         ]),
         Focus::Tab(_) |
+        Focus::Window(_) |
         Focus::Button(_) |
         Focus::Site |
         Focus::Star |

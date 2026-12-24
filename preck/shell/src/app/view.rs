@@ -15,14 +15,26 @@ use crate::resting;
 use crate::resting_view::RestingText;
 
 impl App {
-    /// Draws in the colours that `--colours` and the system now call for.
+    /// What the system says, with the person's own light or dark in the place of the system's.
+    fn chosen_system(&self) -> look::System {
+        look::System {
+            dark: settings_window::dark(&self.loaded.profile, &self.context, self.system.dark),
+            ..self.system
+        }
+    }
+
+    /// Which variant the window is drawn in.
+    pub(super) fn variant(&self) -> look::Variant {
+        look::variant(self.options.colours, &self.chosen_system())
+    }
+
+    /// Draws in the colours that `--colours`, `--palette`, Settings and the system now call for.
     pub(super) fn restyle(&mut self) {
-        let variant = look::variant(self.options.colours, &self.system);
-        self.paint = Paint::new(look::Colours::new(
-            self.options.palette,
-            variant,
-            &self.system,
-        ));
+        let scheme = self
+            .options
+            .palette
+            .unwrap_or_else(|| settings_window::palette(&self.loaded.profile, &self.context));
+        self.paint = Paint::new(look::Colours::new(scheme, self.variant(), &self.system));
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -69,6 +81,7 @@ impl App {
                     close: Message::CloseTab,
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
+                    context: Message::Chrome(ChromeMessage::RightPressOnControl),
                 },
             ),
             outside.clone(),
@@ -302,6 +315,13 @@ impl App {
                         narrow,
                         scale: self.pixel_scale(),
                         active: focus == Focus::Page,
+                        sample: look::variant(
+                            self.options.colours,
+                            &look::System {
+                                contrast: None,
+                                ..self.chosen_system()
+                            },
+                        ),
                         press: Message::SidePressed,
                     },
                 ),
@@ -322,6 +342,11 @@ impl App {
                 Message::HistoryAct,
                 focus == Focus::Page,
                 rows,
+                history_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::HistoryMenuClose,
+                },
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -383,15 +408,29 @@ impl App {
                 .align_top(Fill),
             );
         }
-        if let Some((rows, highlighted)) = &self.suggestions {
-            // The suggestions hang under the address field and do not stop the page (rules G3
-            // and BK11); a click on a row opens it.
+        if let Some(panel) = &self.suggestions {
+            // The panel hangs under the address field and does not stop the page (rules G3 and
+            // BK11); a click on a line does what Enter would do with it.
+            let icons: Vec<_> = panel
+                .rows
+                .iter()
+                .map(|row| {
+                    let place = self.tabs.place_of(row.tab?)?;
+                    self.tabs.get(place)?.site_icon().cloned()
+                })
+                .collect();
             page = page.push(
-                container(bookmarks_view::suggestions(
+                container(suggest_view::panel(
                     paint,
-                    *highlighted,
-                    rows,
+                    panel,
+                    &icons,
+                    suggest_view::Place {
+                        window_width: self.window_width,
+                        scale,
+                    },
                     Message::SuggestionPressed,
+                    Message::Command(Command::GoToAddress),
+                    Message::SuggestionsHeld,
                 ))
                 .align_top(Fill),
             );
@@ -509,10 +548,49 @@ impl App {
         .width(Fill)
         .height(Fill);
 
-        let strip = container(tab_row)
+        // The band of the row. While the window draws its own title bar the three buttons stand
+        // at its right end, and its empty part drags the window.
+        let band = match self.chrome {
+            Some(chrome) => {
+                let buttons = title_bar_view::buttons(
+                    paint,
+                    &title_bar_view::Buttons {
+                        maximised: chrome.maximised,
+                        hover: chrome.hover,
+                        keyboard: match focus {
+                            Focus::Window(button) => Some(button),
+                            _ => None,
+                        },
+                        scale: self.pixel_scale(),
+                    },
+                    |button| Message::Chrome(ChromeMessage::Press(button)),
+                );
+                let buttons = mouse_area(buttons)
+                    .on_right_press(Message::Chrome(ChromeMessage::RightPressOnControl));
+                Element::from(
+                    row![
+                        tab_row,
+                        Space::new().width(look::WINDOW_BUTTONS_BEFORE),
+                        buttons
+                    ]
+                    .align_y(iced::Center),
+                )
+            },
+            None => tab_row.into(),
+        };
+        let strip = container(band)
             .padding([look::STRIP_PADDING, look::GAP])
             .width(Fill)
             .style(paint.strip());
+        let strip: Element<'_, Message> = if self.chrome.is_some() {
+            mouse_area(strip)
+                .on_press(Message::Chrome(ChromeMessage::Drag))
+                .on_double_click(Message::Chrome(ChromeMessage::ToggleMaximise))
+                .on_right_press(Message::Chrome(ChromeMessage::Menu))
+                .into()
+        } else {
+            strip.into()
+        };
         let mut layout = column![];
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
@@ -545,7 +623,17 @@ impl App {
             .width(Fill)
             .height(look::EDGE_WIDTH)
             .style(paint.rule());
-        column![strip, toolbar, rule, below].into()
+        let window: Element<'_, Message> = column![strip, toolbar, rule, below].into();
+        let edge = self.window_edge();
+        let window = if edge > 0.0 {
+            container(window)
+                .padding(edge)
+                .style(paint.window_edge())
+                .into()
+        } else {
+            window
+        };
+        self.with_edges(window)
     }
 }
 

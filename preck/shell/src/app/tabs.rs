@@ -19,36 +19,66 @@ use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
 use crate::permission::Kind;
+use crate::tab::Closed;
+use crate::title_bar;
+
+/// What stands on a tab, given what its page is using now.
+fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
+    tab_view::Mark {
+        icon: tab.own_icon(),
+        site: tab.site_icon().cloned(),
+        camera: in_use.contains(&Kind::Camera),
+    }
+}
+
+/// Where the pointer is on the row of tabs after a message: it is where it was last moved to,
+/// and nowhere once it has left.
+pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
+    match message {
+        Message::TabsMoved(point) => *pointer = Some(point.x),
+        Message::TabsLeft => *pointer = None,
+        _ => {},
+    }
+}
+
+/// The row of `count` tabs in a window of this width, inside a border of `edge` on each side.
+fn row_of(count: usize, window_width: f32, own_buttons: bool, edge: f32) -> TabRow {
+    let width = window_width - 2.0 * (look::GAP + edge);
+    // The window's own buttons take their room at the right of the row.
+    let taken = if own_buttons {
+        title_bar::BUTTONS_ROOM
+    } else {
+        0.0
+    };
+    // The ring of a tab is drawn in the space round it, which is the space between two tabs.
+    let pad = look::RING_WIDTH;
+    // The button that opens a tab, with its own room for the ring.
+    let button = look::NEW_TAB_TARGET + 2.0 * pad;
+    TabRow {
+        count,
+        room: (width - button - taken).max(0.0),
+        pad,
+        least: look::TAB_MIN_WIDTH,
+        most: look::TAB_MAX_WIDTH,
+    }
+}
 
 impl App {
     /// Where the tabs of the row are (`tab_row.rs`).
     pub(super) fn tab_geometry(&self) -> TabRow {
-        let width = self.page_size.map_or_else(
-            || self.options.size.0 as f32 - 2.0 * look::GAP,
-            |size| size.width,
-        );
-        // The ring of a tab is drawn in the space round it, which is the space between two tabs.
-        let pad = look::RING_WIDTH;
-        // The button that opens a tab, with its own room for the ring.
-        let button = look::NEW_TAB_TARGET + 2.0 * pad;
-        TabRow {
-            count: self.tabs.len(),
-            room: (width - button).max(0.0),
-            pad,
-            least: look::TAB_MIN_WIDTH,
-            most: look::TAB_MAX_WIDTH,
-        }
+        row_of(
+            self.tabs.len(),
+            self.window_width,
+            self.chrome.is_some(),
+            self.window_edge(),
+        )
     }
 
     /// What stands on each tab beside its words.
     pub(super) fn tab_marks(&self) -> Vec<tab_view::Mark> {
         self.tabs
             .iter()
-            .map(|tab| tab_view::Mark {
-                icon: tab.own_icon(),
-                site: tab.site_icon().cloned(),
-                camera: self.permissions.in_use(tab.id).contains(&Kind::Camera),
-            })
+            .map(|tab| mark_of(tab, &self.permissions.in_use(tab.id)))
             .collect()
     }
 
@@ -114,7 +144,7 @@ impl App {
         self.refresh_report_text();
         self.refresh_settings();
         self.refresh_bookmarks();
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
         if self.access.page_tree.is_some() &&
@@ -159,6 +189,7 @@ impl App {
         ) else {
             return Task::none();
         };
+        self.leave_history_menu();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
@@ -220,7 +251,8 @@ impl App {
             return Task::none();
         }
         if let Some(engine) = &mut self.engine {
-            engine.close_tab(index);
+            // The list says which tab comes, which may be past a folded group (rule GR9).
+            engine.close_tab(index, self.tabs.active_index());
         }
         if was_shown {
             // Another tab is shown in its place: what the closed tab kept goes with it (what it
@@ -262,32 +294,36 @@ impl App {
                     return Task::none();
                 };
                 let shown = self.open_tab(Some(url), true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved])
             },
             Content::Settings => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_settings(OpenAt::Menu)])
             },
             Content::Bookmarks => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
             Content::History => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_history()])
             },
             Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
 
-    /// Moves the tab that is shown, which was just opened after the last, to the place it had.
-    fn move_to_place(&mut self, place: usize) -> Task<Message> {
-        let last = self.tabs.len().saturating_sub(1);
-        self.move_tab(self.tabs.active_index(), place.min(last))
+    /// Moves the tab that is shown, which was just opened after the last, to the place it had,
+    /// in the group it had (rules TB8 and GR10).
+    fn move_to_place(&mut self, closed: &Closed) -> Task<Message> {
+        let from = self.tabs.active_index();
+        match self.tabs.put_back(from, closed.place, closed.group) {
+            Some((from, to)) => self.follow_move(from, to),
+            None => Task::none(),
+        }
     }
 
     /// Moves the tab in a place to another place (rule TB7): the list, the engine's pages, and the
@@ -296,6 +332,11 @@ impl App {
         if !self.tabs.move_tab(from, to) {
             return Task::none();
         }
+        self.follow_move(from, to)
+    }
+
+    /// Moves what goes with a tab that the list has moved.
+    fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
@@ -303,6 +344,14 @@ impl App {
             self.focus = Focus::Tab(to);
         }
         self.reveal_active()
+    }
+
+    /// Moves the shown tab one step, as the keys do (rules TB7 and GR6).
+    fn step_tab(&mut self, by: isize) -> Task<Message> {
+        match self.tabs.step(self.tabs.active_index(), by) {
+            Some((from, to)) => self.follow_move(from, to),
+            None => Task::none(),
+        }
     }
 
     /// The commands of the tabs, from a key or a button.
@@ -314,11 +363,8 @@ impl App {
             Command::NextTab => self.show_tab(self.tabs.neighbour(1)),
             Command::PreviousTab => self.show_tab(self.tabs.neighbour(-1)),
             Command::ReopenTab => self.reopen_tab(),
-            Command::MoveTabLeft => match active.checked_sub(1) {
-                Some(to) => self.move_tab(active, to),
-                None => Task::none(),
-            },
-            Command::MoveTabRight => self.move_tab(active, active + 1),
+            Command::MoveTabLeft => self.step_tab(-1),
+            Command::MoveTabRight => self.step_tab(1),
             Command::GoToTab(number) => match self.tabs.place_by_number(Some(number)) {
                 Some(place) => self.show_tab(place),
                 None => Task::none(),
@@ -344,7 +390,6 @@ impl App {
     /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
     /// no tab is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
-        self.tabs_pointer = Some(point.x);
         let row = self.tab_geometry();
         let scroll = self.tab_scroll;
         match self.hand.pointer(&row, point.x, scroll) {
@@ -458,28 +503,33 @@ impl App {
 
     // ---------- the tabs of last time (rule TB11) ----------
 
-    /// Opens the tabs that were open last time, after the first, which the window started with.
-    /// The first stays the one that is shown.
+    /// Opens the tabs that were open last time round the one that the window started with,
+    /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
-        for typed in std::mem::take(&mut self.restore) {
-            if let Ok(url) = parse_address(&typed) {
-                let _ = self.open_tab(Some(url), false);
-            }
+        let Some((saved, shown)) = self.restore.take() else {
+            return;
+        };
+        for (place, address) in saved.others(shown) {
+            let Ok(url) = parse_address(address) else {
+                continue;
+            };
+            let _ = self.open_tab(Some(url), false);
+            let _ = self.move_tab(self.tabs.len() - 1, place);
+        }
+        if self.tabs.len() == saved.tabs.len() {
+            let places: Vec<Option<usize>> = saved.tabs.iter().map(|(_, group)| *group).collect();
+            self.tabs.restore_groups(&saved.groups, &places);
         }
     }
 
-    /// Writes the addresses of the tabs that show a page of the web, if they changed (rule TB11).
-    /// While the setting does not ask for the tabs of last time nothing of them is kept.
+    /// Writes the addresses of the tabs that show a page of the web and their groups, if they
+    /// changed (rules TB11 and GR11). While the setting does not ask for the tabs of last time
+    /// nothing of them is kept.
     pub(super) fn remember_tabs(&mut self) {
-        let addresses: Vec<String> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.content == Content::Web)
-            .filter_map(Tab::closed_address)
-            .collect();
-        if addresses != self.remembered {
-            self.loaded.remember_tabs(&addresses);
-            self.remembered = addresses;
+        let tabs = SavedTabs::of(&self.tabs);
+        if tabs != self.remembered {
+            self.loaded.remember_tabs(&tabs);
+            self.remembered = tabs;
         }
     }
 
@@ -499,6 +549,57 @@ impl App {
                 loaded: tab.page.loaded,
             })
             .collect()
+    }
+
+    /// What the window says of the field and its panel, for the page test of typing.
+    pub(super) fn typing_facts(&self) -> check_typing::Facts {
+        check_typing::Facts {
+            field: self.tabs.active().address.clone(),
+            panel: self.suggestions.as_ref().map(|panel| {
+                (
+                    panel.rows.len(),
+                    panel.enter_line().spoken(),
+                    panel.highlighted,
+                )
+            }),
+        }
+    }
+
+    /// Writes the two pages of the page test of typing into the folder of the profile, keeps the
+    /// bookmark that the run starts with, and sets the script up.
+    pub(super) fn start_typing_check(&mut self) -> Result<(), String> {
+        let folder = self
+            .options
+            .profile
+            .clone()
+            .ok_or("the page test of typing needs a profile folder")?
+            .join("typing-pages");
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("the folder of the pages could not be made: {error}"))?;
+        let mut addresses = Vec::new();
+        for (name, contents) in check_tabs::PAGES.into_iter().take(2) {
+            let path = folder.join(name);
+            std::fs::write(&path, contents)
+                .map_err(|error| format!("{name} could not be written: {error}"))?;
+            let url = Url::from_file_path(&path)
+                .map_err(|()| format!("{name} has no file address"))?
+                .to_string();
+            addresses.push(url);
+        }
+        let pages: [String; 2] = addresses
+            .try_into()
+            .map_err(|_| "there are not two pages".to_owned())?;
+        let (title, address) = check_typing::BOOKMARK;
+        self.bookmarks
+            .bookmarks
+            .add_link(&[], title, address, history::now());
+        self.options.address = Some(pages[0].clone());
+        self.script = Some(Script::typing(
+            pages,
+            self.options.check_typing_enter.as_deref(),
+            self.options.screenshot.clone(),
+        ));
+        Ok(())
     }
 
     /// Writes the three pages of the page test into the folder of the profile, and sets the script
@@ -574,5 +675,42 @@ mod tests {
         assert_eq!(parked.load, Load::Idle);
         assert!(parked.held.is_empty());
         assert!(!parked.new_document);
+    }
+
+    #[test]
+    fn a_full_row_leaves_room_for_the_windows_border() {
+        let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
+        for edge in [0.0, look::EDGE_WIDTH] {
+            let row = row_of(40, 600.0, true, edge);
+            let used =
+                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+            assert_eq!(used, 600.0, "{edge}");
+        }
+    }
+
+    #[test]
+    fn the_windows_buttons_take_their_room_from_the_row() {
+        let with = row_of(40, 600.0, true, 0.0).room;
+        let without = row_of(40, 600.0, false, 0.0).room;
+        assert_eq!(without - with, title_bar::BUTTONS_ROOM);
+    }
+
+    #[test]
+    fn only_a_camera_in_use_puts_the_camera_on_a_tab() {
+        let tab = Tab::default();
+        assert!(mark_of(&tab, &[Kind::Camera]).camera);
+        assert!(!mark_of(&tab, &[Kind::Microphone]).camera);
+        assert!(!mark_of(&tab, &[]).camera);
+    }
+
+    #[test]
+    fn no_tab_is_pointed_at_after_the_pointer_leaves_the_row() {
+        let mut pointer = None;
+        follow_pointer(&mut pointer, &Message::TabsMoved(Point::new(40.0, 10.0)));
+        assert_eq!(pointer, Some(40.0));
+        follow_pointer(&mut pointer, &Message::PointerReleased);
+        assert_eq!(pointer, Some(40.0));
+        follow_pointer(&mut pointer, &Message::TabsLeft);
+        assert_eq!(pointer, None);
     }
 }

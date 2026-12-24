@@ -7,7 +7,7 @@
 # 0003: How Boa and Wasmtime enter the tree
 
 - **Status:** proposed; it becomes the decision when its pull request is merged
-- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516))
+- **Date:** 9 December 2026; section 10 added on 21 December 2026 (issue [#516](https://github.com/Preckster/project-sisu/issues/516)); section 11 added on 23 December 2026 (issue [#708](https://github.com/preck-dev/project-sisu/issues/708))
 - **Issue:** [#34](https://github.com/Preckster/project-sisu/issues/34)
 - **Builds on:** [the plan for replacing SpiderMonkey with Boa](../design/boa-swap.md), section 3, and [0001](0001-servo-fork-layout.md)
 - **Used by:** #36 (the two engines behind the `boa` feature), #37 (baselines), #38 (Test262), #39 (the first slice of the stand-in), #40 (the no-new-machine-code test), #42 (the first monthly merge)
@@ -23,7 +23,7 @@ The plan replaces SpiderMonkey with Boa for JavaScript and Wasmtime for WebAssem
 | This repository | branch `dev` | `48e19d9` for the final run of [section 9](#9-what-was-run-to-check-this-record); `e61b8e4` for the earlier runs. The two differ by #31, which adds `preck/headless`: `deny.toml` is the same in both, and the lock file differs by that one package. |
 | Boa | 0.22.0, released 28 August 2026 | tag [`v0.22`](https://github.com/boa-dev/boa/tree/v0.22), `337a3668a0dc86dd401ea20906e782249a64a228`. The crate `boa_engine` 0.22.0 on crates.io was packaged from this commit (its `.cargo_vcs_info.json` names it). Boa's `main` was at `4c56bfe` (8 December 2026), 73 commits later. |
 | Wasmtime | 48.0.11 and 51.0.1, both released 4 December 2026 | tags [`v48.0.11`](https://github.com/bytecodealliance/wasmtime/tree/v48.0.11), `4a166e807614dfd4fd21a7deff9b53983e1b7651`, and [`v51.0.1`](https://github.com/bytecodealliance/wasmtime/tree/v51.0.1), `af88975` |
-| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0 | as pinned in `Cargo.toml` and `Cargo.lock`. Servo's `main` (`b26e81f`, 9 December 2026) pins the same. |
+| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0 | as pinned in `Cargo.toml` and `Cargo.lock`. Servo's `main` (`b26e81f`, 9 December 2026) pins the same. **Since 23 December 2026: `mozjs` 0.29.2, `mozjs_sys` 153.9.0-1** ([#921](https://github.com/preck-dev/project-sisu/issues/921), security fixes); nothing below changes, because `icu_capi` is still `=2.1.2`. |
 | Tools | Rust 1.99.1 (`rust-toolchain.toml`), `cargo-deny` 0.20.2 | |
 
 Claims taken from another project's pages carry a number in square brackets that points to the list of sources at the end.
@@ -445,7 +445,7 @@ Sections 1 and 6 say that `intl` cannot be switched on next to SpiderMonkey, and
 | Way | What was found | Result |
 | --- | --- | --- |
 | **Boa's `intl` on ICU4X 2.1 in the fork** | Six obstacles, all small (next table). Cargo resolves the workspace, and `cargo check` and the tests below pass. The fork's own `Cargo.lock` is on 2.1 too, which needed `temporal` out of it. | **Done.** About 220 changed lines of Rust besides tests, one new data file of 29 KB, and no change to what the default (SpiderMonkey) build contains. |
-| SpiderMonkey's ICU4X moved to 2.3 | `mozjs_sys` asks for `icu_capi =2.1.2` with the comment "keep in sync with intl/icu_capi/Cargo.toml", and `servo/mozjs` on `main` still does on 21 December 2026 (newest release on crates.io: 153.9.0-0, 9 December). `mozjs` comes from crates.io unchanged; to move it we would have to fork `mozjs_sys`, whose C++ is written against the `icu_capi` it pins (section "Rejected options"). | **Not feasible**: a second fork, of C++ and Rust that we do not read, to avoid six small changes in the fork that we already have. |
+| SpiderMonkey's ICU4X moved to 2.3 | `mozjs_sys` asks for `icu_capi =2.1.2` with the comment "keep in sync with intl/icu_capi/Cargo.toml", and `servo/mozjs` on `main` still does on 21 December 2026 (newest release on crates.io that day: 153.9.0-0, 9 December; 153.9.0-1 of 23 December, which we pin, asks for the same). `mozjs` comes from crates.io unchanged; to move it we would have to fork `mozjs_sys`, whose C++ is written against the `icu_capi` it pins (section "Rejected options"). | **Not feasible**: a second fork, of C++ and Rust that we do not read, to avoid six small changes in the fork that we already have. |
 | `Intl` only in Boa-only builds | A lock file covers every feature of every member of the workspace (section 1), so there is no build of the workspace in which Boa's `intl` is "off" for Cargo's resolver and on for the compiler; a Boa-only build would be a second workspace with a lock file of its own, which the record rejected for milestone 3 on. And the comparison of the two engines on the same pages, which is what the milestones from 5 on are for, needs both in the same build. | **Not chosen.** |
 
 **What had to change for 2.1** (every one of them is in the one commit of the topic, in the order in which Cargo and the compiler found them):
@@ -540,6 +540,10 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The same pin, `662a199d0f467f98f81c35cc7cf1573154f179c3`, also holds:** no built-in keeps a borrow of an object while code of the script runs ([#611](https://github.com/Preckster/project-sisu/issues/611)); `get_function_realm` is public, and a callback is entered in the function's realm ([#616](https://github.com/Preckster/project-sisu/issues/616)); a direct `eval` finds the bindings around it from everywhere ([#623](https://github.com/Preckster/project-sisu/issues/623)); the text of an arrow function that ends in a template keeps its end ([#641](https://github.com/Preckster/project-sisu/issues/641)); and three further speed topics of [#561](https://github.com/Preckster/project-sisu/issues/561) (`JSON.parse`, regular expressions, a search in a string), of which `JSON.parse` now accepts a lone surrogate, has no limit of 128 levels and gives `Infinity` for a number that is too large, as the specification says.
 
+**The pin after it, `098b1f191436ae5c85f35aa00fbf735eaa96fe55`, adds for [#705](https://github.com/preck-dev/project-sisu/issues/705):** the cleanup job of a `FinalizationRegistry` is a type that the host can ask whether it is ready, and `Job` names every kind of job, so that a new kind does not compile in `preck/js/src/boa/jobs.rs`. The other topics that came with it are in the fork's `PRECK.md`.
+
+**The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` adds for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
+
 ### What `Intl` tells a page: locale and time zone
 
 Both are fingerprinting surface, so they are the host's to choose and not the engine's.
@@ -561,6 +565,44 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 - **Each monthly merge of Servo** looks at `icu_capi` as section 1 says, and now also at `icu_experimental` (the compact decimal formatter) and `timezone_provider`.
 - **When `mozjs` leaves the tree** (milestone 10), the fork goes to a newer ICU4X line: the topic `intl` is applied again on `preck-0.23` with the 2.3 spellings (the table above, read backwards), `temporal_rs` comes back with `Temporal`, and the data file of the compact formatter is dropped (it is in `icu_decimal`'s data from 2.2).
 - **The gaps of `Intl`** above were a ticket: [#523](https://github.com/Preckster/project-sisu/issues/523) did the first five topics; the lines under "Not done" are left for later tickets.
+
+## 11. A large regular expression, and a slow one (issue [#708](https://github.com/preck-dev/project-sisu/issues/708), 23 December 2026)
+
+Boa leaves regular expressions to the crate `regress`. Two faults came from there: `new RegExp('a|'.repeat(100000))` ended the process, and `/(?:a|b)*c/` on a text of 200,000 characters ran for minutes.
+
+**Decision: the change for the first fault is in front of `regress`, in our fork of Boa. `regress` is not forked.** It is the topic `regexp-stack` ([Preckster/boa#63](https://github.com/Preckster/boa/pull/63), merged into `preck-0.22` as `6722b91b13c29c03f3a172b026cc47da34189e48`). The browser has it once its pin is at that commit or a later one.
+
+### Why the process ended, and what was done
+
+`regress` makes N alternatives into a chain of nodes N deep, and walks and drops that chain by recursion. Groups add to the depth. Its `main` branch still did so on 23 December 2026 (`a0dceab168`).
+
+- A pattern with more than 128 `|` and `(` is compiled, and parsed where Boa only checks it, on a thread whose stack is sized to it: 4 MiB and 1 KiB for each of them. A level was measured at 820 to 950 bytes with `opt-level = 0` and at most about 180 in a release build. On wasm there is no thread, as before.
+- A pattern with more than 262,144 of them is a `SyntaxError`.
+- The optimiser of `regress` takes time with the square of the length of a list: in a release build `'a|'` repeated 16,384 times took 0.69 s, 100,000 times 38 s and 262,144 times 285 s. A pattern where the number of `|` and `(` times its length is over 2^26 is therefore compiled without the optimiser. The same three then take 0.009, 0.053 and 0.136 s. Matching can be slower without it: 0.28 s in place of 0.18 s for `a*c` after 4,096 alternatives, on 5,000 characters.
+
+**Why not a fork of `regress`.** A fork is a cost for years. The check in front needs no new source in `deny.toml` and no second project whose releases we follow. It does not take the recursion away: it gives it room. A change to `regress` that walks the chain without recursion would.
+
+### Why the match is slow
+
+A pattern that is not anchored is tried at each of the n start positions, and each try of this one runs to the end of the text and back: the time grows with the square of n. The engine of today does the same. Seconds, on a text with no match:
+
+| characters | 12,500 | 25,000 | 50,000 | 200,000 |
+| --- | ---: | ---: | ---: | ---: |
+| `regress` 0.12.0, release | 5.2 | 16 | 71 | over 200 |
+| SpiderMonkey, JIT | 0.7 | 2.6 | 11.4 | 166 |
+| SpiderMonkey, no JIT | 3.9 | 16.8 | 69 | 206 |
+
+The time was not cut.
+
+### Stopping such a match
+
+The criterion of #708 that a page in such a match can still be stopped is **not met**. Boa cannot stop any running script yet (milestone 7, the topic `interrupt`). `regress` matches in a loop of its own, so a stop that only the interpreter looks at would not reach it: it has to reach into the match too. This is issue [#855](https://github.com/preck-dev/project-sisu/issues/855), which also decides how (a hook in `regress`, a limit on steps, or a fork of it).
+
+### What was checked
+
+- Test262, before and after the topic, the same results in the regular expression, string and Annex B parts that were run: none lost. This was on a head before the optimiser was switched off for large patterns, and it was not run again.
+- The recorded sites were not timed. Of 9,039 compiles of regular expression literals in their scripts, 5 have more than 128 `|` and `(` (the largest has 424). Those now take a thread, about 40 µs each, and none is large enough to lose the optimiser. Patterns given to `new RegExp` were not counted.
+- Not checked: the content process inside its sandbox or under a memory limit of a control group, and Windows.
 
 ## Rejected options
 
@@ -604,7 +646,7 @@ Both are fingerprinting surface, so they are the host's to choose and not the en
 
 ## Sources
 
-- [1] https://github.com/servo/mozjs/blob/main/mozjs-sys/Cargo.toml — `servo/mozjs`, `mozjs-sys/Cargo.toml` on `main`, 9 December 2026 (version 153.9.0-0; the same `icu_capi` requirement as 153.8.0-0 on crates.io)
+- [1] https://github.com/servo/mozjs/blob/main/mozjs-sys/Cargo.toml — `servo/mozjs`, `mozjs-sys/Cargo.toml` on `main`, 9 December 2026 (version 153.9.0-0; the same `icu_capi` requirement as 153.8.0-0 and 153.9.0-1 on crates.io)
 - [2] https://crates.io/crates/icu_capi/2.1.2/dependencies — crates.io: dependencies of `icu_capi` 2.1.2
 - [3] https://crates.io/crates/boa_engine/0.22.0/dependencies — crates.io: dependencies of `boa_engine` 0.22.0; for 0.21.1, https://crates.io/crates/boa_engine/0.21.1/dependencies
 - [4] https://github.com/boa-dev/boa/blob/v0.22/core/engine/Cargo.toml — Boa at `v0.22`: `core/engine/Cargo.toml` (features and dependencies); the ICU4X versions are in https://github.com/boa-dev/boa/blob/v0.22/Cargo.toml

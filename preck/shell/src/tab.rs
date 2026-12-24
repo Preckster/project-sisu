@@ -10,6 +10,11 @@
 //! possible belong to a tab, not to the window. The window holds a list of tabs that is one long
 //! for now, and the toolbar shows the active one. Nothing here assumes a tab has a width.
 
+pub mod group;
+pub mod saved;
+
+use group::{Group, GroupId};
+
 use crate::address;
 use crate::icons::Icon;
 use crate::page::PageState;
@@ -71,9 +76,6 @@ impl Content {
 /// of the window, so a place in the row is not a name for it.
 pub type TabId = u32;
 
-/// The number of a group of tabs. Nothing makes a group yet (issue #538).
-pub type GroupId = u32;
-
 /// One page, and what is in the address field for it.
 #[derive(Clone, Debug, Default)]
 pub struct Tab {
@@ -102,6 +104,9 @@ pub struct Tab {
     pub return_to: Content,
     /// What the history was last told of this tab's page (rule HI1).
     pub recorded: Recorded,
+    /// When it was last in front: a larger number is later, and 0 is never (rule G7 of the
+    /// address field).
+    pub used: u64,
 }
 
 /// What the history was told of a tab's page: the number of loads then, its address and title.
@@ -328,6 +333,8 @@ pub struct Closed {
     pub content: Content,
     pub address: String,
     pub place: usize,
+    /// The group it was in (rule GR10).
+    pub group: Option<GroupId>,
 }
 
 /// The tabs of a window, in the order of the row. There is always at least one, and one is
@@ -341,6 +348,12 @@ pub struct Tabs {
     /// The tabs that were closed, the last one last. They live in memory and are not written
     /// anywhere (rule TB8).
     closed: Vec<Closed>,
+    /// How many times another tab was put in front.
+    switches: u64,
+    /// The groups of the tabs (`group.rs`).
+    groups: Vec<Group>,
+    /// The number that the next group is given.
+    next_group: GroupId,
 }
 
 impl Default for Tabs {
@@ -350,6 +363,9 @@ impl Default for Tabs {
             active: 0,
             next_id: 1,
             closed: Vec::new(),
+            switches: 0,
+            groups: Vec::new(),
+            next_group: 1,
         }
     }
 }
@@ -397,21 +413,28 @@ impl Tabs {
         self.list.get_mut(index)
     }
 
-    /// Puts a tab after the last, gives it its number, and returns its place. It is not made
-    /// active: [`Tabs::select`] does that.
+    /// Puts a tab after the last, in no group, gives it its number, and returns its place. It is
+    /// not made active: [`Tabs::select`] does that.
     pub fn open(&mut self, mut tab: Tab) -> usize {
         tab.id = self.next_id;
+        tab.group = None;
         self.next_id += 1;
         self.list.push(tab);
         self.list.len() - 1
     }
 
-    /// Makes the tab in this place the active one. False if there is none.
+    /// Makes the tab in this place the active one, and opens its group if it is folded (rule
+    /// GR9). False if there is none.
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.list.len() {
             return false;
         }
+        self.switches += 1;
+        if let Some(left) = self.list.get_mut(self.active) {
+            left.used = self.switches;
+        }
         self.active = index;
+        self.open_shown_group();
         true
     }
 
@@ -421,26 +444,32 @@ impl Tabs {
     }
 
     /// The place to go to from the active tab to the next (`by` is 1) or the previous (`by` is
-    /// -1), coming round from the last to the first and from the first to the last.
+    /// -1) tab in sight, coming round from the last to the first and from the first to the last.
     pub fn neighbour(&self, by: isize) -> usize {
-        let count = self.list.len() as isize;
-        (self.active as isize + by).rem_euclid(count) as usize
+        let seen = self.in_sight();
+        let Some(at) = seen.iter().position(|index| *index == self.active) else {
+            return self.active;
+        };
+        seen[(at as isize + by).rem_euclid(seen.len() as isize) as usize]
     }
 
-    /// The place that a command by number goes to: from 1 to 8 the tab in that place, if there is
-    /// one (a number with no tab does nothing, as in both browsers). `None` is the last tab.
+    /// The place that a command by number goes to: from 1 to 8 the tab in that place among those
+    /// in sight, if there is one (a number with no tab does nothing, as in both browsers). `None`
+    /// is the last tab in sight.
     pub fn place_by_number(&self, number: Option<u8>) -> Option<usize> {
+        let seen = self.in_sight();
         match number {
-            None => Some(self.list.len() - 1),
+            None => seen.last().copied(),
             Some(number) => usize::from(number)
                 .checked_sub(1)
-                .filter(|index| *index < self.list.len()),
+                .and_then(|at| seen.get(at).copied()),
         }
     }
 
     /// Takes the tab in this place out of the list, and keeps what can be opened again (rule
     /// TB8). The tab that was active stays active, or, if it is this one, the one that was to
-    /// its right is (or, the last, the one to its left): rule TB5. The last tab is never
+    /// its right is (or, the last, the one to its left): rule TB5. A tab in sight goes before
+    /// one in a folded group, which opens only when no tab is in sight (rule GR9). The last tab is never
     /// closed here: the window closes with it, and that is not this list's to do. It answers
     /// the tab, or `None` if there was no such tab or it was the last.
     pub fn close(&mut self, index: usize) -> Option<Tab> {
@@ -451,12 +480,23 @@ impl Tabs {
         if index < self.active {
             self.active -= 1;
         }
-        self.active = self.active.min(self.list.len() - 1);
+        if index == self.active {
+            let seen = self.in_sight();
+            self.active = seen
+                .iter()
+                .find(|at| **at >= index)
+                .or(seen.last())
+                .copied()
+                .unwrap_or_else(|| index.min(self.list.len() - 1));
+        }
+        self.drop_empty_groups();
+        self.open_shown_group();
         if let Some(address) = tab.closed_address() {
             self.closed.push(Closed {
                 content: tab.content,
                 address,
                 place: index,
+                group: tab.group,
             });
             if self.closed.len() > CLOSED_KEPT {
                 self.closed.remove(0);
@@ -475,9 +515,20 @@ impl Tabs {
         self.closed.len()
     }
 
-    /// Moves the tab in a place to another place, and the active tab stays the same tab. Says
-    /// whether anything moved.
+    /// Moves the tab in a place to another place, and the active tab stays the same tab. The tab
+    /// joins or leaves a group by where it is put (rule GR6). Says whether anything moved.
     pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if !self.shift(from, to) {
+            return false;
+        }
+        self.list[to].group = self.group_where_put(to);
+        self.drop_empty_groups();
+        self.open_shown_group();
+        true
+    }
+
+    /// Moves a tab in the list and nothing else: its group is the caller's to see to.
+    fn shift(&mut self, from: usize, to: usize) -> bool {
         if from >= self.list.len() || to >= self.list.len() || from == to {
             return false;
         }
@@ -554,6 +605,15 @@ mod tests {
         // A page that failed or crashed has the mark of that.
         tab.content = Content::Web;
         tab.page.crashed = Some("gone".to_string());
+        assert!(tab.site_icon().is_none());
+        assert_eq!(tab.own_icon(), Icon::Failed);
+        // The same for a page that failed to load and did not crash.
+        tab.page.crashed = None;
+        tab.page.failure = Some(LoadFailure {
+            kind: LoadFailureKind::Error,
+            reason: String::new(),
+            address: "https://example.org/".to_string(),
+        });
         assert!(tab.site_icon().is_none());
         assert_eq!(tab.own_icon(), Icon::Failed);
     }

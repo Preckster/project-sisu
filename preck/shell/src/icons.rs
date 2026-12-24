@@ -72,6 +72,8 @@ icons! {
     Downloads => "download",
     Failed => "circle-exclamation-point",
     Camera => "video",
+    Minimise => "minus",
+    Maximise => "square",
     General => "sliders-horizontal",
     Search => "search",
     Appearance => "palette",
@@ -81,6 +83,10 @@ icons! {
     Filter => "funnel",
     Opens => "chevron-right",
     OpensDown => "chevron-down",
+    More => "ellipsis",
+    Site => "globe",
+    OpenOutside => "external-link",
+    Delete => "trash",
 }
 
 impl From<Shape> for Icon {

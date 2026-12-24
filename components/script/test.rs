@@ -267,6 +267,12 @@ pub mod text_input {
     };
 }
 
+pub mod held_responses {
+    pub use crate::event_loop::held_responses::{
+        HELD_MESSAGE_COST, HELD_RESPONSE_LIMIT, HeldResponses,
+    };
+}
+
 pub mod encoding_detection {
     pub use crate::dom::servoparser::encoding::{
         get_xml_encoding, prescan_the_byte_stream_to_determine_the_encoding,
@@ -322,6 +328,31 @@ pub mod webgl {
         extensions.init_once(|| gl_extensions.to_owned());
         OESTextureHalfFloat::enable(&extensions);
         extensions.get_effective_tex_internal_format(internal_format, type_)
+    }
+}
+
+pub mod svg_file {
+    use std::rc::Rc;
+
+    use servo_url::ServoUrl;
+
+    use crate::dom::svg::svg_file::{FileDefinitions, FileReference, SvgFile};
+
+    /// The source of the elements with these ids of an SVG file, as a picture gets it, or `None` if
+    /// the file is refused.
+    pub fn source_of_elements<'a>(
+        file: &str,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let url = ServoUrl::parse("https://example.com/icons.svg").expect("This is a URL");
+        let file = Rc::new(SvgFile::parse(file, url.clone(), url.clone())?);
+        let mut definitions = FileDefinitions::default();
+        for id in ids {
+            let mut url = url.clone();
+            url.set_fragment(Some(id));
+            definitions.name(FileReference::new(url));
+        }
+        Some(definitions.into_source(|_| Some(file.clone())))
     }
 }
 

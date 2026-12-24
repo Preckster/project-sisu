@@ -13,6 +13,7 @@ use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, DangerousStyleNode, LayoutNode,
     node_id_from_scroll_id,
 };
+use log::warn;
 use paint_api::display_list::SpatialTreeNodeInfo;
 use rustc_hash::{FxHashMap, FxHashSet};
 use script::layout_dom::{ServoDangerousStyleDocument, ServoLayoutNode};
@@ -822,10 +823,13 @@ impl<'update> AccessibilityUpdate<'update> {
         }
 
         for action in action_requests {
-            assert_eq!(
-                action.target_tree, tree.tree_id,
-                "Got action with wrong tree ID: {action:?}"
-            );
+            if action.target_tree != tree.tree_id {
+                warn!(
+                    "Ignoring accessibility action {:?} for a tree that is gone: {:?}",
+                    action.action, action.target_tree
+                );
+                continue;
+            }
             let Some(&opaque) = tree.id_to_opaque_node.get(&action.target_node) else {
                 // If the action is on a node which has been dropped, silently drop the action.
                 continue;
@@ -881,6 +885,30 @@ impl<'update> AccessibilityUpdate<'update> {
             parent = unsafe { node.dangerous_flat_tree_parent() };
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn test_accessibility_action_for_another_tree_is_ignored() {
+    let mut tree = AccessibilityTree::new(accesskit::TreeId::ROOT, None);
+    let target_node = NodeId(2);
+    tree.id_to_opaque_node.insert(target_node, OpaqueNode(8));
+    let request = |target_tree| ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    };
+    let other_tree = accesskit::TreeId(accesskit::Uuid::from_u128(1));
+
+    let update = AccessibilityUpdate::new(AccessibilityDamageMap::default(), &tree);
+    update.finalize(&mut tree, None, vec![request(other_tree)]);
+    assert!(tree.take_pending_actions().is_empty());
+
+    // The same action for this tree is taken.
+    let update = AccessibilityUpdate::new(AccessibilityDamageMap::default(), &tree);
+    update.finalize(&mut tree, None, vec![request(accesskit::TreeId::ROOT)]);
+    assert_eq!(tree.take_pending_actions().len(), 1);
 }
 
 #[cfg(test)]
