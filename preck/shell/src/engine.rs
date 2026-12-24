@@ -44,8 +44,6 @@ use url::Url;
 use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
-use crate::drawing;
-use crate::limit;
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
@@ -54,6 +52,7 @@ use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::switch::WindowKind;
+use crate::{drawing, limit};
 
 mod clear;
 mod find;
@@ -999,9 +998,9 @@ fn page_context(size: PhysicalSize<u32>) -> Result<Rc<SoftwareRenderingContext>,
         None => processor().map(|context| (context, false)),
     }
     .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
-    context.make_current().map_err(|error| {
-        EngineError(format!("the rendering context is not usable: {error:?}"))
-    })?;
+    context
+        .make_current()
+        .map_err(|error| EngineError(format!("the rendering context is not usable: {error:?}")))?;
     if on_card {
         eprintln!(
             "preck-shell: pages are drawn on the system's graphics adapter: {}",
