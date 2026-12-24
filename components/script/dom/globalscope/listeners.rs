@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use bytes::Bytes;
-use net_traits::filemanager_thread::{FileManagerResult, ReadFileProgress};
+use net_traits::filemanager_thread::{FileManagerResult, ReadFileProgress, RelativePos};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::refcounted::Trusted;
@@ -90,10 +90,10 @@ pub(crate) struct BlobInfo {
 
 /// The result of looking-up the data for a Blob,
 /// containing either the in-memory bytes,
-/// or the file-id.
+/// or the file-id, the part of the file that is the blob, and its size.
 pub(super) enum BlobResult {
     Bytes(Vec<u8>),
-    File(Uuid, usize),
+    File(Uuid, RelativePos, usize),
 }
 
 /// Data representing a message-port managed by this global.

@@ -1095,7 +1095,12 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
     vec![
         (
             "ReadFile",
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(
+                read,
+                id,
+                RelativePos::full_range(),
+                o(),
+            )),
             Box::new(move || {
                 matches!(
                     read_answer.recv_timeout(PATIENCE),
