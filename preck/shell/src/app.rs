@@ -514,10 +514,11 @@ enum Message {
     Platform(FromPlatform),
     /// The system says whether it is set to light or to dark colours.
     SystemMode(theme::Mode),
-    /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
+    /// The system's contrast theme was switched on, off, or changed, or whether it asks for keyboard
+    /// cues or less motion did. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>, bool),
+    SystemContrast(Option<look::SystemColours>, bool, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
     /// A press on an entry of the sidebar of the four pages.
@@ -1306,9 +1307,10 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast, cues) => {
+            Message::SystemContrast(contrast, cues, less_motion) => {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
+                self.less_motion = less_motion;
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {

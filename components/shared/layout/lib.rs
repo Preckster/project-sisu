@@ -327,6 +327,11 @@ pub trait Layout {
     /// [`Theme`] actually changed or `false` otherwise.
     fn set_theme(&mut self, theme: Theme) -> bool;
 
+    /// Set on this [`Layout`]'s [`Device`] what the preference
+    /// `layout_prefers_reduced_motion` says now. The caller should also trigger a new layout
+    /// when this changes something. Returns `true` if it did.
+    fn refresh_reduced_motion(&mut self) -> bool;
+
     /// Set the [`ViewportDetails`] on this [`Layout`]'s [`Device`]. The caller should also
     /// trigger a new layout when this happens, though it can happen later. Returns `true`
     /// if the [`ViewportDetails`] actually changed or `false` otherwise.

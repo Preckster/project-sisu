@@ -148,6 +148,12 @@ pub const PALETTE_AURORA_SAYS: &str =
     "Neutral greys with a violet accent. A little more playful and distinct.";
 pub const PALETTE_KAAMOS: &str = "Kaamos";
 pub const PALETTE_KAAMOS_SAYS: &str = "For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only.";
+pub const MOTION_PAGES_NAME: &str = "Ask websites for less motion";
+pub const MOTION_PAGES_SAYS: &str = "Asks every web page to show less motion, which not every page does. Every page can tell that you asked, and few people do, so it helps to recognise you.";
+pub const MOTION_PAGES_LEAVES: &str =
+    "Nothing is sent. Every page can tell that you asked for less motion";
+pub const MOTION_SYSTEM: &str =
+    "Your system asks for less motion. Websites are not told unless you turn this on.";
 pub const CONTRAST_THEME: &str = "Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off.";
 pub const TEXT_NAME: &str = "Text size of the browser's own windows";
 pub const TEXT_SAYS: &str = "Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages.";

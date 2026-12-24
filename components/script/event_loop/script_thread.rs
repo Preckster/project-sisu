@@ -2260,6 +2260,9 @@ impl ScriptThread {
                     current_preferences.set_value(&name, value);
                 }
                 prefs::set(current_preferences);
+                for (_, document) in self.documents.borrow().iter() {
+                    document.window().refresh_reduced_motion();
+                }
             },
             ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {

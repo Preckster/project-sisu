@@ -296,6 +296,15 @@ impl Drop for LayoutThread {
     }
 }
 
+/// What `prefers-reduced-motion` answers (preference `layout_prefers_reduced_motion`).
+fn preferred_motion() -> PrefersReducedMotion {
+    if pref!(layout_prefers_reduced_motion) {
+        PrefersReducedMotion::Reduce
+    } else {
+        PrefersReducedMotion::NoPreference
+    }
+}
+
 impl Layout for LayoutThread {
     fn device(&self) -> &Device {
         self.stylist.device()
@@ -309,6 +318,18 @@ impl Layout for LayoutThread {
         }
 
         device.set_color_scheme(theme);
+        self.device_has_changed = true;
+        true
+    }
+
+    fn refresh_reduced_motion(&mut self) -> bool {
+        let motion = preferred_motion();
+        let device = self.stylist.device_mut();
+        if motion == device.reduced_motion() {
+            return false;
+        }
+
+        device.set_reduced_motion(motion);
         self.device_has_changed = true;
         true
     }
@@ -927,7 +948,7 @@ impl LayoutThread {
                 all_pointer_capabilities: PointerCapabilities::default(),
                 // TODO: Obtain these from the embedder via a delegate or preferences.
                 prefers_contrast: PrefersContrast::NoPreference,
-                prefers_reduced_motion: PrefersReducedMotion::NoPreference,
+                prefers_reduced_motion: preferred_motion(),
                 prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
             },
         );

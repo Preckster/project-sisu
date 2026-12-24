@@ -142,7 +142,8 @@ impl App {
                 .max(1),
         );
         limit::step("starting the engine");
-        match Engine::with_blocker(wake, size, 1.0, start, hook) {
+        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        match Engine::with_blocker(wake, size, 1.0, start, hook, less_motion) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);

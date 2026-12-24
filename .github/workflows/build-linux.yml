@@ -897,6 +897,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # The page test of the setting that asks websites for less motion (issue #852,
+      # docs/checks.md): what a page and its frames are told, with the setting on and off and
+      # changed while they are open. It needs no display.
+      - name: What pages are told of less motion (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test less_motion_page
+
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
       # with no window, the place that it is given and nothing else; a page that watches is told

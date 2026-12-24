@@ -410,6 +410,9 @@ pub struct Preferences {
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
+    /// Whether pages are told that the person wants less motion: `prefers-reduced-motion` then
+    /// answers `reduce`. A change reaches the pages that are open.
+    pub layout_prefers_reduced_motion: bool,
     pub layout_style_sharing_cache_enabled: bool,
     pub layout_threads: u64,
     /// The minimum number of parallelizable jobs required before turning on parallelism
