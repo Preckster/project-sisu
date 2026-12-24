@@ -755,7 +755,11 @@ fn test_media_ends_at_its_duration(media_process: bool) {
         "{:?}",
         state()
     );
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "window.seconds = 0; video.play()");
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.seconds = 0; video.play()",
+    );
     assert!(
         comes_true(
             &servo_test,

@@ -20,7 +20,7 @@ use servo_media::Backend;
 use servo_media_player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
 use servo_media_player::metadata::Metadata;
 use servo_media_player::video::{VideoFrame, VideoFrameRenderer};
-use servo_media_player::{Player, PlayerError, PlayerEvent, SeekLock};
+use servo_media_player::{Player, PlayerEvent, SeekLock};
 use servo_media_traits::ClientContextId;
 
 use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia};
@@ -311,7 +311,7 @@ impl Live {
             return;
         }
         while !self.pushes.is_empty() {
-            let mut player = self.player.lock().unwrap();
+            let player = self.player.lock().unwrap();
             // Asked first, so that the bytes are moved into the player and never copied: a
             // piece that is refused is gone. If it is full, ask again at the next tick.
             if !player.has_room() {
