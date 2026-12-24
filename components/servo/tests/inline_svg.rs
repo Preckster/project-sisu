@@ -8,9 +8,13 @@
 mod common;
 
 use std::cell::RefCell;
+use std::io::Cursor;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use servo::{DeviceIntRect, WebView, WebViewBuilder, WebViewDelegate};
+use embedder_traits::WebResourceResponse;
+use image::{ImageFormat, Rgba, RgbaImage};
+use servo::{DeviceIntRect, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate};
 use url::Url;
 use webrender_api::units::{DeviceIntPoint, DeviceIntSize};
 
@@ -37,6 +41,25 @@ impl WebViewDelegate for FrameColors {
             .read_to_image(pixel)
             .expect("Should be able to read image");
         self.0.borrow_mut().push(image.get_pixel(0, 0).0);
+    }
+}
+
+/// Holds back an image from the network, so that a test decides when it comes.
+#[derive(Default)]
+struct LateImage {
+    colors: FrameColors,
+    load: RefCell<Option<WebResourceLoad>>,
+}
+
+impl WebViewDelegate for LateImage {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        self.colors.notify_new_frame_ready(webview);
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
+        if load.request().url.path() == "/late.png" {
+            *self.load.borrow_mut() = Some(load);
+        }
     }
 }
 
@@ -96,5 +119,66 @@ fn test_old_picture_stays_until_the_new_one_is_ready() {
     assert!(
         old_colors.len() > frames_before + 2,
         "The new picture should take longer than a few frames"
+    );
+}
+
+/// Only styles change, while the SVG waits for its background image. That image needs no new
+/// layout, and nothing in the page changes once it is there. The SVG has to get its new picture all
+/// the same. A reference test cannot show this: the change that ends it brings the picture as well.
+#[test]
+fn test_change_during_the_wait_for_an_image_shows_without_another_change() {
+    let servo_test = ServoTest::new();
+    let url = Url::parse(
+        "data:text/html,<!DOCTYPE html>\
+         <style>\
+           body { margin: 0 } .mark { fill: red } .changed .mark { fill: blue }\
+           .changed .icon { background-image: url(http://late.test/late.png) }\
+         </style>\
+         <svg width='0' height='0' style='position: absolute'><symbol id='mark'>\
+           <rect class='mark' width='300' height='300'/>\
+         </symbol></svg>\
+         <svg class='icon' width='300' height='300'><use href='%23mark'/></svg>",
+    )
+    .unwrap();
+    let delegate = Rc::new(LateImage::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url)
+        .build();
+    let last_color = || delegate.colors.0.borrow().last().copied();
+    servo_test.spin(|| last_color() != Some(RED));
+
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.documentElement.className = 'changed'",
+    );
+    assert!(result.is_ok());
+    servo_test.spin(|| delegate.load.borrow().is_none());
+    // Time for the frames of the change itself.
+    let start = Instant::now();
+    servo_test.spin(|| start.elapsed() < Duration::from_millis(500));
+    assert_eq!(
+        last_color(),
+        Some(RED),
+        "The SVG should wait for its background image"
+    );
+
+    let mut png = Cursor::new(Vec::new());
+    RgbaImage::from_pixel(1, 1, Rgba([0, 255, 0, 255]))
+        .write_to(&mut png, ImageFormat::Png)
+        .expect("Should be able to write the image");
+    let load = delegate.load.borrow_mut().take().unwrap();
+    let response = WebResourceResponse::new(load.request().url.clone().into_url());
+    let mut load = load.intercept(response);
+    load.send_body_data(png.into_inner());
+    load.finish();
+
+    let start = Instant::now();
+    servo_test.spin(|| last_color() != Some(BLUE) && start.elapsed() < Duration::from_secs(20));
+    assert_eq!(
+        last_color(),
+        Some(BLUE),
+        "The new style should show once the background image is there"
     );
 }
