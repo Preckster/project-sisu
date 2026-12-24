@@ -378,7 +378,10 @@ fn serve(
         hits.push(Hit {
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
-            query: target.split_once('?').map_or("", |(_, query)| query).to_owned(),
+            query: target
+                .split_once('?')
+                .map_or("", |(_, query)| query)
+                .to_owned(),
             answered: false,
             conditional,
             part_from,
@@ -1079,9 +1082,7 @@ mod tests {
         let _held_back = ask("/a.txt?delay=5000&n=4");
         // Both are noted a moment after the client has, or has not, its answer.
         let deadline = Instant::now() + Duration::from_secs(4);
-        while (server.hits().len() < 2 || !server.hits()[0].answered) &&
-            Instant::now() < deadline
-        {
+        while (server.hits().len() < 2 || !server.hits()[0].answered) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
         let hits = server.hits();
