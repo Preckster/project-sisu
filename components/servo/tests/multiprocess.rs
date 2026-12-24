@@ -37,6 +37,7 @@ mod common;
 /// file that is not named here, and for a test that its file does not name in `tests!`.
 mod multiprocess {
     pub(crate) mod bitmaprenderer;
+    pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod fonts_that_go;
     pub(crate) mod left_frame_of_another_site;
