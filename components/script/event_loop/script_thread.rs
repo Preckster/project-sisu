@@ -4016,13 +4016,16 @@ impl ScriptThread {
                 .recv()
                 .expect("Failed to get the activity of the parent from constellation.")
         });
+        // Asked here, before parts of the load data are moved away.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+
         // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
         // now, and would skip its scripts for good in a document that was not fully active.
         let is_fetched = !matches!(
             incomplete.load_data.url.as_str(),
             "about:blank" | "about:srcdoc"
         ) && incomplete.load_data.js_eval_result.is_none() &&
-            !incomplete.load_data.shows_resubmission_notice();
+            !is_resubmission_notice;
         if is_fetched &&
             parent_is_fully_active == Some(false) &&
             incomplete.activity == DocumentActivity::FullyActive
@@ -4139,8 +4142,6 @@ impl ScriptThread {
             .referrer
             .as_ref()
             .map(|referrer| referrer.clone().into_string());
-
-        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
 
         // Step 9. Let document be a new Document, with
         // - content type: contentType
@@ -4853,9 +4854,7 @@ impl ScriptThread {
         // the evaluation result into a response.
         let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
         let chunk = match incomplete.load_data.js_eval_result {
-            _ if is_resubmission_notice => {
-                resources::read_string(Resource::ResubmitFormHTML)
-            },
+            _ if is_resubmission_notice => resources::read_string(Resource::ResubmitFormHTML),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };

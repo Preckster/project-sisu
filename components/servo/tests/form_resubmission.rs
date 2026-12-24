@@ -220,7 +220,11 @@ impl Tab {
     fn press_the_button(&self) {
         // Give the notice the time to be drawn, so that the click finds the button.
         spin_a_while(&self.servo_test);
-        click_at_point(&self.webview, DevicePoint::new(100., 56.), MouseButton::Left);
+        click_at_point(
+            &self.webview,
+            DevicePoint::new(100., 56.),
+            MouseButton::Left,
+        );
     }
 
     /// `/form`, the form sent, then `/away`.

@@ -305,7 +305,11 @@ pub(crate) fn in_memory_request_body(data: GenericSharedMemory) -> RequestBody {
             BodyChunkRequest::Chunk => body_handler.transmit_body_chunk(),
         }),
     );
-    RequestBody::new(chunk_request_sender, NetBodySource::Object, Some(total_bytes))
+    RequestBody::new(
+        chunk_request_sender,
+        NetBodySource::Object,
+        Some(total_bytes),
+    )
 }
 
 /// The handler of read promises of body streams used in
