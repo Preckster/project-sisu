@@ -143,17 +143,24 @@ fn is_type_of_a_form(value: &[u8]) -> bool {
         value.starts_with(b"multipart/form-data; boundary=")
 }
 
-fn has_only_the_headers_of_a_form(headers: &HeaderMap) -> bool {
-    headers
-        .iter()
-        .all(|(name, value)| *name == header::CONTENT_TYPE && is_type_of_a_form(value.as_bytes()))
+/// Besides the types of a form, the engine's script writes one more into a load: the type of the
+/// text that a `javascript:` address gave, which is loaded as the page
+/// (`evaluate_a_javascript_url` in `components/script/event_loop/script_thread.rs`). It goes
+/// only with that text, and such a load is not fetched.
+fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
+    load.headers.iter().all(|(name, value)| {
+        *name == header::CONTENT_TYPE &&
+            (is_type_of_a_form(value.as_bytes()) ||
+                load.js_eval_result.is_some() &&
+                    value.as_bytes() == mime::TEXT_HTML_UTF_8.as_ref().as_bytes())
+    })
 }
 
 /// **Check 44, what a load of a content process holds.** The constellation hands the headers and
 /// the crash report of a load to the process of the new page, which sends the headers to the
 /// server and shows the report in place of the page. The engine's script writes the type of a
-/// form's body and nothing else; only the constellation writes a crash report, and only the window
-/// gives a load other headers.
+/// form's body, or of what a `javascript:` address gave, and nothing else; only the constellation
+/// writes a crash report, and only the window gives a load other headers.
 fn only_what_the_engine_writes(message: &'static str, load: &LoadData) -> Result<(), Refused> {
     if load.crash.is_some() {
         return Err(Refused::new(
@@ -164,7 +171,7 @@ fn only_what_the_engine_writes(message: &'static str, load: &LoadData) -> Result
             ),
         ));
     }
-    if !has_only_the_headers_of_a_form(&load.headers) {
+    if !has_only_the_headers_of_the_engine(load) {
         return Err(Refused::new(
             message,
             format!(

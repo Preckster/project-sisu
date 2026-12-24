@@ -210,6 +210,46 @@ fn check_44_a_load_of_a_process_has_only_the_headers_of_a_form() {
     }
 }
 
+/// `window.open("javascript:'text'")`: the engine loads the text as the page, and says of it that
+/// it is HTML.
+#[test]
+fn check_44_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
+    let world = world();
+    let html = mime::TEXT_HTML_UTF_8.as_ref();
+    let mut of_the_address = load(&[("content-type", html)]);
+    of_the_address.js_eval_result = Some("<p>text</p>".to_owned());
+    for (name, message) in loads(&world, &of_the_address) {
+        assert_eq!(
+            constellation::check(&world.record, &message),
+            Ok(()),
+            "{name}"
+        );
+    }
+    // Without the text, the load would be fetched with the header.
+    let mut other = of_the_address.clone();
+    other.headers = headers(&[("content-type", "application/json")]);
+    for written in [load(&[("content-type", html)]), other] {
+        for (name, message) in loads(&world, &written) {
+            constellation::check(&world.record, &message).expect_err(name);
+        }
+    }
+}
+
+#[test]
+fn check_44_and_46_only_the_newest_load_of_the_page_itself_counts() {
+    let world = world();
+    let window = headers(&[("x-window", "1")]);
+    world.record.note_load(world.page, &window, true);
+    world.record.note_load(world.page, &HeaderMap::new(), false);
+    // Another page's load was the person's.
+    world
+        .record
+        .note_load(pipeline(1, 2), &HeaderMap::new(), true);
+    assert!(!world.record.is_load_by_the_person(world.page));
+    let builder = request(&world, RequestMode::Navigate).headers(window);
+    passed(&world, fetch(builder)).expect_err("the older load's header");
+}
+
 #[test]
 fn check_44_a_load_of_a_process_has_no_crash_report() {
     let world = world();
