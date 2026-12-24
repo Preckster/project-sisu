@@ -958,7 +958,7 @@ impl ServoInner {
             },
             ConstellationToEmbedderMsg::PendingLoadChanged(webview_id, url) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_pending_load_url(url.map(ServoUrl::into_url));
+                    webview.set_pending_load_url(url.map(|url| url.into_url()));
                 }
             },
             ConstellationToEmbedderMsg::PipelineExited(pipeline_id) => {
