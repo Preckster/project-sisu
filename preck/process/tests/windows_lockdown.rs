@@ -1586,7 +1586,11 @@ fn a_socket_of_the_first_process_is_not_inherited() {
         // SAFETY: a plain call on a socket that this function owns.
         #[allow(unsafe_code)]
         let set = unsafe {
-            SetHandleInformation(socket as RawHandle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+            SetHandleInformation(
+                socket as RawHandle,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            )
         };
         assert!(set != 0, "{}", io::Error::last_os_error());
     }
