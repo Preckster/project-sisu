@@ -34,11 +34,6 @@ fn embedded_in_process_of<Id: Eq>(
 }
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
-    fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool> {
-        let named = self.pipelines.get(&pipeline)?;
-        self.same_group(source, named.webview_id)
-    }
-
     fn pipeline_in_process_or_above(
         &self,
         source: PipelineId,

@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The sound of a media process (section 8.4 of `docs/design/process-broker.md`, "The sound").
+//! The sound of a media process
+//! (section 8.4 of `docs/design/process-broker/454-media-process.md`, "The sound").
 //!
 //! The media process has no socket and opens no device. It mixes its players ([`Mixer`]) into one
 //! stream of one fixed format and writes it into a pipe. The first process takes it from the pipe

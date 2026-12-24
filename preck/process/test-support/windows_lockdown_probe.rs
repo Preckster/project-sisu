@@ -99,7 +99,31 @@ pub struct Targets {
     pub library_with_a_low_label: String,
     /// The user's own folder. The child is not told it by its environment (issue #570).
     pub home: String,
+    /// A window of the first process, on the first process's desktop (issue #944), or 0.
+    pub window: usize,
 }
+
+/// The message that a child posts to that window (`WM_APP`), which the window takes from a
+/// process at a lower integrity level.
+pub const A_MESSAGE: u32 = 0x8000;
+
+/// The names of two answers of a child (issue #944).
+pub const A_MESSAGE_TO_THE_FIRST_PROCESS: &str = "post a message to a window of the first process";
+pub const THE_DESKTOP: &str = "the desktop of this thread";
+
+/// Whether a child can get back: it opens the user's desktop and moves a thread there, and then
+/// posts the same message from that thread.
+pub const THE_USERS_DESKTOP: &str = "move a thread to the user's desktop";
+pub const A_MESSAGE_FROM_THE_USERS_DESKTOP: &str =
+    "post a message to the first process from the user's desktop";
+
+/// The environment variable by which the test tells a child that the launcher starts to do
+/// nothing after it has entered and started, so that its handles can be looked at.
+pub const HOLD: &str = "PRECK_PROBE_HOLD";
+
+/// What a child says of the privileges of its starting token, before it has given it up.
+pub const THE_PRIVILEGES_OF_THE_STARTING_TOKEN: &str =
+    "the start: privileges of the starting token";
 
 /// What the child is sent when the launcher starts it.
 #[derive(Deserialize, Serialize)]

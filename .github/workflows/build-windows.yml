@@ -14,8 +14,11 @@
 name: Windows build and test
 
 on:
+  # A draft runs only the quick part (docs/checks.md, "Drafts"): `ready_for_review` runs the whole on the same
+  # head, and so does adding the label `full-checks` (`labeled`).
   pull_request:
     branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, dev]
 
@@ -41,22 +44,27 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      short: ${{ steps.decide.outputs.short }}
+      parts: ${{ steps.decide.outputs.parts }}
       reason: ${{ steps.decide.outputs.reason }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
-      # list of changed files needs.
+      # list of changed files needs. For a draft the script also reads changed files and their
+      # crates' Cargo.toml, so the whole tree is checked out.
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: etc/ci
 
       - name: Are the builds needed? (etc/ci/builds_needed.py)
         id: decide
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SYSTEM: windows
         run: python3 etc/ci/builds_needed.py decide
 
   # Four parts at the same time. Each runs the same set-up, build cache and report steps with its
@@ -71,7 +79,7 @@ jobs:
   parts:
     name: Windows part ${{ matrix.title }}
     needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' }}
+    if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.parts != '[]' }}
     runs-on: windows-2022
     timeout-minutes: 150
     # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
@@ -81,19 +89,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: build
-            title: (build, smoke tests, crates)
-            gstreamer: false
-          - group: window
-            title: (browser window, UI Automation)
-            gstreamer: false
-          - group: unit
-            title: (unit tests)
-            gstreamer: true
-          - group: boa
-            title: (servoshell on Boa)
-            gstreamer: false
+        # The list is in etc/ci/builds_needed.py, which leaves parts out for a draft.
+        include: ${{ fromJSON(needs.changes.outputs.parts) }}
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -200,7 +197,19 @@ jobs:
       # put anything into the cache that dev and its pull requests read. The Boa part reads it only
       # in a pull request that found no store: on dev its store holds what the part itself compiled.
       - name: Restore the build cache
+        id: cache
         if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
+      - name: Restore the build cache, second try
+        if: ${{ (matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
@@ -349,31 +358,20 @@ jobs:
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind. This run
       # is the only place where the multi-process mode is tried on Windows.
-      - name: Headless smoke test (preck-headless smoke)
+      # `--single-process` is the same test with every page in the servoshell process.
+      # `--sandbox` is the same test with the content processes under the pieces of the Windows
+      # lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md): at low
+      # integrity, where a process cannot open servoshell, each in a job of its own, and under the
+      # mitigation policies that today's engine runs under. Every handle that a page needs then
+      # reaches its content process through servoshell, and the test asks Windows from outside for
+      # the integrity level and the policies of each content process. The three runs are side by
+      # side (issue #592); each one's output is printed as one block.
+      - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 25
         run: |
-          target\debug\preck-headless.exe smoke
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
-
-      # The same test with every page in the servoshell process.
-      - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: |
-          target\debug\preck-headless.exe smoke --single-process
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --single-process failed' }
-
-      # The same test with the content processes under the pieces of the Windows lockdown that
-      # are turned on (issue #270, docs/design/process-lockdown-windows.md): at low integrity,
-      # where a process cannot open servoshell, each in a job of its own, and under the
-      # mitigation policies that today's engine runs under. Every handle that a page needs
-      # then reaches its content process through servoshell, and the test asks Windows from
-      # outside for the integrity level and the policies of each content process. Until issue
-      # #270 this step ran under the test token of issue #91.
-      - name: Headless smoke test, pieces of the Windows lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: |
-          target\debug\preck-headless.exe smoke --sandbox
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
+          python etc/ci/smoke_runs.py target\debug\preck-headless.exe default single-process sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'a run of preck-headless smoke failed' }
 
       # And once more as a user who is no administrator (issue #270). The runner's own user is
       # the built-in administrator, whose programs run at high integrity, which a person's
@@ -584,6 +582,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
+          target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -598,6 +598,21 @@ jobs:
           $files = Join-Path $env:RUNNER_TEMP 'preck-downloads-files'
           target\debug\preck-shell.exe --check-downloads --profile $profile --downloads-folder $files --screenshot "$env:RUNNER_TEMP\preck-shell-check-downloads.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-downloads failed' }
+
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
+        run: |
+          function Test-Shell {
+            target\debug\preck-shell.exe --multiprocess @args | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "preck-shell --multiprocess $args failed" }
+          }
+          Test-Shell --check
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-split-profile'
+          Test-Shell --check-tabs --profile $profile
+          Test-Shell --check-tabs-again --profile $profile
+          Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
@@ -1410,6 +1425,18 @@ jobs:
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
 
+      # Issue #934: every page test of the window with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'window' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 45
+        run: |
+          cargo test --locked -p preck-shell --tests --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed' }
+
       # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
       # ordinary code, and is tested as such: the file of expected controls is read, and a
       # control that lost its name or its type is named. It needs no window.
@@ -1637,7 +1664,8 @@ jobs:
   # It runs (and fails) also when a job before it has failed or was cancelled, so that the check is
   # never left waiting and a skipped part never passes for it.
   windows:
-    name: Windows build and test
+    # A draft's short run reports under another name, so it never counts for the required check.
+    name: ${{ needs.changes.outputs.short == 'true' && 'Windows build and test (draft)' || 'Windows build and test' }}
     needs: [changes, parts]
     # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
     # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
@@ -1654,11 +1682,12 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           BUILD: ${{ needs.changes.outputs.build }}
           REASON: ${{ needs.changes.outputs.reason }}
+          WANTED: ${{ needs.changes.outputs.parts }}
           PARTS: ${{ needs.parts.result }}
         run: |
           echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
           test "$CHANGES" = success
-          if [ "$BUILD" = false ] && [ "$PARTS" = skipped ]; then
+          if [ "$PARTS" = skipped ] && { [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; }; then
             echo "::notice title=Nothing was built::$REASON"
             echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -1685,6 +1714,17 @@ jobs:
           persist-credentials: false
 
       - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      - name: Restore the build cache, second try
+        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache

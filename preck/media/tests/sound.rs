@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The sound of a media process (issue #460): both ends of the pipe, with pretended devices.
-//! Section 8.4 of `docs/design/process-broker.md` names the first four tests.
+//! Section 8.4 of `docs/design/process-broker/454-media-process.md` names the first four tests.
 
 #![cfg(target_os = "linux")]
 

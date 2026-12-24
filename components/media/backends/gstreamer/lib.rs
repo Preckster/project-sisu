@@ -17,6 +17,7 @@ mod render;
 #[cfg(target_os = "linux")]
 mod sound;
 mod source;
+mod track_choice;
 pub mod webrtc;
 
 use std::collections::HashMap;

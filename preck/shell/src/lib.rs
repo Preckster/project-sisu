@@ -141,6 +141,9 @@ pub mod suggest;
 pub mod suggest_view;
 pub mod switch;
 pub mod tab;
+pub mod tab_menu;
+#[cfg(feature = "window")]
+pub mod tab_menu_view;
 pub mod tab_row;
 pub mod title_bar;
 pub mod toolbar;
@@ -159,6 +162,8 @@ pub mod check_box;
 pub mod check_location;
 #[cfg(feature = "window")]
 pub mod check_system_location;
+#[cfg(feature = "window")]
+pub mod content_process;
 #[cfg(feature = "window")]
 pub mod download_manager;
 #[cfg(feature = "window")]

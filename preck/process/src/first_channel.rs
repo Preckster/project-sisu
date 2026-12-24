@@ -138,8 +138,10 @@ mod system {
     const PREFIX: &str = "inherited:";
 
     /// One start at a time. A handle is inheritable only while its own child is being started,
-    /// and a child inherits every handle of this process that is inheritable at that moment; so
-    /// two starts at once would give each child the other's first channels as well.
+    /// and a process that is made with no list inherits every handle of this process that is
+    /// inheritable at that moment. Each child of the launcher is made with a list (issue #1066)
+    /// and a program that the window starts with no inheritance (`start_program`); the lock is
+    /// for a [`Lockdown::start`](crate::Lockdown::start) that does neither.
     static STARTING: Mutex<()> = Mutex::new(());
 
     /// The launcher's side: the three ends that the child is to inherit, until it has them, and

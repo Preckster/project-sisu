@@ -28,11 +28,15 @@ mod linux {
     use std::process::exit;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use ipc_channel::ipc::IpcSharedMemory;
     use preck_process::{
         CONTENT_PROCESS_ARGUMENT, ChildKind, Lockdown, MediaLockdown, enter_with,
         hold_media_paths_only,
     };
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, apply_filter,
+    };
 
     use crate::media_probe::{BEFORE_VARIABLE, FLOOD_DESCRIPTORS, HOLD_THREADS_ARGUMENT, Tries};
 
@@ -55,6 +59,7 @@ mod linux {
                     // As on a system that refuses a user namespace, or has no Landlock.
                     "no-namespace" => refuse(libc::SYS_unshare),
                     "no-landlock" => refuse(libc::SYS_landlock_create_ruleset),
+                    "old-kernel" => refuse_the_noexec_seal(),
                     // A descriptor of `/`, as a program might hold one.
                     "hold-root" => {
                         // SAFETY: a NUL-terminated path.
@@ -81,14 +86,37 @@ mod linux {
 
     /// Make one system call answer `EPERM` from here on.
     fn refuse(call: libc::c_long) {
+        answer(call, Vec::new(), libc::EPERM);
+    }
+
+    /// Answer `memfd_create` with `MFD_NOEXEC_SEAL` as a kernel before Linux 6.3 does, which
+    /// does not know the flag.
+    fn refuse_the_noexec_seal() {
+        let flag = libc::MFD_NOEXEC_SEAL as u64;
+        let with_the_flag = SeccompCondition::new(
+            1,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::MaskedEq(flag),
+            flag,
+        )
+        .expect("a condition");
+        answer(
+            libc::SYS_memfd_create,
+            vec![SeccompRule::new(vec![with_the_flag]).expect("a rule")],
+            libc::EINVAL,
+        );
+    }
+
+    /// Make `call`, where `rules` match (always, with none), answer `error` from here on.
+    fn answer(call: libc::c_long, rules: Vec<SeccompRule>, error: libc::c_int) {
         #[cfg(target_arch = "x86_64")]
         let architecture = seccompiler::TargetArch::x86_64;
         #[cfg(target_arch = "aarch64")]
         let architecture = seccompiler::TargetArch::aarch64;
         let filter = SeccompFilter::new(
-            [(call, Vec::new())].into_iter().collect(),
+            [(call, rules)].into_iter().collect(),
             SeccompAction::Allow,
-            SeccompAction::Errno(libc::EPERM as u32),
+            SeccompAction::Errno(error as u32),
             architecture,
         )
         .expect("a filter");
@@ -383,10 +411,15 @@ mod linux {
             let made = unsafe { libc::memfd_create(c"code".as_ptr(), flags) };
             report.add(name, descriptor(made));
         }
+        // As `ipc-channel` asks: with the seal, and without it where the kernel does not know it.
         // SAFETY: a NUL-terminated name.
-        let file = unsafe {
+        let mut file = unsafe {
             libc::memfd_create(c"frame".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL)
         };
+        if file < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+            // SAFETY: a NUL-terminated name.
+            file = unsafe { libc::memfd_create(c"frame".as_ptr(), libc::MFD_CLOEXEC) };
+        }
         report.add("memfd_create", call(file.into()));
         // SAFETY: `file` was just made.
         report.add(
@@ -411,6 +444,23 @@ mod linux {
                     send.send(1).map_err(io::Error::other)?;
                     receive.recv().map(|_| ()).map_err(io::Error::other)
                 }),
+        );
+        // A block of frames, made and received as the player's are. `ipc-channel` panics where
+        // it cannot make one.
+        let block = std::panic::catch_unwind(|| IpcSharedMemory::from_byte(7, 1 << 20))
+            .map_err(|_| io::Error::other("no block could be made"));
+        report.add(
+            "shared memory",
+            block.and_then(|block| {
+                let (send, receive) = ipc_channel::ipc::channel().map_err(io::Error::other)?;
+                send.send(block).map_err(io::Error::other)?;
+                let block: IpcSharedMemory = receive.recv().map_err(io::Error::other)?;
+                if block.len() == 1 << 20 && block.iter().all(|&byte| byte == 7) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("the block is not what was sent"))
+                }
+            }),
         );
     }
 
@@ -656,7 +706,7 @@ mod linux {
         let Some(when) = &tries.threads_when else {
             return;
         };
-        when.recv().expect("the test says when");
+        let wanted = when.recv().expect("the test says when");
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -670,13 +720,13 @@ mod linux {
         report
             .0
             .push(format!("hard thread limit: {}", limit.rlim_max));
-        // One thread more than the limit: with its own alone the process is then over it, however
-        // many threads other programs end meanwhile. The cap is for a limit that was not set.
+        // One thread more than the limit is enough to be over it; no more than the test asks for,
+        // for where no limit is set.
         // SAFETY: `getuid` takes no arguments.
         let most = if unsafe { libc::getuid() } == 0 {
             0
         } else {
-            limit.rlim_cur.saturating_add(1).min(20_000) as usize
+            limit.rlim_cur.saturating_add(1).min(wanted as u64) as usize
         };
         let mut threads = Vec::new();
         let mut failure = Ok(());

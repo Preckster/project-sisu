@@ -273,12 +273,22 @@ async fn a_part_from_the_middle_of_a_stored_answer_says_where_it_begins() {
 
 #[tokio::test]
 async fn a_part_keeps_its_range_after_a_304() {
-    for (status, content_range) in [
-        (StatusCode::OK, None),
-        (StatusCode::PARTIAL_CONTENT, Some("bytes 0-99/100")),
+    for (status, content_range, range) in [
+        (StatusCode::OK, None, "bytes=50-"),
+        (StatusCode::OK, None, "Bytes=50-"),
+        (
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/100"),
+            "bytes=50-",
+        ),
+        (
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/100"),
+            "Bytes=50-",
+        ),
     ] {
         let cache = HttpCache::new(HttpCacheAssignment::Private);
-        let request = range_request(Some("bytes=50-"));
+        let request = range_request(Some(range));
         let stored = stored_response(status, content_range, whole_body());
         cache.store(&request, &stored).await;
 
