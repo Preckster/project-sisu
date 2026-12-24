@@ -129,6 +129,7 @@ pub fn run(page: &mut Page, now: u64) {
                         words::imported_folder(path.file_name().and_then(|name| name.to_str()));
                     let folder = Item::Folder(Folder {
                         name,
+                        bar: false,
                         added: now,
                         items: parsed.items,
                     });

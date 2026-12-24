@@ -332,6 +332,7 @@ impl Reader {
         if let Some((name, added)) = self.pending.take() {
             self.top().push(Item::Folder(Folder {
                 name,
+                bar: false,
                 added,
                 items: Vec::new(),
             }));
@@ -386,6 +387,7 @@ impl Reader {
         match frame.name {
             Some((name, added)) => parent.push(Item::Folder(Folder {
                 name,
+                bar: false,
                 added,
                 items: frame.items,
             })),
@@ -522,7 +524,7 @@ mod tests {
         bookmarks.add_folder(&[], "Plain", 4);
         let text = write(&bookmarks);
         assert!(
-            text.contains("PERSONAL_TOOLBAR_FOLDER=\\"true\\">Bookmarks bar</H3>"),
+            text.contains("PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>"),
             "{text}"
         );
         assert_eq!(text.matches("PERSONAL_TOOLBAR_FOLDER").count(), 1);
