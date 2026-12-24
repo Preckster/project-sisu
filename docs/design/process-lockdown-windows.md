@@ -943,12 +943,14 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. T
 - **A system font is made from bytes.** The process asks the first process for the file's bytes, as on Linux since #93, and makes the face from them ([process-fonts.md, 4](process-fonts.md#4-windows)). It no longer asks DirectWrite for the system's fonts by name, which opens the font's file and reads the registry. A font whose bytes do not come is not made.
 - **This is so for everybody on Windows**, not only under `--sandbox`: in the browser of one process, too, each system font file in use is read whole into memory and kept until the browser ends.
 - **A font that cannot be opened is left out.** The first process makes each face of a family when it lists it. A face that DirectWrite cannot make, for example because its file is gone or may not be read, is not listed, and its bytes are not sent.
+- **A font whose file is taken away after it was listed** (issue #1183), for example because it is uninstalled while the browser runs: if its bytes were not read yet, they are not sent, a line goes into the log and the text is drawn in the next font. If they were read, `Paint` is given those bytes in place of the file's path. This holds on every system.
 - **The index of a face is part of the font's name** (`LocalFontIdentifier::face_index`). The first process finds it when it lists the fonts, so a content process does not ask DirectWrite for it.
 
 #### How it is shown
 
 - The smoke test under `--sandbox` loads each of its five pages of text twice, with the pieces that are turned on and under the first shape. The text and the picture must be the same to the byte, the page's own rules must hold under the shape, and every content process of the second run must be at untrusted integrity (`preck-headless smoke --sandbox`, checks "drawn the same under the first shape of the token").
 - Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service. One more, with a font collection of the test's own and a maker of faces that fails: such a face is left out and gives no bytes. The failure is the test's: DirectWrite still made the faces of a font whose file had been deleted, so no test reaches the check of DirectWrite's answer itself (`create_face`).
+- `components/fonts/tests/font_file_gone.rs`, on Linux, with the real system font service: a font file is taken away between listing and use, with one process and with several. On Windows, `windows_unreadable_font.rs` takes a file away and requires that there is no handle of it for `Paint`.
 
 #### What this does not show
 
