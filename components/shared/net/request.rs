@@ -16,7 +16,7 @@ use mime::Mime;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericSharedMemory;
+use servo_base::generic_channel::{GenericSharedMemory, RouterGroup};
 use servo_base::id::{PipelineId, WebViewId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::oneshot::Sender as TokioSender;
@@ -51,6 +51,14 @@ static UNREADABLE_LISTENERS: LazyLock<Mutex<FxHashMap<u64, UnreadableHandler>>> 
 pub struct UnreadableReport(Option<u64>);
 
 impl UnreadableReport {
+    /// The group of the router that the channels of this request count against: one for each
+    /// content process (issue #645). The group that routes without one share, if there is nobody
+    /// to tell.
+    pub fn group(&self) -> RouterGroup {
+        self.0
+            .map_or_else(RouterGroup::default, |id| RouterGroup::new(id + 1))
+    }
+
     /// Tell the listener, if there is one.
     pub fn tell(&self, error: &str) {
         let Some(id) = self.0 else {

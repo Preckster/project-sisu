@@ -452,7 +452,7 @@ impl Page {
                 } else {
                     self.form = Some(Form::default());
                     self.menu = None;
-                    self.line = None;
+                    self.say(None);
                     self.focus = Stop::Range(Range::LastHour);
                 }
             },
@@ -464,7 +464,7 @@ impl Page {
             Stop::Box(data) => {
                 if let Some(form) = &mut self.form {
                     form.toggle(data);
-                    self.line = None;
+                    self.say(None);
                 }
             },
             Stop::ClearYes => self.clear_now(),
@@ -521,6 +521,13 @@ impl Page {
         }
     }
 
+    /// Puts other words in the line under the page, or takes it away. "Undo" stands beside
+    /// the line of a deletion and is drawn only with it, so it goes too.
+    fn say(&mut self, line: Option<String>) {
+        self.line = line;
+        self.removed = None;
+    }
+
     /// Closes the form with nothing cleared, and the keyboard goes to the button that opened it.
     fn close_form(&mut self) {
         self.form = None;
@@ -536,7 +543,7 @@ impl Page {
         };
         let data = form.chosen();
         if data.is_empty() {
-            self.line = Some(words::CLEAR_NONE.to_owned());
+            self.say(Some(words::CLEAR_NONE.to_owned()));
             return;
         }
         let range = form.range;
@@ -548,9 +555,8 @@ impl Page {
         }
         let names: Vec<&str> = data.iter().map(|data| data.label()).collect();
         let pages_keep = data.iter().any(|data| data.held_by_pages());
-        self.line = Some(words::cleared(&names, pages_keep));
         // What was deleted a moment ago must not come back after this.
-        self.removed = None;
+        self.say(Some(words::cleared(&names, pages_keep)));
         self.clear = Some(Request { range, since, data });
         self.close_form();
     }
@@ -956,6 +962,16 @@ mod tests {
         tick(&mut page, Data::Cache);
         page.click(Stop::ClearYes);
         assert!(page.removed.is_none());
+        assert!(!page.stops().contains(&Stop::Undo));
+    }
+
+    #[test]
+    fn opening_the_form_takes_away_the_line_and_its_undo() {
+        let mut page = page();
+        page.click(Stop::Delete("https://example.org/a".to_owned()));
+        page.click(Stop::ClearOpen);
+        page.click(Stop::ClearCancel);
+        assert_eq!(page.line, None);
         assert!(!page.stops().contains(&Stop::Undo));
     }
 

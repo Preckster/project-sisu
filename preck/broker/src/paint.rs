@@ -352,10 +352,11 @@ pub(crate) fn gate(
     let (queue, queued) = unbounded();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
+    let group = record.router_group();
     let api = {
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
-        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), move |message| {
+        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
             if carries_channels(&message) &&
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {

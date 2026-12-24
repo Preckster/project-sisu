@@ -139,6 +139,8 @@ use paint_api::{
     WebRenderExternalImageIdManager,
 };
 use pixels::ImageCodec;
+#[cfg(feature = "multiprocess")]
+use preck_media::MediaProcessRequest;
 use profile_traits::mem::ProfilerMsg;
 use profile_traits::{mem, time};
 use rand::rngs::SmallRng;
@@ -202,6 +204,8 @@ use crate::browsingcontext::{
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::{EventLoop, place_page};
 use crate::left_page::left_page_to_discard;
+#[cfg(feature = "multiprocess")]
+use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
@@ -333,6 +337,19 @@ struct SharedWorkerChannels {
     script_to_constellation: ScriptToConstellationSender,
 }
 
+/// Whether a browsing context shows the document of this pipeline.
+fn is_shown(
+    pipelines: &FxHashMap<PipelineId, Pipeline>,
+    browsing_contexts: &FxHashMap<BrowsingContextId, BrowsingContext>,
+    pipeline_id: PipelineId,
+) -> bool {
+    pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+        browsing_contexts
+            .get(&pipeline.browsing_context_id)
+            .is_some_and(|context| context.pipeline_id == pipeline_id)
+    })
+}
+
 /// The `Constellation` itself. In the servo browser, there is one
 /// constellation, which maintains all of the browser global data.
 /// In embedded applications, there may be more than one constellation,
@@ -352,6 +369,17 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// What content processes say about their media processes, through their gates.
+    #[cfg(feature = "multiprocess")]
+    media_receiver: RoutedReceiver<MediaProcessRequest>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_ipc_sender: GenericSender<MediaProcessRequest>,
+    /// Where it is `None`, content processes are given no media process.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_process: Option<MediaProcessSetup>,
+    #[cfg(feature = "multiprocess")]
+    media_processes: MediaProcesses,
 
     /// A [`Vec`] of all [`EventLoop`]s that have been created for this [`Constellation`].
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
@@ -589,9 +617,8 @@ pub struct Constellation<STF, SWF> {
     /// Pipeline ID of the active media session.
     active_media_session: Option<PipelineId>,
 
-    /// Aggregate screen wake lock count across all webviews. The provider is notified
-    /// only when this transitions 0→1 (acquire) or N→0 (release).
-    screen_wake_lock_count: u32,
+    /// The pages that hold a screen wake lock. The system is kept awake while there is one.
+    screen_wake_lock_holders: HashSet<PipelineId>,
 
     /// Provider for OS-level screen wake lock acquisition and release.
     wake_lock_provider: Box<dyn WakeLockDelegate>,
@@ -709,6 +736,10 @@ pub struct InitialConstellationState {
 
     /// The wake lock provider for acquiring and releasing OS-level screen wake locks.
     pub wake_lock_provider: Box<dyn WakeLockDelegate>,
+
+    /// What media processes are started with, if content processes are to have them.
+    #[cfg(feature = "multiprocess")]
+    pub media_process: Option<MediaProcessSetup>,
 }
 
 /// The number of warnings to include in each crash report.
@@ -740,6 +771,12 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+
+                #[cfg(feature = "multiprocess")]
+                let (media_ipc_sender, media_ipc_receiver) =
+                    generic_channel::channel().expect("ipc channel failure");
+                #[cfg(feature = "multiprocess")]
+                let media_receiver = media_ipc_receiver.route_preserving_errors();
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -809,6 +846,14 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    media_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_process: state.media_process,
+                    #[cfg(feature = "multiprocess")]
+                    media_processes: Default::default(),
                     script_sender: script_ipc_sender,
                     background_hang_monitor_sender: background_hang_monitor_ipc_sender,
                     background_hang_monitor_receiver,
@@ -872,7 +917,7 @@ where
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
                     active_media_session: None,
-                    screen_wake_lock_count: 0,
+                    screen_wake_lock_holders: HashSet::new(),
                     wake_lock_provider: state.wake_lock_provider,
                     #[cfg(feature = "multiprocess")]
                     broken_image_icon_data: broken_image_icon_data.clone(),
@@ -1349,6 +1394,8 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            #[cfg(feature = "multiprocess")]
+            MediaProcess(MediaProcessRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1375,6 +1422,11 @@ where
         sel.recv(&self.shared_worker_exit_receiver);
         sel.recv(&self.private_sw_manager_receiver);
 
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.media_receiver);
+
+        // The lifelines of the processes come after the receivers above.
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1414,9 +1466,14 @@ where
                     .recv(&self.private_sw_manager_receiver)
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
+                #[cfg(feature = "multiprocess")]
+                7 => oper
+                    .recv(&self.media_receiver)
+                    .expect("Unexpected media process channel panic in constellation")
+                    .map(Request::MediaProcess),
                 _ => {
                     // A process has ended and has been collected.
-                    let process_index = index - 7;
+                    let process_index = index - FIRST_LIFELINE;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
                     Ok(Request::RemoveProcess(process_index))
@@ -1452,6 +1509,8 @@ where
             Request::PipelineNamespace(message) => {
                 self.handle_request_for_pipeline_namespace(message)
             },
+            #[cfg(feature = "multiprocess")]
+            Request::MediaProcess(message) => self.handle_media_process_request(message),
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1466,6 +1525,7 @@ where
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
                 {
+                    self.media_processes.end(event_loop_id);
                     self.handle_event_loop_lost(
                         event_loop_id,
                         "The content process of this page ended unexpectedly".to_string(),
@@ -1474,6 +1534,42 @@ where
             },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
+        }
+    }
+
+    /// A content process asks for a media process, or says that its own is of no more use. The
+    /// gate has written the event loop and the number (check 19).
+    #[cfg(feature = "multiprocess")]
+    fn handle_media_process_request(&mut self, request: MediaProcessRequest) {
+        match request {
+            MediaProcessRequest::Start {
+                event_loop,
+                number,
+                reply,
+            } => {
+                let record = self
+                    .event_loops
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|live| Some(live.id()) == event_loop)
+                    .and_then(|live| live.process_record().cloned());
+                match (event_loop, record, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(setup)) => {
+                        let registry = setup.registry.clone();
+                        self.media_processes
+                            .start(event_loop, number, record, registry, reply)
+                    },
+                    // The content process is gone meanwhile.
+                    _ => {
+                        let _ = reply.send(None);
+                    },
+                }
+            },
+            MediaProcessRequest::Lost { event_loop, .. } => {
+                if let Some(event_loop) = event_loop {
+                    self.media_processes.end(event_loop);
+                }
+            },
         }
     }
 
@@ -2403,24 +2499,10 @@ where
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count += 1;
-                    if self.screen_wake_lock_count == 1 &&
-                        let Err(e) = self.wake_lock_provider.acquire(type_)
-                    {
-                        warn!("Failed to acquire screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.acquire_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::ReleaseWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count = self.screen_wake_lock_count.saturating_sub(1);
-                    if self.screen_wake_lock_count == 0 &&
-                        let Err(e) = self.wake_lock_provider.release(type_)
-                    {
-                        warn!("Failed to release screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.release_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(tuple) => {
                 let browsing_context_id = match self.pipelines.get(&source_pipeline_id) {
@@ -3834,6 +3916,8 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        // Also here: a page that is being closed may still have asked for a lock.
+        self.release_screen_wake_lock(pipeline_id);
         self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
@@ -4066,7 +4150,6 @@ where
             replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
             new_browsing_context_info: None,
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::History,
         });
@@ -4328,7 +4411,6 @@ where
                 upgrade_insecure_navigations_set: HashSet::new(),
             }),
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
         });
@@ -4714,6 +4796,9 @@ where
             name,
         );
 
+        // A new address for a frame that history is loading again ends the whole traversal: the
+        // new page follows the ones that are shown.
+        let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             warn!("Could not find WebView for script-loaded iframe: ({webview_id:?})");
             return;
@@ -4733,13 +4818,13 @@ where
             // Browsing context for iframe already exists.
             new_browsing_context_info: None,
             viewport_details: load_info.viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Page(None),
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
         }
+        self.close_ended_pipelines(webview_id, ended_pipelines);
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -5333,7 +5418,6 @@ where
             replace: None,
             new_browsing_context_info: Some(new_browsing_context_info),
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
         });
@@ -5557,14 +5641,13 @@ where
                     None,
                 );
 
+                // An address given while history loads the tab's page again ends that traversal:
+                // the new page follows the one that is shown.
+                let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
+
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     let superseded_pending_changes =
                         webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-                    let history_distance = superseded_pending_changes
-                        .iter()
-                        .map(|change| change.history_distance)
-                        .find(|distance| *distance != 0)
-                        .unwrap_or(0);
                     webview.add_pending_change(SessionHistoryChange {
                         webview_id,
                         browsing_context_id,
@@ -5573,10 +5656,7 @@ where
                         // `load_url` is always invoked on an existing browsing context.
                         new_browsing_context_info: None,
                         viewport_details,
-                        entry_behind: superseded_pending_changes
-                            .iter()
-                            .find_map(SessionHistoryChange::entry_behind_replacement),
-                        history_distance,
+                        history_distance: 0,
                         asked_by,
                     });
                     // Closed only now: with no change pending, a waiting screenshot would be
@@ -5584,6 +5664,7 @@ where
                     for change in superseded_pending_changes {
                         self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
                     }
+                    self.close_ended_pipelines(webview_id, ended_pipelines);
                 } else {
                     warn!("Could not find WebView for URL load: ({webview_id:?})");
                 }
@@ -5767,7 +5848,7 @@ where
 
         // A traversal ends a pending load, which leaves the history on the entry of the document
         // that is shown. From there it goes to the entry that was asked for.
-        let (distance, pipelines_to_close) = self.end_pending_load(webview_id);
+        let (distance, pipelines_to_close) = self.end_pending_load(webview_id, top_level);
         let distance_to_go = distance + delta;
         let pipelines_awaiting_activation = if distance_to_go == 0 {
             Default::default()
@@ -5777,9 +5858,7 @@ where
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for change in &mut webview.pending_changes {
-                if change.browsing_context_id == top_level &&
-                    pipelines_awaiting_activation.contains(&change.new_pipeline_id)
-                {
+                if pipelines_awaiting_activation.contains(&change.new_pipeline_id) {
                     change.history_distance = distance_to_go;
                 }
             }
@@ -5965,11 +6044,51 @@ where
         pipelines_awaiting_activation
     }
 
-    /// End the load of a tab that is still pending, if there is one, and move the history back to
-    /// the entry of the document that the tab shows. Returns how far it was from there, and the
-    /// pipelines of the ended load, which the caller closes. A tab whose first page has not come
-    /// has no document to go back to, and is left alone.
-    fn end_pending_load(&mut self, webview_id: WebViewId) -> (isize, Vec<PipelineId>) {
+    /// A new load is about to take the place of what is pending for `browsing_context_id`. If
+    /// that is a document that history loads again, the traversal ends and the history moves back
+    /// to the entry it was on before, so that the new document follows the ones shown there.
+    /// Returns the pipelines of the ended loads, which the caller closes.
+    ///
+    /// A frame of the traversal that has already arrived is taken back with the others, because
+    /// one place in the history covers all frames: it leaves the page from history and shows the
+    /// earlier one again, loading it if it was not kept. The same goes for a frame whose document
+    /// was still alive, and for an entry that the page pushed, which gets a second `popstate`.
+    ///
+    /// A new address for a frame does not end a traversal that also loads the tab's own page: a
+    /// page cannot cancel the person's way back. Only the load of the frame is replaced then.
+    fn end_replaced_traversal(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<PipelineId> {
+        let replaces_traversal = self.webviews.get(&webview_id).is_some_and(|webview| {
+            let top_level = BrowsingContextId::from(webview_id);
+            let is_loaded_again = |context: BrowsingContextId| {
+                webview.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == context && change.history_distance != 0
+                })
+            };
+            is_loaded_again(browsing_context_id) &&
+                (browsing_context_id == top_level || !is_loaded_again(top_level))
+        });
+        if !replaces_traversal {
+            return Default::default();
+        }
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id, browsing_context_id);
+        self.notify_history_changed(webview_id);
+        self.set_frame_tree_for_webview(webview_id);
+        pipelines_to_close
+    }
+
+    /// End the load of a browsing context that is still pending, if there is one, and move the
+    /// history back to the entry of the documents that are shown. Returns how far it was from
+    /// there, and the pipelines of the ended loads, which the caller closes. A tab whose first
+    /// page has not come has no document to go back to, and is left alone.
+    fn end_pending_load(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+    ) -> (isize, Vec<PipelineId>) {
         let top_level = BrowsingContextId::from(webview_id);
         if !self.browsing_contexts.contains_key(&top_level) {
             return Default::default();
@@ -5977,7 +6096,7 @@ where
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return Default::default();
         };
-        let changes = webview.remove_pending_changes_for_browsing_context_id(top_level);
+        let changes = webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
         let distance = changes
             .iter()
             .map(|change| change.history_distance)
@@ -6214,7 +6333,6 @@ where
                     // Browsing context must exist at this point.
                     new_browsing_context_info: None,
                     viewport_details,
-                    entry_behind: None,
                     history_distance: 0,
                     asked_by: LoadAskedBy::History,
                 });
@@ -6371,8 +6489,8 @@ where
     }
 
     /// The document of `pipeline_id` added an entry to the history. Only a page that is shown
-    /// runs scripts and follows links, so the history is now on an entry of the shown document,
-    /// wherever a pending traversal had moved it.
+    /// runs scripts and follows links, so the history is now on an entry of the shown documents,
+    /// wherever a pending traversal of the tab or of a frame had moved it.
     fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
         let Some(webview_id) = self
             .pipelines
@@ -6381,13 +6499,9 @@ where
         else {
             return;
         };
-        let top_level = BrowsingContextId::from(webview_id);
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for change in &mut webview.pending_changes {
-                if change.browsing_context_id == top_level {
-                    change.history_distance = 0;
-                    change.entry_behind = None;
-                }
+                change.history_distance = 0;
             }
         }
     }
@@ -6446,7 +6560,8 @@ where
         };
 
         // What is pending ends, and the page that is shown is loaded again.
-        let (_, pipelines_to_close) = self.end_pending_load(webview_id);
+        let (_, pipelines_to_close) =
+            self.end_pending_load(webview_id, BrowsingContextId::from(webview_id));
         if !pipelines_to_close.is_empty() {
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
@@ -6896,11 +7011,42 @@ where
             return;
         }
 
+        let mut pipeline_ids = Vec::new();
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
                 pipeline.send_webview_hidden(hidden);
+                pipeline_ids.push(pipeline.id);
             }
+        }
+
+        // The pages release their locks themselves. A page that is busy does so late, and
+        // must not keep the screen on until then.
+        if hidden {
+            for pipeline_id in pipeline_ids {
+                self.release_screen_wake_lock(pipeline_id);
+            }
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.pipelines.contains_key(&pipeline_id) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
+            self.screen_wake_lock_holders.len() == 1 &&
+            let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
+        {
+            warn!("Failed to acquire screen wake lock: {e}");
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    fn release_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.screen_wake_lock_holders.remove(&pipeline_id) &&
+            self.screen_wake_lock_holders.is_empty() &&
+            let Err(e) = self.wake_lock_provider.release(WakeLockType::Screen)
+        {
+            warn!("Failed to release screen wake lock: {e}");
         }
     }
 
@@ -7105,17 +7251,18 @@ where
 
                     match replace_reloader {
                         NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
-                        NeedsToReload::Yes(..) => (None, None),
+                        // The page shown until now stays if the history holds it.
+                        NeedsToReload::Yes(..) => (
+                            (!webview.session_history.holds(old_pipeline_id))
+                                .then(|| vec![old_pipeline_id]),
+                            None,
+                        ),
                     }
                 } else {
-                    let past_entry = change
-                        .entry_behind
-                        .unwrap_or(NeedsToReload::No(old_pipeline_id));
-                    let kept_pipeline_id = past_entry.alive_pipeline_id();
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: past_entry,
+                        old_reloader: NeedsToReload::No(old_pipeline_id),
                     };
 
                     let mut pipelines_to_close = vec![];
@@ -7126,13 +7273,18 @@ where
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
                                 // A traversal that has to load a document again moves the
-                                // history before that document is there. A navigation in that
-                                // time finds the page still shown among the future entries. It
-                                // stays open only if it is the page of the new past entry: an
-                                // address typed during a traversal of the whole tab follows the
-                                // entry that the history is on instead.
+                                // history before that document is there. A navigation elsewhere
+                                // in that time finds the page still shown among the future
+                                // entries. It is closed when the one from history takes its
+                                // place. The one that this load replaces is held by the new past
+                                // entry, so it stays too.
                                 if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
-                                    Some(pipeline_id) != kept_pipeline_id
+                                    pipeline_id != old_pipeline_id &&
+                                    !is_shown(
+                                        &self.pipelines,
+                                        &self.browsing_contexts,
+                                        pipeline_id,
+                                    )
                                 {
                                     pipelines_to_close.push(pipeline_id);
                                 }
@@ -7281,12 +7433,7 @@ where
             // A traversal that has to load a document again moves the history before that
             // document is there. Until then the frame goes on showing the page it had, which
             // counts as a future or past entry already. It is trimmed when the new one activates.
-            let shown = self.pipelines.get(&evicted_id).is_some_and(|pipeline| {
-                self.browsing_contexts
-                    .get(&pipeline.browsing_context_id)
-                    .is_some_and(|context| context.pipeline_id == evicted_id)
-            });
-            if shown {
+            if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
@@ -7744,6 +7891,9 @@ where
         for child_browsing_context in &browsing_contexts_to_close {
             self.close_browsing_context(webview_id, *child_browsing_context);
         }
+
+        // The page holds no lock from now on, also if it is busy and releases late.
+        self.release_screen_wake_lock(pipeline_id);
 
         // Note, we don't remove the pipeline now, we wait for the message to come back from
         // the pipeline.

@@ -6,6 +6,8 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+#[cfg(feature = "multiprocess")]
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -31,6 +33,10 @@ use paint::{InitialPaintState, Paint};
 pub use paint_api::rendering_context::RenderingContext;
 use paint_api::{CrossProcessPaintApi, PaintMessage, PaintProxy};
 use pixels::{DefaultImageCodec, ImageCodec};
+#[cfg(feature = "multiprocess")]
+use preck_media::{Channels, MediaProcessRequest, RemoteBackend, Starter, Timeouts};
+#[cfg(feature = "multiprocess")]
+use preck_process::{ChildKind, Lockdown};
 use profile::{mem as profile_mem, time as profile_time};
 use profile_traits::mem::MemoryReportResult;
 #[cfg(feature = "multiprocess")]
@@ -42,9 +48,9 @@ use script::JSEngineSetup;
 use script::ServiceWorkerManager;
 #[cfg(feature = "multiprocess")]
 use servo_background_hang_monitor::HangMonitorRegister;
-#[cfg(feature = "bluetooth")]
+#[cfg(any(feature = "bluetooth", feature = "multiprocess"))]
 use servo_base::generic_channel::GenericSender;
-use servo_base::generic_channel::{GenericCallback, RoutedReceiver, SendError};
+use servo_base::generic_channel::{self, GenericCallback, RoutedReceiver, SendError};
 pub use servo_base::id::WebViewId;
 use servo_base::id::{EMBEDDER_PIPELINE_NAMESPACE_ID, PipelineId, PipelineNamespace};
 #[cfg(feature = "bluetooth")]
@@ -62,6 +68,8 @@ use servo_constellation::{
 };
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
+#[cfg(feature = "multiprocess")]
+use servo_constellation::{MediaProcessContent, MediaProcessInfo, MediaProcessSetup};
 use servo_constellation_traits::EmbedderToConstellationMessage;
 #[cfg(feature = "multiprocess")]
 use servo_constellation_traits::ScriptToConstellationSender;
@@ -136,6 +144,51 @@ mod media_platform {
     pub fn init() {
         ServoMedia::init::<GStreamerBackend>();
     }
+
+    /// What the first process makes before any media process: the registry, by way of the
+    /// library's scanner, and the table of `canPlayType`. No plug-in is loaded into it.
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        let (containers, codecs) = servo_media_gstreamer::type_table_without_loading()?;
+        let registry = registry_path().ok_or("the media library's registry is not there")?;
+        Ok(servo_constellation::MediaProcessSetup {
+            types: preck_media::TypeTable { containers, codecs },
+            registry,
+        })
+    }
+
+    /// Where the library keeps its registry: where the user's environment says, or in the
+    /// user's cache directory.
+    #[cfg(feature = "multiprocess")]
+    fn registry_path() -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+
+        let variable = |name| std::env::var_os(name).map(PathBuf::from);
+        let path = variable("GST_REGISTRY_1_0")
+            .or_else(|| variable("GST_REGISTRY"))
+            .or_else(|| {
+                let cache = variable("XDG_CACHE_HOME")
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| Some(variable("HOME")?.join(".cache")))?;
+                Some(cache.join(format!(
+                    "gstreamer-1.0/registry.{}.bin",
+                    std::env::consts::ARCH
+                )))
+            })?;
+        path.is_file().then_some(path)
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        servo_media_gstreamer::load_for_media_process()
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        use servo_media::BackendInit;
+
+        Some(GStreamerBackend::init())
+    }
 }
 
 #[cfg(target_env = "ohos")]
@@ -145,6 +198,21 @@ mod media_platform {
     use super::ServoMedia;
     pub fn init() {
         ServoMedia::init::<OhosBackend>();
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        None
     }
 }
 
@@ -156,6 +224,21 @@ mod media_platform {
     use super::ServoMedia;
     pub fn init() {
         ServoMedia::init::<servo_media_dummy::DummyBackend>();
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        None
     }
 }
 
@@ -1044,10 +1127,13 @@ impl Servo {
         // standard error: the default log level shows errors only, and this is not one.
         if opts.multiprocess && opts.sandbox {
             let mut off = opts.off_in_locked_down_content_processes();
-            off.push(
-                "media (no audio or video is decoded in a content process; a media element \
-                 gets an error event at once)",
-            );
+            // With the preference, media plays in a process of its own (issue #460).
+            if !(cfg!(target_os = "linux") && pref!(media_process_enabled)) {
+                off.push(
+                    "media (no audio or video is decoded in a content process; a media \
+                     element gets an error event at once)",
+                );
+            }
             eprintln!(
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
@@ -1177,6 +1263,7 @@ impl Servo {
             private_session_threads.clone(),
             new_private_session_threads,
             builder.image_decoder,
+            builder.wake_lock_delegate,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
@@ -1436,6 +1523,7 @@ fn create_constellation(
     private_session_threads: PrivateSessionThreads,
     new_private_session_threads: NewPrivateSessionThreads,
     image_codec: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1480,8 +1568,10 @@ fn create_constellation(
         async_runtime,
         privileged_urls,
         connection_is_direct: net::door::configured_as_direct(),
-        wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        wake_lock_provider: wake_lock_delegate,
         image_codec,
+        #[cfg(feature = "multiprocess")]
+        media_process: media_process_setup(),
     };
 
     let layout_factory = Arc::new(LayoutFactoryImpl());
@@ -1544,11 +1634,114 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// not there (issue #454). Upstream Servo starts the library in every content process; where media
 /// decoding should live is in `docs/design/process-broker.md` (section 8).
 #[cfg(feature = "multiprocess")]
-fn init_media_in_content_process() {
-    if opts::get().sandbox {
+fn init_media_in_content_process(media: Option<MediaProcessInfo>) {
+    if let Some(media) = media {
+        // The players run in a media process, which the first process starts at the first one.
+        let requests = Mutex::new(media.requests);
+        ServoMedia::init_with_backend(move || {
+            use servo_media::BackendInit;
+
+            Box::new(RemoteBackend::starting(
+                Arc::new(FirstProcessStarter(Mutex::new(
+                    requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone(),
+                ))),
+                media.types.clone(),
+                servo_media_dummy::DummyBackend::init(),
+                Timeouts::default(),
+            ))
+        });
+    } else if opts::get().sandbox {
         ServoMedia::init::<servo_media_dummy::DummyBackend>();
     } else {
         media_platform::init();
+    }
+}
+
+/// Asks the first process for this process's media processes.
+#[cfg(feature = "multiprocess")]
+struct FirstProcessStarter(Mutex<GenericSender<MediaProcessRequest>>);
+
+#[cfg(feature = "multiprocess")]
+impl FirstProcessStarter {
+    fn send(&self, request: MediaProcessRequest) -> Option<()> {
+        let requests = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.send(request).ok()
+    }
+}
+
+#[cfg(feature = "multiprocess")]
+impl Starter for FirstProcessStarter {
+    fn start(&self) -> Option<Channels> {
+        let (reply, answer) = generic_channel::channel()?;
+        // The first process writes which event loop this is and which media process.
+        self.send(MediaProcessRequest::Start {
+            event_loop: None,
+            number: 0,
+            reply,
+        })?;
+        let (to_media, from_media) = answer.recv().ok().flatten()?;
+        Some((to_media, from_media.into_ipc()?))
+    }
+
+    fn lost(&self) {
+        let _ = self.send(MediaProcessRequest::Lost {
+            event_loop: None,
+            number: 0,
+        });
+    }
+}
+
+/// What media processes are started with, if this browser is to have them: the preference, a
+/// content process of its own that is locked down, and a system that has the media process's
+/// lockdown. `None` leaves content processes without media, as before.
+#[cfg(feature = "multiprocess")]
+fn media_process_setup() -> Option<MediaProcessSetup> {
+    let opts = opts::get();
+    // The systems that `media_lockdown` in the constellation has a lockdown for.
+    let has_lockdown = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if !(has_lockdown && opts.multiprocess && opts.sandbox && pref!(media_process_enabled)) {
+        return None;
+    }
+    let setup = media_platform::media_process_setup();
+    if let Err(error) = &setup {
+        log::warn!("No media process: {error}");
+    }
+    setup.ok()
+}
+
+/// How a media process locks itself down: the media library and its plug-ins are loaded first,
+/// while the process has one thread and has been sent nothing.
+#[cfg(feature = "multiprocess")]
+struct LoadThenLock(Arc<dyn Lockdown>);
+
+#[cfg(feature = "multiprocess")]
+impl Lockdown for LoadThenLock {
+    fn enter(&self, kind: ChildKind) -> std::io::Result<()> {
+        if kind == ChildKind::Media {
+            media_platform::load_for_media_process().map_err(std::io::Error::other)?;
+        }
+        self.0.enter(kind)
+    }
+}
+
+/// Serve the players of one content process until it closes the channel.
+#[cfg(feature = "multiprocess")]
+fn run_media_process(content: MediaProcessContent) {
+    let _ = env_logger::try_init();
+    match media_platform::media_process_backend() {
+        Some(backend) => preck_media::serve(
+            &*backend,
+            content.from_content,
+            content.to_content,
+            Default::default(),
+        ),
+        None => log::error!("This build has no media library for a media process"),
     }
 }
 
@@ -1574,12 +1767,15 @@ impl Default for ContentProcessParameters {
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
-    let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
+    let lockdown = preck_process::lockdown_for_this_system()
+        .map(|lockdown| Arc::new(LoadThenLock(lockdown)) as Arc<dyn Lockdown>);
+    let bootstrap = preck_process::enter_with::<UnprivilegedContent>(token, lockdown.as_deref())
         .expect("Failed to start this process as a content process.");
     opts::initialize_options(bootstrap.payload().opts());
     prefs::set(bootstrap.payload().prefs().clone());
 
-    let _js_engine_setup = script::init();
+    // A media process runs no script.
+    let _js_engine_setup = (bootstrap.kind() != ChildKind::Media).then(script::init);
 
     // Tell the constellation that this process is up. If the process does not get this far it
     // ends, and the constellation sees that the channel is closed.
@@ -1588,8 +1784,8 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
         .expect("Failed to tell the constellation that this content process has started.");
 
     match unprivileged_content {
-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
-            init_media_in_content_process();
+        UnprivilegedContent::ScriptEventLoop(mut new_event_loop_info) => {
+            init_media_in_content_process(new_event_loop_info.media.take());
 
             set_logger(
                 new_event_loop_info
@@ -1642,7 +1838,8 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
             FetchThread::exit();
         },
         UnprivilegedContent::SharedWorker(content) => {
-            init_media_in_content_process();
+            // A shared worker manager is given no media process.
+            init_media_in_content_process(None);
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
                     parameters.image_decoder,
@@ -1652,6 +1849,7 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
                 .expect("Failed to join on the shared worker manager thread.");
             FetchThread::exit();
         },
+        UnprivilegedContent::Media(content) => run_media_process(content),
     }
 }
 
@@ -1672,6 +1870,7 @@ pub struct ServoBuilder {
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
     image_decoder: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 }
 
 impl Default for ServoBuilder {
@@ -1682,6 +1881,7 @@ impl Default for ServoBuilder {
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
             image_decoder: Arc::new(DefaultImageCodec),
+            wake_lock_delegate: Box::new(DefaultWakeLockDelegate),
         }
     }
 }
@@ -1715,6 +1915,13 @@ impl ServoBuilder {
     /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
     pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
         self.image_decoder = image_decoder;
+        self
+    }
+
+    /// Set what keeps the system awake while a page holds a screen wake lock. The default
+    /// does nothing.
+    pub fn wake_lock_delegate(mut self, wake_lock_delegate: Box<dyn WakeLockDelegate>) -> Self {
+        self.wake_lock_delegate = wake_lock_delegate;
         self
     }
 }
