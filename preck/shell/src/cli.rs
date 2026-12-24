@@ -71,6 +71,12 @@ Options:
                        coordinates as three decimals, and the page, told nothing while Settings
                        is in front of it, is told the place when Back shows it again. Needs
                        --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing       Open two pages of the program's own and type in the address field, one
+                       character at a time, with a bookmark and open tabs to suggest. Nothing may
+                       be sent while typing; the automated checks watch that with strace. Needs
+                       --profile DIR. Exit code 0 only if every step did what it should.
+  --check-typing-enter TEXT
+                       With --check-typing: at the end, type TEXT and press Enter.
   --screenshot FILE    Save a PNG of the window to FILE and exit, once the page has loaded (with
                        --check: once the check has finished, and also one PNG for each control
                        that has the keyboard, named for it: shell.png gives shell-back.png).
@@ -132,6 +138,10 @@ pub struct Options {
     /// (`check_tabs.rs`).
     pub check_tabs: bool,
     pub check_tabs_again: bool,
+    /// Run the page test of typing in the address field (`check_typing.rs`), and, as its
+    /// control, send this text with Enter at the end.
+    pub check_typing: bool,
+    pub check_typing_enter: Option<String>,
     pub screenshot: Option<PathBuf>,
     /// With a screenshot of a page: wait until a notification is shown before taking it (issue
     /// #333).
@@ -175,6 +185,8 @@ impl Default for Options {
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
+            check_typing: false,
+            check_typing_enter: None,
             screenshot: None,
             after_notification: false,
             stats: false,
@@ -204,6 +216,7 @@ impl Options {
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
+            self.check_typing ||
             self.check_downloads ||
             self.check_place
     }
@@ -229,6 +242,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-start-pages" => options.check_start_pages = true,
             "--check-tabs" => options.check_tabs = true,
             "--check-tabs-again" => options.check_tabs_again = true,
+            "--check-typing" => options.check_typing = true,
+            "--check-typing-enter" => {
+                let text = args.next().ok_or("--check-typing-enter needs a text")?;
+                options.check_typing_enter = Some(text);
+            },
             "--check-downloads" => options.check_downloads = true,
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
@@ -336,6 +354,34 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 "--check-tabs and --check-tabs-again keep the tabs in a profile: give \
                  --profile DIR"
                     .to_string(),
+            );
+        }
+    }
+    if options.check_typing_enter.is_some() && !options.check_typing {
+        return Err("--check-typing-enter is a part of --check-typing".to_string());
+    }
+    if options.check_typing {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_downloads ||
+            options.check_place ||
+            options.check_location ||
+            options.check_system_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-typing opens its own pages, and runs alone: leave the address and the \
+                 other checks out"
+                    .to_string(),
+            );
+        }
+        if options.profile.is_none() {
+            return Err(
+                "--check-typing keeps its bookmark in a profile: give --profile DIR".to_string(),
             );
         }
     }
