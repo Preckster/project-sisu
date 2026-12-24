@@ -546,12 +546,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             colours: options.colours,
             palette: options.palette,
             multiprocess: options.multiprocess,
+            software: options.software,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
-                 --lists, --colours, --palette, --system-title-bar and --multiprocess"
+                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
                     .to_string(),
             );
         }
@@ -832,6 +833,8 @@ mod tests {
         assert!(options.check_smooth && options.has_time_limit());
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(parse_all(&["--check-smooth"]).is_ok());
+        // To compare the two renderers on one computer.
+        assert!(parse_all(&["--check-smooth", "--software"]).is_ok());
         for other in [
             &["--check"][..],
             &["--welcome"],

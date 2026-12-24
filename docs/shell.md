@@ -314,9 +314,9 @@ On your own computer, from the folder of a download or build, run `.\preck-shell
 It scrolls a page for ten seconds with the wheel's steps, opens and closes a tab and the menu twenty times each, prints a report and ends.
 Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws, the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
 
-What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
+What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four; with `wgpu` it is the time until the picture is handed over, which can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
 
-First figures, from a release build on a GitHub Linux runner (4 cores, no graphics card: the processor draws both the page and the window). They were measured before wheel steps glided (issue #1222). Times are in milliseconds, median / slowest 1%.
+First figures, from a release build on a GitHub Linux runner (4 cores, no graphics card: the processor draws both the page and the window). They were measured before wheel steps glided (issue #1222) and before the window was drawn with `wgpu` (#1283). Times are in milliseconds, median / slowest 1%.
 
 | Linux, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
 |---|---|---|---|
@@ -332,7 +332,7 @@ First figures, from a release build on a GitHub Linux runner (4 cores, no graphi
 | opening and closing a tab | 55.2 / 30.8 | 30.8 / 61.9 | 7.9 / 248.6 |
 | opening and closing the menu | 61.5 / 11.4 | 41.4 / 40.0 | 10.7 / 180.4 |
 
-What costs most is the window's own drawing, at every size; it grows with the number of pixels. The copy is small.
+What cost most was the window's own drawing with `tiny-skia`, at every size; it grew with the number of pixels. The copy was small.
 
 ### The content blocker (issue #248)
 
