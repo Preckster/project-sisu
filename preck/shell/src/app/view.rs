@@ -623,10 +623,7 @@ impl App {
             bars = bars.push(bar_rule(paint));
         }
         // Both bars run from edge to edge under the toolbar; the room round the page is the page's.
-        let below = container(page)
-            .padding(look::GAP)
-            .width(Fill)
-            .height(Fill);
+        let below = container(page).padding(look::GAP).width(Fill).height(Fill);
         let window: Element<'_, Message> =
             column![strip, toolbar, bar_rule(paint), bars, below].into();
         let edge = self.window_edge();
@@ -681,13 +678,7 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
-    with_hint(
-        paint,
-        command,
-        face.style(paint.button()),
-        enabled,
-        focused,
-    )
+    with_hint(paint, command, face.style(paint.button()), enabled, focused)
 }
 
 fn with_hint(
