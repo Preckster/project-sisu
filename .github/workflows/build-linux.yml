@@ -724,15 +724,12 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-headless
-
-      # What `smoke --sandbox` expects of an engine that writes no machine code (Boa,
-      # docs/design/process-lockdown-windows.md, 5.15): no other check builds this feature.
-      - name: Unit tests of preck-headless for an engine without machine code (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-headless --features engine-makes-no-machine-code
+        # The second command is for what `smoke --sandbox` expects of an engine that writes no
+        # machine code (Boa, docs/design/process-lockdown-windows.md, 5.15): no other check
+        # builds that feature.
+        run: |
+          cargo test --locked -p preck-headless
+          cargo test --locked -p preck-headless --features engine-makes-no-machine-code
 
       # The check that nothing in a content process maps executable memory (issue #40,
       # docs/design/boa-swap.md, section 3). It builds Boa and Wasmtime, which the build above
