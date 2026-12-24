@@ -53,6 +53,26 @@ impl JointSessionHistory {
         }
     }
 
+    /// Whether an entry holds the document of this pipeline, alive.
+    pub fn holds(&self, pipeline_id: PipelineId) -> bool {
+        self.past.iter().chain(&self.future).any(|diff| match diff {
+            SessionHistoryDiff::BrowsingContext {
+                old_reloader,
+                new_reloader,
+                ..
+            } => {
+                old_reloader.alive_pipeline_id() == Some(pipeline_id) ||
+                    new_reloader.alive_pipeline_id() == Some(pipeline_id)
+            },
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader, ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader, ..
+            } => pipeline_reloader.alive_pipeline_id() == Some(pipeline_id),
+        })
+    }
+
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
@@ -88,6 +108,26 @@ impl JointSessionHistory {
             *old_history_state_id = Some(history_state_id);
             *old_url = url;
         }
+    }
+
+    /// What is left of `distance` once the entries of `context_id` are gone. A distance below
+    /// zero counts the future entries next to the current one, one above zero the past entries.
+    pub fn distance_without(&self, distance: isize, context_id: BrowsingContextId) -> isize {
+        let way = if distance < 0 {
+            &self.future
+        } else {
+            &self.past
+        };
+        let gone = way
+            .iter()
+            .rev()
+            .take(distance.unsigned_abs())
+            .filter(|diff| {
+                matches!(diff, SessionHistoryDiff::BrowsingContext { browsing_context_id, .. }
+                    if *browsing_context_id == context_id)
+            })
+            .count();
+        distance - distance.signum() * gone as isize
     }
 
     pub fn remove_entries_for_browsing_context(&mut self, context_id: BrowsingContextId) {
@@ -132,14 +172,9 @@ pub struct SessionHistoryChange {
     /// The size and hidpi scale factor of the viewport for the browsing context.
     pub viewport_details: ViewportDetails,
 
-    /// Set if the tab's history is on another entry than the document that it shows. A traversal
-    /// that has to load a document again moves the history before that document is there, and a
-    /// change that replaces such a traversal starts from the entry that the history is on.
-    pub entry_behind: Option<NeedsToReload>,
-
-    /// How many entries the history is from the one of the document that the tab shows: below
-    /// zero after going back, above after going forward. Zero unless a traversal of the top-level
-    /// browsing context still waits for its document, or was replaced before it came.
+    /// How many entries the history is from the one of the documents that are shown: below
+    /// zero after going back, above after going forward. Zero unless this change loads a document
+    /// again for a traversal.
     pub history_distance: isize,
 
     /// Who asked for this change, which says what may replace it while it is pending.
@@ -179,18 +214,6 @@ impl LoadAskedBy {
             LoadAskedBy::Page(asker) => asker.is_some() && pending == LoadAskedBy::Page(asker),
             LoadAskedBy::History => false,
         }
-    }
-}
-
-impl SessionHistoryChange {
-    /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
-    pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
-        self.entry_behind.clone().or_else(|| {
-            self.replace.clone().filter(|reloader| {
-                // Not once the shown page has pushed an entry, which the history is then on.
-                matches!(reloader, NeedsToReload::Yes(..)) && self.history_distance != 0
-            })
-        })
     }
 }
 
@@ -337,5 +360,45 @@ impl SessionHistoryDiff {
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{Index, PipelineNamespaceId, TEST_PIPELINE_ID};
+
+    use super::*;
+
+    fn frame(index: u32) -> BrowsingContextId {
+        BrowsingContextId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        }
+    }
+
+    fn entry_of(index: u32) -> SessionHistoryDiff {
+        SessionHistoryDiff::BrowsingContext {
+            browsing_context_id: frame(index),
+            old_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            new_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+        }
+    }
+
+    /// Only the entries between the current place and the documents that are shown count, on
+    /// the side that the distance points to.
+    #[test]
+    fn test_distance_without_the_entries_of_a_frame() {
+        let history = JointSessionHistory {
+            past: vec![entry_of(2), entry_of(1), entry_of(2)],
+            future: vec![entry_of(1), entry_of(1), entry_of(2)],
+        };
+        assert_eq!(history.distance_without(0, frame(2)), 0);
+        // Back: the future entries next to the current one are the last of the list.
+        assert_eq!(history.distance_without(-1, frame(2)), 0);
+        assert_eq!(history.distance_without(-2, frame(2)), -1);
+        assert_eq!(history.distance_without(-3, frame(1)), -1);
+        // Forward: the same of the past entries.
+        assert_eq!(history.distance_without(2, frame(2)), 1);
+        assert_eq!(history.distance_without(3, frame(1)), 2);
     }
 }
