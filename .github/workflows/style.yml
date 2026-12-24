@@ -133,6 +133,10 @@ jobs:
       - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
         run: python3 etc/ci/flaky_tests.py --self-test
 
+      # What runs the runs of the headless smoke test side by side (issue #592).
+      - name: Tests of the runs of the smoke test side by side (etc/ci/smoke_runs.py)
+        run: python3 etc/ci/smoke_runs.py --self-test
+
       # The build workflows skip their builds for a pull request that changes only documents. A document
       # that a build or a test reads must not be one of those: this reads the code for names of documents.
       - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
@@ -173,6 +177,11 @@ jobs:
         run: |
           python3 etc/ci/check_repository_address.py --self-test
           python3 etc/ci/check_repository_address.py
+
+      # Issue #1169: what the step of the Boa build does when a picture differs. A program of a few lines stands in
+      # for servoshell, so nothing is built. A few seconds.
+      - name: Tests of the check of the build-check pictures (etc/ci/test_check_page.py)
+        run: python3 etc/ci/test_check_page.py
 
       - name: Install uv, taplo and cargo-deny
         run: |

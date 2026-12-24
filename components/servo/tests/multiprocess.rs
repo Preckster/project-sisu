@@ -39,6 +39,7 @@ mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod fonts_that_go;
+    pub(crate) mod left_page_frames;
     pub(crate) mod media_process;
     pub(crate) mod notify_crashed;
     pub(crate) mod preference_observer;
@@ -119,6 +120,19 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     while start.elapsed() < Duration::from_secs(10) {
         let result = evaluate_javascript(servo_test, webview.clone(), "document.title");
         if result == Ok(JSValue::String(title.into())) {
+            return true;
+        }
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
+    }
+    false
+}
+
+/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
+/// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
+fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
             return true;
         }
         spin_for_at_most(servo_test, Duration::from_millis(100), || true);

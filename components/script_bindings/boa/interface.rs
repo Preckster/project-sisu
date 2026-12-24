@@ -373,9 +373,9 @@ where
 }
 
 /// Makes `prototype` the prototype of the global object, which is its interface's prototype object: SpiderMonkey's
-/// `JS_SetPrototype` of the generated `Wrap`. The prototype is not immutable, as WebIDL says it is for the global
-/// object of an interface that has `[Global]` (`JS_SetImmutablePrototype`): Boa has no such object without a proxy
-/// around it, and the proxy is `WindowProxy`, which is 6e's.
+/// `JS_SetPrototype` of the generated `Wrap`. The global object itself stays ordinary (no
+/// `JS_SetImmutablePrototype`): script reaches a window only through its `WindowProxy`, which refuses a new
+/// prototype (`js::dom::window_proxy`). A global that is its own `this` (a worker's) has no such guard.
 ///
 /// # Panics
 /// If the global object cannot have its prototype set.

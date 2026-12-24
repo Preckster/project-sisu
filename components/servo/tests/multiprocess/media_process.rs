@@ -24,7 +24,8 @@ use url::Url;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_most, wait_for_title,
+    CONTENT_PROCESS_LIST_VARIABLE, comes_true, content_processes, kill, spin_for_at_most,
+    wait_for_title,
 };
 
 tests![
@@ -52,19 +53,6 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
         .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
         .filter(|target| target.to_string_lossy().starts_with("socket:"))
         .collect()
-}
-
-/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
-/// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
-fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
-            return true;
-        }
-        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
-    }
-    false
 }
 
 /// A page that can play a clip, in a locked-down content process whose players run in a media
