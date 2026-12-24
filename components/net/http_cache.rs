@@ -156,10 +156,15 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
+    /// Whether the body has arrived, all of it: a load that breaks off ends its body too.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.is_done() && !self.aborted.load(Ordering::Acquire)
+    }
+
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
     /// is true if:
     ///
-    /// 1. The resource is not for an aborted load.
+    /// 1. The resource is not for a load that broke off.
     /// 2. The fields named in the `Vary` header match those of the `Request`.
     /// 3. It is not a partial (206) response or the request has a `Range` header. When the request
     ///    has a `Range` header the caller is expected to decide which part of the resource to use.
@@ -684,6 +689,8 @@ fn create_cached_response(
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
     debug!("creating a cached response for {:?}", request.url());
+    let channel = wait_for_body(&cached_resource.body);
+    // Looked at after the body: a load that breaks off marks the answer before it ends the body.
     if cached_resource.aborted.load(Ordering::Acquire) {
         return None;
     }
@@ -691,7 +698,7 @@ fn create_cached_response(
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
     response.body = cached_resource.body.clone();
-    if let Some(channel) = wait_for_body(&cached_resource.body) {
+    if let Some(channel) = channel {
         debug!("existing body is in progress");
         *done_chan = Some(channel);
     }
