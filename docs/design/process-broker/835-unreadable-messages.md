@@ -1,0 +1,63 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# The routes of the first process's router (#835)
+
+Part of [the checks of the first process](../process-broker.md); the numbers F21 and F48 are rows of its section 6.
+
+The first process reads many channels on one thread, `router-proxy`, and `ipc-channel`'s router catches no panic: a callback that panics ends the thread, and every route with it. A content process writes some of these channels itself. Two callbacks panicked on bytes that do not deserialize (`message.expect`, `message.unwrap`). Both now end their own channel only: the WebSocket is closed as failed, the request fails with a network error. The message is counted against the process as `(unreadable)` on `resource`, like one that a gate cannot read. Neither channel passes a gate, so `resource::rule` writes into every request whom the network tells (`RequestBuilder::unreadable_report`, a number that stands for the process's record). It writes over what the process put there.
+
+**The body of a form is its writer's.** In a `POST` navigation one process writes the body, and the process that runs the new page makes the request; for a form of another site that is another process, and for a form that targets an iframe the body also goes through the process of the parent page. The first process follows it: the constellation's gate writes the writer into the body of every load (`RequestBody::unreadable_report`, over what was there); what the constellation sends to a parent page is noted on that process's record (`carry_body`), so that the load that comes back keeps its writer; and the record of the process that gets the page is told it with the page's name (`name_navigation`). For such a navigation `resource::rule` takes that report and not the sender's. **What this does not show:** a taken-over process that carries a body can put a stream of its own in its place, and what it writes there is counted against the writer of the form. The first process cannot tell the two streams apart.
+
+A request body that is collected before it is sent is not sent at all when a chunk of it cannot be read, or when its channel closes before it says that it is done. This also ends a wait that had no end: the network looped for ever on a body whose channel the process closed without saying that it was done. A body that is streamed (no known length) has already begun; the server sees it end as if it were whole, and the page gets the network error.
+
+**Every callback on a router of the first process**, and who can write into its channel:
+
+| Callback | Who writes | On a message that cannot be read |
+| --- | --- | --- |
+| A WebSocket's actions (`websocket_loader.rs`, `CallbackSetter::set_callback`) | **the content process** | the WebSocket fails; counted |
+| A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
+| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but two things that it calls on the same thread panic when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`) and the first use of the process's answer router, `RouterProxy::new` (for `GenerateFontKeys`). Neither depends on what the message holds. #532 settles both (pull request 713) |
+| The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped, as in `new_checked` |
+| A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
+| The developer tools' channel (`script_to_devtools_callback`) | **the content process** | logged and dropped, not counted |
+| A shared worker manager's lifeline (`constellation/sharedworker.rs`) | **the worker's process** | the message is not looked at |
+| `route_preserving_errors` (`generic_channel/mod.rs`: the constellation's receivers, the storage threads and others) | some of them a content process | the error is passed on as a value; the constellation logs it (`handle_request`), painting too (`servo.rs`) |
+| Painting's own channel (`servo.rs`) | the first process; a service worker manager (F21) | passed on as a value, painting logs it |
+| The routes of a process's own router (`answers.rs`) | the first process (the network, the gates' answers) | dropped |
+| `watching` (`resource.rs`), the answer of the window to a permission question (`embedder.rs`), the callbacks of WebXR (`webxr.rs`, registry) and geolocation (`geolocation_delegate.rs`), downloads (`network_manager.rs`) | the first process | not passed on, or answered "not now" |
+| The memory reporters (`profile/mem.rs`, both) | the first process (`unwrap`) | cannot happen from a content process: the sending end does not leave the first process |
+| The fetch thread's answers (`shared/net/lib.rs`) | the network (`unwrap`) | the same |
+| A request body made from a string (`create_request_body_with_content`) | the network (`unwrap`); used by content processes only | the same |
+
+**Should the router also survive a panic in a callback?** As a second line of defence, **yes**, in our `ipc-channel` fork and as a change of its own: catch the panic, drop that one route and never call its callback again, and log it. For: the table above is only as good as the last reading of it, every merge of Servo may add an `unwrap`, and the cost of one that is missed is every page. Against: a callback that panicked may have left a lock poisoned or a count wrong, and a router that goes on can hide the fault from a test. It does not replace the handling here: a dropped route would neither fail the WebSocket nor count the message. Not built here.
+
+**Mutants** (Linux, each taken out alone; the first five tests of `components/net/tests/unreadable_messages.rs`). All nine are caught:
+
+| Taken out or changed | Tests that fail |
+| --- | --- |
+| The fix in both callbacks (`expect` and `unwrap` as before) | the four that send a message that cannot be read |
+| `resource::rule` writes no report into the request | all five |
+| `resource::rule` keeps a report that the process put there | the one about what a process writes |
+| The WebSocket's message is not counted | both WebSocket tests |
+| The body's chunk is not counted | both body tests |
+| The WebSocket sends no failure event | the open WebSocket |
+| The body's failure does not end the fetch | the streamed body |
+| A collected body that is not whole is closed as if it were | the collected body |
+| A collected body that is not whole is waited for | the collected body |
+
+**Mutants of the body of a form** (Linux, each taken out alone). The three tests are `an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer` (net, below "net") and, in `preck/broker/tests/pages.rs`, `a_process_cannot_say_whom_is_told_of_its_body` ("says") and `a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer` ("carried"). All eight are caught. No test covers the one call of `carry_body` in `constellation.rs`.
+
+| Taken out or changed | Tests that fail |
+| --- | --- |
+| The gate writes no writer into a `LoadUrl` | net, says |
+| The gate writes no writer into an iframe's load | carried |
+| The gate writes no writer into a new iframe's load | says |
+| The gate writes no writer into an auxiliary page's load | says |
+| The writer is not noted for the page's name | net |
+| The writer of a carried body is not used | carried |
+| A carried body is not used up | carried |
+| `resource::rule` ignores the body's writer | net |
