@@ -318,7 +318,13 @@ impl Callback for TransmitBodyPromiseHandler {
         if is_done {
             // Step 5.3, the "done" steps.
             // TODO: queue a fetch task on request to process request end-of-body.
-            let _ = self.bytes_sender.send(BodyChunkResponse::Done);
+            // An aborted fetch cancels the body, and the pending read then says "done" too:
+            // `net` must not take what it has for the whole body.
+            let _ = self.bytes_sender.send(if self.stream.is_cancelled() {
+                BodyChunkResponse::Error
+            } else {
+                BodyChunkResponse::Done
+            });
             return self.stream.stop_reading(cx);
         }
 

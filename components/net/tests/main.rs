@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod broken_uploads;
 mod certificates;
 mod cookie;
 mod cookie_http_state;
