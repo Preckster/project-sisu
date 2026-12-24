@@ -57,10 +57,6 @@ use servo_base::generic_channel::GenericCallback;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, page, spin_for_at_most, wait_for_title,
-    webrender_bytes,
-};
 
 /// The name of the environment variable that tells a content process where to write down its
 /// process id. The content processes of a test are this program again, and they inherit it.
