@@ -104,6 +104,9 @@ pub struct Tab {
     pub return_to: Content,
     /// What the history was last told of this tab's page (rule HI1).
     pub recorded: Recorded,
+    /// When it was last in front: a larger number is later, and 0 is never (rule G7 of the
+    /// address field).
+    pub used: u64,
 }
 
 /// What the history was told of a tab's page: the number of loads then, its address and title.
@@ -345,6 +348,8 @@ pub struct Tabs {
     /// The tabs that were closed, the last one last. They live in memory and are not written
     /// anywhere (rule TB8).
     closed: Vec<Closed>,
+    /// How many times another tab was put in front.
+    switches: u64,
     /// The groups of the tabs (`group.rs`).
     groups: Vec<Group>,
     /// The number that the next group is given.
@@ -358,6 +363,7 @@ impl Default for Tabs {
             active: 0,
             next_id: 1,
             closed: Vec::new(),
+            switches: 0,
             groups: Vec::new(),
             next_group: 1,
         }
@@ -422,6 +428,10 @@ impl Tabs {
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.list.len() {
             return false;
+        }
+        self.switches += 1;
+        if let Some(left) = self.list.get_mut(self.active) {
+            left.used = self.switches;
         }
         self.active = index;
         self.open_shown_group();
@@ -498,6 +508,12 @@ impl Tabs {
     /// The tab that was closed last, no longer kept (rule TB8).
     pub fn take_closed(&mut self) -> Option<Closed> {
         self.closed.pop()
+    }
+
+    /// Forgets the closed tabs whose address is `gone`: their pages were taken out of the history
+    /// (rule CL2 of `docs/design/ux/history.md`), and they are not opened again.
+    pub fn forget_closed(&mut self, gone: impl Fn(&str) -> bool) {
+        self.closed.retain(|closed| !gone(&closed.address));
     }
 
     /// How many closed tabs can be opened again.
@@ -853,6 +869,34 @@ mod tests {
             tabs.take_closed().map(|closed| closed.address),
             Some("about:settings".to_string())
         );
+    }
+
+    #[test]
+    fn closed_tabs_are_forgotten_by_their_address_and_open_tabs_stay() {
+        let mut tabs = Tabs::default();
+        for address in [
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+        ] {
+            tabs.open(Tab {
+                content: Content::Web,
+                address: address.to_owned(),
+                ..Tab::default()
+            });
+        }
+        // The first tab of the window stays; the next three are closed.
+        for _ in 0..3 {
+            tabs.close(1).expect("closed");
+        }
+        tabs.forget_closed(|address| address == "https://b.test/");
+        assert_eq!(tabs.closed_count(), 2);
+        assert_eq!(tabs.len(), 2);
+        let left: Vec<String> = std::iter::from_fn(|| tabs.take_closed())
+            .map(|closed| closed.address)
+            .collect();
+        assert_eq!(left, ["https://c.test/", "https://a.test/"]);
     }
 
     #[test]

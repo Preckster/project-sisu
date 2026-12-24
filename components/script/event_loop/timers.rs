@@ -760,6 +760,11 @@ pub(crate) struct JsTimerTaskData {
     nesting_level: u32,
     duration: Duration,
     is_user_interacting: bool,
+    /// The script that set the timer. A function that compiles a string (`setTimeout(eval, 0, text)`) does it for
+    /// this one, which Boa has to be told.
+    #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+    #[ignore_malloc_size_of = "Boa"]
+    initiator: js::jobs::Initiator,
 }
 
 // Holder for the various JS values associated with setTimeout
@@ -916,6 +921,8 @@ impl JsTimers {
             is_user_interacting: ScriptThread::is_user_interacting(),
             nesting_level: 0,
             duration: Duration::ZERO,
+            #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+            initiator: js::jobs::initiator(cx),
         };
 
         // Step 4. If timeout is less than 0, then set timeout to 0.
@@ -1043,7 +1050,12 @@ fn invoke_js_timer(
         RootedInternalTimerCallback::FunctionTimerCallback(ref function, ref arguments) => {
             let arguments = collect_heap_args(arguments);
             rooted!(&in(cx) let mut value: JSVal);
+            #[cfg(feature = "spidermonkey")]
             let _ = function.Call_(cx, global, arguments, value.handle_mut(), Report);
+            #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
+            js::jobs::run_for(cx, &data.initiator, |cx| {
+                let _ = function.Call_(cx, global, arguments, value.handle_mut(), Report);
+            });
         },
     };
 
