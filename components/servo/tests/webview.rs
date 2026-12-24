@@ -2651,7 +2651,8 @@ fn test_a_traversal_of_the_page_does_not_weaken_a_reload() {
     spin_for(&servo_test, "the reload", || {
         !delegate.held.borrow().is_empty()
     });
-    run_script(&servo_test, &webview, "history.back()");
+    // Not `run_script`: it waits for the load to end, and the reload is held.
+    webview.evaluate_javascript("history.back()", |_| {});
     slow.wait_for_requests(&servo_test, "/a", 2);
     for request in delegate.held.borrow_mut().drain(..) {
         request.allow();
