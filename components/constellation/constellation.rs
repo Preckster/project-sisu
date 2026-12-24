@@ -7440,6 +7440,9 @@ where
                 return warn!("{pipeline_id}: Discarding after closure of {webview_id}",);
             },
         };
+        // A page that closes itself asks for this before it asks for its tab to be closed.
+        // Frames that were told before are not told again.
+        self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
