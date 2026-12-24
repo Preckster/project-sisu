@@ -774,7 +774,15 @@ pub(super) fn icon_button(
         .height(look::TARGET)
         .padding(0);
     let style = paint.tool_button(look::BUTTON_RADIUS);
-    with_hint(paint, command, command.hint(), face, style, enabled, focused)
+    with_hint(
+        paint,
+        command,
+        command.hint(),
+        face,
+        style,
+        enabled,
+        focused,
+    )
 }
 
 /// The reload button while a page loads (NG1): the same button in the same place, with the
@@ -809,7 +817,15 @@ pub(super) fn command_button(
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
     let style = paint.button();
-    with_hint(paint, command, command.hint(), face, style, enabled, focused)
+    with_hint(
+        paint,
+        command,
+        command.hint(),
+        face,
+        style,
+        enabled,
+        focused,
+    )
 }
 
 fn with_hint(
