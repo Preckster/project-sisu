@@ -1064,12 +1064,7 @@ fn stops_between(first: &Stop, second: &Stop) -> usize {
 }
 
 /// As `split` in that function.
-fn halve(
-    ends: &[[f32; 3]; 2],
-    start: (f32, [f32; 3]),
-    end: (f32, [f32; 3]),
-    depth: u32,
-) -> usize {
+fn halve(ends: &[[f32; 3]; 2], start: (f32, [f32; 3]), end: (f32, [f32; 3]), depth: u32) -> usize {
     if depth == MAX_LINEAR_DEPTH {
         return 0;
     }
@@ -1228,8 +1223,7 @@ mod tests {
         );
         let fonts = FontdbResolver::new(|| {
             let mut fonts = Database::new();
-            fonts
-                .load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
+            fonts.load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
             fonts
         });
         let resolvers = Resolvers {
