@@ -37,6 +37,7 @@ impl webrender_api::RenderNotifier for RenderNotifier {
         _: FramePublishId,
         frame_ready_params: &FrameReadyParams,
     ) {
+        log::trace!("A frame of {document_id:?} is ready.");
         self.paint_proxy.send(PaintMessage::NewWebRenderFrameReady(
             self.painter_id,
             document_id,
