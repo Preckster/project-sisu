@@ -13,7 +13,8 @@
 
 use std::sync::Arc;
 
-use http::HeaderName;
+use http::{HeaderName, HeaderValue};
+use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId, RequestMode,
@@ -598,14 +599,14 @@ fn every_field_is_known(builder: &RequestBuilder) {
         target_webview_id: _,
         // The first process's or the network's to say, and refused if the process says it (43,
         // `nothing_that_the_first_process_says`): why the request is made, how its answer is
-        // filtered, and the headers that only the network writes.
+        // filtered, the headers that only the network writes, and a method that no script may use.
         purpose: _,
         response_tainting: _,
         headers: _,
+        method: _,
         // No rule looks at these. None of them holds a sender or a number that the first process
         // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
         // what a process gains by writing it.
-        method: _,
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
@@ -684,6 +685,23 @@ fn only_the_network_writes(name: &HeaderName) -> bool {
     HEADERS_OF_THE_NETWORK.contains(&name) || name.starts_with("sec-") || name.starts_with("proxy-")
 }
 
+/// The headers that ask a server to take the request for one of another method. A script may write
+/// them, but not with a method that it may not use itself.
+const HEADERS_THAT_NAME_A_METHOD: [&str; 3] = [
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
+/// Whether a header asks for a method that no script may use: the third step of the Fetch
+/// Standard's "forbidden request-header", as in the script crate's `is_forbidden_request_header`.
+fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
+    HEADERS_THAT_NAME_A_METHOD.contains(&name.as_str()) &&
+        get_decode_and_split_header_value(value.as_bytes().to_vec())
+            .iter()
+            .any(|method| is_forbidden_method(method.as_bytes()))
+}
+
 /// **Check 43, what only the first process says of a request.** The content process writes the
 /// whole request, also what is not its to say. The engine's own code in a content process never
 /// writes any of these, so a request that has one is refused and not mended:
@@ -697,6 +715,9 @@ fn only_the_network_writes(name: &HeaderName) -> bool {
 ///   the process wrote would go out: another origin than the one that check 7 looked at, or a
 ///   cookie of its choice. A **navigation** may have them: the window can give a load any header
 ///   (`UrlRequest::headers`), and it is the page's process that sends it.
+/// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
+///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
+///   method. A navigation may have neither: it is a `GET` or a `POST`.
 fn nothing_that_the_first_process_says(
     message: &'static str,
     builder: &RequestBuilder,
@@ -719,6 +740,29 @@ fn nothing_that_the_first_process_says(
                  network works out",
                 fetched_address(builder),
                 builder.response_tainting
+            ),
+        ));
+    }
+    if is_forbidden_method(builder.method.as_str().as_bytes()) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the method {}, which no script may use",
+                fetched_address(builder),
+                builder.method
+            ),
+        ));
+    }
+    if let Some((name, _)) = builder
+        .headers
+        .iter()
+        .find(|(name, value)| names_a_forbidden_method(name, value))
+    {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name} and a method that no script may use",
+                fetched_address(builder)
             ),
         ));
     }

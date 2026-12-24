@@ -14,7 +14,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     RedirectMode, Referrer, RequestBuilder, RequestMode, RequestPurpose, ResponseTainting,
@@ -155,12 +155,24 @@ fn passed(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Result<Reque
 }
 
 fn with_header(name: &str) -> impl Fn(RequestBuilder) -> RequestBuilder {
+    with_values(name, &["https://www.other.example"])
+}
+
+/// A header with one or more values, each in a line of its own.
+fn with_values(name: &str, values: &[&str]) -> impl Fn(RequestBuilder) -> RequestBuilder {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_bytes(name.as_bytes()).expect("a name"),
-        HeaderValue::from_static("https://www.other.example"),
-    );
+    for value in values {
+        headers.append(
+            HeaderName::from_bytes(name.as_bytes()).expect("a name"),
+            HeaderValue::from_str(value).expect("a value"),
+        );
+    }
     move |builder| builder.headers(headers.clone())
+}
+
+fn with_method(name: &str) -> impl Fn(RequestBuilder) -> RequestBuilder {
+    let method = Method::from_bytes(name.as_bytes()).expect("a method");
+    move |builder| builder.method(method.clone())
 }
 
 /// The content blocker is not asked about the window's own download, and does not count what it
@@ -296,6 +308,67 @@ fn check_43_a_navigation_keeps_the_headers_that_the_window_gave_it() {
         for (name, message) in navigations(&with_header(header)) {
             let builder = passed(&record, message).expect(name);
             assert!(builder.headers.contains_key(header), "{name}, {header}");
+        }
+        assert_eq!(record.refused(), 0);
+    }
+}
+
+/// `Request` and `XMLHttpRequest` throw for these methods, in any case, and `Headers` drops the
+/// headers that ask a server for one of them. Forms and navigations use `GET` and `POST`. The
+/// network does not look at the method, so the gate does.
+#[test]
+fn check_43_a_method_that_no_script_may_write_is_refused() {
+    for method in ["CONNECT", "TRACE", "TRACK", "Trace"] {
+        let record = process();
+        for (name, message) in every_way(&with_method(method)) {
+            let reason = passed(&record, message).expect_err(name);
+            assert!(
+                reason.contains(&format!("with the method {method}, which no script may use")),
+                "{name}, {method}: {reason}"
+            );
+        }
+    }
+    for (header, values) in [
+        ("X-HTTP-Method-Override", &["TRACE"][..]),
+        ("X-Method-Override", &["track"][..]),
+        ("X-HTTP-Method", &["Connect"][..]),
+        // One of several, in one line and in two.
+        ("X-HTTP-Method-Override", &["PUT, TRACE"][..]),
+        ("X-HTTP-Method-Override", &["PUT", "TRACE"][..]),
+    ] {
+        let record = process();
+        for (name, message) in every_way(&with_values(header, values)) {
+            let reason = passed(&record, message).expect_err(name);
+            assert!(
+                reason.contains(&format!("the header {} and a method", header.to_lowercase())),
+                "{name}, {header}: {values:?}: {reason}"
+            );
+        }
+    }
+}
+
+/// A script may use every other method, and may ask for one with these headers.
+#[test]
+fn check_43_a_method_that_a_script_may_write_goes_on() {
+    for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "TRACES"] {
+        let record = process();
+        for (name, message) in every_way(&with_method(method)) {
+            let builder = passed(&record, message).expect(name);
+            assert_eq!(builder.method.as_str(), method, "{name}");
+        }
+        assert_eq!(record.refused(), 0);
+    }
+    for (header, value) in [
+        ("X-HTTP-Method-Override", "PUT"),
+        ("X-HTTP-Method", "PATCH"),
+        ("X-Method-Override", "DELETE"),
+        // The value counts only in the three headers.
+        ("X-Method", "TRACE"),
+    ] {
+        let record = process();
+        for (name, message) in every_way(&with_values(header, &[value])) {
+            let builder = passed(&record, message).expect(name);
+            assert_eq!(builder.headers[header], value, "{name}, {header}");
         }
         assert_eq!(record.refused(), 0);
     }
