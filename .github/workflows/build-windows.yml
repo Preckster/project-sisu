@@ -1045,7 +1045,9 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          Read-Window 'page' $census @(
+          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
+          # a request to put the keyboard on the link is sometimes lost.
+          Read-Window 'page' @('--software', $census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',
