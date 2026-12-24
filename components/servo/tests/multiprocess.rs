@@ -100,9 +100,10 @@ const TESTS: &[(&str, fn())] = &[
     ("test_typed_address_saved_openers_in_one_process", || {
         typed_address_in_one_process(typed_address::Part::SavedOpenersAndHistory)
     }),
-    ("test_typed_address_saved_openers_in_several_processes", || {
-        typed_address_in_several_processes(typed_address::Part::SavedOpenersAndHistory)
-    }),
+    (
+        "test_typed_address_saved_openers_in_several_processes",
+        || typed_address_in_several_processes(typed_address::Part::SavedOpenersAndHistory),
+    ),
     (
         "test_fonts_of_pages_that_go_in_one_process",
         test_fonts_of_pages_that_go_in_one_process,
