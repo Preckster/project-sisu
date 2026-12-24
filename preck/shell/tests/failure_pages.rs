@@ -222,6 +222,16 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut(&PageState) -> bool) 
     panic!("{what}: not within {STEP:?}: {:?}", engine.page());
 }
 
+/// Waits for a page that has loaded, with `title` at `address`. The title and the address reach
+/// the window in separate messages, and either can come first (issue #1206).
+fn shows(engine: &Engine, what: &str, title: &str, address: &str) -> PageState {
+    until(engine, what, |page| {
+        page.loaded
+            && page.title.as_deref() == Some(title)
+            && page.url.as_deref() == Some(address)
+    })
+}
+
 /// Lets the engine work for `time` more, for what is not to happen.
 fn keep_going(engine: &Engine, time: Duration) {
     let started = Instant::now();
@@ -385,19 +395,11 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // 6. A page of two links. A click on the second, to a page of the same server, is let go.
     let links = format!("http://127.0.0.1:{port}/links");
     engine.load(Url::parse(&links).unwrap());
-    let page = until(&engine, "the page of links", |page| {
-        page.title.as_deref() == Some("two links") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(links.as_str()));
+    shows(&engine, "the page of links", "two links", &links);
     keep_going(&engine, Duration::from_millis(500));
     click(&engine, 50.0, 150.0);
-    let page = until(&engine, "the next page", |page| {
-        page.title.as_deref() == Some("the next page") && page.loaded
-    });
-    assert_eq!(
-        page.url.as_deref(),
-        Some(format!("http://127.0.0.1:{port}/next").as_str())
-    );
+    let next = format!("http://127.0.0.1:{port}/next");
+    let page = shows(&engine, "the next page", "the next page", &next);
     assert!(engine.take_refused().is_empty());
     assert_eq!(page.failure, None);
 
@@ -405,10 +407,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // which the browser cannot open: it is refused, the tab stays where it is, and the address
     // is there for the window to say so.
     engine.go_back();
-    let page = until(&engine, "back on the page of links", |page| {
-        page.title.as_deref() == Some("two links") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(links.as_str()));
+    shows(&engine, "back on the page of links", "two links", &links);
     keep_going(&engine, Duration::from_millis(500));
     let loads = engine.page().loads;
     click(&engine, 50.0, 50.0);
@@ -434,10 +433,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // window is told nothing, so it shows no line, and the page stays as it was (rule NM8).
     let framed = format!("http://127.0.0.1:{port}/framed");
     engine.load(Url::parse(&framed).unwrap());
-    let page = until(&engine, "the framed page", |page| {
-        page.title.as_deref() == Some("a framed page") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(framed.as_str()));
+    shows(&engine, "the framed page", "a framed page", &framed);
     keep_going(&engine, Duration::from_secs(1));
     click(&engine, 50.0, 50.0);
     keep_going(&engine, Duration::from_secs(2));
