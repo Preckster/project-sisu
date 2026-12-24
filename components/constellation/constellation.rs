@@ -171,14 +171,15 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
-    PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
-    ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
-    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
-    ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
-    SharedWorkerClientMessage, SharedWorkerConnect, SharedWorkerManagerMessage,
-    SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
-    UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
+    IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
+    NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
+    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
+    ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
+    SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
+    SharedWorkerManagerMessage, SharedWorkerManagerSenders, StructuredSerializedData,
+    TargetSnapshotParams, TraversalDirection, UserContentManagerAction, WindowSizeType,
+    WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
@@ -203,7 +204,9 @@ use crate::event_loop::EventLoop;
 use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
-use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
+use crate::session_history::{
+    LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
+};
 use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
@@ -214,6 +217,7 @@ struct PendingApprovalNavigation {
     load_data: LoadData,
     history_behaviour: NavigationHistoryBehavior,
     target_snapshot_params: TargetSnapshotParams,
+    asked_by: LoadAskedBy,
 }
 
 type PendingApprovalNavigations = FxHashMap<PipelineId, PendingApprovalNavigation>;
@@ -326,15 +330,6 @@ struct SharedWorkerChannels {
     storage: StorageThreads,
     /// Its channel to the constellation, which each worker that connects to it is given.
     script_to_constellation: ScriptToConstellationSender,
-}
-
-/// Who asks for a load. Only the person's replaces a page that is still pending.
-#[derive(Clone, Copy, PartialEq)]
-enum LoadAskedBy {
-    /// The embedder, for an address that the person asks for.
-    Person,
-    /// A page, by any of its ways to navigate.
-    Page,
 }
 
 /// The `Constellation` itself. In the servo browser, there is one
@@ -563,6 +558,9 @@ pub struct Constellation<STF, SWF> {
 
     /// Navigation requests from script awaiting approval from the embedder.
     pending_approval_navigations: PendingApprovalNavigations,
+
+    /// The pipelines that were told to reload for the person, and have not asked for it yet.
+    reloads_asked_for: FxHashSet<PipelineId>,
 
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
@@ -845,6 +843,7 @@ where
                     webxr_registry: state.webxr_registry,
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
+                    reloads_asked_for: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -1163,6 +1162,7 @@ where
             load_data,
             viewport_details: initial_viewport_details,
             user_content_manager_id,
+            webview_hidden,
             target_snapshot_params,
             frame_name: name,
         };
@@ -1544,6 +1544,7 @@ where
                     // The first page of the tab is still pending.
                     None => return self.replace_first_page(webview_id, load_data),
                 };
+                self.forget_reload_asked_for(pipeline_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -2301,6 +2302,9 @@ where
             ScriptToConstellationMessage::IFrameSizes(iframe_sizes) => {
                 self.handle_iframe_size_msg(webview_id, iframe_sizes)
             },
+            ScriptToConstellationMessage::IFrameVisibleParts(parts) => {
+                self.handle_iframe_visible_parts_msg(parts)
+            },
             ScriptToConstellationMessage::ReportMemory(sender) => {
                 // get memory report and send it back.
                 self.mem_profiler_chan
@@ -2495,6 +2499,27 @@ where
         request.creation.browsing_context_id = pipeline.browsing_context_id;
         let (resource_threads, storage_threads) =
             self.shared_worker_threads(&key, &origin, is_private);
+        // A claim on a blob URL goes with the worker, which may outlive the page.
+        #[cfg(feature = "multiprocess")]
+        {
+            let handed_over = match (
+                self.shared_worker_channels.get(&key),
+                self.pipelines
+                    .get(&pipeline_id)
+                    .and_then(|pipeline| pipeline.event_loop.process_record()),
+            ) {
+                (Some(channels), Some(page)) => preck_broker::files::hand_over_claim(
+                    page,
+                    &channels.admitted.record,
+                    &request.creation.url,
+                ),
+                _ => true,
+            };
+            if !handed_over {
+                self.reject_shared_worker_connection(*request);
+                return;
+            }
+        }
         request.creation.init.resource_threads = resource_threads.clone();
         request.creation.init.storage_threads = storage_threads;
         request.creation.init.script_to_constellation_chan =
@@ -3957,6 +3982,8 @@ where
             new_browsing_context_info: None,
             viewport_details,
             entry_behind: None,
+            history_distance: 0,
+            asked_by: LoadAskedBy::History,
         });
     }
 
@@ -4216,6 +4243,8 @@ where
             }),
             viewport_details,
             entry_behind: None,
+            history_distance: 0,
+            asked_by: LoadAskedBy::Person,
         });
         self.webviews.insert(webview_id, new_webview);
 
@@ -4285,6 +4314,36 @@ where
         } in iframe_sizes
         {
             self.resize_browsing_context(webview_id, size, type_, browsing_context_id);
+        }
+    }
+
+    /// Pass what a page says about the visible part of its frames on to the pages in them.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_iframe_visible_parts_msg(&mut self, parts: Vec<IFrameVisiblePart>) {
+        for IFrameVisiblePart {
+            browsing_context_id,
+            visible_part,
+        } in parts
+        {
+            // Only a frame has a part to be told, and only while the page that embeds it is there.
+            let Some(pipeline) = self
+                .browsing_contexts
+                .get(&browsing_context_id)
+                .filter(|context| {
+                    context
+                        .parent_pipeline_id
+                        .is_some_and(|parent| self.pipelines.contains_key(&parent))
+                })
+                .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            else {
+                continue;
+            };
+            let _ = pipeline
+                .event_loop
+                .send(ScriptThreadMessage::SetVisiblePart(
+                    pipeline.id,
+                    visible_part,
+                ));
         }
     }
 
@@ -4453,6 +4512,8 @@ where
             new_browsing_context_info: None,
             viewport_details: load_info.viewport_details,
             entry_behind: None,
+            history_distance: 0,
+            asked_by: LoadAskedBy::Page(None),
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -4965,7 +5026,22 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
     ) {
+        // The first reload that a page asks for after the person asked for one is the person's.
+        let asked_by = if load_data.reload_navigation && self.reloads_asked_for.remove(&source_id) {
+            LoadAskedBy::Person
+        } else {
+            LoadAskedBy::Page(load_data.creator_pipeline_id)
+        };
+        let navigation = PendingApprovalNavigation {
+            load_data: load_data.clone(),
+            history_behaviour: history_handling,
+            target_snapshot_params,
+            asked_by,
+        };
         match self.pending_approval_navigations.entry(source_id) {
+            Entry::Occupied(mut entry) if asked_by == LoadAskedBy::Person => {
+                entry.insert(navigation);
+            },
             Entry::Occupied(_) => {
                 return warn!(
                     "{}: Tried to schedule a navigation while one is already pending",
@@ -4973,11 +5049,7 @@ where
                 );
             },
             Entry::Vacant(entry) => {
-                let _ = entry.insert(PendingApprovalNavigation {
-                    load_data: load_data.clone(),
-                    history_behaviour: history_handling,
-                    target_snapshot_params,
-                });
+                let _ = entry.insert(navigation);
             },
         };
 
@@ -5038,6 +5110,8 @@ where
             new_browsing_context_info: Some(new_browsing_context_info),
             viewport_details,
             entry_behind: None,
+            history_distance: 0,
+            asked_by: LoadAskedBy::Person,
         });
         // Report the navigation before creating the pipeline.
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
@@ -5078,7 +5152,7 @@ where
                         pending.load_data,
                         pending.history_behaviour,
                         pending.target_snapshot_params,
-                        LoadAskedBy::Page,
+                        pending.asked_by,
                     );
                 } else {
                     let pipeline_is_top_level_pipeline = self
@@ -5186,6 +5260,11 @@ where
             Some(parent_pipeline_id) => {
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
+                if let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id) {
+                    parent_pipeline
+                        .event_loop
+                        .carry_body(browsing_context_id, &load_data);
+                }
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,
                     browsing_context_id,
@@ -5207,12 +5286,12 @@ where
                 None
             },
             None => {
-                // A page's own load never overrides a pending page: it could otherwise cancel
-                // what the person asked for.
-                if asked_by == LoadAskedBy::Page &&
-                    let Some(webview) = self.webviews.get(&webview_id) &&
+                // A page's own load overrides a pending page only if the same page asked for
+                // that one.
+                if let Some(webview) = self.webviews.get(&webview_id) &&
                     webview.pending_changes.iter().any(|pending_change| {
-                        pending_change.browsing_context_id == browsing_context_id
+                        pending_change.browsing_context_id == browsing_context_id &&
+                            !asked_by.may_replace(pending_change.asked_by)
                     })
                 {
                     // id that sent load msg is being changed already; abort
@@ -5255,9 +5334,13 @@ where
                 );
 
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                    // Only a load that the person asks for gets here with a page still pending.
                     let superseded_pending_changes =
                         webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
+                    let history_distance = superseded_pending_changes
+                        .iter()
+                        .map(|change| change.history_distance)
+                        .find(|distance| *distance != 0)
+                        .unwrap_or(0);
                     webview.add_pending_change(SessionHistoryChange {
                         webview_id,
                         browsing_context_id,
@@ -5269,6 +5352,8 @@ where
                         entry_behind: superseded_pending_changes
                             .iter()
                             .find_map(SessionHistoryChange::entry_behind_replacement),
+                        history_distance,
+                        asked_by,
                     });
                     // Closed only now: with no change pending, a waiting screenshot would be
                     // taken of the old page.
@@ -5380,6 +5465,7 @@ where
                 };
 
                 webview.session_history.push_diff(diff);
+                self.note_pushed_history_entry(pipeline_id);
                 self.notify_history_changed(webview_id);
             },
         }
@@ -5402,6 +5488,15 @@ where
             return warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
         };
 
+        // The person does not wait behind a traversal whose page has not come: it is ended
+        // when this one is applied. What pages asked for meanwhile is dropped.
+        if traversal_request.source == HistoryTraversalSource::Embedder &&
+            webview.top_level_traversal_is_pending()
+        {
+            webview
+                .session_history_traversal_request_queue
+                .retain(|request| request.source == HistoryTraversalSource::Embedder);
+        }
         webview
             .session_history_traversal_request_queue
             .push_back(traversal_request);
@@ -5412,32 +5507,106 @@ where
     }
 
     /// Apply the given [`HistoryTraversalRequest`], triggering the session history navigation.
-    /// Return the same [`HistoryTraversalRequest`] when it completes immediately or is out
-    /// of range, otherwise return `None` when it is still pending.
+    /// Return the same [`HistoryTraversalRequest`] when it completes immediately, is ignored or
+    /// is out of range, otherwise return `None` when it is still pending.
     fn apply_session_history_traversal_request(
         &mut self,
         traversal_request: SessionHistoryTraversalRequest,
     ) -> Option<SessionHistoryTraversalRequest> {
+        let webview_id = traversal_request.webview_id;
+        let delta = match traversal_request.direction {
+            TraversalDirection::Forward(forward) => forward as isize,
+            TraversalDirection::Back(back) => -(back as isize),
+        };
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
+            return Some(traversal_request);
+        };
+        if !webview.history_reaches(delta) {
+            warn!("Cannot traverse that far in the history.");
+            return Some(traversal_request);
+        }
+        // A page cannot cancel what the person asked for.
+        let top_level = BrowsingContextId::from(webview_id);
+        if traversal_request.source == HistoryTraversalSource::Script &&
+            webview.pending_changes.iter().any(|change| {
+                change.browsing_context_id == top_level && change.asked_by == LoadAskedBy::Person
+            })
+        {
+            return Some(traversal_request);
+        }
+        if traversal_request.source == HistoryTraversalSource::Embedder &&
+            let Some(context) = self.browsing_contexts.get(&top_level)
+        {
+            self.forget_reload_asked_for(context.pipeline_id);
+        }
+
+        // A traversal ends a pending load, which leaves the history on the entry of the document
+        // that is shown. From there it goes to the entry that was asked for.
+        let (distance, pipelines_to_close) = self.end_pending_load(webview_id);
+        let distance_to_go = distance + delta;
+        let pipelines_awaiting_activation = if distance_to_go == 0 {
+            Default::default()
+        } else {
+            self.move_in_history(webview_id, distance_to_go)
+        };
+
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            for change in &mut webview.pending_changes {
+                if change.browsing_context_id == top_level &&
+                    pipelines_awaiting_activation.contains(&change.new_pipeline_id)
+                {
+                    change.history_distance = distance_to_go;
+                }
+            }
+        }
+
+        self.notify_history_changed(webview_id);
+        self.trim_history(webview_id);
+        self.set_frame_tree_for_webview(webview_id);
+        // Closed only now: with no change pending, a waiting screenshot would be taken of the
+        // old page.
+        self.close_ended_pipelines(webview_id, pipelines_to_close);
+
+        // The traversal finishes immediately when we are traversing within the same document
+        // or between already live pipelines. Note that the script event loop may still be
+        // completing these navigations asynchronously.
+        if pipelines_awaiting_activation.is_empty() {
+            return Some(traversal_request);
+        }
+
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return Some(traversal_request);
+        };
+        webview.ongoing_history_traversal_request = Some(OngoingHistoryTraversalRequest {
+            traversal_request,
+            pipelines_awaiting_activation,
+        });
+        None
+    }
+
+    /// Move the history of a `WebView` by `delta` entries, which must be within it, and
+    /// activate the documents of the entry arrived at. Returns the pipelines of those that have
+    /// to be loaded again.
+    fn move_in_history(&mut self, webview_id: WebViewId, delta: isize) -> FxHashSet<PipelineId> {
         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
         let mut pipeline_changes =
             FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
         let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
-        let webview_id = traversal_request.webview_id;
+        let direction = if delta > 0 {
+            TraversalDirection::Forward(delta.unsigned_abs())
+        } else {
+            TraversalDirection::Back(delta.unsigned_abs())
+        };
 
         {
             let Some(webview) = self.webviews.get_mut(&webview_id) else {
-                warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
-                return Some(traversal_request);
+                return Default::default();
             };
 
-            match traversal_request.direction {
+            match direction {
                 TraversalDirection::Forward(forward) => {
                     let future_length = webview.session_history.future.len();
-                    if future_length < forward {
-                        warn!("Cannot traverse that far into the future.");
-                        return Some(traversal_request);
-                    }
-
                     for diff in webview
                         .session_history
                         .future
@@ -5490,11 +5659,6 @@ where
                 },
                 TraversalDirection::Back(back) => {
                     let past_length = webview.session_history.past.len();
-                    if past_length < back {
-                        warn!("Cannot traverse that far into the past.");
-                        return Some(traversal_request);
-                    }
-
                     for diff in webview
                         .session_history
                         .past
@@ -5574,25 +5738,79 @@ where
             self.update_pipeline_history_state(pipeline_id, history_state_id, url);
         }
 
-        self.notify_history_changed(webview_id);
-        self.trim_history(webview_id);
-        self.set_frame_tree_for_webview(webview_id);
+        pipelines_awaiting_activation
+    }
 
-        // The traversal finishes immediately when we are traversing within the same document
-        // or between already live pipelines. Note that the script event loop may still be
-        // completing these navigations asynchronously.
-        if pipelines_awaiting_activation.is_empty() {
-            return Some(traversal_request);
+    /// End the load of a tab that is still pending, if there is one, and move the history back to
+    /// the entry of the document that the tab shows. Returns how far it was from there, and the
+    /// pipelines of the ended load, which the caller closes. A tab whose first page has not come
+    /// has no document to go back to, and is left alone.
+    fn end_pending_load(&mut self, webview_id: WebViewId) -> (isize, Vec<PipelineId>) {
+        let top_level = BrowsingContextId::from(webview_id);
+        if !self.browsing_contexts.contains_key(&top_level) {
+            return Default::default();
+        }
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return Default::default();
+        };
+        let changes = webview.remove_pending_changes_for_browsing_context_id(top_level);
+        let distance = changes
+            .iter()
+            .map(|change| change.history_distance)
+            .find(|distance| *distance != 0)
+            .unwrap_or(0);
+        let mut pipelines_to_close: Vec<_> = changes
+            .into_iter()
+            .map(|change| change.new_pipeline_id)
+            .collect();
+
+        // A traversal that waited for one of them is over, with its frames.
+        let ended_traversal = webview
+            .ongoing_history_traversal_request
+            .take_if(|ongoing| {
+                pipelines_to_close
+                    .iter()
+                    .any(|id| ongoing.pipelines_awaiting_activation.contains(id))
+            });
+        if let Some(ongoing) = ended_traversal {
+            for pipeline_id in ongoing.pipelines_awaiting_activation {
+                if webview
+                    .remove_pending_change_for_pipeline(pipeline_id)
+                    .is_some()
+                {
+                    pipelines_to_close.push(pipeline_id);
+                }
+            }
+            self.notify_embedder_of_completed_session_history_traversal_request(
+                &ongoing.traversal_request,
+            );
         }
 
-        let Some(webview) = self.webviews.get_mut(&webview_id) else {
-            return Some(traversal_request);
-        };
-        webview.ongoing_history_traversal_request = Some(OngoingHistoryTraversalRequest {
-            traversal_request,
-            pipelines_awaiting_activation,
-        });
-        None
+        // Entries can go meanwhile, as those of a removed frame do: never move past the end.
+        let way_back = self
+            .webviews
+            .get(&webview_id)
+            .is_some_and(|webview| webview.history_reaches(-distance));
+        if distance == 0 || !way_back {
+            return (0, pipelines_to_close);
+        }
+        self.move_in_history(webview_id, -distance);
+        (distance, pipelines_to_close)
+    }
+
+    fn close_ended_pipelines(&mut self, webview_id: WebViewId, pipelines: Vec<PipelineId>) {
+        if pipelines.is_empty() {
+            return;
+        }
+        for pipeline_id in pipelines {
+            self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+        }
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.send_screenshot_readiness_requests_to_pipelines(
+                &self.browsing_contexts,
+                &self.pipelines,
+            );
+        }
     }
 
     /// Finish any completed ongoing history traversal request from any active
@@ -5658,7 +5876,13 @@ where
         webview_id: WebViewId,
     ) -> Option<SessionHistoryTraversalRequest> {
         let webview = self.webviews.get_mut(&webview_id)?;
-        if webview.ongoing_history_traversal_request.is_some() {
+        let person_is_next = webview
+            .session_history_traversal_request_queue
+            .front()
+            .is_some_and(|request| request.source == HistoryTraversalSource::Embedder);
+        if webview.ongoing_history_traversal_request.is_some() &&
+            !(person_is_next && webview.top_level_traversal_is_pending())
+        {
             return None;
         }
 
@@ -5767,10 +5991,22 @@ where
                     new_browsing_context_info: None,
                     viewport_details,
                     entry_behind: None,
+                    history_distance: 0,
+                    asked_by: LoadAskedBy::History,
                 });
                 return Some(new_pipeline_id);
             },
         };
+
+        // Coming back to the document that is shown, as from a traversal that had not arrived:
+        // it was never left.
+        if self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .is_some_and(|context| context.pipeline_id == new_pipeline_id)
+        {
+            return None;
+        }
 
         let (old_pipeline_id, parent_pipeline_id, webview_id) =
             match self.browsing_contexts.get_mut(&browsing_context_id) {
@@ -5906,7 +6142,42 @@ where
             old_url,
         };
         webview.session_history.push_diff(diff);
+        self.note_pushed_history_entry(pipeline_id);
         self.notify_history_changed(webview_id);
+    }
+
+    /// The document of `pipeline_id` added an entry to the history. Only a page that is shown
+    /// runs scripts and follows links, so the history is now on an entry of the shown document,
+    /// wherever a pending traversal had moved it.
+    fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
+        let Some(webview_id) = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|pipeline| pipeline.webview_id)
+        else {
+            return;
+        };
+        let top_level = BrowsingContextId::from(webview_id);
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            for change in &mut webview.pending_changes {
+                if change.browsing_context_id == top_level {
+                    change.history_distance = 0;
+                    change.entry_behind = None;
+                }
+            }
+        }
+    }
+
+    /// The person asked for something newer than a Reload of the page of `pipeline_id`: what the
+    /// page sends for that Reload, or has already sent, counts as the page's own.
+    fn forget_reload_asked_for(&mut self, pipeline_id: PipelineId) {
+        self.reloads_asked_for.remove(&pipeline_id);
+        if let Some(navigation) = self.pending_approval_navigations.get_mut(&pipeline_id) &&
+            navigation.asked_by == LoadAskedBy::Person
+        {
+            // Kept, so that the embedder's answer still finds it. It replaces nothing.
+            navigation.asked_by = LoadAskedBy::Page(None);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -5949,6 +6220,15 @@ where
                 return warn!("{}: Got reload event after closure", browsing_context_id);
             },
         };
+
+        // What is pending ends, and the page that is shown is loaded again.
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id);
+        if !pipelines_to_close.is_empty() {
+            self.notify_history_changed(webview_id);
+            self.set_frame_tree_for_webview(webview_id);
+            self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+        self.reloads_asked_for.insert(pipeline_id);
 
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
         if !self.send_message_to_pipeline(
@@ -6395,6 +6675,7 @@ where
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
+                pipeline.send_webview_hidden(hidden);
             }
         }
     }
@@ -6589,6 +6870,7 @@ where
             },
             Some(old_pipeline_id) => {
                 // Deactivate the old pipeline, and activate the new one.
+                let adds_entry = change.replace.is_none();
                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                     change.replace
                 {
@@ -6652,6 +6934,9 @@ where
                 self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
+                if adds_entry {
+                    self.note_pushed_history_entry(change.new_pipeline_id);
+                }
 
                 if let Some(states_to_close) = states_to_close {
                     for (pipeline_id, states) in states_to_close {
@@ -7202,6 +7487,7 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn close_pipeline(&mut self, pipeline_id: PipelineId, dbc: DiscardBrowsingContext) {
         debug!("{}: Closing", pipeline_id);
+        self.reloads_asked_for.remove(&pipeline_id);
 
         // Sever connection to browsing context
         let Some((webview_id, browsing_context_id)) = self

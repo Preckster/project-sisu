@@ -44,7 +44,7 @@ use servo_base::id::{
 };
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use servo_canvas_traits::webgl::{
-    GLContextAttributes, WebGLChan, WebGLMsg, WebGLPipeline, WebGLVersion, WebXRCommand,
+    GLContextAttributes, WebGLChan, WebGLMsg, WebGLPipeline, WebGLVersion,
 };
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage as M;
@@ -374,39 +374,35 @@ fn a_late_client_storage_message_for_another_origin_is_counted() {
 
 #[test]
 fn a_late_webgl_question_is_dropped_and_not_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (gl, port) = channel::<WebGLMsg>().expect("a channel");
     let gate = admit_webgl(&record, &WebGLPipeline(WebGLChan(gl))).0.0;
     record.close();
 
-    let ask = || {
+    let ask = |painter: PainterId| {
         let (reply, answer) = channel().expect("a channel");
-        gate.send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+        gate.send(WebGLMsg::CreateContext(
+            painter,
+            WebGLVersion::WebGL1,
+            Size2D::new(1, 1),
+            GLContextAttributes {
+                alpha: true,
+                depth: true,
+                stencil: false,
+                antialias: false,
+                premultiplied_alpha: true,
+                preserve_drawing_buffer: false,
+            },
             reply,
-        )))
+        ))
         .expect("the gate takes it");
         answer
     };
-    let honest = ask();
+    let honest = ask(PainterId::from(webview));
     assert!(dropped(&honest));
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
     // A context for the window of a painter of which the process holds no page.
-    let (reply, _answer) = channel().expect("a channel");
-    gate.send(WebGLMsg::CreateContext(
-        PainterId::from(IdNamespace(8)),
-        WebGLVersion::WebGL1,
-        Size2D::new(1, 1),
-        GLContextAttributes {
-            alpha: true,
-            depth: true,
-            stencil: false,
-            antialias: false,
-            premultiplied_alpha: true,
-            preserve_drawing_buffer: false,
-        },
-        reply,
-    ))
-    .expect("the gate takes it");
+    let _refused = ask(PainterId::from(IdNamespace(8)));
     only_the_last_was_counted(&record, &port);
 }
 

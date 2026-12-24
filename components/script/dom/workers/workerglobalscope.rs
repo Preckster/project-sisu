@@ -341,6 +341,10 @@ pub(crate) struct WorkerGlobalScope {
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Set by whoever ends this worker. `close()`, called by its script, does not set it: the task
+    /// runs on to its end, loads included.
+    #[conditional_malloc_size_of]
+    told_to_end: Arc<AtomicBool>,
     execution_ready: AtomicBool,
     #[ignore_malloc_size_of = "Defined in js"]
     runtime: DomRefCell<Option<Runtime>>,
@@ -443,6 +447,7 @@ impl WorkerGlobalScope {
         runtime: Runtime,
         devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         insecure_requests_policy: InsecureRequestsPolicy,
         font_context: Arc<FontContext>,
@@ -482,6 +487,7 @@ impl WorkerGlobalScope {
             worker_type,
             worker_url: DomRefCell::new(worker_url),
             closing: closing.clone(),
+            told_to_end,
             execution_ready: AtomicBool::new(false),
             runtime: DomRefCell::new(Some(runtime)),
             location: Default::default(),
@@ -626,6 +632,11 @@ impl WorkerGlobalScope {
 
     pub(crate) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
+    }
+
+    /// Whether someone else ends this worker: they join its thread, so it must not go on waiting.
+    pub(crate) fn is_told_to_end(&self) -> bool {
+        self.told_to_end.load(Ordering::SeqCst)
     }
 
     pub(crate) fn is_execution_ready(&self) -> bool {
