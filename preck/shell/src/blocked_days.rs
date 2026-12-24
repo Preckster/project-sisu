@@ -239,7 +239,11 @@ mod tests {
         count.see(&Seen::NewDocument, 20_000);
         count.save();
         let text = std::fs::read_to_string(folder.path().join(FILE)).expect("written");
-        assert_eq!(text, "{\"days\":{\"20000\":2},\"form\":1}\n");
+        // Compared as values: the order of the two keys depends on how serde_json is built.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).expect("JSON"),
+            serde_json::json!({ "days": { "20000": 2 }, "form": 1 })
+        );
         assert_eq!(std::fs::read_dir(folder.path()).expect("listed").count(), 1);
     }
 
