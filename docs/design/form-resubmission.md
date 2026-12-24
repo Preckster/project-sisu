@@ -28,13 +28,20 @@ that the form has to be sent again and has one button. Nothing is fetched for it
   again (`activate_history_entry_in_browsing_context`), and when a page that answered a `POST` is
   reloaded, by the person or by a script (`load_url`).
 - The page is sandboxed with every flag, so its origin is its own and no script of the site reaches
-  it. The button acts only on a click that the person made.
+  it. The button acts only on what the person did: a click, Enter or Space on the focused button,
+  or the press of a screen reader. A click or a key that a script makes up sends nothing.
+- On a reload in a frame, and on the button in a frame, the load goes through the page around the
+  frame, as other loads of a frame do: the parent page's process gets it, with the form's bytes.
 - One press sends the form once, to the address that it was first sent to. The answer takes the
   notice's place in the history.
 - A `POST` that was answered with a redirect to a `GET` (301, 302, 303) is a `GET` from then on:
   the page it led to is loaded again without a question, and the form is not sent. A 307 or 308
   keeps the `POST`.
 
+Known: if the load that the button starts is stopped before its answer arrives, or does not start
+in a frame, the button does nothing more until the notice is reloaded.
+
 The history keeps the bytes of each form for as long as it keeps the entry, in memory only.
 
-The test is `components/servo/tests/form_resubmission.rs`.
+The tests are `components/servo/tests/form_resubmission.rs` and, with several processes,
+`components/servo/tests/multiprocess/form_resubmission.rs`.

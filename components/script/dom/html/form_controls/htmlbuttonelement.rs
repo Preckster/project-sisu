@@ -520,6 +520,20 @@ impl Validatable for HTMLButtonElement {
     }
 }
 
+impl HTMLButtonElement {
+    /// Ask for the form to be sent again, if this is the button of the page that says that it
+    /// has to be. Only for what the person did: a click, a key, or the press of a screen reader.
+    /// The last two make a click that is not trusted, so they ask here themselves (issue #926).
+    pub(crate) fn resend_the_form_of_a_notice(&self) {
+        let document = self.owner_document();
+        if document.is_resubmission_notice() && document.is_fully_active() {
+            document
+                .window()
+                .send_to_constellation(ScriptToConstellationMessage::ResendForm);
+        }
+    }
+}
+
 impl Activatable for HTMLButtonElement {
     fn as_element(&self) -> &Element {
         self.upcast()
@@ -557,12 +571,9 @@ impl Activatable for HTMLButtonElement {
 
         // The button of the page that says that a form has to be sent again. Only the person
         // presses it: a click that a script makes is not trusted (issue #926).
-        let document = self.owner_document();
-        if document.is_resubmission_notice() {
+        if self.owner_document().is_resubmission_notice() {
             if event.IsTrusted() {
-                document
-                    .window()
-                    .send_to_constellation(ScriptToConstellationMessage::ResendForm);
+                self.resend_the_form_of_a_notice();
             }
             return;
         }

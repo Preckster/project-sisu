@@ -12,7 +12,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use servo::{JSValue, LoadStatus, MouseButton, WebView, WebViewBuilder};
+use accesskit::{Action, ActionRequest, Role};
+use servo::{
+    InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton, NamedKey, WebView,
+    WebViewBuilder,
+};
 use servo_config::prefs::Preferences;
 use url::Url;
 use webrender_api::units::DevicePoint;
@@ -76,6 +80,15 @@ fn answer(stream: TcpStream, requests: &Requests) {
     if path == "/slow" {
         std::thread::sleep(Duration::from_secs(3));
     }
+    if path == "/nothing" {
+        // Long enough for the button to be pressed while this load is on the way.
+        std::thread::sleep(Duration::from_secs(6));
+        let _ = write!(
+            reader.get_mut(),
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     let page = match path {
         "/form" => format!(
             "<!DOCTYPE html><title>form</title><form method=post action='/{query}'>\
@@ -121,6 +134,7 @@ fn servo_test(kept: i64) -> ServoTest {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.session_history_max_length = kept;
+        preferences.accessibility_enabled = true;
         builder.preferences(preferences)
     })
 }
@@ -145,6 +159,7 @@ fn spin_a_while(servo_test: &ServoTest) {
 struct Tab {
     servo_test: Rc<ServoTest>,
     webview: WebView,
+    delegate: Rc<WebViewDelegateImpl>,
     url: Url,
     requests: Requests,
 }
@@ -166,6 +181,7 @@ impl Tab {
         let tab = Tab {
             servo_test,
             webview,
+            delegate,
             url,
             requests,
         };
@@ -231,6 +247,42 @@ impl Tab {
         );
     }
 
+    fn press_enter(&self) {
+        for state in [KeyState::Down, KeyState::Up] {
+            self.webview
+                .notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+                    state,
+                    Key::Named(NamedKey::Enter),
+                )));
+        }
+    }
+
+    /// Press the only button of the page as a screen reader does.
+    fn press_as_a_screen_reader(&self) {
+        self.webview.set_accessibility_active(true);
+        let request = std::cell::RefCell::new(None);
+        spin_for(&self.servo_test, "the button in the tree", || {
+            for update in self.delegate.last_accesskit_tree_updates.borrow().iter() {
+                if let Some((node, _)) = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Button)
+                {
+                    *request.borrow_mut() = Some(ActionRequest {
+                        action: Action::Click,
+                        target_tree: update.tree_id,
+                        target_node: *node,
+                        data: None,
+                    });
+                }
+            }
+            request.borrow().is_some()
+        });
+        self.servo_test
+            .servo()
+            .forward_accessibility_action(request.take().unwrap());
+    }
+
     /// `/form`, the form sent, then `/away`.
     fn send_the_form_and_leave(kept: i64) -> Self {
         let tab = Tab::showing("/form?answer", kept);
@@ -268,6 +320,60 @@ fn test_back_shows_a_notice_and_its_button_sends_the_form() {
     tab.webview.go_back(1);
     tab.wait_for(NOTICE);
     spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+#[test]
+fn test_enter_on_the_button_sends_the_form() {
+    let tab = Tab::send_the_form_and_leave(0);
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    // A key that a script makes up is not the person's.
+    tab.run(
+        "const button = document.querySelector('button'); button.focus(); \
+         button.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))",
+    );
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY], "a script's key");
+
+    tab.press_enter();
+    tab.wait_for("answer");
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY], "Enter");
+}
+
+#[test]
+fn test_a_screen_reader_can_press_the_button() {
+    let tab = Tab::send_the_form_and_leave(0);
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    tab.press_as_a_screen_reader();
+    tab.wait_for("answer");
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+#[test]
+fn test_a_press_that_loses_to_the_persons_load_does_not_use_up_the_button() {
+    let tab = Tab::send_the_form_and_leave(0);
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    // The person asks for an address whose answer, in the end, shows nothing.
+    tab.load("/nothing");
+    spin_for(&tab.servo_test, "the request", || {
+        !tab.methods("/nothing").is_empty()
+    });
+    tab.press_the_button();
+    let start = Instant::now();
+    tab.servo_test
+        .spin(move || start.elapsed() < Duration::from_secs(6));
+    assert_eq!(tab.sent(), [BODY], "while the other load was on the way");
+
+    tab.press_the_button();
+    tab.wait_for("answer");
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 

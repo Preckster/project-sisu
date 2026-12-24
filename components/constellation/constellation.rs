@@ -7931,6 +7931,7 @@ where
             return warn!("{pipeline_id}: Asked to send a form that no notice stands for");
         }
         let target_snapshot_params = context.target_snapshot_params;
+        let is_top_level = context.parent_pipeline_id.is_none();
         let mut load_data = pipeline.load_data.clone();
         let Some(form_post) = load_data.form_post.clone() else {
             return;
@@ -7953,6 +7954,14 @@ where
             target_snapshot_params,
             LoadAskedBy::Page(Some(pipeline_id)),
         );
+        // A tab's load that did not start, as while the person's own load is on the way, leaves
+        // the button as it was. (A frame's load goes through its parent's page.)
+        if is_top_level &&
+            new_pipeline_id.is_none() &&
+            let Some(pipeline) = self.pipelines.get_mut(&pipeline_id)
+        {
+            pipeline.load_data.resubmission_notice = true;
+        }
         debug!("{pipeline_id}: Sending the form again in {new_pipeline_id:?}");
     }
 

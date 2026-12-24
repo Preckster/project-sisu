@@ -278,6 +278,9 @@ impl LoadData {
         self.resubmission_notice = true;
         self.data = None;
         self.creation_sandboxing_flag_set = SandboxingFlagSet::all();
+        // The page that sent the form may be gone by the time the button is pressed, and a
+        // load in a frame may not name a creator that its parent's process no longer has.
+        self.creator_pipeline_id = None;
     }
 
     /// The request goes on as a `GET` with no body, as after a redirect that says so.
