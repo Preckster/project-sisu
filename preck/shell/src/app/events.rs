@@ -23,6 +23,7 @@ impl App {
         subscriptions.push(event::listen_with(chord_of));
         subscriptions.push(event::listen_with(settings_input_of));
         subscriptions.push(event::listen_with(left_press));
+        subscriptions.push(event::listen_with(pointer_down));
         subscriptions.push(event::listen_with(input_seen));
         subscriptions.push(event::listen_with(page_key_of));
         subscriptions.push(event::listen_with(page_ime_of));
@@ -49,7 +50,10 @@ impl App {
             );
         }
         #[cfg(windows)]
-        subscriptions.push(Subscription::run(appearance::changes).map(Message::SystemContrast));
+        subscriptions.push(
+            Subscription::run(appearance::changes)
+                .map(|(contrast, cues)| Message::SystemContrast(contrast, cues)),
+        );
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
@@ -162,6 +166,20 @@ fn left_press(event: iced::Event, _status: event::Status, _window: window::Id) -
     .then_some(Message::MousePressed)
 }
 
+/// Reads a press of any mouse button, or a finger on the screen.
+fn pointer_down(
+    event: iced::Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    matches!(
+        event,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(_)) |
+            iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+    )
+    .then_some(Message::PointerDown)
+}
+
 /// Reads the left button being let go, wherever the pointer is: the drag of a tab ends.
 fn left_release(
     event: iced::Event,
@@ -232,4 +250,33 @@ fn wake_messages() -> impl Stream<Item = Message> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_mouse_button_and_a_finger_are_a_pointer_and_a_key_is_not() {
+        let read = |event| pointer_down(event, event::Status::Ignored, window::Id::unique());
+        for button in [
+            mouse::Button::Left,
+            mouse::Button::Middle,
+            mouse::Button::Right,
+        ] {
+            let pressed = iced::Event::Mouse(mouse::Event::ButtonPressed(button));
+            assert!(matches!(read(pressed), Some(Message::PointerDown)));
+        }
+        let finger = iced::Event::Touch(iced::touch::Event::FingerPressed {
+            id: iced::touch::Finger(1),
+            position: Point::ORIGIN,
+        });
+        assert!(matches!(read(finger), Some(Message::PointerDown)));
+        let released = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert!(read(released).is_none());
+        let modifiers = iced::Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::default(),
+        ));
+        assert!(read(modifiers).is_none());
+    }
 }

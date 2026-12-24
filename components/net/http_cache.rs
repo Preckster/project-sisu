@@ -17,7 +17,7 @@ use headers::{
     CacheControl, ContentRange, ContentType, Expires, HeaderMapExt, LastModified, Pragma, Range,
     Vary,
 };
-use http::{HeaderMap, Method, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use hyper_serde::Serde;
 use log::{debug, error, info};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -25,7 +25,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{CacheMode, Request};
 use net_traits::response::{Response, ResponseBody};
-use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
+use net_traits::{CacheEntryDescriptor, Metadata, NetworkError, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
 use quick_cache::sync::{Cache, PlaceholderGuard};
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unb
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
 use crate::disk_cache::DiskCache;
+use crate::door::Refusal;
 use crate::fetch::methods::{Data, DoneChannel};
 
 /// A duration in seconds.
@@ -710,17 +711,40 @@ fn create_cached_response(
 }
 
 /// Create a new resource, based on the bytes requested, and an existing resource,
-/// with a status-code of 206.
+/// with a status-code of 206. `first_byte` is where `bytes` begin in the whole representation,
+/// which is `total` bytes long.
+///
+/// The part has headers of its own, whose `Content-Range` and `Content-Length` say what it
+/// holds: the stored ones describe the stored body (all of a 200, which has no `Content-Range`,
+/// or the range of a 206), and whoever reads the answer takes them for its own. The stored
+/// headers are not changed.
+///
+/// Returns `None` if there is no such range to name (no bytes, or bytes beyond `total`).
 fn create_resource_with_bytes_from_resource(
     bytes: &[u8],
     resource: &CachedResource,
-) -> CachedResource {
-    CachedResource {
+    first_byte: u64,
+    total: u64,
+) -> Option<CachedResource> {
+    let last_byte = first_byte.checked_add((bytes.len() as u64).checked_sub(1)?)?;
+    if last_byte >= total {
+        return None;
+    }
+    let content_range = HeaderValue::from_str(&format!("bytes {first_byte}-{last_byte}/{total}"))
+        .expect("digits, spaces and punctuation make a header value");
+    let mut headers = resource.metadata.headers.read().clone();
+    headers.insert(header::CONTENT_RANGE, content_range);
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+
+    Some(CachedResource {
         request_headers: resource.request_headers.clone(),
         body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(bytes.to_owned()))),
         aborted: Arc::new(AtomicBool::new(false)),
         awaiting_body: Arc::new(ParkingLotMutex::new(vec![])),
-        metadata: resource.metadata.clone(),
+        metadata: CachedMetadata {
+            headers: Arc::new(ParkingLotRwLock::new(headers)),
+            ..resource.metadata.clone()
+        },
         location_url: resource.location_url.clone(),
         status: StatusCode::PARTIAL_CONTENT.into(),
         url_list: resource.url_list.clone(),
@@ -728,7 +752,22 @@ fn create_resource_with_bytes_from_resource(
         stale_while_revalidate: resource.stale_while_revalidate,
         revalidating: resource.revalidating.clone(),
         last_validated: resource.last_validated,
-    }
+    })
+}
+
+/// Answer `request` with a part of a stored resource:
+/// see [`create_resource_with_bytes_from_resource`].
+fn create_cached_part(
+    request: &Request,
+    bytes: &[u8],
+    resource: &CachedResource,
+    first_byte: u64,
+    total: u64,
+    done_chan: &mut DoneChannel,
+) -> Option<CachedResponse> {
+    let part = create_resource_with_bytes_from_resource(bytes, resource, first_byte, total)?;
+    let headers = part.metadata.headers.read();
+    create_cached_response(request, &part, &headers, done_chan)
 }
 
 /// Support for range requests <https://tools.ietf.org/html/rfc7233>.
@@ -772,13 +811,12 @@ fn handle_range_request(
                     let e = end as usize + 1;
                     let requested = body.get(b..e);
                     if let Some(bytes) = requested {
-                        let new_resource =
-                            create_resource_with_bytes_from_resource(bytes, complete_resource);
-                        let cached_headers = new_resource.metadata.headers.read();
-                        let cached_response = create_cached_response(
+                        let cached_response = create_cached_part(
                             request,
-                            &new_resource,
-                            &cached_headers,
+                            bytes,
+                            complete_resource,
+                            beginning,
+                            body.len() as u64,
                             done_chan,
                         );
                         if let Some(cached_response) = cached_response {
@@ -792,13 +830,12 @@ fn handle_range_request(
                     let b = beginning as usize;
                     let requested = body.get(b..);
                     if let Some(bytes) = requested {
-                        let new_resource =
-                            create_resource_with_bytes_from_resource(bytes, complete_resource);
-                        let cached_headers = new_resource.metadata.headers.read();
-                        let cached_response = create_cached_response(
+                        let cached_response = create_cached_part(
                             request,
-                            &new_resource,
-                            &cached_headers,
+                            bytes,
+                            complete_resource,
+                            beginning,
+                            body.len() as u64,
                             done_chan,
                         );
                         if let Some(cached_response) = cached_response {
@@ -811,12 +848,16 @@ fn handle_range_request(
         }
     } else {
         for partial_resource in partial_cached_resources {
-            let headers = partial_resource.metadata.headers.read();
-            let content_range = headers.typed_get::<ContentRange>();
+            let content_range = partial_resource
+                .metadata
+                .headers
+                .read()
+                .typed_get::<ContentRange>();
 
             let Some(body_len) = content_range.as_ref().and_then(|range| range.bytes_len()) else {
                 continue;
             };
+            let total = body_len;
             match range_spec.satisfiable_ranges(body_len - 1).next().unwrap() {
                 (Bound::Included(beginning), Bound::Included(end)) => {
                     let (res_beginning, res_end) = match content_range {
@@ -840,10 +881,14 @@ fn handle_range_request(
                             _ => continue,
                         };
                         if let Some(bytes) = requested {
-                            let new_resource =
-                                create_resource_with_bytes_from_resource(bytes, partial_resource);
-                            let cached_response =
-                                create_cached_response(request, &new_resource, &headers, done_chan);
+                            let cached_response = create_cached_part(
+                                request,
+                                bytes,
+                                partial_resource,
+                                beginning,
+                                total,
+                                done_chan,
+                            );
                             if let Some(cached_response) = cached_response {
                                 return Some(cached_response);
                             }
@@ -852,14 +897,9 @@ fn handle_range_request(
                 },
 
                 (Bound::Included(beginning), Bound::Unbounded) => {
-                    let (res_beginning, res_end, total) = if let Some(range) = content_range {
-                        match (range.bytes_range(), range.bytes_len()) {
-                            (Some(bytes_range), Some(total)) => {
-                                (bytes_range.0, bytes_range.1, total)
-                            },
-                            _ => continue,
-                        }
-                    } else {
+                    let Some((res_beginning, res_end)) =
+                        content_range.and_then(|range| range.bytes_range())
+                    else {
                         continue;
                     };
                     if total == 0 {
@@ -880,10 +920,14 @@ fn handle_range_request(
                                 // Requested range goes beyond the available range.
                                 continue;
                             }
-                            let new_resource =
-                                create_resource_with_bytes_from_resource(bytes, partial_resource);
-                            let cached_response =
-                                create_cached_response(request, &new_resource, &headers, done_chan);
+                            let cached_response = create_cached_part(
+                                request,
+                                bytes,
+                                partial_resource,
+                                beginning,
+                                total,
+                                done_chan,
+                            );
                             if let Some(cached_response) = cached_response {
                                 return Some(cached_response);
                             }
@@ -1016,7 +1060,16 @@ pub fn refresh(
         {
             let mut stored_headers = cached_resource.metadata.headers.write();
             stored_headers.extend(response.headers);
-            constructed_response.headers = stored_headers.clone().into_inner();
+            let mut headers = stored_headers.clone().into_inner();
+            // What was cut out of a stored response keeps the headers that say what it holds.
+            if request.headers.typed_get::<Range>().is_some() {
+                for name in [header::CONTENT_RANGE, header::CONTENT_LENGTH] {
+                    if let Some(value) = constructed_response.headers.get(&name) {
+                        headers.insert(name, value.clone());
+                    }
+                }
+            }
+            constructed_response.headers = headers;
         }
         cached_resource.expires = get_response_expiry(constructed_response);
         cached_resource.stale_while_revalidate =
@@ -1059,10 +1112,19 @@ impl HttpCache {
 
         let actual_response = response.actual_response();
 
+        // XP10: a load that a change of the proxy cuts off fails, for those who wait for it as
+        // well. The error of a body that was cut off is on `response` itself, which may be a
+        // filtered one around the actual response.
+        let changed = NetworkError::HttpError(Refusal::Changed.to_string());
+        let cut_off = response.get_network_error() == Some(&changed);
+
         // Ensure we only wake-up consumers of relevant resources,
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
+            if cut_off {
+                return resource.aborted.load(Ordering::Acquire);
+            }
             if actual_response.is_network_error() {
                 return *resource.body.lock() == ResponseBody::Empty;
             }
@@ -1074,7 +1136,9 @@ impl HttpCache {
             if awaiting_consumers.is_empty() {
                 continue;
             }
-            let to_send = if cached_resource.aborted.load(Ordering::Acquire) {
+            let to_send = if cut_off {
+                Data::Error(changed.clone())
+            } else if cached_resource.aborted.load(Ordering::Acquire) {
                 // In the case of an aborted fetch,
                 // wake-up all awaiting consumers.
                 // Each will then start a new network request.

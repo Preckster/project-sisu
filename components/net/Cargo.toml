@@ -132,3 +132,8 @@ path = "tests/main.rs"
 [[test]]
 name = "proxy_preferences"
 path = "tests/proxy_preferences.rs"
+
+# Its own program for the same reason.
+[[test]]
+name = "proxy_change"
+path = "tests/proxy_change.rs"
