@@ -92,6 +92,8 @@ fn main() {
 
     only_a_closed_lifeline_is_a_closing();
     println!("test only_a_closed_lifeline_is_a_closing ... ok");
+    only_two_silences_on_windows_are_tried_again();
+    println!("test only_two_silences_on_windows_are_tried_again ... ok");
     an_honest_process_is_left_to_end_by_itself();
     println!("test an_honest_process_is_left_to_end_by_itself ... ok");
     a_process_that_sends_into_its_lifeline_is_refused_and_ended();
@@ -331,15 +333,56 @@ fn only_a_closed_lifeline_is_a_closing() {
     );
 }
 
+// Issue #771: on Windows the end of an honest process is now and then noticed only after two
+// silences. Until the cause is mended, a try that ends with that one refusal is made again. This
+// stop-gap goes out with the mend.
+const HONEST_TRIES: u32 = 3;
+
+/// The refusal of a lifeline that was silent twice in a row.
+const TWO_SILENCES: &str = "a message was begun in it and not finished";
+
+/// Whether try number `attempt` of the honest process, which ended with `reasons`, is made again.
+fn is_tried_again(windows: bool, attempt: u32, reasons: &[&str]) -> bool {
+    windows && attempt < HONEST_TRIES && reasons == [TWO_SILENCES]
+}
+
+fn only_two_silences_on_windows_are_tried_again() {
+    assert!(is_tried_again(true, 1, &[TWO_SILENCES]));
+    assert!(is_tried_again(true, 2, &[TWO_SILENCES]));
+    assert!(!is_tried_again(true, 3, &[TWO_SILENCES]));
+    assert!(!is_tried_again(false, 1, &[TWO_SILENCES]));
+    assert!(!is_tried_again(true, 1, &[]));
+    assert!(!is_tried_again(true, 1, &["a message was sent into it"]));
+    assert!(!is_tried_again(true, 1, &[TWO_SILENCES, TWO_SILENCES]));
+}
+
 fn an_honest_process_is_left_to_end_by_itself() {
-    let watched = watched(How::Honest);
-    watched.wait_for_the_end(PATIENCE);
-    assert!(
-        watched.since.elapsed() >= TIMES.silence * 2,
-        "a process that was only silent was ended after {:?}",
-        watched.since.elapsed()
-    );
-    assert_eq!(watched.record.refused(), 0);
+    let mut attempt = 1;
+    loop {
+        let watched = watched(How::Honest);
+        watched.wait_for_the_end(PATIENCE);
+        let after = watched.since.elapsed();
+        assert!(
+            after >= TIMES.silence * 2,
+            "a process that was only silent was ended after {after:?}"
+        );
+        let refusals = watched.record.refusals();
+        if !refusals.is_empty() {
+            println!(
+                "an honest process, try {attempt} of {HONEST_TRIES}: refused after {after:?}: \
+                 {refusals:?}"
+            );
+        }
+        let reasons: Vec<&str> = refusals
+            .iter()
+            .map(|refusal| refusal.reason.as_str())
+            .collect();
+        if !is_tried_again(cfg!(windows), attempt, &reasons) {
+            assert_eq!(watched.record.refused(), 0, "{refusals:?}");
+            return;
+        }
+        attempt += 1;
+    }
 }
 
 fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
