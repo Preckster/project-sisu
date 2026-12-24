@@ -226,9 +226,7 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut(&PageState) -> bool) 
 /// the window in separate messages, and either can come first (issue #1206).
 fn shows(engine: &Engine, what: &str, title: &str, address: &str) -> PageState {
     until(engine, what, |page| {
-        page.loaded
-            && page.title.as_deref() == Some(title)
-            && page.url.as_deref() == Some(address)
+        page.loaded && page.title.as_deref() == Some(title) && page.url.as_deref() == Some(address)
     })
 }
 
