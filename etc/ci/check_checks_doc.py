@@ -4,7 +4,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Checks that docs/checks.md and the build workflows agree about the `cargo test` commands.
+"""Checks that docs/checks.md and the workflows agree: about the `cargo test` commands of the build
+workflows, and about the steps of the Style check.
 
 Usage: python3 etc/ci/check_checks_doc.py [root of the checkout]
 
@@ -19,7 +20,14 @@ do not conflict. This script keeps the table honest. It exits with 1, saying wha
 * the rows, or the steps in a workflow, are not in alphabetical order of the command, or a command appears twice.
 
 A command is compared as the workflow writes it, less `--locked` and anything after a lone `--` (so less
-`-- --nocapture`). It only reads text files: it needs Python and nothing else, no Rust toolchain and no build.
+`-- --nocapture`).
+
+The page also has a list of the steps of `.github/workflows/style.yml`, under the heading "The steps of the
+Style check", one item for each step: `- `name of the step`: what it does`. The list counts and numbers
+nothing, so that two pull requests that each add a step do not conflict over a number. It exits with 1 when
+a step has no item, an item names no step, a name is there twice, or a step has no `name:`.
+
+It only reads text files: it needs Python and nothing else, no Rust toolchain and no build.
 """
 
 import os
@@ -30,6 +38,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
 DOC = os.path.join("docs", "checks.md")
 HEADING = "### Tests of each crate"
+STYLE_WORKFLOW = os.path.join(".github", "workflows", "style.yml")
+STYLE_HEADING = "#### The steps of the Style check"
+# An item of the list of the Style check's steps: the name of the step in backticks, then a colon.
+ITEM = re.compile(r"^- `([^`]+)`:")
+# The first line of a step of style.yml, and the name that it should give.
+STYLE_STEP = re.compile(r"^      - (?:name:\s*(.*?)\s*$)?")
 WORKFLOWS = {
     "Linux": os.path.join(".github", "workflows", "build-linux.yml"),
     "Windows": os.path.join(".github", "workflows", "build-windows.yml"),
@@ -88,6 +102,61 @@ def order_problems(commands: list[str], where: str) -> list[str]:
     return problems
 
 
+def style_steps(path: str) -> list[str | None]:
+    """The name of each step of the workflow, or None for a step that does not begin with its name."""
+    names = []
+    in_steps = False
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            line = line.rstrip("\n")
+            if line == "    steps:":
+                in_steps = True
+                continue
+            match = STYLE_STEP.match(line) if in_steps else None
+            if match:
+                name = match.group(1)
+                if name and name[0] == name[-1] and name[0] in "\"'":
+                    name = name[1:-1]
+                names.append(name or None)
+    return names
+
+
+def document_steps(path: str) -> list[str]:
+    """The names in the items of the page's list of the Style check's steps."""
+    names = []
+    in_section = False
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            line = line.rstrip("\n")
+            if line.startswith("#"):
+                in_section = line == STYLE_HEADING
+                continue
+            match = ITEM.match(line) if in_section else None
+            if match:
+                names.append(match.group(1))
+    return names
+
+
+def style_problems(root: str) -> list[str]:
+    steps = style_steps(os.path.join(root, STYLE_WORKFLOW))
+    items = document_steps(os.path.join(root, DOC))
+    problems = []
+    if not steps:
+        problems.append(f"{STYLE_WORKFLOW}: no step found.")
+    if None in steps:
+        problems.append(f"{STYLE_WORKFLOW}: a step does not begin with `- name:`.")
+    named = [name for name in steps if name is not None]
+    for where, names in ((STYLE_WORKFLOW, named), (DOC, items)):
+        for name in sorted(set(names)):
+            if names.count(name) > 1:
+                problems.append(f"{where}: the step `{name}` appears more than once.")
+    for name in sorted(set(named) - set(items)):
+        problems.append(f"{DOC}: no item under `{STYLE_HEADING}` for the step `{name}` of {STYLE_WORKFLOW}.")
+    for name in sorted(set(items) - set(named)):
+        problems.append(f"{DOC}: the item `{name}` names no step of {STYLE_WORKFLOW}.")
+    return problems
+
+
 def check(root: str) -> list[str]:
     rows = document_rows(os.path.join(root, DOC))
     in_doc = {command: systems for command, systems in rows}
@@ -118,7 +187,7 @@ def check(root: str) -> list[str]:
                 f"`{command}`: {DOC} says it runs on {' and '.join(sorted(documented)) or 'no system'}, "
                 f"the workflows run it on {' and '.join(sorted(running))}."
             )
-    return problems
+    return problems + style_problems(root)
 
 
 def main() -> int:
@@ -127,10 +196,10 @@ def main() -> int:
     for problem in problems:
         print(f"error: {problem}")
     if problems:
-        print(f"{DOC} and the workflows disagree about the `cargo test` commands (etc/ci/check_checks_doc.py).")
+        print(f"{DOC} and the workflows disagree (etc/ci/check_checks_doc.py).")
         return 1
     count = len(document_rows(os.path.join(root, DOC)))
-    print(f"{DOC} and the workflows agree: {count} `cargo test` commands, one row each.")
+    print(f"{DOC} and the workflows agree: {count} `cargo test` commands, one row each, and every step of Style.")
     return 0
 
 

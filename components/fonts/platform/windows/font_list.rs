@@ -2,10 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::Arc;
-
-use dwrote::{Font, FontCollection, FontStretch, FontStyle};
-use fonts_traits::LocalFontIdentifier;
+use dwrote::{Font, FontCollection, FontFace, FontStretch, FontStyle};
+use fonts_traits::{LocalFontIdentifier, create_face};
 use servo_base::text::{UnicodeBlock, UnicodeBlockMethod, unicode_plane};
 use style::values::computed::font::GenericFontFamily;
 use style::values::computed::{FontStyle as StyleFontStyle, FontWeight as StyleFontWeight};
@@ -28,20 +26,39 @@ where
     }
 }
 
-pub(crate) fn for_each_variation<F>(family_name: &str, mut callback: F)
+pub(crate) fn for_each_variation<F>(family_name: &str, callback: F)
 where
     F: FnMut(FontTemplate),
 {
-    let system_fc = FontCollection::system();
-    if let Ok(Some(family)) = system_fc.font_family_by_name(family_name) {
+    for_each_variation_in(
+        &FontCollection::system(),
+        family_name,
+        &create_face,
+        callback,
+    );
+}
+
+/// The faces of a family of `collection`. A face that `make_face` cannot make is left out.
+/// Public so that a test can bring a collection of its own and a face that cannot be made.
+pub fn for_each_variation_in<F>(
+    collection: &FontCollection,
+    family_name: &str,
+    make_face: &dyn Fn(&Font) -> Option<FontFace>,
+    mut callback: F,
+) where
+    F: FnMut(FontTemplate),
+{
+    if let Ok(Some(family)) = collection.font_family_by_name(family_name) {
         let count = family.get_font_count();
         for i in 0..count {
             let Ok(font) = family.font(i) else {
                 continue;
             };
             let template_descriptor = font_template_descriptor_from_font(&font);
-            let local_font_identifier = LocalFontIdentifier {
-                font_descriptor: Arc::new(font.to_descriptor()),
+            let Some(local_font_identifier) =
+                LocalFontIdentifier::new_in(collection, font.to_descriptor(), make_face)
+            else {
+                continue;
             };
             callback(FontTemplate::new(
                 FontIdentifier::Local(local_font_identifier),

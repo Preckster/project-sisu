@@ -873,6 +873,31 @@ fn check_38_an_immersive_session_needs_an_act_of_the_person_in_a_page_of_its_win
     );
 }
 
+/// The person clicks on a link, and the next page is shown: the click is no act for a session of
+/// the page that was left (check 44).
+#[test]
+fn check_38_an_act_on_a_page_that_was_left_does_not_ask_for_an_immersive_session() {
+    let main = Main::new();
+    let mut mine = process(&main, 3, false);
+    let immersive = |mine: &mut Process| {
+        let init = session_init(mine.painter);
+        next(&mine.request_in(SessionMode::ImmersiveVR, init))
+    };
+    mine.record.note_input(mine.page, act());
+    assert_eq!(immersive(&mut mine), Answer::Passed);
+    mine.record.leave_tab(mine.page);
+    assert_eq!(immersive(&mut mine), Answer::Refused);
+
+    // Nor for the process's page that took its place.
+    let webview = WebViewId::new(mine.painter);
+    mine.record.hold_pipeline(page(3, 2), webview, &own());
+    assert_eq!(immersive(&mut mine), Answer::Refused);
+
+    // The person goes back at once.
+    mine.record.enter_tab(mine.page);
+    assert_eq!(immersive(&mut mine), Answer::Passed);
+}
+
 #[test]
 fn check_38_an_immersive_session_needs_no_act_where_the_first_process_assumes_intent() {
     let main = Main::new();
