@@ -1154,7 +1154,12 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
-            match watching(record, callback.clone(), Watching::Opaque(Box::default())) {
+            let blocking = OpaqueResponseBlocking::new(&builder.method, &record.media);
+            match watching(
+                record,
+                callback.clone(),
+                Watching::Opaque(Box::new(blocking)),
+            ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),

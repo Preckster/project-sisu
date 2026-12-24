@@ -200,6 +200,7 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
@@ -1675,6 +1676,17 @@ where
                     }
                 }
             },
+            EmbedderToConstellationMessage::SetConnectionIsDirect(direct) => {
+                // For the content processes that start from now on, and for those there are.
+                self.connection_is_direct = direct;
+                for event_loop in self.event_loops() {
+                    if let Err(error) =
+                        event_loop.send(ScriptThreadMessage::SetConnectionIsDirect(direct))
+                    {
+                        warn!("Could not tell an event loop about the proxy: {error}");
+                    }
+                }
+            },
             EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     webview.handle_screenshot_readiness_request(
@@ -1973,6 +1985,9 @@ where
             },
             ScriptToConstellationMessage::DiscardDocument => {
                 self.handle_discard_document(webview_id, source_pipeline_id);
+            },
+            ScriptToConstellationMessage::DiscardLeftPage => {
+                self.handle_discard_left_page(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::DiscardTopLevelBrowsingContext => {
                 self.handle_close_top_level_browsing_context(webview_id);
@@ -7137,6 +7152,39 @@ where
             },
         };
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
+    /// does, if `left_page_to_discard` allows it.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_discard_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return warn!("{pipeline_id}: Discarding after closure of {webview_id}");
+        };
+        let context_of = |id: PipelineId| {
+            self.pipelines
+                .get(&id)
+                .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
+        };
+        let top = left_page_to_discard(
+            pipeline_id,
+            webview_id,
+            |id| self.pipelines.get(&id).map(|pipeline| pipeline.webview_id),
+            |id| context_of(id)?.parent_pipeline_id,
+            |id| context_of(id).map(|context| context.pipeline_id),
+            webview
+                .pending_changes
+                .iter()
+                .map(|change| change.new_pipeline_id),
+            |id| {
+                self.pipelines
+                    .get(&id)
+                    .is_some_and(|pipeline| pipeline.load_data.method.as_str() == "GET")
+            },
+        );
+        if let Some(top) = top {
+            self.handle_discard_document(webview_id, top);
+        }
     }
 
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.

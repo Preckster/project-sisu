@@ -135,6 +135,11 @@ path = "tests/main.rs"
 name = "proxy_preferences"
 path = "tests/proxy_preferences.rs"
 
+# Its own program for the same reason.
+[[test]]
+name = "proxy_change"
+path = "tests/proxy_change.rs"
+
 # Its own program: it asks for channels between processes, for the whole program, and a fault
 # that it looks for ends the router of the whole program.
 [[test]]
