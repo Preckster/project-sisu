@@ -5029,13 +5029,15 @@ mod tests {
             assert_eq!(fence(&mut first), id(1));
             assert_eq!(fence(&mut first), id(2));
 
-            // No sync has this number. GL would answer each of these but `IsSync` with an error.
+            // No sync has this number. The answers alone do not show that the driver was not
+            // asked: it may look the number up too, and `apply` clears GL's error. So the test
+            // looks at the table as well.
+            assert!(first.state.syncs.get(id(3)).is_none());
             assert!(!is_sync(&mut first, 3));
             assert_eq!(wait(&mut first, 3), gl::WAIT_FAILED);
             assert_eq!(status(&mut first, 3), 0);
             first.apply(WebGLCommand::WaitSync(id(3), 0, -1));
             first.apply(WebGLCommand::DeleteSync(id(3)));
-            assert_eq!(first.error(), gl::NO_ERROR);
 
             // The control: a number that was handed out reaches GL.
             let (sender, receiver) = channel().expect("a channel");
@@ -5056,11 +5058,11 @@ mod tests {
                 .make_context_current(&first.context)
                 .expect("a current context");
             first.apply(WebGLCommand::DeleteSync(id(1)));
+            assert!(first.state.syncs.get(id(1)).is_none());
             assert!(!is_sync(&mut first, 1));
             assert_eq!(wait(&mut first, 1), gl::WAIT_FAILED);
             assert!(is_sync(&mut first, 2));
             assert_eq!(fence(&mut first), id(3), "no number is used twice");
-            assert_eq!(first.error(), gl::NO_ERROR);
         }
 
         /// A draw that reads from the address that the process names, rather than from a buffer,
