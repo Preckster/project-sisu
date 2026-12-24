@@ -439,9 +439,16 @@ fn late_ties(browser: &Browser, multiprocess: bool, content_processes: impl Fn()
 fn left_page_opens_no_tab(browser: &Browser, script: &str) {
     let slow = browser.other("/slow");
     let left = browser.tab(browser.one("/left"));
+    // The frame has its own page before the tab leaves: it is then the frame's current page, and
+    // only the page around it says that it has been left.
     browser.run(
         &left,
-        "document.body.append(document.createElement('iframe'))",
+        "const f = document.createElement('iframe'); f.src = '/frame'; document.body.append(f)",
+    );
+    browser.until(
+        &left,
+        "frames[0].document && frames[0].document.body && frames[0].document.body.textContent",
+        "page",
     );
     let count = browser.opened.borrow().len();
     left.load(slow.clone());
