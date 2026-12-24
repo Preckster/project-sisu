@@ -351,6 +351,7 @@ The download appears only after all the parts passed. In run 50638499611 the bui
      Another check leaves a page while the scripts of its frames are still on their way:
      after Back, every frame has run its parsed, `async`, `defer` and module scripts, each once and those of the parser in order, and none ran while the page was away;
      a response larger than what is kept for such a frame (4 MB) is asked for again, and nothing is kept of a response that the frame may not show (issue [#736](https://github.com/preck-dev/project-sisu/issues/736)).
+     Frames of three sites inside each other name every page above them (`ancestorOrigins`), also after Back, and the first process refuses no question for it (issue #737).
      A second check kills servoshell instead of stopping it, and requires that no content process it started is still running 5 seconds later (issue #87, gap G10).
      Then **`target/debug/preck-headless smoke --sandbox`** runs the same test with the test lockdown on (issues #92 and #93, `docs/design/process-lockdown-linux.md`): a content process that opens a file or makes a socket gets an error and the log names it, and every page must still render, which they do because fonts reach a content process through the first process;
      and, since issue #94 ([`design/process-other-files.md`](design/process-other-files.md)), no content process may be refused a file, a program or a socket: the run ends with a check that fails on a refusal and prints the first ones.
