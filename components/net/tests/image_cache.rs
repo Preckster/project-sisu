@@ -909,7 +909,62 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
             "a broken compressed picture inside",
             svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
         ),
+        (
+            "shared clip paths in clip paths",
+            svg(&shared_clip_paths(40, 2), &shape(r#"clip-path="url(#l40)""#)),
+        ),
+        (
+            "very deep shared clip paths",
+            svg(
+                &shared_clip_paths(5_000, 1),
+                &nested(5_000, "", &|level| {
+                    shape(&format!(r#"clip-path="url(#l{level})""#))
+                }),
+            ),
+        ),
+        ("deep pictures in pictures", pictures_in_pictures(20, 480)),
+        (
+            "a parameter entity",
+            String::from_utf8(svg_with_entity(100_000, 20_000))
+                .unwrap()
+                .replace("<!ENTITY a", "<!ENTITY % a")
+                .into_bytes(),
+        ),
     ]
+}
+
+/// Clip paths that `usvg` makes only once. Each has a shape, and `uses` more that have the clip path
+/// before.
+fn shared_clip_paths(levels: usize, uses: usize) -> String {
+    let shape = r#"<rect width="9" height="9"/>"#;
+    let clip_paths: String = (1..=levels)
+        .map(|level| {
+            let below = shape.replace("/>", &format!(r#" clip-path="url(#l{})"/>"#, level - 1));
+            format!(
+                r#"<clipPath id="l{level}">{shape}{}</clipPath>"#,
+                below.repeat(uses)
+            )
+        })
+        .collect();
+    format!(r#"<clipPath id="l0">{shape}</clipPath>{clip_paths}"#)
+}
+
+/// A picture with a picture in it and so on, each inside of `groups` groups.
+fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
+    let mut source = svg("", r#"<path d="M0 0h1v1z"/>"#);
+    for _ in 0..pictures {
+        let picture: String = gzip(&source)
+            .iter()
+            .map(|byte| format!("%{byte:02x}"))
+            .collect();
+        let content = format!(
+            r#"{}<image href="data:image/svg+xml,{picture}"/>{}"#,
+            "<g>".repeat(groups),
+            "</g>".repeat(groups)
+        );
+        source = svg("", &content);
+    }
+    source
 }
 
 /// The body of the next test, which runs this in a process of its own with little memory.
@@ -986,6 +1041,9 @@ fn test_deepest_svg_is_shown() {
     let content = format!(r#"<path d="M0 0h1" marker-start="url(#m{levels})"/>"#);
     let first = r#"<marker id="m0"><path d="M0 0h1v1z"/></marker>"#;
     assert!(is_svg_shown(&svg(&format!("{first}{markers}"), &content)));
+    // The most pictures, and the most groups with a few pictures.
+    assert!(is_svg_shown(&pictures_in_pictures(20, 0)));
+    assert!(is_svg_shown(&pictures_in_pictures(4, 90)));
 }
 
 #[test]

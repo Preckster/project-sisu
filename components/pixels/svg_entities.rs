@@ -63,8 +63,9 @@ impl<'a> Entities<'a> {
             else {
                 continue;
             };
+            // `roxmltree` keeps a parameter entity (`<!ENTITY % a "...">`) like any other.
             let name = declaration[..start]
-                .split(u8::is_ascii_whitespace)
+                .split(|byte| byte.is_ascii_whitespace() || *byte == b'%')
                 .find(|name| !name.is_empty())
                 .unwrap_or_default();
             let quote = declaration[start];
@@ -176,6 +177,14 @@ mod test {
         );
         let source = file(&declarations, "&a;&a;");
         assert!(!svg_entities_are_within_limit(source.as_bytes()));
+    }
+
+    #[test]
+    fn a_parameter_entity_is_counted_like_any_other() {
+        for declaration in ["<!ENTITY % a 'four'>", "<!ENTITY\n%\n a 'four'>"] {
+            let source = file(declaration, "&a;&a;");
+            assert_eq!(svg_entity_growth(source.as_bytes()), 8, "{declaration}");
+        }
     }
 
     #[test]

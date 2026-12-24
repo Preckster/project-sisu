@@ -57,6 +57,11 @@ const SHORT_VALUE: usize = 64;
 /// How many levels of elements a resource inside of another one counts for. `usvg` calls itself for
 /// both, and needs more of the stack for a resource.
 const RESOURCE_LEVELS: u32 = 10;
+/// The same for an SVG picture inside of this one.
+const PICTURE_LEVELS: u32 = 20;
+/// What it costs to visit an element once more. At its end `usvg` goes through the whole picture
+/// several times, and through a resource again for each element that has it, also if they share it.
+const VISIT: u64 = 4;
 
 /// Attributes that can be long and that no other element inherits.
 const NOT_INHERITED_VALUES: [&str; 13] = [
@@ -170,6 +175,16 @@ pub(crate) fn is_svg_source_simple(source: &[u8], growth: usize) -> bool {
 
 /// Take the work that a picture is from `left`, or fail if it is more than that.
 pub(crate) fn take_svg_work(document: &Document, max_depth: u32, left: &Cell<u64>) -> Result<()> {
+    take_work_at(document, 0, max_depth, left).map(|_| ())
+}
+
+/// The same for a picture that is `depth` levels deep inside of others.
+fn take_work_at(
+    document: &Document,
+    depth: u32,
+    max_depth: u32,
+    left: &Cell<u64>,
+) -> Result<Made> {
     let texts = style_texts(document);
     let budget = Budget { left };
     budget.take(style_sheet_work(&texts))?;
@@ -179,10 +194,18 @@ pub(crate) fn take_svg_work(document: &Document, max_depth: u32, left: &Cell<u64
     }
 
     let mut walk = Walk::new(document, &style_sheet, max_depth, budget);
+    let start = walk.begin(depth);
     for child in document.root().children() {
-        walk.element(child, &Style::default(), &State::default(), 0, Place::Drawn)?;
+        walk.element(
+            child,
+            &Style::default(),
+            &State::default(),
+            depth,
+            Place::Drawn,
+        )?;
     }
-    walk.take_searches()
+    walk.take_searches()?;
+    Ok(walk.end(start, depth))
 }
 
 /// The content of the `<style>` elements, as `usvg` takes it.
@@ -392,10 +415,50 @@ enum Listed {
     Paint,
 }
 
+/// What `usvg` meets when it goes through the picture at its end.
 #[derive(Clone, Copy, Default)]
 struct Searches {
     lengths: [u64; 4],
     searches: [u64; 4],
+    /// How many elements `usvg` visits when it goes through the picture and all its resources. The
+    /// content of a resource is visited for each element that has it. This doubles with each level
+    /// if resources use each other twice, so nothing here may overflow.
+    visits: u64,
+}
+
+impl Searches {
+    fn combine(&mut self, other: &Self, combine: impl Fn(u64, u64) -> u64) {
+        let pairs = self.lengths.iter_mut().zip(other.lengths);
+        for (value, other) in pairs.chain(self.searches.iter_mut().zip(other.searches)) {
+            *value = combine(*value, other);
+        }
+        self.visits = combine(self.visits, other.visits);
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.combine(other, u64::saturating_add);
+    }
+
+    /// What has been added since `before`.
+    fn since(mut self, before: &Self) -> Self {
+        self.combine(before, u64::saturating_sub);
+        self
+    }
+}
+
+/// What a part of the picture was when it was made.
+#[derive(Clone, Copy, Default)]
+struct Made {
+    searches: Searches,
+    /// How many levels there are inside of it.
+    levels: u32,
+}
+
+/// The state before a part is made.
+struct Start {
+    searches: Searches,
+    deepest: u32,
+    circles: u64,
 }
 
 type Nodes<'a, 'input> = SmallVec<[Node<'a, 'input>; 2]>;
@@ -412,12 +475,16 @@ struct Walk<'a, 'input> {
     /// The styles of the places where resources are written.
     styles: FxHashMap<NodeId, Rc<Style<'a>>>,
     /// The resources that `usvg` makes only once and has made.
-    shared: FxHashSet<NodeId>,
+    shared: FxHashMap<NodeId, Made>,
     /// The resources that are being drawn now. `usvg` leaves out circles too.
     active: Vec<NodeId>,
+    /// How often something was left out because of a circle.
+    circles: u64,
     /// The work that the SVG pictures inside of this one are.
-    pictures: FxHashMap<NodeId, u64>,
+    pictures: FxHashMap<NodeId, (u64, Option<Made>)>,
     searches: Searches,
+    /// The deepest level since the last `begin`.
+    deepest: u32,
 }
 
 impl<'a, 'input: 'a> Walk<'a, 'input> {
@@ -447,15 +514,77 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             links,
             nodes,
             styles: FxHashMap::default(),
-            shared: FxHashSet::default(),
+            shared: FxHashMap::default(),
             active: Vec::new(),
+            circles: 0,
             pictures: FxHashMap::default(),
             searches: Searches::default(),
+            deepest: 0,
         }
     }
 
     fn take(&self, work: u64) -> Result<()> {
         self.budget.take(work)
+    }
+
+    /// Go to a level, or fail if it is too deep.
+    fn reach(&mut self, depth: u32) -> Result<()> {
+        self.deepest = self.deepest.max(depth);
+        if depth > self.max_depth {
+            return Err(TooMuchWork);
+        }
+        Ok(())
+    }
+
+    /// To be called before a part is made whose size is needed later.
+    fn begin(&mut self, depth: u32) -> Start {
+        Start {
+            searches: self.searches,
+            deepest: std::mem::replace(&mut self.deepest, depth),
+            circles: self.circles,
+        }
+    }
+
+    /// Returns what has been made since `start`, which was at the same depth.
+    fn end(&mut self, start: Start, depth: u32) -> Made {
+        let levels = self.deepest - depth;
+        self.deepest = self.deepest.max(start.deepest);
+        Made {
+            searches: self.searches.since(&start.searches),
+            levels,
+        }
+    }
+
+    /// End a resource, and keep it if `usvg` makes it only once.
+    fn share(&mut self, node: Node<'a, 'input>, start: Start, depth: u32, can_share: bool) {
+        // What is left out of a circle depends on where the circle was entered. The next element may
+        // get more, so it has to be counted again.
+        let is_whole = self.circles == start.circles;
+        let mut made = self.end(start, depth);
+        if can_share && is_whole {
+            // Nothing new comes into the lists when it is used again.
+            made.searches.lengths = Default::default();
+            self.shared.insert(node.id(), made);
+        }
+    }
+
+    /// Count a part that has been made before: `usvg` goes through all of it again. That can be
+    /// deeper than where it was made.
+    fn visit_again(&mut self, made: &Made, depth: u32) -> Result<()> {
+        self.reach(depth + made.levels)?;
+        self.searches.add(&made.searches);
+        Ok(())
+    }
+
+    /// Whether a resource is being drawn now, so that it is not drawn inside of itself.
+    fn is_active(&mut self, node: Node<'a, 'input>) -> bool {
+        let is_active = self.active.contains(&node.id());
+        self.circles += u64::from(is_active);
+        is_active
+    }
+
+    fn visit(&mut self, elements: u64) {
+        self.searches.visits = self.searches.visits.saturating_add(elements);
     }
 
     /// Count an element as `usvg` reads it and, if it is drawn, as `usvg` converts it. Returns whether
@@ -473,9 +602,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         if !is_svg_element(node) || name == "style" {
             return Ok(false);
         }
-        if depth > self.max_depth {
-            return Err(TooMuchWork);
-        }
+        self.reach(depth)?;
         let style = self.style(node, parent)?;
         let place = if style.is_hidden() {
             Place::Hidden
@@ -512,13 +639,14 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             return Ok(false);
         }
 
+        self.visit(1);
         if is_shape(name) {
             self.shape(node, &style, state, depth)?;
             is_sure = is_shape_sure(node);
         } else if matches!(name, "g" | "a") {
             is_sure = !state.in_clip_path;
         } else if name == "image" {
-            self.picture(node)?;
+            self.picture(node, depth)?;
         }
         if matches!(name, "image" | "svg") {
             // `usvg` may add a clip path of its own.
@@ -692,9 +820,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             return Ok(is_shape(name) || name == "g");
         }
 
-        if depth + 2 > self.max_depth {
-            return Err(TooMuchWork);
-        }
+        self.reach(depth + 2)?;
         self.search(Listed::ClipPath, 1);
         let symbol = self.style(link, style)?;
         // A clip path takes no symbols.
@@ -736,27 +862,34 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
     }
 
     /// Count an SVG picture in a `data:` address. `usvg` reads it again for each use.
-    fn picture(&mut self, node: Node<'a, 'input>) -> Result<()> {
-        if let Some(work) = self.pictures.get(&node.id()) {
-            return self.take(*work);
+    fn picture(&mut self, node: Node<'a, 'input>, depth: u32) -> Result<()> {
+        let depth = depth + PICTURE_LEVELS;
+        if let Some((work, made)) = self.pictures.get(&node.id()).copied() {
+            self.take(work)?;
+            return made.map_or(Ok(()), |made| self.visit_again(&made, depth));
         }
         let before = self.budget.left.get();
+        // Another picture than an SVG has nothing inside.
+        let mut made = None;
         if let Some(address) = href(node) &&
             let Ok(address) = DataUrl::process(address) &&
             is_svg_type(&address.mime_type().type_, &address.mime_type().subtype) &&
             let Ok((data, _)) = address.decode_to_vec()
         {
-            self.picture_source(&data)?;
+            made = Some(self.picture_source(&data, depth)?);
         }
-        self.pictures
-            .insert(node.id(), before - self.budget.left.get());
-        Ok(())
+        let work = before - self.budget.left.get();
+        self.pictures.insert(node.id(), (work, made));
+        made.map_or(Ok(()), |made| self.visit_again(&made, depth))
     }
 
-    fn picture_source(&self, data: &[u8]) -> Result<()> {
+    fn picture_source(&self, data: &[u8], depth: u32) -> Result<Made> {
         let source = match unpack_svg(data, self.budget.left.get() as usize) {
             Ok(source) => source,
-            Err(length) => return self.take(length as u64),
+            Err(length) => {
+                self.take(length as u64)?;
+                return Ok(Made::default());
+            },
         };
         self.take(source.len() as u64)?;
         let growth = svg_entity_growth(&source);
@@ -770,9 +903,9 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         if let Ok(text) = std::str::from_utf8(&source) &&
             let Ok(document) = Document::parse_with_options(text, options)
         {
-            take_svg_work(&document, self.max_depth, self.budget.left)?;
+            return take_work_at(&document, depth, self.max_depth, self.budget.left);
         }
-        Ok(())
+        Ok(Made::default())
     }
 
     /// The paints that `context-fill` and `context-stroke` stand for inside of this element.
@@ -839,13 +972,9 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         let more = count - 1;
         let work = left - self.budget.left.get();
         self.take(work.saturating_mul(more))?;
-        let repeat = |now: &mut [u64; 4], before: [u64; 4]| {
-            for (now, before) in now.iter_mut().zip(before) {
-                *now = now.saturating_add((*now - before).saturating_mul(more));
-            }
-        };
-        repeat(&mut self.searches.lengths, before.lengths);
-        repeat(&mut self.searches.searches, before.searches);
+        self.searches.combine(&before, |now, before| {
+            now.saturating_add((now - before).saturating_mul(more))
+        });
         Ok(())
     }
 
@@ -858,14 +987,12 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         state: &State<'a>,
         depth: u32,
     ) -> Result<bool> {
-        if self.active.contains(&with_content.id()) || self.active.contains(&node.id()) {
+        if self.is_active(with_content) || self.is_active(node) {
             return Ok(false);
         }
         // `usvg` has no limit for resources that use each other.
         let depth = depth + RESOURCE_LEVELS;
-        if depth > self.max_depth {
-            return Err(TooMuchWork);
-        }
+        self.reach(depth)?;
         self.take(ELEMENT)?;
         let style = self.style_of(with_content)?;
         let state = State {
@@ -937,10 +1064,11 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             for node in self.linked(Some(id), &[name]) {
                 count += 1;
                 self.take(ELEMENT)?;
-                if self.shared.contains(&node.id()) {
-                    self.searches.searches[listed as usize] += 1;
+                if let Some(made) = self.shared.get(&node.id()).copied() {
+                    self.visit_again(&made, depth)?;
                     continue;
                 }
+                let start = self.begin(depth);
                 self.search(listed, 1);
                 let state = State {
                     in_clip_path: is_clip_path,
@@ -950,7 +1078,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 // It can have one itself.
                 let own = self.style_of(node)?.get(property);
                 if let Some(own) = own &&
-                    !self.active.contains(&node.id())
+                    !self.is_active(node)
                 {
                     self.active.push(node.id());
                     let depth = depth + RESOURCE_LEVELS;
@@ -963,9 +1091,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                     has_user_space(&[node], "maskUnits", false) &&
                         has_user_space(&[node], "maskContentUnits", true)
                 };
-                if is_sure && is_shared {
-                    self.shared.insert(node.id());
-                }
+                self.share(node, start, depth, is_sure && is_shared);
                 are_all_sure &= is_sure;
             }
         }
@@ -974,10 +1100,10 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
 
     fn filter(&mut self, node: Node<'a, 'input>, state: &State<'a>, depth: u32) -> Result<()> {
         self.take(ELEMENT)?;
-        if self.shared.contains(&node.id()) {
-            self.searches.searches[Listed::Filter as usize] += 1;
-            return Ok(());
+        if let Some(made) = self.shared.get(&node.id()).copied() {
+            return self.visit_again(&made, depth);
         }
+        let start = self.begin(depth);
         self.search(Listed::Filter, 1);
         let chain = self.chain(node)?;
         self.chain_content(&chain, state, depth)?;
@@ -993,27 +1119,26 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 parts += 1;
                 inputs += 1 + child.children().count() as u64;
                 if child.tag_name().name() == "feImage" {
-                    self.picture(child)?;
+                    self.picture(child, depth)?;
                     for target in self.linked(href(child).and_then(iri), &[]) {
                         self.fe_image(target, state, depth)?;
                     }
                 }
             }
             self.take(parts.saturating_mul(inputs) / 20)?;
+            self.visit(parts);
         }
         let has_content = chain.iter().any(|link| link.children().any(is_svg_element));
-        if is_sure &&
+        let can_share = is_sure &&
             has_content &&
             has_user_space(&chain, "filterUnits", false) &&
-            has_user_space(&chain, "primitiveUnits", true)
-        {
-            self.shared.insert(node.id());
-        }
+            has_user_space(&chain, "primitiveUnits", true);
+        self.share(node, start, depth, can_share);
         Ok(())
     }
 
     fn fe_image(&mut self, target: Node<'a, 'input>, state: &State<'a>, depth: u32) -> Result<()> {
-        if self.active.contains(&target.id()) {
+        if self.is_active(target) {
             return Ok(());
         }
         let style = match target.parent_element() {
@@ -1063,19 +1188,19 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         depth: u32,
     ) -> Result<()> {
         self.take(ELEMENT)?;
-        if self.shared.contains(&node.id()) && !is_context {
-            self.searches.searches[Listed::Paint as usize] += 1;
-            return Ok(());
+        if let Some(made) = self.shared.get(&node.id()).copied() &&
+            !is_context
+        {
+            return self.visit_again(&made, depth);
         }
+        let start = self.begin(depth);
         self.search(Listed::Paint, 1);
         let chain = self.chain(node)?;
         let is_sure = self.chain_content(&chain, state, depth)?;
-        if is_sure &&
+        let can_share = is_sure &&
             has_user_space(&chain, "patternUnits", false) &&
-            has_user_space(&chain, "patternContentUnits", true)
-        {
-            self.shared.insert(node.id());
-        }
+            has_user_space(&chain, "patternContentUnits", true);
+        self.share(node, start, depth, can_share);
         Ok(())
     }
 
@@ -1098,9 +1223,10 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 used_stops = own_stops;
             }
         }
-        let is_made = self.shared.contains(&node.id());
+        let is_made = self.shared.contains_key(&node.id());
         if is_made && !is_context && has_user_space(&chain, "gradientUnits", false) {
-            self.searches.searches[Listed::Paint as usize] += 1;
+            let searches = &mut self.searches.searches[Listed::Paint as usize];
+            *searches = searches.saturating_add(1);
         } else {
             self.search(Listed::Paint, 1);
         }
@@ -1112,7 +1238,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                     .is_none_or(|radius| is_simple_number(radius, true))
             });
             if used_stops >= 2 && has_radius {
-                self.shared.insert(node.id());
+                self.shared.insert(node.id(), Made::default());
             }
         }
         Ok(())
@@ -1183,9 +1309,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         depth: u32,
         text: &mut Text<'_, 'a>,
     ) -> Result<u64> {
-        if depth > self.max_depth {
-            return Err(TooMuchWork);
-        }
+        self.reach(depth)?;
         let places = ["x", "y"]
             .iter()
             .filter_map(|name| node.attribute(*name))
@@ -1260,6 +1384,8 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             if !text.state.in_clip_path {
                 self.paint(style, text.state, depth)?;
             }
+            // A character can be a picture of its own. Otherwise a span is a path or a few.
+            self.visit(characters + 2);
             text.characters += characters;
             text.spans += 1;
         }
@@ -1288,13 +1414,16 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
     }
 
     fn search(&mut self, listed: Listed, new: u64) {
-        self.searches.lengths[listed as usize] += new;
-        self.searches.searches[listed as usize] += new;
+        let length = &mut self.searches.lengths[listed as usize];
+        *length = length.saturating_add(new);
+        let searches = &mut self.searches.searches[listed as usize];
+        *searches = searches.saturating_add(new);
     }
 
     /// `usvg` puts all the clip paths, masks, filters and paints into lists, and looks through the
-    /// whole list for each that it meets.
+    /// whole list for each that it meets on its way through the picture.
     fn take_searches(&self) -> Result<()> {
+        self.take(self.searches.visits.saturating_mul(VISIT))?;
         for (length, searches) in self.searches.lengths.iter().zip(self.searches.searches) {
             self.take(length.saturating_mul(searches) / 40)?;
         }
@@ -1719,6 +1848,150 @@ mod test {
                 );
             }
         }
+    }
+
+    const USER_SPACE: &str = r#"clipPathUnits="userSpaceOnUse" maskUnits="userSpaceOnUse"
+        patternUnits="userSpaceOnUse" filterUnits="userSpaceOnUse""#;
+
+    /// Resources that can be shared. Each has a shape, and `uses` more that have the one before.
+    fn shared_resources(tag: &str, property: &str, levels: usize, uses: usize) -> String {
+        let shape = r#"<rect width="9" height="9"/>"#;
+        (0..=levels)
+            .map(|level| {
+                let below = match level {
+                    0 => String::new(),
+                    _ => format!(
+                        r#"<rect width="9" height="9" {property}="url(#l{})"/>"#,
+                        level - 1
+                    ),
+                };
+                let content = below.repeat(uses);
+                format!(r#"<{tag} id="l{level}" {USER_SPACE}>{shape}{content}</{tag}>"#)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shared_resource_is_visited_for_each_element() {
+        for (tag, property) in [
+            ("clipPath", "clip-path"),
+            ("mask", "mask"),
+            ("pattern", "fill"),
+        ] {
+            let is_doubled_refused = |levels: usize| {
+                is_refused(
+                    &shared_resources(tag, property, levels, 2),
+                    &format!(r#"<rect width="9" height="9" {property}="url(#l{levels})"/>"#),
+                )
+            };
+            assert!(!is_doubled_refused(10), "{tag}");
+            assert!(is_doubled_refused(30), "{tag}");
+        }
+        let shapes = r#"<rect width="9" height="9"/>"#.repeat(2_000);
+        let clip_path = format!(r#"<clipPath id="a">{shapes}</clipPath>"#);
+        let image = format!(
+            r##"<g id="b">{shapes}</g>
+            <filter id="a" {USER_SPACE}><feOffset/><feImage href="#b"/></filter>"##
+        );
+        let parts = format!(
+            r#"<filter id="a" {USER_SPACE}>{}</filter>"#,
+            "<feOffset/>".repeat(2_000)
+        );
+        let text = format!(
+            r#"<mask id="a" {USER_SPACE}><rect width="9" height="9"/><text>{}</text></mask>"#,
+            "a".repeat(2_000)
+        );
+        for (defs, property) in [
+            (clip_path, "clip-path"),
+            (image, "filter"),
+            (parts, "filter"),
+            (text, "mask"),
+        ] {
+            let element = format!(r#"<g {property}="url(#a)"/>"#);
+            assert!(!is_refused(&defs, &element.repeat(1_000)));
+            assert!(is_refused(&defs, &element.repeat(20_000)));
+        }
+    }
+
+    #[test]
+    fn a_shared_resource_is_as_deep_as_where_it_is_used() {
+        // The first shape has the first clip path, and so on. So each is made at the top, but
+        // `usvg` goes through all those below it.
+        let chain = |levels: usize| {
+            let shapes: String = (0..=levels)
+                .map(|level| format!(r#"<rect width="9" height="9" clip-path="url(#l{level})"/>"#))
+                .collect();
+            is_refused(
+                &shared_resources("clipPath", "clip-path", levels, 1),
+                &shapes,
+            )
+        };
+        assert!(!chain(20));
+        assert!(chain(100));
+    }
+
+    #[test]
+    fn a_resource_in_a_circle_is_not_shared() {
+        // The first shape has `a`, and gets `b` without `a` in it. `usvg` leaves out the other link,
+        // because `b` is the first of the two, so each `b` has the long path.
+        let defs = format!(
+            r#"<mask id="b" {USER_SPACE}><rect width="9" height="9"/>
+                <rect width="9" height="9" mask="url(#a)"/></mask>
+            <mask id="a" {USER_SPACE}><rect width="9" height="9" mask="url(#b)"/>
+                <path d="{}"/></mask>"#,
+            long_path(10_000)
+        );
+        let first = r#"<rect width="9" height="9" mask="url(#a)"/>"#;
+        let with = |count: usize| {
+            let others = r#"<rect width="9" height="9" mask="url(#b)"/>"#.repeat(count);
+            work(&defs, &format!("{first}{others}"))
+        };
+        assert!(with(10) > with(0) + 10 * 20_000);
+    }
+
+    #[test]
+    fn pictures_inside_have_one_limit_of_the_depth_together() {
+        let groups = |levels: usize, content: &str| {
+            format!("{}{content}{}", "<g>".repeat(levels), "</g>".repeat(levels))
+        };
+        let image = |source: &str| {
+            let source: String = source.bytes().map(|byte| format!("%{byte:02x}")).collect();
+            format!(r#"<image id="a" href="data:image/svg+xml,{source}"/>"#)
+        };
+        let inner = image(&svg("", &groups(300, "")));
+        assert!(!is_refused("", &groups(100, &inner)));
+        assert!(is_refused("", &groups(300, &inner)));
+        // Three of them, and each alone is far from the limit.
+        let middle = image(&svg("", &groups(100, &inner)));
+        assert!(is_refused("", &groups(100, &middle)));
+        // The same picture first at the top and then deep inside.
+        let again = groups(300, r##"<use href="#a"/>"##);
+        assert!(!is_refused("", &format!("{inner}{inner}")));
+        assert!(is_refused("", &format!("{inner}{again}")));
+        // Another picture has no levels.
+        let png = r#"<image href="data:image/png,a"/>"#;
+        assert!(!is_refused("", &groups(490, &png.repeat(2))));
+    }
+
+    #[test]
+    fn a_picture_inside_is_visited_with_the_one_around_it() {
+        // The lists of a picture go into those of the picture around it.
+        let clip_paths: String = (0..20)
+            .map(|index| {
+                format!(
+                    r#"<clipPath id="c{index}"><rect width="9" height="9"/></clipPath>
+                    <rect width="9" height="9" clip-path="url(#c{index})"/>"#
+                )
+            })
+            .collect();
+        let source: String = svg("", &clip_paths)
+            .bytes()
+            .map(|byte| format!("%{byte:02x}"))
+            .collect();
+        let image = format!(r#"<image id="b" href="data:image/svg+xml,{source}"/>"#);
+        let uses = |count: usize| work(&image, &r##"<use href="#b"/>"##.repeat(count));
+        // The rest of the work only doubles.
+        assert!(2 * uses(8_000) > 5 * uses(4_000));
     }
 
     #[test]
