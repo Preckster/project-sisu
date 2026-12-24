@@ -1494,7 +1494,7 @@ fn interpose_replies(
                 )),
                 // The reply is dropped: what waits for the token sees the channel close.
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     None
                 },
             }

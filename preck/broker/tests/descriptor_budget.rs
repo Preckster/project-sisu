@@ -13,8 +13,11 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use embedder_traits::{EmbedderMsg, EventLoopWaker};
+use embedder_traits::{
+    EmbedderMsg, EventLoopWaker, PermissionAnswer, PermissionFeature, PermissionSource,
+};
 use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
 use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
 use net_traits::{
     CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads, WebSocketDomAction,
@@ -24,7 +27,7 @@ use paint_api::PaintMessage;
 use preck_broker::{
     AnswerBounds, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,
     GUARANTEED_DESCRIPTORS, MOST_PENDING_REPLIES, MOST_PREFETCHES, MOST_WEBSOCKETS, ProcessRecord,
-    admit_with, gate, gate_answering, paint, resource,
+    admit_with, embedder, gate, gate_answering, paint, resource, storage,
 };
 use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use profile_traits::time::ProfilerChan;
@@ -40,10 +43,17 @@ use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
+use storage_traits::client_storage::{
+    ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
+};
+use uuid::Uuid;
 use webrender_api::{IdNamespace, ImageKey};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
+#[path = "support/never_ends.rs"]
+mod never_ends;
+use never_ends::never_ends;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -808,4 +818,76 @@ fn check_532_a_site_gets_no_new_share_while_its_old_requests_live() {
         budget.used() == 3 * DESCRIPTORS_OF_A_PROCESS
     });
     assert_eq!(second.ask(64), 64);
+}
+
+/// With the budget full, a page's script can ask for these without end: each is refused, and none
+/// of the refusals counts towards the end of the process (check 50).
+#[test]
+fn check_532_what_a_full_budget_refuses_never_ends_a_process() {
+    let _one = ipc();
+    PipelineNamespace::install(PipelineNamespaceId(533));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(21)));
+    let pipeline = PipelineId {
+        namespace_id: PipelineNamespaceId(1),
+        index: Index::new(1).expect("an index"),
+    };
+    // What the process is charged at its start is more than there is: the budget is full.
+    let refused_for_the_budget = |name: &str, ask: &dyn Fn(&Arc<ProcessRecord>)| {
+        let record = ProcessRecord::quiet_with_budget(
+            name,
+            AnswerBounds::with_channels(8),
+            DescriptorBudget::for_limit(40),
+        );
+        record.hold_url(&own_url());
+        record.hold_pipeline(pipeline, webview, &own_url());
+        never_ends(&record, || ask(&record));
+        for refusal in record.refusals() {
+            assert_eq!(refusal.message, name);
+            assert!(
+                refusal.reason.contains("the content processes together"),
+                "{}",
+                refusal.reason
+            );
+        }
+    };
+
+    refused_for_the_budget("GetTokenForFile", &|record| {
+        let (reply, _answer) = channel::<GetTokenForFileReply>().expect("a channel");
+        let message = CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+            Uuid::new_v4(),
+            reply,
+        ));
+        assert!(resource::rule(record, message).is_none());
+    });
+    refused_for_the_budget("GenerateImageKey", &|record| {
+        let (reply, _answer) = channel::<ImageKey>().expect("a channel");
+        let message = PaintMessage::GenerateImageKey(webview, reply);
+        assert!(paint::rule(record, message).is_none());
+    });
+    refused_for_the_budget("ObtainBottleMap", &|record| {
+        let (sender, _answer) = channel::<Result<StorageProxyMap, String>>().expect("a channel");
+        let message = ClientStorageThreadMessage::ObtainBottleMap {
+            storage_type: StorageType::Local,
+            webview: None,
+            storage_identifier: StorageIdentifier::LocalStorage,
+            origin: own_url().origin(),
+            sender,
+        };
+        assert!(storage::client_storage_rule(record, message).is_none());
+    });
+    refused_for_the_budget("RequestPermission", &|record| {
+        let (callback, _answer) =
+            GenericCallback::<PermissionAnswer>::new_blocking().expect("a callback");
+        let message = EmbedderMsg::RequestPermission(
+            webview,
+            PermissionFeature::Notifications,
+            PermissionSource {
+                origin: "http://own.example".to_owned(),
+                is_frame: false,
+                pipeline_id: pipeline,
+            },
+            callback,
+        );
+        assert!(embedder::rule(record, message).is_none());
+    });
 }
