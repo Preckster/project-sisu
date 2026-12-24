@@ -13,7 +13,7 @@
 **In short.**
 
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
-- **Now: 3.4 times on a first visit, 3.3 on a later one and 2.3 on hot loops, all measured.** So 29, 30 and 43 times are missing. Three steps are done (section 5); the third is merged in the fork and in the browser's pinned Boa, switched off.
+- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. Two of its topics were still in review: the switch that turns step 3 on, and `plain-get`.
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
 - **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
@@ -641,15 +641,37 @@ One counted run of all 99 heavy sites on 23 December 2026, first visit, step 3 o
 - **The parser is the largest single part outside of it.** It takes about 1,950 instructions for each token, and the check, which makes no tree, about 290.
 - The rest to 100% is not divided further. The raw output of the profile is not in the repository, because it is one large file for each site.
 
+### The same profile on 24 December 2026
+
+One counted run of all 99 sites with the build called "now" in the next section: 364,096 million instructions, 17% fewer than in the profile above.
+
+| Part, with everything that it calls | Share |
+| --- | ---: |
+| The check of the syntax | 13.5% |
+| Parsing whole scripts | 10.4% |
+| Compiling whole scripts, with their scopes | 6.0% |
+| Functions at their first call: parsing, scopes and compiling | 14.2% |
+| Running, without that | about 55% |
+
+- **Everything before running is 44%.** If all of it cost nothing, a first visit would be 1.8 times as fast, and not 19.
+- **Running has no single large part left.** Reading and writing properties by name or by a computed key is about 18% of all instructions (the computed keys alone 9%), the loop of the machine with the simple opcodes that run inside it 12%, and no other function that only running needs has more than 2% of its own. So what is left for the interpreter is many small steps; a large one needs a compiler (step 8).
+- The shares are read off the call graph and rounded; about 1% is in none of the rows.
+
 ### The distance to 100 times
 
-| Measure | Now, against the baseline | Still missing |
-| --- | ---: | ---: |
-| First visit | 3.4 times, measured in turns on 99 sites | 29 times |
-| Later visit | 3.3 times, measured in the same run | 30 times |
-| Hot loops | 2.3 times, measured in the same run (2.1 to 2.8, see step 2) | 43 times |
+Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the three builds in turns. Processor time in milliseconds, median (smallest to largest):
 
-Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 is merged there since and is in the browser's pinned Boa, switched off. The topics of step 5 are not in this table: they were measured on eight or nine sites, and the distance is measured again on all 99.
+| Measure | Baseline | Steps 1 to 3 | Now | Against the baseline | Still missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 365,040 (337,942 to 367,128) | 106,208 (100,799 to 106,859) | 70,375 (64,220 to 71,019) | **5.2 times** | 19 times |
+| Later visit | 352,640 (338,688 to 364,607) | 103,781 (100,242 to 104,354) | 69,278 (67,359 to 70,523) | **5.1 times** | 20 times |
+| Hot loops | 11,833 (10,430 to 13,681) | 5,104 (3,977 to 6,632) | 4,457 (2,853 to 4,933) | **2.7 times** | 38 times |
+
+- **"Baseline" and "Steps 1 to 3" are the same two programs as on 23 December**, not built again. They gave 3.4, 3.3 and 2.3 times then, and 3.4, 3.4 and 2.3 now.
+- **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged since), the switch of step 3 and `plain-get` (both in review), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
+- **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
+- **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
+- The file is `distance-20261224.tsv`: `before`, `late` and `now` are the three builds.
 
 ### Tried and not merged
 
@@ -668,11 +690,13 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. **The settings are done: 1.13 times on pages and 1.24 on hot loops with step 3 on, 1.04 and 1.34 without it** (section 5). The profile, about 1.3 on pages with step 3, is a proposal there |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3. **Partly done:** the collector, and calls and variables: with step 3, 2.46 times on eight heavy sites, 1.26 of it without step 3 (section 5) |
-| 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
+| 6 | Parse and compile on other threads while the page downloads | first, on the clock | the check is 13.5% of a first visit's instructions, and only it can move; the gain on the clock is not measured | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
 After step 3 the profile is taken again and the rest is put in order again.
+
+**Measured on 24 December 2026, with the settings of step 4, without its profile and with the finished part of step 5: 5.2 times on a first visit.** The estimate from before that measurement stays here for comparison.
 
 **What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times now; step 4 makes it 3.8 with its settings and 4.5 with the profile (measured with step 3 on); a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
 
