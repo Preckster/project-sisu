@@ -81,6 +81,10 @@ pub(crate) struct ConstellationWebView {
     /// history is, and are put there when the history comes to the page again.
     pub frames_left_ahead: FxHashSet<PipelineId>,
 
+    /// Documents that added an entry while the history was waiting before them. The history
+    /// holds them at the state they had before; they are told when it comes to them again.
+    pub not_put_back: FxHashSet<PipelineId>,
+
     /// The currently running session history traversal. This will be completed once all
     /// `Pipeline`s in a traversal become active or their load fails for some other reason.
     pub ongoing_history_traversal_request: Option<OngoingHistoryTraversalRequest>,
@@ -144,6 +148,7 @@ impl ConstellationWebView {
             session_history_traversal_request_queue: Default::default(),
             ongoing_history_traversal_request: None,
             frames_left_ahead: Default::default(),
+            not_put_back: Default::default(),
             pending_viewport_details: Default::default(),
             theme: Theme::Light,
             hidden: false,
