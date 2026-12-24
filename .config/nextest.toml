@@ -18,6 +18,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(test_svg_that_grows_is_broken)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).
+[[profile.default.overrides]]
+filter = 'test(does_not_hold_the_browser_open)'
+slow-timeout = { period = "15s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 

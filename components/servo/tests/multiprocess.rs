@@ -96,6 +96,38 @@ const TESTS: &[(&str, fn())] = &[
         test_frames_of_a_left_page_are_told_in_several_processes,
     ),
     (
+        "test_beforeunload_of_a_page_that_goes_on_in_one_process",
+        test_beforeunload_of_a_page_that_goes_on_in_one_process,
+    ),
+    (
+        "test_beforeunload_of_a_page_that_goes_on_in_several_processes",
+        test_beforeunload_of_a_page_that_goes_on_in_several_processes,
+    ),
+    (
+        "test_the_last_handlers_run_on_quitting_in_one_process",
+        test_the_last_handlers_run_on_quitting_in_one_process,
+    ),
+    (
+        "test_the_last_handlers_run_on_quitting_in_several_processes",
+        test_the_last_handlers_run_on_quitting_in_several_processes,
+    ),
+    (
+        "test_endless_last_handlers_do_not_hold_the_browser_open_in_one_process",
+        test_endless_last_handlers_do_not_hold_the_browser_open_in_one_process,
+    ),
+    (
+        "test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes",
+        test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes,
+    ),
+    (
+        "test_a_stuck_last_handler_does_not_hold_the_browser_open_in_one_process",
+        test_a_stuck_last_handler_does_not_hold_the_browser_open_in_one_process,
+    ),
+    (
+        "test_a_stuck_last_handler_does_not_hold_the_browser_open_in_several_processes",
+        test_a_stuck_last_handler_does_not_hold_the_browser_open_in_several_processes,
+    ),
+    (
         "test_frames_in_a_frame_that_goes_on_are_told_in_one_process",
         test_frames_in_a_frame_that_goes_on_are_told_in_one_process,
     ),
@@ -923,10 +955,10 @@ const note = (what) => {
 addEventListener('pagehide', (event) => note(`pagehide-${event.persisted}`));
 document.addEventListener('visibilitychange', () => note(document.visibilityState));
 addEventListener('pageshow', (event) => note(`pageshow-${event.persisted}`));
-// A frame is told neither of these when the page around it is left or closed, so a beacon from
-// here is one too many. `a` is left out: it is itself unloaded when it goes on to another page.
+addEventListener('beforeunload', () => note('beforeunload'));
+// A frame is not told this when the page around it is left or closed, so a beacon from here is
+// one too many. `a` is left out: it is itself unloaded when it goes on to another page.
 if (who !== 'top' && who !== 'a') {
-  addEventListener('beforeunload', () => note('beforeunload'));
   addEventListener('unload', () => note('unload'));
 }
 // Ignored while a page is being left. If it were not, it would take the listeners with it.
@@ -1070,6 +1102,12 @@ struct FrameTest {
 /// What a document is told when its page is left or closed.
 const LEFT: [&str; 2] = ["pagehide-true", "hidden"];
 
+/// What a document is told when the page itself leaves it or closes: that, and `beforeunload`.
+const CLOSED: [&str; 3] = ["beforeunload", "pagehide-true", "hidden"];
+
+/// The order of `beforeunload` in the documents of the page's own site.
+const PAGE_SITE_OUTER_FIRST: &str = "top-beforeunload a-beforeunload b-beforeunload";
+
 /// The order in which the documents of the page's own site are told when the page is left or
 /// closed.
 const PAGE_SITE_INNER_FIRST: &str =
@@ -1116,6 +1154,18 @@ impl FrameTest {
         order(&self.servo_test, &self.page, host, among)
     }
 
+    /// `beforeunload` in tree order, and after it the rest, the innermost first.
+    fn assert_unloaded_in_order(&self) {
+        assert_eq!(
+            self.order("localhost", &["top", "a", "b"]),
+            format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST}")
+        );
+        assert_eq!(
+            self.order("127.0.0.1", &["c", "e"]),
+            "c-beforeunload e-beforeunload e-pagehide-true e-hidden c-pagehide-true c-hidden"
+        );
+    }
+
     /// The innermost first, also where a document of another site is between the two.
     fn assert_inner_first(&self) {
         assert_eq!(
@@ -1146,6 +1196,17 @@ fn test_frames_of_a_left_page_are_told(multiprocess: bool) {
     }
 }
 
+/// Issue #1140: a page that goes on to another gets `beforeunload` once, and so does each of its
+/// frames, of every site and on every level.
+fn test_beforeunload_of_a_page_that_goes_on(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    let script = format!("location.href = '{}'; 'run'", test.empty);
+    string(&test.servo_test, &webview, &script);
+    test.wait_for(&DOCUMENTS, &CLOSED);
+    test.assert_unloaded_in_order();
+}
+
 /// Issue #991: the frames in a frame that goes on to another page are told before it.
 fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
@@ -1155,10 +1216,10 @@ fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
         &webview,
         "document.querySelector('iframe').contentWindow.location = '/empty'; 'run'",
     );
-    test.wait_for(&["a", "b"], &LEFT);
+    test.wait_for(&["a", "b"], &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        "b-pagehide-true b-hidden a-pagehide-true a-hidden"
+        "a-beforeunload b-beforeunload b-pagehide-true b-hidden a-pagehide-true a-hidden"
     );
 }
 
@@ -1166,8 +1227,8 @@ fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
 fn test_frames_of_a_tab_closed_by_the_embedder_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
     drop(test.open());
-    test.wait_for(&DOCUMENTS, &LEFT);
-    test.assert_inner_first();
+    test.wait_for(&DOCUMENTS, &CLOSED);
+    test.assert_unloaded_in_order();
 }
 
 /// Issue #991: the frames of a page that closes itself are told so.
@@ -1175,10 +1236,10 @@ fn test_frames_of_a_tab_closed_by_the_page_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
     let webview = test.open();
     evaluate_javascript(&test.servo_test, webview.clone(), "window.close()").ok();
-    test.wait_for(&DOCUMENTS, &LEFT);
+    test.wait_for(&DOCUMENTS, &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        PAGE_SITE_INNER_FIRST
+        format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST}")
     );
 }
 
@@ -1263,6 +1324,38 @@ fn test_frames_of_a_left_page_are_told_in_several_processes() {
     test_frames_of_a_left_page_are_told(true);
 }
 
+fn test_beforeunload_of_a_page_that_goes_on_in_one_process() {
+    test_beforeunload_of_a_page_that_goes_on(false);
+}
+
+fn test_beforeunload_of_a_page_that_goes_on_in_several_processes() {
+    test_beforeunload_of_a_page_that_goes_on(true);
+}
+
+fn test_the_last_handlers_run_on_quitting_in_one_process() {
+    test_the_last_handlers_run_on_quitting(false);
+}
+
+fn test_the_last_handlers_run_on_quitting_in_several_processes() {
+    test_the_last_handlers_run_on_quitting(true);
+}
+
+fn test_endless_last_handlers_do_not_hold_the_browser_open_in_one_process() {
+    test_endless_last_handlers_do_not_hold_the_browser_open(false);
+}
+
+fn test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes() {
+    test_endless_last_handlers_do_not_hold_the_browser_open(true);
+}
+
+fn test_a_stuck_last_handler_does_not_hold_the_browser_open_in_one_process() {
+    test_a_stuck_last_handler_does_not_hold_the_browser_open(false);
+}
+
+fn test_a_stuck_last_handler_does_not_hold_the_browser_open_in_several_processes() {
+    test_a_stuck_last_handler_does_not_hold_the_browser_open(true);
+}
+
 fn test_frames_in_a_frame_that_goes_on_are_told_in_one_process() {
     test_frames_in_a_frame_that_goes_on_are_told(false);
 }
@@ -1320,6 +1413,141 @@ fn test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process() {
 
 fn test_a_frame_that_does_not_answer_holds_nothing_up_in_several_processes() {
     test_a_frame_that_does_not_answer_holds_nothing_up(true);
+}
+
+/// A document that says what it is told by a synchronous request, which the server has had when
+/// the handler goes on. With `loop` its last two handlers never end, with `open` it first opens
+/// a tab that runs on its thread, and with `stuck` its `pagehide` asks a server that never
+/// answers.
+const GOODBYE: &str = r#"<!DOCTYPE html><title>goodbye</title><body><script>
+const say = (what) => {
+  for (let i = 0; i < 10000000; i++);
+  const request = new XMLHttpRequest();
+  request.open('GET', `/said/${what}`, false);
+  request.send();
+};
+const asked = new URLSearchParams(location.search);
+for (const what of ['beforeunload', 'pagehide', 'unload']) {
+  addEventListener(what, () => {
+    say(what);
+    if (asked.has('loop') && what !== 'beforeunload') {
+      for (;;) {}
+    }
+  });
+}
+if (asked.has('stuck')) {
+  addEventListener('pagehide', () => {
+    const request = new XMLHttpRequest();
+    request.open('GET', asked.get('stuck'), false);
+    request.send();
+  });
+}
+if (asked.has('open')) {
+  window.open('/empty');
+}
+</script>"#;
+
+/// Takes the tabs that pages open.
+struct Opened {
+    rendering_context: Rc<dyn servo::RenderingContext>,
+    tabs: RefCell<Vec<WebView>>,
+}
+
+impl WebViewDelegate for Opened {
+    fn request_create_new(&self, parent: WebView, request: servo::CreateNewWebViewRequest) {
+        let tab = request
+            .builder(self.rendering_context.clone())
+            .delegate(parent.delegate())
+            .build();
+        self.tabs.borrow_mut().push(tab);
+    }
+}
+
+/// Loads [`GOODBYE`] with `query`, quits, and gives how long that took and what the server was
+/// told until then.
+fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    });
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let received = said.clone();
+    let (_server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let path = request.uri().path();
+            if let Some(what) = path.strip_prefix("/said/") {
+                received.lock().unwrap().push(what.to_owned());
+            }
+            let body = if path == "/empty" {
+                "<!DOCTYPE html><title>empty</title>"
+            } else {
+                GOODBYE
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+    let mut page = url.url().into_url();
+    page.set_query(Some(query));
+    let opened = Rc::new(Opened {
+        rendering_context: servo_test.rendering_context.clone(),
+        tabs: Default::default(),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(opened.clone())
+        .url(page)
+        .build();
+    assert!(wait_for_title(&servo_test, &webview, "goodbye"));
+    if query.contains("open") {
+        spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+            opened.tabs.borrow().is_empty()
+        });
+        assert!(wait_for_title(
+            &servo_test,
+            &opened.tabs.borrow()[0],
+            "empty"
+        ));
+    }
+
+    let start = Instant::now();
+    let tabs = opened.tabs.take();
+    drop(webview);
+    drop(tabs);
+    drop(servo_test);
+    let took = start.elapsed();
+    let said = said.lock().unwrap().clone();
+    (took, said)
+}
+
+/// Issue #1140: the last handlers of a page run when the browser quits.
+fn test_the_last_handlers_run_on_quitting(multiprocess: bool) {
+    let (took, said) = quit_with_a_page(multiprocess, "");
+    assert_eq!(said, ["beforeunload", "pagehide", "unload"]);
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+/// Issue #1140: handlers that never end are ended, one after the other, also where two tabs
+/// share a script thread, which closing each of the tabs alone does not end.
+fn test_endless_last_handlers_do_not_hold_the_browser_open(multiprocess: bool) {
+    let (took, said) = quit_with_a_page(multiprocess, "loop&open");
+    assert_eq!(said, ["beforeunload", "pagehide", "unload"]);
+    assert!(took < Duration::from_secs(9), "{took:?}");
+}
+
+/// Issue #1140: a last handler that waits for a server, which no interrupt ends, is left behind.
+fn test_a_stuck_last_handler_does_not_hold_the_browser_open(multiprocess: bool) {
+    // Connections are taken by the system, and nothing ever answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = silent.local_addr().expect("an address").port();
+    let (took, _) = quit_with_a_page(multiprocess, &format!("stuck=http://127.0.0.1:{port}/"));
+    assert!(took >= Duration::from_secs(9), "not stuck: {took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
 /// A web font, and so one whose bytes WebRender holds and counts.

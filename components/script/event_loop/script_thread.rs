@@ -2262,6 +2262,9 @@ impl ScriptThread {
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
+            ScriptThreadMessage::FireBeforeUnload(pipeline_id) => {
+                self.handle_fire_before_unload(cx, pipeline_id)
+            },
             ScriptThreadMessage::ExitPipeline(
                 webview_id,
                 pipeline_id,
@@ -3525,6 +3528,14 @@ impl ScriptThread {
         }
     }
 
+    /// What the document asks for is not heard: see `check_if_unloading_is_cancelled`.
+    fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document {
+            document.fire_beforeunload(cx);
+        }
+    }
+
     fn handle_update_pipeline_id(
         &self,
         cx: &mut JSContext,
@@ -3774,7 +3785,7 @@ impl ScriptThread {
                 // layout information as well such as `getBoundingClientRect`
                 if discard_browsing_context == DiscardBrowsingContext::Yes && window.is_top_level()
                 {
-                    window.close(cx);
+                    window.close_by_the_browser(cx);
                 }
 
                 debug!("{pipeline_id}: Shutting down layout");

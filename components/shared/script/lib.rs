@@ -208,6 +208,9 @@ pub enum ScriptThreadMessage {
     UnloadDocument(PipelineId),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
+    /// Notifies the script to fire `beforeunload` at the document with this pipeline, and at
+    /// no other. Nothing waits for it.
+    FireBeforeUnload(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
     /// Notifies the script that the whole thread should be closed.

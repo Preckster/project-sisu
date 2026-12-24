@@ -883,6 +883,9 @@ pub enum ScriptToConstellationMessage {
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
+    /// The sender's page is about to be left, and has frames: fire `beforeunload` in those of
+    /// them that the sender's script thread does not run.
+    FireBeforeUnloadInFrames,
     /// Notifies the constellation that this pipeline has exited.
     PipelineExited,
     /// Send messages from postMessage calls from serviceworker
