@@ -47,7 +47,9 @@ fn body_of(path: &str) -> &'static str {
              <iframe sandbox='allow-same-origin' src='/silent-frame'></iframe>"
         },
         "/scripted-frame" => "<script>parent.postMessage('frame ' + self.origin, '*')</script>",
-        "/silent-frame" => "<script>parent.postMessage('a frame without scripts ran', '*')</script>",
+        "/silent-frame" => {
+            "<script>parent.postMessage('a frame without scripts ran', '*')</script>"
+        },
         "/opener" => "<iframe sandbox='allow-scripts allow-popups' src='/popper'></iframe>",
         "/popper" => "<script>window.open('/popup')</script>",
         "/popup" => {
@@ -139,9 +141,7 @@ fn until_says(servo_test: &ServoTest, webview: &WebView, script: &str, expected:
 fn crash(servo_test: &ServoTest, webview: &WebView, delegate: &WebViewDelegateImpl) {
     let crashes = delegate.crashes.get();
     webview.evaluate_javascript("ServoTestUtils.panic()", |_| {});
-    until(servo_test, "the crash", || {
-        delegate.crashes.get() > crashes
-    });
+    until(servo_test, "the crash", || delegate.crashes.get() > crashes);
     until_says(
         servo_test,
         webview,
