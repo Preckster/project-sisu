@@ -138,7 +138,7 @@ def compare(expected, results):
     differences = []
     for key, status in actual.items():
         listed = expected.get(key)
-        if key[0] in flaky_tests or listed == FLAKY:
+        if key[0] in flaky_tests:
             continue
         if status == "CRASH" and listed != "CRASH":
             differences.append((key[0], f"new crash: {format_line(key, status)}"))
@@ -304,7 +304,7 @@ def self_test():
     twice = log(good)
     twice.insert(2, json.dumps({"action": "test_status", "test": "/a.html", "subtest": "y", "status": "PASS"}))
     expect("one name twice", read_log(twice)["/a.html"][1]["y"], "FAIL")
-    twice.insert(4, json.dumps({"action": "test_status", "test": "/a.html", "subtest": "y", "status": "PASS"}))
+    twice.insert(5, json.dumps({"action": "test_status", "test": "/a.html", "subtest": "y", "status": "PASS"}))
     expect("one name, passing last", read_log(twice)["/a.html"][1]["y"], "FAIL")
 
     odd = 'a "quoted" \\ name\nwith a line break and é '
