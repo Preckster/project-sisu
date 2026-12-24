@@ -469,7 +469,9 @@ fn pipeline(index: u32) -> PipelineId {
 mod unfinished {
     use std::os::unix::thread::JoinHandleExt;
 
+    use paint_api::CrossProcessPaintApi;
     use preck_broker::admit_paint;
+    use servo_base::id::PainterId;
 
     use super::*;
 
@@ -609,8 +611,9 @@ mod unfinished {
     }
 
     /// The process has as many unfinished messages in body streams as it may; the channel that
-    /// `last` gives must count with them, and so is not read.
-    fn counts_with_the_bodies(last: impl FnOnce(&Process) -> IpcSender<Vec<u8>>) {
+    /// `last` writes into must count with them, and so is not read. `last` gives the check of
+    /// that: reading what it wrote would leave a refusal.
+    fn counts_with_the_bodies<Check: FnOnce(&Process)>(last: impl FnOnce(&Process) -> Check) {
         let _ = network();
         let other = OtherRoute::new();
         let (_server, url) = make_server(move |_, _| {});
@@ -622,13 +625,12 @@ mod unfinished {
         stall(bodies, &other);
         assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
 
-        // A message that is read is counted against the process, as it cannot be read.
-        write_unreadable(last(&process));
+        let check = last(&process);
         // Twice: what was ready is read before the second.
         other.gets_its_messages(2);
         other.gets_its_messages(3);
 
-        assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
+        check(&process);
     }
 
     #[test]
@@ -662,14 +664,11 @@ mod unfinished {
                 ),
             );
             connection.recv_timeout(WAIT).expect("the network connects");
-            actions.to_opaque().to::<Vec<u8>>()
+            write_unreadable(actions.to_opaque().to::<Vec<u8>>());
+            |process: &Process| {
+                assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
+            }
         });
-    }
-
-    /// What a content process is given as its way to painting: a sender of its messages.
-    #[derive(Deserialize, Serialize)]
-    enum SenderOfPaint {
-        Ipc(IpcSender<Vec<u8>>),
     }
 
     #[test]
@@ -677,14 +676,17 @@ mod unfinished {
         counts_with_the_bodies(|process| {
             let (painting, _painted) = unbounded();
             let api = admit_paint(&process.record, painting, Box::new(NoWaker));
-            let (carrier, carried) = ipc::channel().expect("a channel");
+            let (carrier, carried) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
             carrier.send(api).expect("sent");
-            let SenderOfPaint::Ipc(sender) = carried
-                .to_opaque()
-                .to::<SenderOfPaint>()
-                .recv()
-                .expect("a sender");
-            sender
+            let api = carried.recv().expect("a sender");
+            // A window that is not the process's: painting's gate refuses it once it is read.
+            // An unreadable message would not do, as painting only logs one.
+            api.generate_frame(vec![PainterId::next()]);
+            move |process: &Process| {
+                let _keep = api;
+                let refusals = process.record.refusals();
+                assert!(refusals.is_empty(), "{refusals:?}");
+            }
         });
     }
 }
