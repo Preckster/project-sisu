@@ -18,9 +18,10 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
@@ -32,10 +33,10 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
+    PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -892,6 +893,33 @@ pub struct Engine {
     wake: location::Wake,
 }
 
+/// The program that runs the pages, if they are to run in content processes. Unset: they run in
+/// this process.
+static CONTENT_PROCESSES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Has the engine run pages in content processes (`--multiprocess`), each of them `program`
+/// started again, or with `None` the program that is running now. The program must call
+/// [`crate::content_process::run_if_asked`] first in its `main`; the tests name `preck-shell`.
+/// Call it before the engine is started: afterwards it changes nothing.
+pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
+    let _ = CONTENT_PROCESSES.set(program);
+}
+
+/// The engine's options.
+fn options() -> Opts {
+    let Some(program) = CONTENT_PROCESSES.get() else {
+        return Opts::default();
+    };
+    Opts {
+        multiprocess: true,
+        content_process_program: program.clone(),
+        // The default ends the whole program when the process of a page is lost. Without it the
+        // tab shows the page for a crashed tab, and the other tabs go on.
+        hard_fail: false,
+        ..Opts::default()
+    }
+}
+
 impl Engine {
     /// Starts the engine with one page, at `size` physical pixels, showing `url`.
     ///
@@ -936,6 +964,7 @@ impl Engine {
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
+            .opts(options())
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -1345,23 +1374,32 @@ impl Engine {
             .document
             .set(self.view().shared.document.get() + 1);
         *self.view().shared.failure.borrow_mut() = None;
+        self.leave_crash();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
+            self.leave_crash();
             let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
+            self.leave_crash();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
+        self.leave_crash();
         self.view().webview.reload();
+    }
+
+    /// The window asks for a page again: the tab that is shown is no longer one that crashed.
+    fn leave_crash(&self) {
+        *self.view().shared.crashed.borrow_mut() = None;
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.

@@ -596,6 +596,21 @@ jobs:
           target\debug\preck-shell.exe --check-downloads --profile $profile --downloads-folder $files --screenshot "$env:RUNNER_TEMP\preck-shell-check-downloads.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-downloads failed' }
 
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        timeout-minutes: 10
+        run: |
+          function Test-Shell {
+            target\debug\preck-shell.exe --multiprocess @args | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "preck-shell --multiprocess $args failed" }
+          }
+          Test-Shell --check
+          $profile = Join-Path $env:RUNNER_TEMP 'preck-split-profile'
+          Test-Shell --check-tabs --profile $profile
+          Test-Shell --check-tabs-again --profile $profile
+          Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
+
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1406,6 +1421,18 @@ jobs:
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
+
+      # Issue #934: every page test of the window with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'window' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 45
+        run: |
+          cargo test --locked -p preck-shell --tests --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed' }
 
       # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
       # ordinary code, and is tested as such: the file of expected controls is read, and a
