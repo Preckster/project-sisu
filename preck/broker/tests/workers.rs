@@ -530,7 +530,7 @@ fn check_37_a_manager_keeps_the_page_for_the_grace_after_it_left() {
 /// that page has gone and others use the worker. It is refused, and an honest one gets there as
 /// often as it sends, so this does not end the manager. A page that the record never held does.
 #[test]
-fn check_44_a_manager_is_not_ended_for_speaking_for_a_page_that_has_gone() {
+fn check_50_a_manager_is_not_ended_for_speaking_for_a_page_that_has_gone() {
     let (record, webview, connected) = manager();
     leave(&record, connected);
     let origin = url("http://www.own.example/").origin();

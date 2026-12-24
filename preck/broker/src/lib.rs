@@ -45,6 +45,7 @@ pub mod paint;
 pub mod profilers;
 pub mod resource;
 pub mod storage;
+pub mod trail;
 pub mod webgl;
 pub mod webxr;
 
@@ -77,8 +78,8 @@ pub use crate::record::{
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
     MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_IN_WINDOW,
     MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate,
-    PASTE_WINDOW, ProcessRecord, READ_WINDOW, REFUSAL_WINDOW, RELEASED_GRACE, Refusal, UserInput,
-    WRITE_WINDOW,
+    PASTE_WINDOW, ProcessRecord, READ_WINDOW, REFUSAL_WINDOW, RELEASED_GRACE, Refusal, Shown,
+    UserInput, WRITE_WINDOW,
 };
 pub use crate::webgl::admit as admit_webgl;
 pub use crate::webxr::{

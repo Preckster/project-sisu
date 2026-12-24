@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod async_runtime;
+mod byte_range;
 pub mod connector;
 pub mod cookie;
 pub mod cookie_storage;

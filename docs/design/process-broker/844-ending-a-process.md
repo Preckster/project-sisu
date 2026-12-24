@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Check 44: a content process that ignores its end, or keeps breaking the rules, is ended (#844)
+# Check 50: a content process that ignores its end, or keeps breaking the rules, is ended (#844)
 
 The other half of [#771](https://github.com/preck-dev/project-sisu/issues/771), which ends a process whose lifeline closes or is misused. All of it happens on the threads of the lifeline (`preck/broker/src/lifeline.rs`): the constellation waits for nothing and hears of the process only when it is collected.
 
@@ -30,6 +30,8 @@ A tab does not show the crash page for a process that held only pages that were 
 ## Refusals
 
 **A process with 1,000 refusals within 60 seconds is ended** (`MOST_REFUSALS_IN_WINDOW`, `REFUSAL_WINDOW`). Every kind of refusal counts, but one. (A refusal about the lifeline ends the process at once, as before.)
+
+This includes what [check 44](802-what-a-tab-shows.md) (#802) refuses: a page that was left more than 10 seconds ago and still draws, scrolls or asks. No honest page is known to repeat one of these quickly; the numbers under "Measured" were taken before that rule.
 
 **Not counted:** what a worker's manager sends to the constellation for a page that connected to it and has gone. A shared worker speaks for the page that made it for as long as it runs. When that page is closed and another still uses the worker, every message that the worker sends to the constellation is refused after `RELEASED_GRACE` (10 seconds), as often as it sends: an honest manager gets to 1,000 in under a minute with 17 messages a second. The message is still refused, only not held against the process. A record remembers the last 16,384 pages that have gone. (That such a worker can no longer answer the other pages is a fault of its own, which this check neither makes nor mends.)
 
@@ -62,11 +64,12 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | One that is about to end is left to | `a_process_that_is_told_to_end_has_the_time_to_do_it` |
 | One that asks for ever for what it may not is ended; 999 refusals do not end one | `a_process_that_keeps_asking_for_what_it_may_not_is_ended`, `a_process_that_is_refused_less_often_is_left_to_go_on` |
 | Threads, descriptors and handles of the first process do not grow with ended processes | `what_an_ended_process_held_is_given_back` |
-| The count and its window; which pages make a process told to end | the unit tests `check_44_…` of `preck/broker/src/record.rs` |
-| A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_44_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
+| The count and its window; which pages make a process told to end | the unit tests `check_50_…` of `preck/broker/src/record.rs` |
+| A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_50_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
 | In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused in a loop, its crash and its reload | `test_a_content_process_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
 
 ## What is left
 
 * A process with one page that ignores its closing and another that stays open is not ended. It is still needed by the open page.
 * A shared worker's manager that ignores the constellation's `Exit` or `RemoveOwner` lives until the first process ends, unless it breaks a rule.
+* **Needed before service workers are switched on** (`dom_serviceworker_enabled` is off now). A service worker keeps the channel of the page that registered it, not one of its manager. What it says after that page has closed is therefore refused on the page's process and counted, so another page of that process could lose its tab. Found by reading, not run.
