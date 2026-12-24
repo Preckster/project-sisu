@@ -761,6 +761,23 @@ fn test_svgs_inside_of_svg_have_one_limit_together() {
     assert!(!is_svg_shown(&svg(10)));
 }
 
+/// 31 MB in a compressed picture whose checksum is wrong, which shows only at its end.
+fn broken_gzip() -> Vec<u8> {
+    let mut picture = gzip(&vec![b' '; 31 * 1024 * 1024]);
+    let checksum = picture.len() - 8;
+    picture[checksum] ^= 0xff;
+    picture
+}
+
+#[test]
+fn test_broken_compressed_svg_counts_with_what_was_unpacked() {
+    let svg = |uses| svg_with_picture("image/svg+xml", &broken_gzip(), uses);
+    // Only the picture inside is broken.
+    assert!(is_svg_shown(&svg(1)));
+    // The second one is beyond the 32 MB of source, and far from the limit of the work.
+    assert!(!is_svg_shown(&svg(2)));
+}
+
 #[test]
 fn test_svg_of_drawing_programs_is_shown() {
     // Adobe Illustrator 16, with a document type and eight entities.
@@ -832,9 +849,6 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
     });
     let shape = |attribute: &str| format!(r#"<rect width="9" height="9" {attribute}/>"#);
     let uses = repeat(path.clone(), r##"<use href="#a"/>"##);
-    let mut broken_gzip = gzip(&vec![b' '; 31 * 1024 * 1024]);
-    let checksum = broken_gzip.len() - 8;
-    broken_gzip[checksum] ^= 0xff;
     vec![
         ("a use, compressed", gzip(&uses)),
         (
@@ -893,7 +907,7 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "a broken compressed picture inside",
-            svg_with_picture("image/svg+xml", &broken_gzip, 1_000),
+            svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
         ),
     ]
 }

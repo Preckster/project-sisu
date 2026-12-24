@@ -2061,11 +2061,11 @@ mod test {
 
     #[test]
     fn an_id_that_is_there_twice_leads_to_both() {
-        let defs = format!(
-            r#"<mask id="a"><path d="{}"/></mask><foo><mask id="a"/></foo>"#,
-            long_path(10_000)
-        );
-        assert!(is_repeated(&defs, r#"<rect mask="url(#a)"/>"#));
+        let long = format!(r#"<mask id="a"><path d="{}"/></mask>"#, long_path(10_000));
+        let empty = r#"<foo><mask id="a"/></foo>"#;
+        let element = r#"<rect mask="url(#a)"/>"#;
+        assert!(is_repeated(&format!("{long}{empty}"), element));
+        assert!(is_repeated(&format!("{empty}{long}"), element));
     }
 
     #[test]
