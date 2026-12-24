@@ -9,6 +9,7 @@
 use super::reveal::Reveal;
 use super::*;
 use crate::settings::describe::Region;
+use crate::settings::proxy;
 use crate::sidebar::Stands;
 
 impl App {
@@ -192,8 +193,10 @@ impl App {
         };
         // A space in the search field, in the field of "Add a site" or in the field of the place
         // is a space.
-        let typing =
-            page.focus == SettingsStop::Search || page.adding.is_some() || page.placing.is_some();
+        let typing = page.focus == SettingsStop::Search ||
+            page.adding.is_some() ||
+            page.placing.is_some() ||
+            matches!(page.focus, SettingsStop::Field(_));
         if key == SettingsKey::Space && typing {
             return self.settings_text(" ");
         }
@@ -222,7 +225,11 @@ impl App {
                 let Some(page) = self.settings.as_mut() else {
                     return Task::none();
                 };
-                if let Some(field) = &page.adding {
+                if let SettingsStop::Field(field) = page.focus {
+                    let mut text = page.server_text(field);
+                    text.pop();
+                    page.type_server(&text);
+                } else if let Some(field) = &page.adding {
                     let mut text = field.text.clone();
                     text.pop();
                     page.type_site(&text);
@@ -249,7 +256,10 @@ impl App {
         if page.is_waiting_for_keys() {
             return Task::none();
         }
-        if let Some(field) = &page.adding {
+        if let SettingsStop::Field(field) = page.focus {
+            let text = format!("{}{typed}", page.server_text(field));
+            page.type_server(&text);
+        } else if let Some(field) = &page.adding {
             let text = format!("{}{typed}", field.text);
             page.type_site(&text);
         } else if let Some(field) = &page.placing {
@@ -362,6 +372,38 @@ impl App {
         self.text_scale = text_scale;
     }
 
+    /// What was typed in a field of the proxy server is taken when the keyboard leaves the page,
+    /// as it is when the keyboard goes to another stop of the page.
+    pub(super) fn take_settings_draft(&mut self) {
+        let Some(page) = self.settings.as_mut() else {
+            return;
+        };
+        if page.draft.is_none() {
+            return;
+        }
+        page.take_draft();
+        let profile = page.profile.clone();
+        if profile != self.loaded.profile {
+            self.apply_profile(&profile);
+        }
+        self.refresh_settings();
+    }
+
+    /// Tells the engine what the settings say of the proxy, and the page of a failed load which
+    /// words to use. The engine closes what is open when this changes (XP10).
+    pub(super) fn apply_proxy(&mut self) {
+        let profile = &self.loaded.profile;
+        let choice = profile.in_force(&self.context, proxy::CHOICE);
+        self.notice.set_proxy(match choice.as_str() {
+            proxy::SYSTEM => notice::ProxyChoice::System,
+            proxy::UNCHOSEN => notice::ProxyChoice::Unreadable,
+            _ => notice::ProxyChoice::Other,
+        });
+        if let Some(engine) = &self.engine {
+            engine.set_proxy(&proxy::preferences(&self.context, profile));
+        }
+    }
+
     /// Does what each setting says, with the window and the engine (rule EE5).
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
@@ -370,6 +412,7 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.keep(profile);
+        self.apply_proxy();
         // The colours are the profile's, and change at once.
         self.restyle();
         self.apply_permission_settings();

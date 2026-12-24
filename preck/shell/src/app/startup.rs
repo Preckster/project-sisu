@@ -24,7 +24,8 @@ impl App {
         };
         limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
-        let context = settings_window::context();
+        let mut context = settings_window::context();
+        context.system.named = crate::engine::system_proxy();
         let loaded = settings_window::load(
             options.profile.as_deref(),
             settings_window::fixed_file_beside_the_program().as_deref(),
@@ -131,6 +132,7 @@ impl App {
         };
         app.show_rings();
         app.apply_permission_settings();
+        app.apply_proxy();
         app.apply_blocking();
         app.restyle();
 
@@ -144,7 +146,10 @@ impl App {
                 .max(1),
         );
         limit::step("starting the engine");
-        match Engine::with_blocker(wake, size, 1.0, start, hook) {
+        // The engine starts with the proxy of the settings, so that nothing leaves before it is
+        // told of them.
+        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
+        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy)) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);

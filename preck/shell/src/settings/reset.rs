@@ -9,6 +9,7 @@
 //! after the answer.
 
 use super::profile::{Context, Profile};
+use super::proxy;
 use super::tree::{Back, CHECKS, thing};
 use crate::strings::settings as words;
 
@@ -52,7 +53,9 @@ pub fn plan(context: &Context, profile: &Profile, box_ticked: bool) -> Plan {
     let mut after = profile.clone();
     after.keys.clear();
     for entry in &changed {
-        if stays(entry.id) {
+        // The proxy is left as it is: putting back a setting that someone made to hide their
+        // internet address would show it again (rule ER3).
+        if stays(entry.id) || entry.back == Back::Kept {
             continue;
         }
         if entry.back == Back::Access {
@@ -113,6 +116,12 @@ pub fn plan(context: &Context, profile: &Profile, box_ticked: bool) -> Plan {
     )];
     if !profile.fixed.is_empty() {
         notes.push(words::RESET_FIXED.to_owned());
+    }
+    // Section 7.1: while the choice is not "No proxy", the question says that it is left.
+    if context.build.carries(thing(proxy::CHOICE)) &&
+        profile.in_force(context, proxy::CHOICE) != proxy::NONE
+    {
+        notes.push(words::RESET_PROXY_KEPT.to_owned());
     }
     // Rule EU6: the sentence counts a check that is off by default, that this copy shows and
     // that the file does not fix (of which rule EA7 speaks).

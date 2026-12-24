@@ -19,7 +19,7 @@ use std::io::IoSlice;
 use std::net::{IpAddr, Shutdown};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
@@ -74,6 +74,8 @@ pub enum Refusal {
     NoAnswer,
     /// The proxy did not accept the user name and password.
     PasswordRejected,
+    /// No connection to the proxy itself could be opened.
+    Unreachable,
 }
 
 /// What a person is told when a request is refused.
@@ -108,6 +110,7 @@ impl fmt::Display for Refusal {
             },
             Self::NoAnswer => "the proxy did not answer in time",
             Self::PasswordRejected => "the proxy did not accept the user name and password",
+            Self::Unreachable => "the proxy could not be reached",
         };
         write!(formatter, "Nothing was sent, because {why}.")
     }
@@ -224,6 +227,54 @@ pub fn configured_as_direct() -> bool {
         |name| std::env::var_os(name),
     )
     .is_direct()
+}
+
+/// What section 5 of the design reads from the environment, for a page that shows it to the
+/// person. It holds no password.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SystemProxy {
+    /// The host and port of each proxy that is named and can be used, once each.
+    pub servers: Vec<String>,
+    /// Something is refused: an address cannot be used, or a scheme has none.
+    pub unusable: bool,
+    /// The exceptions hold `*`, which is ignored.
+    pub star: bool,
+}
+
+/// `None` when the environment names no proxy. What is read is what the mode `system` reads.
+pub fn system_proxy(variable: impl Fn(&str) -> Option<OsString>) -> Option<SystemProxy> {
+    let config = ProxyConfig::from_variables(&variable);
+    if config.is_direct() {
+        return None;
+    }
+    let mut servers = Vec::new();
+    let mut unusable = false;
+    for route in [&config.plain, &config.secure] {
+        match route {
+            Route::Proxy(address) => {
+                let server = address
+                    .uri
+                    .authority()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                if !servers.contains(&server) {
+                    servers.push(server);
+                }
+            },
+            Route::Refuse(_) => unusable = true,
+            Route::Direct => {},
+        }
+    }
+    let star = ["no_proxy", "NO_PROXY"].iter().any(|name| {
+        variable(name)
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|list| list.split(',').any(|entry| entry.trim() == "*"))
+    });
+    Some(SystemProxy {
+        servers,
+        unusable,
+        star,
+    })
 }
 
 fn without_brackets(host: &str) -> &str {
@@ -707,6 +758,48 @@ impl DirectConnector {
 
 type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
+/// Opens the connection to a proxy itself, and notes when it cannot: the person is told that the
+/// proxy could not be reached, and not that a site could not.
+#[derive(Clone)]
+struct ToProxy {
+    direct: DirectConnector,
+    failed: Arc<AtomicBool>,
+}
+
+impl ToProxy {
+    fn new(direct: DirectConnector) -> Self {
+        Self {
+            direct,
+            failed: Arc::default(),
+        }
+    }
+}
+
+impl Service<Destination> for ToProxy {
+    type Response = TokioIo<Guarded>;
+    type Error = ConnectionError;
+    type Future = Connecting<TokioIo<Guarded>>;
+
+    fn call(&mut self, dest: Destination) -> Self::Future {
+        let connecting = self.direct.call(dest);
+        let failed = self.failed.clone();
+        Box::pin(async move {
+            connecting.await.map_err(|error| match error {
+                // What the gate refuses keeps its own reason.
+                ConnectionError::HttpError(_) => {
+                    failed.store(true, Ordering::Relaxed);
+                    ConnectionError::ProxyError(Box::new(Refusal::Unreachable))
+                },
+                other => other,
+            })
+        })
+    }
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.direct.poll_ready(cx)
+    }
+}
+
 impl Service<Destination> for DirectConnector {
     type Response = TokioIo<Guarded>;
     type Error = ConnectionError;
@@ -844,36 +937,48 @@ impl Door {
                 uri,
                 protocol: Protocol::Http { authorization },
             }) => {
-                let mut tunnel = Tunnel::new(uri.clone(), self.direct.clone());
+                let to_proxy = ToProxy::new(self.direct.clone());
+                let failed = to_proxy.failed.clone();
+                let mut tunnel = Tunnel::new(uri.clone(), to_proxy);
                 if let Some(authorization) = authorization {
                     tunnel = tunnel.with_auth(authorization.clone());
                 }
                 within(
                     self.config.handshake_limit,
-                    tunnel
-                        .call(dest)
-                        .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
+                    tunnel.call(dest).map_err(move |error| {
+                        // hyper-util does not export the type of its error, only the words.
+                        ConnectionError::ProxyError(if failed.load(Ordering::Relaxed) {
+                            Box::new(Refusal::Unreachable)
+                        } else if error.to_string() == "tunnel error: proxy authorization required"
+                        {
+                            Box::new(Refusal::PasswordRejected)
+                        } else {
+                            Box::new(error)
+                        })
+                    }),
                 )
             },
             Route::Proxy(ProxyAddress {
                 uri,
                 protocol: Protocol::Socks5 { credentials },
             }) => {
-                let mut socks = SocksV5::new(uri.clone(), self.direct.clone());
+                let to_proxy = ToProxy::new(self.direct.clone());
+                let failed = to_proxy.failed.clone();
+                let mut socks = SocksV5::new(uri.clone(), to_proxy);
                 if let Some(credentials) = credentials {
                     socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
                 }
                 within(
                     self.config.handshake_limit,
-                    socks.call(with_port(dest)).map_err(|error| {
+                    socks.call(with_port(dest)).map_err(move |error| {
                         // hyper-util does not export the type of its error, only the words.
-                        ConnectionError::ProxyError(
-                            if error.to_string() == "SOCKS error: credentials not accepted" {
-                                Box::new(Refusal::PasswordRejected)
-                            } else {
-                                Box::new(error)
-                            },
-                        )
+                        ConnectionError::ProxyError(if failed.load(Ordering::Relaxed) {
+                            Box::new(Refusal::Unreachable)
+                        } else if error.to_string() == "SOCKS error: credentials not accepted" {
+                            Box::new(Refusal::PasswordRejected)
+                        } else {
+                            Box::new(error)
+                        })
                     }),
                 )
             },
@@ -923,11 +1028,8 @@ impl Service<Destination> for Door {
     fn call(&mut self, dest: Destination) -> Self::Future {
         let (connecting, to_forwarding_proxy) = match self.config.forwarding_proxy(&dest) {
             Some(proxy) => {
-                let connecting = self
-                    .direct
-                    .call(proxy.uri.clone())
-                    .map_err(|error| ConnectionError::ProxyError(Box::new(error)));
-                (self.direct.gate.until_closed(Box::pin(connecting)), true)
+                let connecting = ToProxy::new(self.direct.clone()).call(proxy.uri.clone());
+                (self.direct.gate.until_closed(connecting), true)
             },
             None => (self.tunnel(dest), false),
         };

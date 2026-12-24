@@ -21,6 +21,9 @@ impl App {
             self.question_from = self.access_state().focus;
         }
         self.focus = focus;
+        if focus != Focus::Page {
+            self.take_settings_draft();
+        }
         // A tab or a label that has the keyboard is brought into sight.
         let scrolled = match focus {
             Focus::Tab(index) => self.reveal_in_row(Hit::Tab(index)),

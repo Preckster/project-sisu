@@ -55,6 +55,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 12. Lists: the licence page, the notices and the licence text are there, and no PLACEHOLDER is left
 - [ ] 13. Lists: the lists file is kept, and it is written down that this release holds it
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
+- [ ] 15. Windows: a packet capture shows that with a proxy set nothing goes past it
 ```
 
 ## The licence steps
@@ -281,6 +282,14 @@ unzip -p "$zip" README.txt | grep -n -i -E "$words"
 ```
 
 If the statement itself has been revised since the last release, the note follows the revised one.
+
+## The proxy
+
+### 15. Windows: a packet capture shows that with a proxy set nothing goes past it
+
+**Rule.** The leak test of the proxy does not run on Windows ([the design of proxy settings](design/proxy.md), section 7). Before a release whose Windows window has proxy settings, the build is run on Windows with a proxy set while the computer's network traffic is captured, and the capture holds no connection and no name lookup of the browser but those to the proxy. The pages tried are those of the rows of `etc/ci/check_proxy_leaks.py`.
+
+**Shown by.** By hand: write down with the tick the capture program, the kind of proxy, and that the capture was read.
 
 ## What cannot be ticked today
 

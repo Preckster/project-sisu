@@ -20,6 +20,7 @@ pub mod keys;
 pub mod page;
 pub mod place;
 pub mod profile;
+pub mod proxy;
 pub mod reset;
 pub mod search;
 pub mod store;

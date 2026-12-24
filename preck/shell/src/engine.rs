@@ -32,7 +32,7 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue, Preferences,
     RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
     StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
     WebViewId, WheelDelta, WheelEvent, WheelMode,
@@ -45,6 +45,7 @@ use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
+use crate::settings::proxy;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_icon::SiteIcon;
@@ -720,6 +721,15 @@ fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure>
     })
 }
 
+/// The proxy that the environment names, read as the engine itself reads it.
+pub fn system_proxy() -> Option<proxy::Named> {
+    servo::system_proxy(|name| std::env::var_os(name)).map(|named| proxy::Named {
+        servers: named.servers,
+        unusable: named.unusable,
+        star: named.star,
+    })
+}
+
 /// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
 #[derive(Clone)]
 struct Waker(Arc<dyn Fn() + Send + Sync>);
@@ -903,7 +913,7 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None)
+        Engine::with_blocker(wake, size, scale, url, None, None)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
@@ -911,12 +921,16 @@ impl Engine {
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
     /// opens at its start is not a way round it.
+    ///
+    /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
+    /// environment, as `preck-headless` does.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -932,7 +946,14 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let mut preferences = Preferences::default();
+        if let Some(proxy) = proxy {
+            preferences.network_proxy_mode = proxy.mode.to_owned();
+            preferences.network_proxy_url.clone_from(&proxy.url);
+            preferences.network_proxy_bypass.clone_from(&proxy.bypass);
+        }
         let servo = ServoBuilder::default()
+            .preferences(preferences)
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -1271,6 +1292,19 @@ impl Engine {
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
         self.view().shared.requested.borrow().clone()
+    }
+
+    /// Changes the proxy while the engine runs. The three preferences change at once, so that no
+    /// address is ever used with the exceptions of another.
+    pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        self.servo.set_preferences(vec![
+            ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
+            ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
+            (
+                "network_proxy_bypass",
+                PrefValue::Str(proxy.bypass.clone()),
+            ),
+        ]);
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
