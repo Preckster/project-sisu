@@ -209,7 +209,7 @@ impl App {
                 .size(look::TEXT)
                 .width(iced::Length::Fixed(COUNT_WIDTH)),
         ]
-        .spacing(look::GAP)
+        .spacing(look::BAR_GAP)
         .align_y(iced::Center);
         for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
             items = items.push(command_button(
@@ -219,11 +219,16 @@ impl App {
                 state.focus == Focus::Button(command),
             ));
         }
+        // In a narrow window the buttons go to a second row rather than being squeezed.
         Some(
-            container(items)
-                .padding(look::PANEL_PADDING)
+            container(items.wrap())
+                .padding(iced::Padding {
+                    top: look::BAR_TOP,
+                    right: look::BAR_LEFT,
+                    bottom: look::BAR_BOTTOM,
+                    left: look::BAR_LEFT,
+                })
                 .width(Fill)
-                .style(paint.panel())
                 .id(widget::Id::new(BAR_ID))
                 .into(),
         )

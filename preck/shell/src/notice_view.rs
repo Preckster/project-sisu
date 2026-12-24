@@ -16,7 +16,7 @@
 
 use iced::advanced::widget;
 use iced::widget::{Space, button, column, container, row, text};
-use iced::{Element, Fill};
+use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
 use crate::notice::{Row, Screen};
@@ -158,7 +158,7 @@ pub fn line<M: Clone + 'static>(
     press: fn(usize) -> M,
 ) -> Element<'static, M> {
     let mut items = row![text(shown.sentence.clone()).size(look::TEXT).width(Fill)]
-        .spacing(look::GAP)
+        .spacing(look::BAR_GAP)
         .align_y(iced::Center);
     if let Some(copied) = shown.status() {
         items = items.push(text(copied).size(look::TEXT));
@@ -178,9 +178,14 @@ pub fn line<M: Clone + 'static>(
         ));
     }
     container(items)
-        .padding(look::PANEL_PADDING)
+        .padding(Padding {
+            top: look::BAR_TOP,
+            right: look::BAR_RIGHT,
+            bottom: look::BAR_BOTTOM,
+            left: look::BAR_LEFT,
+        })
         .width(Fill)
-        .style(paint.panel())
+        .style(paint.line_band())
         .id(widget::Id::new(LINE_ID))
         .into()
 }

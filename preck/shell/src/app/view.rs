@@ -598,11 +598,11 @@ impl App {
         } else {
             strip.into()
         };
-        let mut layout = column![];
+        let mut bars = column![];
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            layout = layout.push(watch(
+            bars = bars.push(watch(
                 notice_view::line(
                     paint,
                     shown,
@@ -614,23 +614,21 @@ impl App {
                 ),
                 close_menu.clone(),
             ));
+            bars = bars.push(bar_rule(paint));
         }
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
         if let Some(bar) = find_bar {
-            layout = layout.push(watch(bar, close_menu));
+            bars = bars.push(watch(bar, close_menu));
+            bars = bars.push(bar_rule(paint));
         }
-        let below = layout
-            .push(page)
-            .spacing(look::GAP)
+        // Both bars run from edge to edge under the toolbar; the room round the page is the page's.
+        let below = container(page)
             .padding(look::GAP)
             .width(Fill)
             .height(Fill);
-        let rule = container(Space::new())
-            .width(Fill)
-            .height(look::EDGE_WIDTH)
-            .style(paint.rule());
-        let window: Element<'_, Message> = column![strip, toolbar, rule, below].into();
+        let window: Element<'_, Message> =
+            column![strip, toolbar, bar_rule(paint), bars, below].into();
         let edge = self.window_edge();
         let window = if edge > 0.0 {
             container(window)
@@ -642,6 +640,15 @@ impl App {
         };
         self.with_edges(window)
     }
+}
+
+/// The thin line under the toolbar, and under each bar that stands below it.
+fn bar_rule(paint: Paint) -> Element<'static, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(look::EDGE_WIDTH)
+        .style(paint.rule())
+        .into()
 }
 
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
@@ -656,7 +663,8 @@ fn icon_button(
     let face = button(center(icon))
         .width(look::TARGET)
         .height(look::TARGET)
-        .padding(0);
+        .padding(0)
+        .style(paint.tool_button(look::BUTTON_RADIUS));
     with_hint(paint, command, face, enabled, focused)
 }
 
@@ -673,7 +681,13 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
-    with_hint(paint, command, face, enabled, focused)
+    with_hint(
+        paint,
+        command,
+        face.style(paint.button()),
+        enabled,
+        focused,
+    )
 }
 
 fn with_hint(
@@ -686,8 +700,7 @@ fn with_hint(
     ring(
         paint,
         container(tooltip(
-            face.style(paint.tool_button(look::BUTTON_RADIUS))
-                .on_press_maybe(enabled.then_some(Message::Pressed(command))),
+            face.on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(command.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),

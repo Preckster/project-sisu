@@ -144,8 +144,16 @@ panel_max_height = 460.0
 # a question, the find bar's field and count, and the button of the downloads with its line.
 panel_width = 380.0
 question_width = 540.0
-find_field_width = 320.0
+find_field_width = 220.0
 find_count_width = 96.0
+# The line under the toolbar and the find bar (sketch 12): the space above and below what they
+# hold, at the left of both and at the right of the line, less the 4 of each control's ring.
+bar_top = 5.0
+bar_bottom = 12.0
+bar_left = 14.0
+bar_right = 6.0
+# The space between their parts, which with the two rings makes the 10 of the sketch.
+bar_gap = 2.0
 downloads_line_height = 3.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.
