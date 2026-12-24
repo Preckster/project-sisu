@@ -57,7 +57,12 @@ impl UnbuiltGate {
 fn warnings(preferences: &Preferences) -> Vec<String> {
     UNBUILT_GATES
         .iter()
-        .filter(|gate| matches!(preferences.get_value(gate.preference), PrefValue::Bool(true)))
+        .filter(|gate| {
+            matches!(
+                preferences.get_value(gate.preference),
+                PrefValue::Bool(true)
+            )
+        })
         .map(UnbuiltGate::warning)
         .collect()
 }
