@@ -1536,6 +1536,11 @@ pub async fn http_redirect_fetch(
     // Step 14: If request’s body is non-null, then set request’s body to the body of the result of
     // safely extracting request’s body’s source.
     if let Some(body) = request.body.as_mut() {
+        // A 303 passes step 11 whatever the source is, and step 12 leaves the body of a `GET` or
+        // `HEAD` request in place. Without a source it cannot be sent again.
+        if body.source_is_null() {
+            return Response::network_error(NetworkError::ConnectionFailure);
+        }
         body.extract_source();
     }
 
