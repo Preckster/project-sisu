@@ -17,8 +17,8 @@ use crate::browsingcontext::NewBrowsingContextInfo;
 /// <https://html.spec.whatwg.org/multipage/#joint-session-history>
 #[derive(Debug)]
 pub struct JointSessionHistory {
-    /// Diffs used to traverse to past entries. Oldest entries are at the back,
-    /// the most recent entries are at the front.
+    /// Diffs used to traverse to past entries. The most recent entries are at the back,
+    /// the oldest entries are at the front.
     pub past: Vec<SessionHistoryDiff>,
 
     /// Diffs used to traverse to future entries. Oldest entries are at the back,
@@ -413,7 +413,10 @@ mod tests {
                 new_url,
                 ..
             } => [
-                (old_url.path(), old_history_state_id.map(|id| id.index.0.get())),
+                (
+                    old_url.path(),
+                    old_history_state_id.map(|id| id.index.0.get()),
+                ),
                 (new_url.path(), Some(new_history_state_id.index.0.get())),
             ],
             SessionHistoryDiff::Hash {

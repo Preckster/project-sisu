@@ -63,7 +63,9 @@ fn check(servo_test: &ServoTest, url: &url::Url, in_frame: bool, pushes: usize, 
     let mut entries = vec![format!("{first} null")];
     wait_for(servo_test, &webview, &shown, &entries[0]);
     for number in 1..=pushes {
-        run(format!("{window}.history.pushState('{number}', '', '/{number}')"));
+        run(format!(
+            "{window}.history.pushState('{number}', '', '/{number}')"
+        ));
         entries.push(format!("/{number} {number}"));
     }
 
@@ -86,7 +88,9 @@ fn check(servo_test: &ServoTest, url: &url::Url, in_frame: bool, pushes: usize, 
         current -= back;
     }
 
-    run(format!("{window}.history.replaceState('new', '', '/replaced')"));
+    run(format!(
+        "{window}.history.replaceState('new', '', '/replaced')"
+    ));
     entries[current] = "/replaced new".to_owned();
     wait_for(servo_test, &webview, &shown, &entries[current]);
 
