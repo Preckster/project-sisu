@@ -3273,10 +3273,17 @@ impl WebGLImpl {
         chan.send_or_warn(program);
     }
 
+    /// WebGL has vertex and fragment shaders only (#1158). Desktop GL has more kinds, and the
+    /// script never asks for one of them.
     fn create_shader(gl: &Gl, shader_type: u32, chan: &GenericSender<Option<WebGLShaderId>>) {
-        let shader = unsafe { gl.create_shader(shader_type) }
-            .ok()
-            .map(WebGLShaderId::from_glow);
+        let shader = if matches!(shader_type, gl::VERTEX_SHADER | gl::FRAGMENT_SHADER) {
+            unsafe { gl.create_shader(shader_type) }
+                .ok()
+                .map(WebGLShaderId::from_glow)
+        } else {
+            warn!("CreateShader: {shader_type:#x} is no kind of shader that WebGL has");
+            None
+        };
         chan.send_or_warn(shader);
     }
 
@@ -5964,6 +5971,29 @@ mod tests {
                     (expected, true),
                     "{version}"
                 );
+            }
+            // Only the lines with a `#` are looked at: GLSL ES has no `noperspective`, and the
+            // source is compiled all the same. If this changes, "What is not checked" in
+            // `docs/design/process-broker/1158-shader-languages.md` has to change too.
+            let not_embedded = format!("#version 330\nnoperspective out float v;\n{body}");
+            assert_eq!(compiles(WebGLVersion::WebGL2, &not_embedded), (true, true));
+        }
+
+        /// The driver has geometry shaders in the versions that a WebGL 2 shader is translated to.
+        #[test]
+        fn check_34_only_vertex_and_fragment_shaders_are_made() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            for (kind, expected) in [
+                (gl::VERTEX_SHADER, true),
+                (gl::FRAGMENT_SHADER, true),
+                (gl::GEOMETRY_SHADER, false),
+            ] {
+                let by_gl = unsafe { context.gl.create_shader(kind) };
+                assert!(by_gl.is_ok(), "the driver has {kind:#x}");
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateShader(kind, sender));
+                let shader = receiver.recv().expect("an answer");
+                assert_eq!(shader.is_some(), expected, "{kind:#x}");
             }
         }
 

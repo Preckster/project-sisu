@@ -6,7 +6,7 @@
 
 # Check 34: which shader sources reach the driver (#1158)
 
-WebGL 1 has the shader language GLSL ES 1.00, and WebGL 2 has 3.00 as well. The script checks a page's shader with ANGLE and translates it into what the driver takes; the WebGL thread hands the translation to the driver. The thread now takes only a translation of those two languages, whoever sends it (`components/webgl/shaders.rs`).
+WebGL 1 has the shader language GLSL ES 1.00, and WebGL 2 has 3.00 as well. The script checks a page's shader with ANGLE and translates it into what the driver takes; the WebGL thread hands the translation to the driver. Whoever sends a source, the thread now takes it only if its version, its extensions and its other lines with a `#` are ones that a translation of those two languages has (`components/webgl/shaders.rs`). It does not look at the rest of the source ([what is not checked](#what-is-not-checked)).
 
 ## The versions
 
@@ -25,6 +25,14 @@ WebGL 1 has the shader language GLSL ES 1.00, and WebGL 2 has 3.00 as well. The 
 
 **What that costs:** `invariant` and `centroid` in a shader of GLSL ES 3.00 have no effect on desktop GL any more. GLSL ES 3.00 allows `invariant` in the vertex shader only, and desktop GL before 4.20 links only if both shaders have it. So ANGLE leaves both words out, with an option that it has for this difference and that was on for macOS already. A page that draws the same shape with two programs and counts on equal depths (`invariant gl_Position`) may see small faults. Version 4.20 would keep the words, but it also lets a shader write into images and counters, which WebGL does not have.
 
+## The kinds of shader
+
+The thread makes vertex and fragment shaders only. Desktop GL has more kinds, geometry shaders for example; WebGL has none of them.
+
+## What is not checked
+
+The thread looks at the lines with a `#` and at nothing else. The rest of the source is GLSL as the driver reads it: it may use what the driver has in that version and GLSL ES does not have. What ANGLE changes in a shader to make it safe (limits for the index of an array, first values for variables) is done by the sender, in the content process, and the thread does not see whether it was done. To be sure of that, the thread would have to translate the shaders itself; that is a task of its own (#1216).
+
 ## The restart index on an older desktop GL
 
 In WebGL 2 the highest number of the type of the indices always starts a new primitive. Desktop GL has a switch for that since 4.3. An older one (macOS has 4.1) has a restart at one number that it is told, whatever the type of the indices. Until now a draw with a restart index was refused there, unless its buffers held that vertex.
@@ -38,7 +46,7 @@ A draw whose attributes have another base type than the program (`ATTRIBUTE_TYPE
 ## Tests
 
 * `components/webgl/shaders.rs`: what ANGLE writes for every kind of driver is taken; other versions, extensions and directives are not.
-* `components/webgl/webgl_thread.rs` (Mesa's software renderer, Linux): a source of version 4.30, which the driver would compile, is not compiled; the restart by number, for the three types of indices. The software renderer has the switch of 4.3, so the test turns it off. No driver without it was tried.
+* `components/webgl/webgl_thread.rs` (Mesa's software renderer, Linux): a source of version 4.30, which the driver would compile, is not compiled; one of version 3.30 with a word that GLSL ES does not have is compiled, which is the limit of the check; a geometry shader is not made; the restart by number, for the three types of indices. The software renderer has the switch of 4.3, so the test turns it off. No driver without it was tried.
 * `components/servo/tests/webgl.rs`: a page draws with shaders of both languages; the types of the attributes, for the five draws; varyings with `invariant` and `centroid` are linked.
 
 Taken out once, and a test failed each time:

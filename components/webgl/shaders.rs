@@ -9,7 +9,8 @@
 //!
 //! WebGL has the shader languages GLSL ES 1.00 and 3.00. The script translates them with ANGLE
 //! into what the driver takes, and sends the translation. The sender is a content process, so the
-//! translation is held here to the versions that stand for those two languages.
+//! translation is held here to the versions, extensions and directives that stand for those two
+//! languages. Only the lines with a `#` are looked at, not the rest of the source.
 
 use servo_canvas_traits::webgl::WebGLVersion;
 
@@ -45,7 +46,7 @@ const DIRECTIVES: [&str; 9] = [
 /// extension beyond [`EXTENSIONS`]. `is_embedded` is whether the context is one of OpenGL ES.
 ///
 /// Every `#` has to be on a line that is known word for word. So it does not matter how a driver
-/// reads comments, line ends or continued lines.
+/// reads comments, line ends or continued lines. The other lines are not looked at.
 pub(crate) fn is_webgl_source(
     source: &str,
     webgl_version: WebGLVersion,
