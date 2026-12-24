@@ -13,9 +13,9 @@
 **In short.**
 
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
-- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. Two of its topics were still in review: the switch that turns step 3 on, and `plain-get`.
+- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. Two of its topics were still in review: the switch that turns step 3 on, and `plain-get`. **The browser did not have this build when it was measured:** its pinned Boa (`9f980488`) has step 3 switched off, and is without `lean-calls` and `plain-get`. So the browser itself is slower than these figures.
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
-- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
+- **Parsing a script, with its check, is 27% of a first visit in that build**, and was 56% in the baseline of the same run. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
@@ -559,7 +559,7 @@ One job on 24 December 2026, all builds with fat link-time optimisation and one 
 - **`simple-opcodes`:** opcodes that only move, compare or count run within the loop of the machine, and so do reads and writes of captured variables. 3.2% in the sum, up to 6.2% (position 175), hardly anything where little code runs. Without the captured variables it is 1.4%; two jobs with the old settings had said the opposite.
 - **`lean-calls`:** a call no longer writes to a second list for backtraces, and does not count its variables again. 1.1% in the sum, up to 1.8%.
 - **With these settings small changes can be read.** Compared function by function, nearly all of the difference is in the functions that a topic changes: for `lean-calls`, 777 of 781 million in five functions that a call goes through.
-- `simple-opcodes` is merged since. `lean-calls` was still in review on 24 December 2026.
+- Both are merged since: `simple-opcodes`, and `lean-calls` on 24 December 2026.
 
 The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
 
@@ -604,7 +604,7 @@ The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `rechec
 | 184 | 9,462 | 9,329 (-1.4%) | 9,281 (-1.9%) |
 | All added up | 74,233 | 73,438 (**-1.1%**) | 73,025 (**-1.6%**) |
 
-Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. Both topics were in review when this was written. The file is `step5-reads-counted.tsv`.
+Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. `lean-calls` was merged on 24 December 2026, and `plain-get` was still in review that day. The file is `step5-reads-counted.tsv`.
 
 ### A step back that the counts did not show: the stack of a worker
 
@@ -619,7 +619,7 @@ Microseconds for one round, the least of five runs of 5,000 rounds on 24 Decembe
 | Run a script with two nested functions that throws | 13.7 | 65.2 | 17.1 |
 | `new Function` and a call of it | 17.1 | 50.3 | 17.2 |
 
-- **No released state of the browser was slower by it:** the Boa that it pins (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
+- **No released state of the browser was slower by it:** the Boa that was pinned then (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
 - **On 8 MiB the topic costs up to 9% more instructions** on such small texts (parsing the two functions: 55,609 before it and 60,751 with it).
 - **Counting instructions does not find such a thing.** On 2 MiB the parse takes 10% more instructions than before the topic and 4.5 times the time: the rest is spent in the kernel, which Callgrind does not count. It was found because one slow test took three times as long.
 
@@ -668,7 +668,8 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
 | Hot loops | 11,833 (10,430 to 13,681) | 5,104 (3,977 to 6,632) | 4,457 (2,853 to 4,933) | **2.7 times** | 38 times |
 
 - **"Baseline" and "Steps 1 to 3" are the same two programs as on 23 December**, not built again. They gave 3.4, 3.3 and 2.3 times then, and 3.4, 3.4 and 2.3 now.
-- **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged since), the switch of step 3 and `plain-get` (both in review), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
+- **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged later that day), the switch of step 3 and `plain-get` (both still in review that day), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
+- **The browser did not have the build "now" when it was measured.** Its pinned Boa (`9f980488`) has step 3 switched off, and is without `lean-calls` and `plain-get`. So the browser itself is slower than the column "Now" says; how much was not measured.
 - **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
 - **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
 - The file is `distance-20261224.tsv`: `before`, `late` and `now` are the three builds.
@@ -698,7 +699,7 @@ After step 3 the profile is taken again and the rest is put in order again.
 
 **Measured on 24 December 2026, with the settings of step 4, without its profile and with the finished part of step 5: 5.2 times on a first visit.** The estimate from before that measurement stays here for comparison.
 
-**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times now; step 4 makes it 3.8 with its settings and 4.5 with the profile (measured with step 3 on); a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
+**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times after step 3; step 4 makes it 3.8 with its settings and 4.5 with the profile (measured with step 3 on); a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
 
 **What step 5 can take from calls and from the collector.** Measured on 22 December 2026 on the counted scripts of the 108 sites, with counters in a build of the fork that is not kept. The raw output of the two tables is not in the repository.
 
