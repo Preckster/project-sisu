@@ -537,6 +537,10 @@ mod tests {
         }
         record.window(ms(5));
         record.end(ms(3000));
+        // A dearer picture in another part is not one of the scrolling.
+        record.begin(Part::Menu, ms(4000));
+        record.window(ms(50));
+        record.end(ms(5000));
         let report = report(&Facts::default(), &record);
         let scroll = report.split("opening and closing a tab").next().unwrap();
         assert!(
