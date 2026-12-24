@@ -38,6 +38,8 @@ tests![
     test_a_reload_leaves_the_new_src_that_is_on_its_way_in_several_processes,
     test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_one_process,
     test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_several_processes,
+    test_the_page_waits_for_the_load_its_frame_asked_for_in_one_process,
+    test_the_page_waits_for_the_load_its_frame_asked_for_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -62,6 +64,9 @@ addEventListener('load', () => setTimeout(() => {
   setTimeout(() => THEN, WAIT);
 }, 100));
 </script>"#;
+
+/// Answers a message of the page around it.
+const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')</script>";
 
 /// The paths that were asked of the server.
 type Asked = Arc<Mutex<Vec<String>>>;
@@ -109,6 +114,24 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                 "/new" => {
                     thread::sleep(Duration::from_secs(4));
                     "<!DOCTYPE html><title>new</title>".to_owned()
+                },
+                // Says its origin, is busy for a while, and says that it is done.
+                "/busy" => {
+                    thread::sleep(Duration::from_secs(2));
+                    "<script>parent.postMessage(origin, '*'); \
+                     const end = Date.now() + 4000; while (Date.now() < end); \
+                     parent.postMessage('done', '*');</script>"
+                        .to_owned()
+                },
+                "/sibling" => SIBLING.to_owned(),
+                // A page that is shown a while before its `load`.
+                "/slow-page" => {
+                    thread::sleep(Duration::from_secs(2));
+                    "<!DOCTYPE html><img src='/slow'>".to_owned()
+                },
+                "/slow" => {
+                    thread::sleep(Duration::from_secs(2));
+                    String::new()
                 },
                 _ => "<!DOCTYPE html><title>other</title>".to_owned(),
             };
@@ -291,23 +314,57 @@ fn assert_new_page_stays(multiprocess: bool, on_go: &'static str, wait: u32) {
     assert_eq!(times(&asked, "/frame"), 1);
 }
 
-/// Issue #925 and #1322: the frame's reload is answered after the `<iframe>` got a `sandbox`
-/// attribute. The new page has the limits of the `<iframe>`, not those the frame saw.
+/// Issue #925 and #1322: the frame's next load is answered after the `<iframe>` got a
+/// `sandbox` attribute. The new page has the limits of the `<iframe>`, not those the frame
+/// saw: it has no origin, and it shares no event loop with another page of its site.
 fn test_a_reload_that_waits_takes_the_flags_of_the_iframe(multiprocess: bool) {
     let servo_test = browser(multiprocess);
+    // A second frame of the same site, asked for an answer while the new page is busy.
     let on_go = "frame.sandbox = 'allow-scripts'; \
-                 addEventListener('message', (event) => log.push(event.data));";
-    let (_server, page, _asked) = server(on_go, RELOAD, 500, false);
+                 const sibling = document.createElement('iframe'); \
+                 sibling.src = `${there}/sibling`; \
+                 document.body.append(sibling); \
+                 addEventListener('message', (event) => { \
+                     log.push(event.data); \
+                     if (event.data === 'null') sibling.contentWindow.postMessage('ping', '*'); \
+                 });";
+    let (_server, page, _asked) = server(on_go, "location.href = '/busy'", 500, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    // The first message, then the origin that the reloaded page says.
     assert!(comes_true(
         &servo_test,
         &webview,
-        "log.some((entry) => entry === 'null' || entry.startsWith('http'))"
+        "log.includes('done') && log.includes('pong')"
     ));
     let log = log(&servo_test, &webview);
-    assert!(log.split(' ').any(|entry| entry == "null"), "{log}");
+    let answers: Vec<&str> = log
+        .split(' ')
+        .filter(|entry| ["null", "pong", "done"].contains(entry))
+        .collect();
+    assert_eq!(answers, ["null", "pong", "done"], "{log}");
+}
+
+/// Issue #1322: the frame asks for its next page while the page around it still loads. That
+/// page gets its `load` event after the new page of the frame has its own.
+fn test_the_page_waits_for_the_load_its_frame_asked_for(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let (_server, page, _asked) = server("", "location.href = '/slow-page'", 100, true);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.length === 3 && log.includes('window')"
+    ));
+    assert_eq!(log(&servo_test, &webview), "first first window");
+}
+
+fn test_the_page_waits_for_the_load_its_frame_asked_for_in_one_process() {
+    test_the_page_waits_for_the_load_its_frame_asked_for(false);
+}
+
+fn test_the_page_waits_for_the_load_its_frame_asked_for_in_several_processes() {
+    test_the_page_waits_for_the_load_its_frame_asked_for(true);
 }
 
 fn test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_one_process() {
