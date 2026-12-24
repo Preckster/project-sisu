@@ -154,7 +154,7 @@ use crate::dom::document::{
 };
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
+use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::permissions::reset_permission;
@@ -2070,14 +2070,12 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -4410,19 +4408,16 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
     ) {
         let iframe = self
             .documents
             .borrow()
             .find_iframe(parent_pipeline_id, browsing_context_id);
         if let Some(iframe) = iframe {
-            iframe.navigate_or_reload_child_browsing_context(
+            iframe.navigate_child_browsing_context_for_constellation(
                 cx,
                 load_data,
                 history_handling,
-                ProcessingMode::NotFirstTime,
-                target_snapshot_params,
             );
         }
     }
@@ -4789,6 +4784,8 @@ impl ScriptThread {
                 .unwrap_or(200),
         });
 
+        // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+        incomplete_load.controller.abort();
         incomplete_load.controller = FetchController::new(
             request_builder.id,
             false,

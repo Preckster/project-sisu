@@ -806,7 +806,7 @@ fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
         let _ = after_server.close();
 
         assert_eq!(
-            response.to_actual().status.code().is_success(),
+            response.clone().to_actual().status.code().is_success(),
             arrives,
             "declared {declared}, sent {length}, keepalive {keep_alive}: {:?}",
             response.get_network_error()

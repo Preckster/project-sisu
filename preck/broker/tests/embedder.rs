@@ -401,11 +401,14 @@ fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
 
 /// What the rule says of `message`: `Ok`, or the reason that it was refused.
 fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
-    embedder::check(record, message).map_err(|refused| {
-        let name: &'static str = message.into();
-        assert_eq!(refused.message, name, "the refusal names the message");
-        refused.reason
-    })
+    match embedder::check(record, message) {
+        Ok(_) => Ok(()),
+        Err(refused) => {
+            let name: &'static str = message.into();
+            assert_eq!(refused.message, name, "the refusal names the message");
+            Err(refused.reason)
+        },
+    }
 }
 
 fn click() -> UserInput {
@@ -1024,8 +1027,6 @@ fn check_5_a_page_reads_only_with_its_own_unused_activation_and_not_four_seconds
     );
 }
 
-/// Check 11, what a process may say about the document that asks for a permission, besides its
-/// origin: `document_that_asks`, `ProcessRecord::is_frame` and `open_question`.
 /// Issue #1061: the window is told of a page's read that is refused for want of an act, so
 /// that it can show that the page asked. It gets the document and no way to answer, at most
 /// once a second for a page, and nothing of a read in another document's name.
@@ -1065,6 +1066,15 @@ fn a_page_read_refused_for_want_of_an_act_is_told_to_the_window_and_no_other_ref
     thread::sleep(Duration::from_millis(1100));
     assert!(read(own()).0.is_some(), "a second later");
 
+    // Check 44: nothing is told of a page that the window has not shown for a while.
+    thread::sleep(Duration::from_millis(1100));
+    let long_ago = Instant::now()
+        .checked_sub(RELEASED_GRACE + Duration::from_secs(1))
+        .expect("a time before now");
+    world.record.leave_tab_at(world.page, long_ago);
+    assert!(read(own()).0.is_none(), "a page in the session history");
+    world.record.enter_tab(world.page);
+
     // A read that has its act goes on as itself.
     world.record.note_input(world.page, click());
     assert!(matches!(
@@ -1073,6 +1083,8 @@ fn a_page_read_refused_for_want_of_an_act_is_told_to_the_window_and_no_other_ref
     ));
 }
 
+/// Check 11, what a process may say about the document that asks for a permission, besides its
+/// origin: `document_that_asks`, `ProcessRecord::is_frame` and `open_question`.
 #[test]
 fn check_11_the_page_and_the_frame_flag_of_a_permission_request_are_the_constellations() {
     let world = world();
