@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{EventLoopWaker, ViewportDetails};
 use ipc_channel::ipc;
-use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::display_list::{
+    AxesScrollSensitivity, DisplayListDepth, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollType,
+};
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
@@ -300,6 +302,7 @@ fn a_content_process_may_not_send_what_the_first_process_makes() {
             display_list_descriptor: descriptor(&process),
             display_list_info: Box::new(info(&process, 1)),
             display_list_data: payload(b"items"),
+            display_list_depth: DisplayListDepth::default(),
         })
         .expect("sending");
     process
@@ -1021,12 +1024,78 @@ fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
             .refuse("paint", "SendDisplayList", "a test".to_owned());
     }
     let grace = Duration::from_secs(60);
-    send(1, 600, 600);
+    send(1, MOST_NESTED + 1, MOST_NESTED + 1);
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW);
     assert_eq!(process.record.why_to_end(grace), None);
     send(2, 0, 1);
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW + 1);
     assert!(process.record.why_to_end(grace).is_some());
+}
+
+/// Painting adds up how deep the pages in each other go, so the gate tells it how deep each list is
+/// and where in it the embedded pages are.
+#[test]
+fn check_18_painting_is_told_how_deep_a_list_goes() {
+    let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
+    let process = process(1, &painting);
+    process.record.set_own_namespace(OWN_NAMESPACE);
+    let frame = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, frame);
+    let page = process.page.into();
+    let place = SpaceAndClipInfo::root_scroll(page);
+    let mut builder = DisplayListBuilder::new(page);
+    builder.begin();
+    for index in 0..3 {
+        if index == 2 {
+            builder.push_iframe(
+                LayoutRect::zero(),
+                LayoutRect::zero(),
+                &place,
+                frame.into(),
+                true,
+            );
+        }
+        builder.push_stacking_context(
+            place.spatial_id,
+            PrimitiveFlags::default(),
+            None,
+            TransformStyle::Flat,
+            MixBlendMode::Normal,
+            &[],
+            &[],
+            RasterSpace::Screen,
+            StackingContextFlags::empty(),
+            None,
+        );
+    }
+    for _ in 0..3 {
+        builder.pop_stacking_context();
+    }
+    let mut paint_info = info(&process, 1);
+    let node = paint_info.root_scroll_node_id;
+    paint_info
+        .iframes
+        .insert(frame.into(), (node, LayoutRect::zero()));
+    process
+        .api
+        .send_display_list(process.webview, &paint_info, builder.end().1);
+    let message = port.recv_timeout(LONG).expect("a message");
+    let Ok(PaintMessage::DisplayListReceived {
+        display_list_depth, ..
+    }) = message
+    else {
+        panic!("not a display list");
+    };
+    // Every page has two spatial nodes of its own.
+    let nested = |stacking_contexts| Nesting {
+        stacking_contexts,
+        spatial_nodes: 2,
+    };
+    let expected = DisplayListDepth {
+        deepest: nested(3),
+        embedded: vec![(frame.into(), nested(2))],
+    };
+    assert_eq!(display_list_depth, expected);
 }
 
 /// A list, or its information, that breaks a rule of its own (issue #1014; each rule is tried in

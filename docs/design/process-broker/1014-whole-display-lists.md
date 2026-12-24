@@ -22,7 +22,8 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 | Pushes and pops | What is pushed last is popped first, by its own kind, and nothing is left at the end. A shadow ends before a layer begins or ends |
 | Arrays | An array has as many entries as it says. A piece of text has at most `MAX_TEXT_RUN_LENGTH` glyphs, a gradient 2 to 720 colour stops |
 | Tiles | A pattern that covers anything has a tile with a size |
-| Depth | Spatial nodes, clips and stacking contexts (each counted with its filters) are nested at most 512 deep (`MOST_NESTED`) |
+| Depth | Spatial nodes, clips and stacking contexts are nested at most 512 deep (`MOST_NESTED`), each counted apart. A stacking context counts with its filters, and one more for a blend mode or a 3D context |
+| Masks | Only a stacking context has the image of a mask among its clips: no other item, no embedded page, and no parent of a clip chain. A stacking context with a mask is no 3D context and not directly in one, and neither is an embedded page |
 | Scroll frames and animations | The numbers that painting keeps for a whole window are those of the list's own page |
 | What layout never makes | Refused: snapshots, filters of SVG and filters with data, transforms that are bound or computed, polygons, video in parts, debug markers, raster spaces other than the screen's, and flags for the parts of a browser's window |
 | The information's scroll tree | One tree: each node but the first has a parent before it, and is once among that parent's children. The frames of embedded pages are in nodes of it |
@@ -30,6 +31,10 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 **All of it is checked at the gate, and nothing in the WebRender fork.** The gate knows which process sent the list, so it can refuse and count it; scene building knows neither. The gate also works before anything has been changed in painting, and on a thread that no other page waits for. And the fork stays close to its origin, so that a merge of WebRender does not have to carry these rules along. The gate reads with WebRender's own reader. A new kind of item or filter there does not compile in the gate until it has a rule.
 
 **Layout keeps to the 720 colour stops.** In a colour space other than sRGB it adds stops between the colours of a gradient. `MOST_GRADIENT_STOPS` (`components/shared/paint/display_list.rs`) is the number for both sides. Of a longer list, layout keeps that many stops, spread evenly, the first and the last among them.
+
+**Pages in each other are counted together.** Painting goes down through the embedded pages in one recursion, so for spatial nodes and stacking contexts the 512 are the limit for all the pages of a window that are in each other. The gate sees one list at a time. It says with each list how deep the list goes and how deep in it each embedded page is (`DisplayListDepth`), and the painter adds that up for the lists that WebRender holds (`EmbeddedPages`, `components/paint/embedded_pages.rs`). A new list that is too deep for the place of its page is left out. If a page around it changes, and the page in the frame is too deep then, the page in the frame is taken out: a frame cannot keep the page around it from being painted. This is not counted as a refusal. With every page in one process nobody reads the lists, and the painter adds up nothing.
+
+**Layout puts a flat stacking context between a 3D context and a mask or a frame.** Whether the page in a frame has a mask is not in the list that embeds it, so this holds for every frame.
 
 **A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too, but not as one of those that [end a process](844-ending-a-process.md): a page's script can nest as deeply as it likes, and other pages may share the process.
 
@@ -41,4 +46,4 @@ The test `figures` in `preck/broker/src/display_list/tests.rs` measures it (`car
 
 The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender, though not on Windows, where these tests have nothing to draw with. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate. That layout keeps to the number of colour stops is tested in `components/layout/display_list/gradient.rs`.
 
-`check_18_a_list_that_is_too_deep_does_not_end_the_process`, next to it, is for the limit on depth. The mutants are in the description of pull request 1274.
+`check_18_a_list_that_is_too_deep_does_not_end_the_process`, next to it, is for the limit on depth, and `check_18_painting_is_told_how_deep_a_list_goes` for what the painter adds up. Its sum is tested in `components/paint/embedded_pages.rs`, and how masks in a 3D context are drawn in `components/servo/tests/mask.rs`. The mutants are in the description of pull request 1274.

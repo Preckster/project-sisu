@@ -16,19 +16,17 @@
 //! WebRender does not compile here until someone has said what holds for it.
 
 use paint_api::display_list::{
-    MOST_GRADIENT_STOPS, PaintDisplayListInfo, ScrollTree, SpatialTreeNodeInfo,
+    DisplayListDepth, MOST_GRADIENT_STOPS, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollTree,
+    SpatialTreeNodeInfo,
 };
 use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
-    DisplayItemRef, ExternalScrollId, FilterOp, MAX_TEXT_RUN_LENGTH, NinePatchBorderSource,
-    PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace,
-    ReferenceFrameKind, ReferenceTransformBinding, SpatialId, SpatialTreeItem,
+    DisplayItemRef, ExternalScrollId, FilterOp, MAX_TEXT_RUN_LENGTH, MixBlendMode,
+    NinePatchBorderSource, PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey,
+    RasterSpace, ReferenceFrameKind, ReferenceTransformBinding, SpatialId, SpatialTreeItem,
+    TransformStyle,
 };
-
-/// How deep the spatial nodes, the clips and the stacking contexts of one list may be nested, each
-/// counted apart.
-pub const MOST_NESTED: usize = 512;
 
 /// The spatial nodes that every page has without defining them: its root reference frame and its
 /// root scroll frame.
@@ -38,19 +36,17 @@ const ROOT_SPATIAL_NODES: usize = 2;
 const FIRST_CLIP: usize = 1;
 
 const NOT_LAYOUTS: &str = "asks for something that layout never makes";
+const MASK_IN_3D: &str = "has a mask or an embedded page directly in a 3D context";
 /// The one fault here that a page's script can bring about.
 pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
 
 type Checked<T = ()> = Result<T, &'static str>;
 
-/// The pages that the items of `list` embed, by WebRender's two numbers, or what is wrong with the
-/// list, which is for `page`.
+/// How deep `list` goes and which pages its items embed, or what is wrong with the list, which is
+/// for `page`.
 ///
 /// Panics, as WebRender's own reader does, if the bytes are no display list.
-pub(crate) fn embedded_pages(
-    list: &BuiltDisplayList,
-    page: PipelineId,
-) -> Checked<Vec<(u32, u32)>> {
+pub(crate) fn read(list: &BuiltDisplayList, page: PipelineId) -> Checked<DisplayListDepth> {
     let mut reader = Reader::new(page);
     let mut checked = Ok(());
     list.iter_spatial_tree(|node| {
@@ -260,11 +256,29 @@ fn filter(filter: FilterOp) -> Checked {
     }
 }
 
+/// The stacking contexts that are open.
+#[derive(Clone, Copy, Default)]
+struct Contexts {
+    /// How deep they are, each counted with what painting makes of it: one layer for each filter,
+    /// and one for a blend mode or a 3D context.
+    depth: usize,
+    /// Whether the innermost is a 3D context.
+    in_3d: bool,
+}
+
 /// What was pushed and is not popped yet.
 enum Open {
     ReferenceFrame,
-    /// With the depth of the stacking contexts outside it.
-    StackingContext(usize),
+    /// With the stacking contexts outside it.
+    StackingContext(Contexts),
+}
+
+#[derive(Clone, Copy)]
+struct ClipChain {
+    /// How many clips it has, with those of its parents.
+    clips: usize,
+    /// Whether one of them is the image of a mask.
+    has_mask: bool,
 }
 
 /// What a list has defined up to the item that is read.
@@ -272,20 +286,20 @@ struct Reader {
     page: PipelineId,
     /// How deep each spatial node is. The place in here is the node's number.
     spatial_nodes: Vec<usize>,
-    /// The number of the next clip.
-    next_clip: usize,
-    /// How many clips each clip chain has, with those of its parents. The place in here is the
-    /// chain's number.
-    clip_chains: Vec<usize>,
+    /// Whether each clip is the image of a mask. The place in here is the clip's number.
+    clips: Vec<bool>,
+    /// The place in here is the chain's number.
+    clip_chains: Vec<ClipChain>,
     open: Vec<Open>,
-    /// How deep the stacking contexts are that are open, each counted with its filters.
-    depth: usize,
+    contexts: Contexts,
+    /// The most stacking contexts, counted in the same way, that were open at once.
+    deepest: usize,
     /// Whether there is a shadow that is not popped yet.
     in_shadow: bool,
     /// The colour stops and the filters that belong to the next item.
     stops: usize,
     filters: usize,
-    embedded: Vec<(u32, u32)>,
+    embedded: Vec<(PipelineId, Nesting)>,
 }
 
 impl Reader {
@@ -293,15 +307,23 @@ impl Reader {
         Self {
             page,
             spatial_nodes: (1..=ROOT_SPATIAL_NODES).collect(),
-            next_clip: FIRST_CLIP,
+            clips: vec![false; FIRST_CLIP],
             clip_chains: Vec::new(),
             open: Vec::new(),
-            depth: 0,
+            contexts: Contexts::default(),
+            deepest: 0,
             in_shadow: false,
             stops: 0,
             filters: 0,
             embedded: Vec::new(),
         }
+    }
+
+    /// The depth with `more` in the stacking contexts that are open.
+    fn deeper_context(&mut self, more: usize) -> Checked<usize> {
+        let depth = deeper(self.contexts.depth, more)?;
+        self.deepest = self.deepest.max(depth);
+        Ok(depth)
     }
 
     fn spatial_node(&mut self, node: &SpatialTreeItem) -> Checked {
@@ -347,8 +369,8 @@ impl Reader {
         Ok(())
     }
 
-    /// How many clips the chain has. The number of no chain is refused.
-    fn clip_chain(&self, id: ClipChainId) -> Checked<usize> {
+    /// The chain with this number. The number of no chain is refused.
+    fn clip_chain(&self, id: ClipChainId) -> Checked<ClipChain> {
         usize::try_from(id.0)
             .ok()
             .filter(|_| id.1 == self.page)
@@ -356,20 +378,29 @@ impl Reader {
             .ok_or("names a clip chain that it has not defined")
     }
 
+    /// The same for everything but a stacking context: nothing else has a mask.
+    fn clip_chain_without_mask(&self, id: ClipChainId) -> Checked<ClipChain> {
+        let chain = self.clip_chain(id)?;
+        if chain.has_mask {
+            return Err("has a mask that is not of a stacking context");
+        }
+        Ok(chain)
+    }
+
     /// The same where an item may have no clip chain.
     fn clip_chain_or_none(&self, id: ClipChainId) -> Checked {
         if id != ClipChainId::INVALID {
-            self.clip_chain(id)?;
+            self.clip_chain_without_mask(id)?;
         }
         Ok(())
     }
 
-    fn define_clip(&mut self, id: ClipId, space: SpatialId) -> Checked {
+    fn define_clip(&mut self, id: ClipId, space: SpatialId, is_mask: bool) -> Checked {
         self.space(space)?;
-        if id != ClipId(self.next_clip, self.page) {
+        if id != ClipId(self.clips.len(), self.page) {
             return Err("defines a clip out of turn");
         }
-        self.next_clip += 1;
+        self.clips.push(is_mask);
         Ok(())
     }
 
@@ -379,19 +410,26 @@ impl Reader {
         parent: Option<ClipChainId>,
         clips: impl Iterator<Item = ClipId>,
     ) -> Checked {
-        let mut depth = parent.map_or(Ok(0), |parent| self.clip_chain(parent))?;
+        let mut chain = ClipChain {
+            clips: 0,
+            has_mask: false,
+        };
+        if let Some(parent) = parent {
+            chain = self.clip_chain_without_mask(parent)?;
+        }
         // A chain without a clip is a step too.
-        depth = deeper(depth, 1)?;
+        chain.clips = deeper(chain.clips, 1)?;
         for (index, clip) in clips.enumerate() {
-            if clip.1 != self.page || !(FIRST_CLIP..self.next_clip).contains(&clip.0) {
+            if clip.1 != self.page || !(FIRST_CLIP..self.clips.len()).contains(&clip.0) {
                 return Err("names a clip that it has not defined");
             }
-            depth = deeper(depth, usize::from(index > 0))?;
+            chain.has_mask |= self.clips[clip.0];
+            chain.clips = deeper(chain.clips, usize::from(index > 0))?;
         }
         if id != ClipChainId(self.clip_chains.len() as u64, self.page) {
             return Err("defines a clip chain out of turn");
         }
-        self.clip_chains.push(depth);
+        self.clip_chains.push(chain);
         Ok(())
     }
 
@@ -405,6 +443,14 @@ impl Reader {
     fn not_in_shadow(&self) -> Checked {
         if self.in_shadow {
             return Err("has a shadow that does not end where it began");
+        }
+        Ok(())
+    }
+
+    /// Layout puts a flat stacking context between a 3D context and a mask or an embedded page.
+    fn not_in_3d(&self) -> Checked {
+        if self.contexts.in_3d {
+            return Err(MASK_IN_3D);
         }
         Ok(())
     }
@@ -484,12 +530,14 @@ impl Reader {
             DisplayItem::BackdropFilter(backdrop) => {
                 self.common(&backdrop.common)?;
                 self.not_in_shadow()?;
-                deeper(self.depth, 1 + self.filters)?;
+                self.deeper_context(1 + self.filters)?;
             },
 
-            DisplayItem::RectClip(clip) => self.define_clip(clip.id, clip.spatial_id)?,
-            DisplayItem::RoundedRectClip(clip) => self.define_clip(clip.id, clip.spatial_id)?,
-            DisplayItem::ImageMaskClip(clip) => self.define_clip(clip.id, clip.spatial_id)?,
+            DisplayItem::RectClip(clip) => self.define_clip(clip.id, clip.spatial_id, false)?,
+            DisplayItem::RoundedRectClip(clip) => {
+                self.define_clip(clip.id, clip.spatial_id, false)?
+            },
+            DisplayItem::ImageMaskClip(clip) => self.define_clip(clip.id, clip.spatial_id, true)?,
             DisplayItem::ClipChain(chain) => {
                 self.define_clip_chain(chain.id, chain.parent, item.clip_chain_items().iter())?
             },
@@ -501,8 +549,13 @@ impl Reader {
                 if !frame.ignore_missing_pipeline {
                     return Err(NOT_LAYOUTS);
                 }
-                self.embedded
-                    .push((frame.pipeline_id.0, frame.pipeline_id.1));
+                // The page may have a mask, which its own list cannot know to be in a 3D context.
+                self.not_in_3d()?;
+                let around = Nesting {
+                    stacking_contexts: self.contexts.depth,
+                    spatial_nodes: self.spatial_nodes[frame.space_and_clip.spatial_id.0],
+                };
+                self.embedded.push((frame.pipeline_id, around));
             },
             DisplayItem::PushReferenceFrame(_) => {
                 self.not_in_shadow()?;
@@ -510,18 +563,29 @@ impl Reader {
             },
             DisplayItem::PushStackingContext(pushed) => {
                 let context = &pushed.stacking_context;
+                let is_3d = context.transform_style == TransformStyle::Preserve3D;
                 self.space(pushed.spatial_id)?;
                 // "No clip" is `None` here.
-                if let Some(chain) = context.clip_chain_id {
-                    self.clip_chain(chain)?;
+                if let Some(chain) = context.clip_chain_id &&
+                    self.clip_chain(chain)?.has_mask
+                {
+                    self.not_in_3d()?;
+                    if is_3d {
+                        return Err(MASK_IN_3D);
+                    }
                 }
                 primitive_flags(pushed.prim_flags)?;
                 self.not_in_shadow()?;
                 if pushed.snapshot.is_some() || context.raster_space != RasterSpace::Screen {
                     return Err(NOT_LAYOUTS);
                 }
-                self.open.push(Open::StackingContext(self.depth));
-                self.depth = deeper(self.depth, 1 + self.filters)?;
+                let one_more = is_3d || context.mix_blend_mode != MixBlendMode::Normal;
+                let depth = self.deeper_context(1 + self.filters + usize::from(one_more))?;
+                self.open.push(Open::StackingContext(self.contexts));
+                self.contexts = Contexts {
+                    depth,
+                    in_3d: is_3d,
+                };
             },
             DisplayItem::PopReferenceFrame => {
                 self.not_in_shadow()?;
@@ -534,7 +598,7 @@ impl Reader {
                 let Some(Open::StackingContext(outside)) = self.open.pop() else {
                     return Err("pops a stacking context that it did not push last");
                 };
-                self.depth = outside;
+                self.contexts = outside;
             },
             DisplayItem::PushShadow(shadow) => {
                 self.space(shadow.space_and_clip.spatial_id)?;
@@ -554,12 +618,18 @@ impl Reader {
         Ok(())
     }
 
-    fn end(self) -> Checked<Vec<(u32, u32)>> {
+    fn end(self) -> Checked<DisplayListDepth> {
         self.not_in_shadow()?;
         if !self.open.is_empty() {
             return Err("ends before everything that it pushed is popped");
         }
-        Ok(self.embedded)
+        Ok(DisplayListDepth {
+            deepest: Nesting {
+                stacking_contexts: self.deepest,
+                spatial_nodes: self.spatial_nodes.into_iter().max().unwrap_or_default(),
+            },
+            embedded: self.embedded,
+        })
     }
 }
 

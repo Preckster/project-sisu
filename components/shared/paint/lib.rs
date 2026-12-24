@@ -29,7 +29,7 @@ pub mod viewport_description;
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
-use display_list::PaintDisplayListInfo;
+use display_list::{DisplayListDepth, PaintDisplayListInfo};
 use embedder_traits::ScreenGeometry;
 use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
@@ -164,6 +164,8 @@ pub enum PaintMessage {
         display_list_info: Box<PaintDisplayListInfo>,
         /// The serialized `DisplayListPayload`.
         display_list_data: SerializableDisplayListPayload,
+        /// How deep the display list goes, and where in it the embedded pages are.
+        display_list_depth: DisplayListDepth,
     },
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.

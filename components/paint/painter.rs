@@ -21,7 +21,7 @@ use image::RgbaImage;
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    DisplayListDepth, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
@@ -1194,6 +1194,8 @@ impl Painter {
             display_list_descriptor,
             display_list_info,
             display_list_data,
+            // Nobody has looked at how deep it goes.
+            DisplayListDepth::default(),
         );
     }
 
@@ -1203,6 +1205,7 @@ impl Painter {
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info: PaintDisplayListInfo,
         display_list_data: SerializableDisplayListPayload,
+        display_list_depth: DisplayListDepth,
     ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
@@ -1221,12 +1224,16 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
-        if !self
-            .embedded_pages
-            .install(pipeline_id, &display_list_info.iframes)
-        {
-            return warn!("The display list of {pipeline_id:?} embeds a page that it may not");
-        }
+        let too_deep = match self.embedded_pages.install(
+            pipeline_id,
+            &display_list_info.iframes,
+            display_list_depth,
+        ) {
+            Ok(too_deep) => too_deep,
+            Err(reason) => {
+                return warn!("The display list of {pipeline_id:?} {reason}");
+            },
+        };
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1282,6 +1289,10 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        for page in too_deep {
+            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+            transaction.remove_pipeline(page);
+        }
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.send_transaction(transaction);

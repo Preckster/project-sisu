@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
-use paint_api::display_list::PaintDisplayListInfo;
+use paint_api::display_list::{DisplayListDepth, PaintDisplayListInfo};
 use paint_api::{
     CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableDisplayListPayload,
     SerializableImageData, UNUSED_KEY_NUMBER, check_image_descriptor,
@@ -554,19 +554,19 @@ fn with_its_data(
     let checked = display_list::information(&display_list_info)
         .map_err(|what| not_whole("the information of its display list", what))
         .and_then(|()| {
-            embedded_pages(
+            read_display_list(
                 named,
                 display_list_data,
                 display_list_descriptor,
                 unreadable,
             )
         })
-        .and_then(|(embedded, data)| {
-            may_embed(record, &display_list_info, &embedded)
-                .map(|may| may.then_some(data))
+        .and_then(|(depth, data)| {
+            may_embed(record, &display_list_info, &depth)
+                .map(|may| may.then_some((depth, data)))
                 .map_err(|reason| Refused::new("SendDisplayList", reason))
         });
-    let display_list_data = match checked {
+    let (display_list_depth, display_list_data) = match checked {
         Ok(data) => data?,
         Err(refused) => {
             record.turn_away(CHANNEL, &refused);
@@ -588,6 +588,7 @@ fn with_its_data(
         display_list_descriptor,
         display_list_info: Box::new(display_list_info),
         display_list_data,
+        display_list_depth,
     })
 }
 
@@ -598,18 +599,18 @@ fn not_whole(part: &str, what: &'static str) -> Refused {
         .asked_by_a_page_if(what == display_list::TOO_DEEP)
 }
 
-/// The pages that the items of a display list for `page` embed, by WebRender's two numbers, and the
-/// data again. WebRender takes them from the items and from nowhere else. A list that is not as
-/// layout makes it is refused ([`crate::display_list`]).
+/// How deep a display list for `page` goes and which pages its items embed, and the data again.
+/// WebRender takes the pages from the items and from nowhere else. A list that is not as layout
+/// makes it is refused ([`crate::display_list`]).
 ///
 /// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
 /// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
-fn embedded_pages(
+fn read_display_list(
     page: WebRenderPipelineId,
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
-) -> Result<(Vec<(u32, u32)>, SerializableDisplayListPayload), Refused> {
+) -> Result<(DisplayListDepth, SerializableDisplayListPayload), Refused> {
     if *unreadable {
         return Err(Refused::new(
             "SendDisplayList",
@@ -623,17 +624,15 @@ fn embedded_pages(
         },
         descriptor,
     );
-    let embedded = catch_unwind(AssertUnwindSafe(|| {
-        display_list::embedded_pages(&list, page)
-    }))
-    .map_err(|_| {
-        *unreadable = true;
-        not_whole("its display list", "cannot be read")
-    })?
-    .map_err(|what| not_whole("its display list", what))?;
+    let depth = catch_unwind(AssertUnwindSafe(|| display_list::read(&list, page)))
+        .map_err(|_| {
+            *unreadable = true;
+            not_whole("its display list", "cannot be read")
+        })?
+        .map_err(|what| not_whole("its display list", what))?;
     let (payload, _) = list.into_data();
     Ok((
-        embedded,
+        depth,
         SerializableDisplayListPayload {
             items_data: payload.items_data,
             spatial_tree: payload.spatial_tree,
@@ -647,11 +646,16 @@ fn embedded_pages(
 fn may_embed(
     record: &ProcessRecord,
     info: &PaintDisplayListInfo,
-    embedded: &[(u32, u32)],
+    depth: &DisplayListDepth,
 ) -> Result<bool, String> {
     let page = (info.pipeline_id.0, info.pipeline_id.1);
+    let embedded: Vec<_> = depth
+        .embedded
+        .iter()
+        .map(|(named, _)| (named.0, named.1))
+        .collect();
     let mut once = HashSet::new();
-    for named in embedded {
+    for named in &embedded {
         let (namespace, index) = *named;
         if *named == page {
             return Err(format!(
@@ -678,7 +682,7 @@ fn may_embed(
     if embedded.is_empty() {
         return Ok(true);
     }
-    match record.may_embed(page, embedded, DISPLAY_LIST_WAIT) {
+    match record.may_embed(page, &embedded, DISPLAY_LIST_WAIT) {
         Embedding::Allowed => Ok(true),
         Embedding::Late => Ok(false),
         Embedding::Refused(namespace, index) => Err(format!(

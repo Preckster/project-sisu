@@ -23,16 +23,19 @@ use webrender_api::{
     AlphaType, BorderRadius, BorderSide, BorderStyle, BoxShadowClipMode, ClipMode, ColorF,
     ComplexClipRegion, DisplayListBuilder, DisplayListPayload, DocumentId, Epoch, ExtendMode,
     FillRule, FontInstanceKey, FramePublishId, FrameReadyParams, GlyphInstance, GradientStop,
-    HasScrollLinkedEffect, IdNamespace, IframeDisplayItem, ImageKey, ImageMask, ImageRendering,
-    LineOrientation, LineStyle, MixBlendMode, NinePatchBorder, NormalBorder, RenderNotifier,
-    RenderReasons, RepeatMode, Shadow, SnapshotInfo, SpaceAndClipInfo, StackingContextFlags,
-    StickyOffsetBounds, TransformStyle,
+    HasScrollLinkedEffect, IdNamespace, IframeDisplayItem, ImageData, ImageDescriptor,
+    ImageDescriptorFlags, ImageFormat, ImageKey, ImageMask, ImageRendering, LineOrientation,
+    LineStyle, NinePatchBorder, NormalBorder, RenderNotifier, RenderReasons, RepeatMode, Shadow,
+    SnapshotInfo, SpaceAndClipInfo, StackingContextFlags, StickyOffsetBounds,
 };
 
 use super::*;
 
 const PAGE: PipelineId = PipelineId(1, 1);
 const OTHER_PAGE: PipelineId = PipelineId(1, 2);
+
+/// The image that [`draw`] gives to WebRender.
+const IMAGE: ImageKey = ImageKey(IdNamespace(1), 1);
 
 fn bounds() -> LayoutRect {
     LayoutRect::from_size(LayoutSize::new(64.0, 64.0))
@@ -74,6 +77,12 @@ fn check(build: impl FnOnce(&mut DisplayListBuilder)) -> Checked<Vec<(u32, u32)>
     embedded_pages(&list(build), PAGE)
 }
 
+/// The pages that the list embeds, by WebRender's two numbers.
+fn embedded_pages(list: &BuiltDisplayList, page: PipelineId) -> Checked<Vec<(u32, u32)>> {
+    let pages = read(list, page)?.embedded.into_iter();
+    Ok(pages.map(|(named, _)| (named.0, named.1)).collect())
+}
+
 /// What a list is made with.
 type Build = Box<dyn FnOnce(&mut DisplayListBuilder)>;
 
@@ -82,6 +91,9 @@ type Step = fn(&mut DisplayListBuilder);
 
 /// Draws an item in tiles, with its bounds, the size of a tile and the space between two.
 type Tiled<'a> = &'a dyn Fn(&mut DisplayListBuilder, LayoutRect, LayoutSize, LayoutSize);
+
+/// Pushes an item with the space and the clip chain of these properties.
+type Masked = fn(&mut DisplayListBuilder, &CommonItemProperties);
 
 /// Changes one thing in a tree of scroll frames.
 type Change = fn(&mut ScrollTree);
@@ -207,7 +219,7 @@ fn nine_patch(source: NinePatchBorderSource, width: i32) -> BorderDetails {
 
 /// One of each thing that layout puts into a list, as `components/layout/display_list` does.
 fn everything(builder: &mut DisplayListBuilder) {
-    let image = ImageKey(IdNamespace(1), 1);
+    let image = IMAGE;
     let widths = webrender_api::units::LayoutSideOffsets::new(2.0, 2.0, 2.0, 2.0);
     let size = bounds().size();
     let tile = LayoutSize::new(16.0, 16.0);
@@ -230,11 +242,12 @@ fn everything(builder: &mut DisplayListBuilder) {
     let region = ComplexClipRegion::new(bounds(), BorderRadius::uniform(4.0), ClipMode::Clip);
     let rounded = builder.define_clip_rounded_rect(turned, region);
     let mask = ImageMask {
-        image,
+        image: IMAGE,
         rect: bounds(),
     };
     let mask = builder.define_clip_image_mask(turned, mask, &[], FillRule::Nonzero);
-    let inner = builder.define_clip_chain(Some(outer), [mask, rectangle, rounded]);
+    let masked = builder.define_clip_chain(Some(outer), [mask, rectangle, rounded]);
+    let inner = builder.define_clip_chain(Some(outer), [rectangle, rounded]);
     let clipped = CommonItemProperties::new(
         bounds(),
         SpaceAndClipInfo {
@@ -257,7 +270,7 @@ fn everything(builder: &mut DisplayListBuilder) {
         FilterOp::Opacity(PropertyBinding::Value(0.5), 0.5),
     ];
     push_context(builder, scrolled, Some(outer), &filters);
-    push_context(builder, turned, None, &[]);
+    push_context(builder, turned, Some(masked), &[]);
     builder.push_rect(&clipped, bounds(), ColorF::BLACK);
     let key = PropertyBindingKey::new((1 << 32) + 1);
     builder.push_rect_with_animation(
@@ -381,6 +394,12 @@ fn draw(list: BuiltDisplayList) {
     let mut api = sender.create_api();
     let document = api.add_document(DeviceIntSize::new(64, 64));
     let mut transaction = Transaction::new();
+    transaction.add_image(
+        IMAGE,
+        ImageDescriptor::new(16, 16, ImageFormat::BGRA8, ImageDescriptorFlags::empty()),
+        ImageData::new(vec![128; 16 * 16 * 4]),
+        None,
+    );
     transaction.set_root_pipeline(PAGE);
     transaction.set_display_list(Epoch(0), (PAGE, list));
     transaction.generate_frame(0, true, false, RenderReasons::empty());
@@ -400,6 +419,259 @@ fn draw(list: BuiltDisplayList) {
 fn check_18_a_list_with_everything_that_layout_makes_is_drawn() {
     assert_eq!(check(everything), Ok(vec![(1, 2)]));
     draw(list(everything));
+}
+
+/// A clip chain with the image of a mask.
+fn mask_chain(builder: &mut DisplayListBuilder) -> ClipChainId {
+    let mask = ImageMask {
+        image: IMAGE,
+        rect: bounds(),
+    };
+    let mask = builder.define_clip_image_mask(root().spatial_id, mask, &[], FillRule::Nonzero);
+    builder.define_clip_chain(None, [mask])
+}
+
+/// A stacking context that has nothing but these.
+fn push_styled(
+    builder: &mut DisplayListBuilder,
+    clip_chain: Option<ClipChainId>,
+    transform_style: TransformStyle,
+    mix_blend_mode: MixBlendMode,
+) {
+    builder.push_stacking_context(
+        root().spatial_id,
+        PrimitiveFlags::default(),
+        clip_chain,
+        transform_style,
+        mix_blend_mode,
+        &[],
+        &[],
+        RasterSpace::Screen,
+        StackingContextFlags::empty(),
+        None,
+    );
+}
+
+#[test]
+fn check_18_only_a_stacking_context_has_a_mask() {
+    let masked = |builder: &mut DisplayListBuilder| {
+        let chain = mask_chain(builder);
+        push_context(builder, root().spatial_id, Some(chain), &[]);
+        builder.push_rect(&common(), bounds(), ColorF::BLACK);
+        builder.pop_stacking_context();
+    };
+    assert_eq!(check(masked), Ok(vec![]));
+    draw(list(masked));
+
+    let items: Vec<(&str, Masked)> = vec![
+        ("a rectangle", |builder, common| {
+            builder.push_rect(common, bounds(), ColorF::BLACK)
+        }),
+        ("a hit test", |builder, common| {
+            let (chain, space) = (common.clip_chain_id, common.spatial_id);
+            builder.push_hit_test(bounds(), chain, space, common.flags, (0, 0))
+        }),
+        ("a text", |builder, common| {
+            let font = FontInstanceKey(IdNamespace(1), 1);
+            let glyphs = [GlyphInstance::default()];
+            builder.push_text(common, bounds(), &glyphs, font, ColorF::BLACK, None)
+        }),
+        ("a line", |builder, common| {
+            let line = LineOrientation::Horizontal;
+            let color = ColorF::BLACK;
+            builder.push_line(common, &bounds(), 1.0, line, &color, LineStyle::Solid)
+        }),
+        ("a border", |builder, common| {
+            let widths = webrender_api::units::LayoutSideOffsets::new(2.0, 2.0, 2.0, 2.0);
+            let source = NinePatchBorderSource::Image(IMAGE, ImageRendering::Auto);
+            builder.push_border(common, bounds(), widths, nine_patch(source, 8))
+        }),
+        ("a shadow of a box", |builder, common| {
+            builder.push_box_shadow(
+                common,
+                bounds(),
+                LayoutVector2D::zero(),
+                ColorF::BLACK,
+                2.0,
+                1.0,
+                BorderRadius::zero(),
+                BorderRadius::zero(),
+                BoxShadowClipMode::Outset,
+            )
+        }),
+        ("a gradient", |builder, common| {
+            builder.push_stops(&stops(2));
+            let (gradient, size) = (Default::default(), bounds().size());
+            builder.push_gradient(common, bounds(), gradient, size, LayoutSize::zero())
+        }),
+        ("a radial gradient", |builder, common| {
+            builder.push_stops(&stops(2));
+            let (gradient, size) = (Default::default(), bounds().size());
+            builder.push_radial_gradient(common, bounds(), gradient, size, LayoutSize::zero())
+        }),
+        ("a conic gradient", |builder, common| {
+            builder.push_stops(&stops(2));
+            let (gradient, size) = (Default::default(), bounds().size());
+            builder.push_conic_gradient(common, bounds(), gradient, size, LayoutSize::zero())
+        }),
+        ("an image", |builder, common| {
+            let alpha = AlphaType::PremultipliedAlpha;
+            let auto = ImageRendering::Auto;
+            builder.push_image(common, bounds(), auto, alpha, IMAGE, ColorF::WHITE)
+        }),
+        ("an image in tiles", |builder, common| {
+            builder.push_repeating_image(
+                common,
+                bounds(),
+                bounds().size(),
+                LayoutSize::zero(),
+                ImageRendering::Auto,
+                AlphaType::PremultipliedAlpha,
+                IMAGE,
+                ColorF::WHITE,
+            )
+        }),
+        ("a filter of the backdrop", |builder, common| {
+            builder.push_backdrop_filter(common, &[], &[])
+        }),
+        ("a shadow", |builder, common| {
+            let place = SpaceAndClipInfo {
+                spatial_id: common.spatial_id,
+                clip_chain_id: common.clip_chain_id,
+            };
+            builder.push_shadow(&place, shadow(), true);
+            builder.pop_all_shadows();
+        }),
+        ("an embedded page", |builder, common| {
+            let place = SpaceAndClipInfo {
+                spatial_id: common.spatial_id,
+                clip_chain_id: common.clip_chain_id,
+            };
+            builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true)
+        }),
+        ("the parent of a chain", |builder, common| {
+            builder.define_clip_chain(Some(common.clip_chain_id), []);
+        }),
+    ];
+    for (what, push) in items {
+        for has_mask in [false, true] {
+            let checked = check(|builder| {
+                let mask = mask_chain(builder);
+                let plain = builder.define_clip_chain(None, []);
+                let place = SpaceAndClipInfo {
+                    spatial_id: root().spatial_id,
+                    clip_chain_id: if has_mask { mask } else { plain },
+                };
+                push(builder, &CommonItemProperties::new(bounds(), place));
+            });
+            if has_mask {
+                let reason = checked.expect_err(what);
+                assert!(reason.contains("not of a stacking context"), "{what}: {reason}");
+            } else {
+                assert!(checked.is_ok(), "{what}: {checked:?}");
+            }
+        }
+    }
+}
+
+/// Between a 3D context and a mask or an embedded page there is a flat one.
+#[test]
+fn check_18_a_mask_is_not_directly_in_a_3d_context() {
+    use MixBlendMode::Normal;
+    use TransformStyle::{Flat, Preserve3D};
+    let masked = |builder: &mut DisplayListBuilder| {
+        let chain = mask_chain(builder);
+        push_styled(builder, Some(chain), Flat, Normal);
+        builder.push_rect(&common(), bounds(), ColorF::BLACK);
+        builder.pop_stacking_context();
+    };
+    let embedded = |builder: &mut DisplayListBuilder| {
+        builder.push_iframe(bounds(), bounds(), &root(), OTHER_PAGE, true)
+    };
+    let inside: [&dyn Fn(&mut DisplayListBuilder); 2] = [&masked, &embedded];
+    for (index, build) in inside.into_iter().enumerate() {
+        let directly = check(|builder| {
+            push_styled(builder, None, Preserve3D, Normal);
+            build(builder);
+            builder.pop_stacking_context();
+        });
+        assert_eq!(directly, Err(MASK_IN_3D), "{index}");
+        let with_a_flat_one = |builder: &mut DisplayListBuilder| {
+            push_styled(builder, None, Preserve3D, Normal);
+            push_styled(builder, None, Flat, Normal);
+            build(builder);
+            builder.pop_stacking_context();
+            builder.pop_stacking_context();
+            // The 3D context has ended.
+            build(builder);
+        };
+        assert!(check(with_a_flat_one).is_ok(), "{index}");
+        draw(list(with_a_flat_one));
+    }
+    let itself = check(|builder| {
+        let chain = mask_chain(builder);
+        push_styled(builder, Some(chain), Preserve3D, Normal);
+        builder.pop_stacking_context();
+    });
+    assert_eq!(itself, Err(MASK_IN_3D));
+}
+
+/// What the gate says of the depth of a list, for painting to add up.
+#[test]
+fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
+    use MixBlendMode::{Multiply, Normal};
+    use TransformStyle::{Flat, Preserve3D};
+    let depth = |build: Step| {
+        let depth = read(&list(build), PAGE).expect("a whole list");
+        (depth.deepest, depth.embedded)
+    };
+    let nested = |stacking_contexts, spatial_nodes| Nesting {
+        stacking_contexts,
+        spatial_nodes,
+    };
+    assert_eq!(depth(|_| {}), (nested(0, 2), vec![]));
+    let layers: [(&str, usize, Step); 5] = [
+        ("a plain one", 1, |builder| {
+            push_styled(builder, None, Flat, Normal)
+        }),
+        ("with a blend mode", 2, |builder| {
+            push_styled(builder, None, Flat, Multiply)
+        }),
+        ("a 3D context", 2, |builder| {
+            push_styled(builder, None, Preserve3D, Normal)
+        }),
+        ("with two filters", 3, |builder| {
+            let filters = [FilterOp::Invert(1.0), FilterOp::Sepia(1.0)];
+            push_context(builder, root().spatial_id, None, &filters)
+        }),
+        ("with a filter of the backdrop in it", 3, |builder| {
+            push_styled(builder, None, Flat, Normal);
+            builder.push_backdrop_filter(&common(), &[FilterOp::Invert(1.0)], &[]);
+        }),
+    ];
+    for (what, count, push) in layers {
+        let whole = list(|builder| {
+            push(builder);
+            builder.pop_stacking_context();
+        });
+        let depth = read(&whole, PAGE).expect(what);
+        assert_eq!(depth.deepest, nested(count, 2), "{what}");
+    }
+    // An embedded page is as deep as its place, not as the deepest that the list has.
+    let places = depth(|builder| {
+        let space = push_sticky(builder, root().spatial_id, None);
+        push_sticky(builder, space, None);
+        let place = SpaceAndClipInfo {
+            spatial_id: space,
+            clip_chain_id: ClipChainId::INVALID,
+        };
+        push_styled(builder, None, Flat, Normal);
+        builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
+        push_styled(builder, None, Flat, Normal);
+        builder.pop_stacking_context();
+        builder.pop_stacking_context();
+    });
+    assert_eq!(places, (nested(2, 4), vec![(OTHER_PAGE, nested(1, 3))]));
 }
 
 /// Nested spatial nodes, clip chains and stacking contexts, each as deep as may be, or deeper.
