@@ -64,7 +64,10 @@ fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
     if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
-    Err(Refused::new(message, "it named the key of no font".to_string()))
+    Err(Refused::new(
+        message,
+        "it named the key of no font".to_string(),
+    ))
 }
 
 /// That `held` has `key` already, or room for it.
