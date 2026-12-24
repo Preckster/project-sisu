@@ -5233,7 +5233,9 @@ where
                             target_snapshot_params,
                         },
                     );
-                    let nothing = LoadData::new_for_new_unrelated_webview(ServoUrl::parse("about:blank").unwrap());
+                    let nothing = LoadData::new_for_new_unrelated_webview(
+                        ServoUrl::parse("about:blank").unwrap(),
+                    );
                     (nothing, Some(request))
                 } else {
                     (load_data, None)

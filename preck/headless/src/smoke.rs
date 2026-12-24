@@ -996,7 +996,11 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
 /// own, and the parent's process, which makes the number of the new page, must not be the one
 /// that says what is loaded: it does not hold the frame's site. `chain` names the sites of the
 /// frames from the outside in. It is run in one process too, where it must give the same text.
-fn check_frame_navigates_itself(server: &Server, chain: &str, options: &LoadOptions) -> CheckResult {
+fn check_frame_navigates_itself(
+    server: &Server,
+    chain: &str,
+    options: &LoadOptions,
+) -> CheckResult {
     let mut result = CheckResult {
         name: format!("frames: a frame navigates itself, sites {chain}"),
         problems: Vec::new(),
