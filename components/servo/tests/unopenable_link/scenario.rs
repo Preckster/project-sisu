@@ -154,7 +154,7 @@ fn assert_nothing_happened(
 
 pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
     // Below the time after which the test runner ends the test without a word.
-    servo_test.set_deadline(Duration::from_secs(40));
+    servo_test.set_deadline(Duration::from_secs(16));
     let (server, url) = page_server(PAGE);
     let (other_server, other_url) = page_server("<!DOCTYPE html>");
     let delegate = Rc::new(Delegate {
@@ -180,7 +180,7 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
         panic!("no address of a blob");
     };
 
-    let webview = new_webview(url);
+    let webview = new_webview(url.clone());
     wait_for_picture(&servo_test, &webview);
     evaluate_javascript(
         &servo_test,
@@ -224,16 +224,22 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
     }
 
     // The other two are addresses that a new tab can be asked for.
-    for (y, tabs) in [(EMPTY, 1), (BLOB, 2)] {
+    let blob = url::Url::parse(&blob).expect("the address of the blob should be one");
+    for (y, address, tabs) in [(EMPTY, url, 1), (BLOB, blob, 2)] {
         click(&servo_test, &webview, y, MouseButton::Auxiliary);
         servo_test.spin_for(
             || format!("tab {tabs}"),
             || delegate.opened.borrow().len() < tabs,
         );
         let opened = delegate.opened.borrow()[tabs - 1].clone();
+        // The empty page that a new tab starts with is complete too, so the address is waited
+        // for as well.
         servo_test.spin_for(
-            || format!("tab {tabs} to load"),
-            || opened.load_status() != LoadStatus::Complete,
+            || format!("tab {tabs} to load {address}, it shows {:?}", opened.url()),
+            || {
+                opened.url().as_ref() != Some(&address) ||
+                    opened.load_status() != LoadStatus::Complete
+            },
         );
         println!(
             "tab {tabs}: {:?}",

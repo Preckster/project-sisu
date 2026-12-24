@@ -36,6 +36,9 @@ impl Engine {
             let sites: Vec<&str> = names.iter().map(String::as_str).collect();
             manager.clear_site_data(PageKind::Both, &sites, STORAGE);
         }
+        if let Some(websites) = &self.websites {
+            websites.clear();
+        }
         names.len()
     }
 
