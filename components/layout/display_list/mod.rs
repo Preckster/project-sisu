@@ -555,10 +555,18 @@ impl DisplayListBuilder<'_> {
         true
     }
 
-    /// Push a WebRender stacking context that does nothing but end the 3D rendering context that
-    /// it is in. WebRender may draw the stacking contexts directly in a 3D rendering context
-    /// without a surface of their own, but a mask needs one.
-    fn push_flat_webrender_stacking_context(&mut self, scroll_tree_node_id: ScrollTreeNodeId) {
+    /// If the innermost open WebRender stacking context is a 3D rendering context, push one that
+    /// does nothing but end it, and return true. The caller has to pop it. WebRender may draw the
+    /// stacking contexts directly in a 3D rendering context without a surface of their own, but
+    /// masks and blend containers need one.
+    fn push_flat_webrender_stacking_context_if_necessary(
+        &mut self,
+        scroll_tree_node_id: ScrollTreeNodeId,
+    ) -> bool {
+        if !self.directly_in_a_3d_rendering_context {
+            return false;
+        }
+
         let spatial_id = self.spatial_id(scroll_tree_node_id);
         self.wr().push_stacking_context(
             spatial_id,
@@ -572,6 +580,7 @@ impl DisplayListBuilder<'_> {
             StackingContextFlags::empty(),
             None, // snapshot
         );
+        true
     }
 
     /// Returns how many WebRender stacking contexts were pushed.
@@ -654,10 +663,10 @@ impl DisplayListBuilder<'_> {
         }
 
         let mask_clip = self.create_mask_clip(stacking_context);
-        let needs_flat_context = mask_clip.is_some() && self.directly_in_a_3d_rendering_context;
-        if needs_flat_context {
-            self.push_flat_webrender_stacking_context(stacking_context.scroll_tree_node_id);
-        }
+        let pushed_flat_context = (mask_clip.is_some() || is_blend_container) &&
+            self.push_flat_webrender_stacking_context_if_necessary(
+                stacking_context.scroll_tree_node_id,
+            );
 
         // WebRender has two different ways of expressing "no clip." ClipChainId::INVALID
         // should be used for primitives, but `None` is used for stacking contexts and
@@ -683,7 +692,7 @@ impl DisplayListBuilder<'_> {
         );
         self.directly_in_a_3d_rendering_context = false;
 
-        1 + usize::from(needs_flat_context)
+        1 + usize::from(pushed_flat_context)
     }
 
     fn common_properties(
@@ -1081,11 +1090,9 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         );
 
         let common = self.common_properties(state, rect, &style);
-        // The page in the frame may have a mask.
-        let needs_flat_context = self.directly_in_a_3d_rendering_context;
-        if needs_flat_context {
-            self.push_flat_webrender_stacking_context(state.spatial_id);
-        }
+        // The page in the frame may have a mask or a blend container.
+        let pushed_flat_context =
+            self.push_flat_webrender_stacking_context_if_necessary(state.spatial_id);
         self.wr().push_iframe(
             rect,
             common.clip_rect,
@@ -1096,7 +1103,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             pipeline_id,
             true,
         );
-        if needs_flat_context {
+        if pushed_flat_context {
             self.wr().pop_stacking_context();
         }
         // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
@@ -1942,6 +1949,8 @@ impl<'a> BuilderForBoxFragment<'a> {
             true
         };
 
+        let pushed_flat_context = need_blend_container &&
+            builder.push_flat_webrender_stacking_context_if_necessary(state.spatial_id);
         if need_blend_container {
             push_stacking_context(
                 builder,
@@ -2117,6 +2126,9 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
 
         if need_blend_container {
+            builder.wr().pop_stacking_context();
+        }
+        if pushed_flat_context {
             builder.wr().pop_stacking_context();
         }
     }
