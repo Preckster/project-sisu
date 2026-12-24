@@ -21,7 +21,7 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -578,20 +578,26 @@ impl EventLoop {
     pub(crate) fn name_page(&self, pipeline: PipelineId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.name_page(pipeline, &load_data.url);
+            record.name_navigation(pipeline, load_data);
             record.note_load(
                 pipeline,
                 &load_data.headers,
                 load_data.has_transient_activation,
             );
-            if let servo_constellation_traits::LoadOrigin::Script(initiator) =
-                &load_data.load_origin
-            {
-                record.name_initiator(pipeline, initiator.immutable());
-            }
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
+    /// its pages (docs/design/process-broker/835-unreadable-messages.md).
+    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.carry_body(context, load_data);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (context, load_data);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the

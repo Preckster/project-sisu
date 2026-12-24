@@ -383,6 +383,24 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         },
         M::MediaSessionEvent(named, _) => own_pipeline(record, "MediaSessionEvent", *named),
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
+        // Check 41: a visible part is a rectangle. Which frames the sender may say it of is
+        // the constellation's to check ([`named`]).
+        M::IFrameVisibleParts(parts) => {
+            let is_rectangle = parts.iter().filter_map(|part| part.visible_part).all(|rect| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .iter()
+                    .all(|value| value.is_finite()) &&
+                    rect.size.width >= 0. &&
+                    rect.size.height >= 0.
+            });
+            if is_rectangle {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "IFrameVisibleParts",
+                "it gave a visible part that is not a rectangle".to_owned(),
+            ))
+        },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
@@ -507,6 +525,10 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::IFrameSizes(sizes) => sizes
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
+            .collect(),
+        M::IFrameVisibleParts(parts) => parts
+            .iter()
+            .map(|part| Named::IFrameOfProcess(part.browsing_context_id))
             .collect(),
         M::ScriptLoadedURLInIFrame(load) => {
             let mut named = vec![Named::IFrameOfProcess(load.info.browsing_context_id)];
@@ -796,6 +818,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
         M::IFrameSizes(_) |
+        M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
         M::PostMessage { .. } => false,
@@ -821,6 +844,25 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     None
 }
 
+/// Say in the body of a load who wrote it, so that the process that later makes the request with
+/// it is not blamed for it (issue #835).
+fn stamp_bodies(
+    record: &std::sync::Arc<ProcessRecord>,
+    message: &mut ScriptToConstellationMessage,
+) {
+    use ScriptToConstellationMessage as M;
+    match message {
+        M::LoadUrl(load, ..) => record.stamp_body(None, load),
+        // A load for an iframe of the sender's page, which the constellation may have sent it.
+        M::ScriptLoadedURLInIFrame(load) => {
+            record.stamp_body(Some(load.info.browsing_context_id), &mut load.load_data)
+        },
+        M::ScriptNewIFrame(load) => record.stamp_body(None, &mut load.load_data),
+        M::CreateAuxiliaryWebView(request) => record.stamp_body(None, &mut request.load_data),
+        _ => {},
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
@@ -836,7 +878,8 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).
-            let (webview, pipeline, content) = message;
+            let (webview, pipeline, mut content) = message;
+            stamp_bodies(record, &mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(
