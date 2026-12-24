@@ -171,6 +171,14 @@ impl Tab {
         self.notice.is_some() && self.notice == self.refusal
     }
 
+    /// The page of the web that the tab is on, or will load when the person goes to it (issue
+    /// #1032): what another tab may offer to switch to (rule G8).
+    pub fn open_address(&self) -> Option<String> {
+        self.unloaded
+            .clone()
+            .or_else(|| self.page.url.clone().filter(|url| url != "about:blank"))
+    }
+
     /// The address that the tab is opened again at, if it is one that can be (rule TB8): a page
     /// of the web, or the page of settings. The new tab page and the welcome page have nothing
     /// to open again, and the report page lives and dies with the page it was made on (rule
@@ -924,6 +932,7 @@ mod tests {
         });
         assert_eq!(tab.content, Content::Web);
         assert_eq!(tab.label("New tab"), "https://example.org/a");
+        assert_eq!(tab.open_address().as_deref(), Some("https://example.org/a"));
         assert_eq!(
             tab.closed_address().as_deref(),
             Some("https://example.org/a")

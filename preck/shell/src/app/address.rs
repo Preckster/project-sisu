@@ -164,11 +164,7 @@ impl App {
             .enumerate()
             .filter(|(index, tab)| *index != front && tab.content == Content::Web)
             .filter_map(|(_, tab)| {
-                let url = tab
-                    .unloaded
-                    .clone()
-                    .or_else(|| tab.page.url.clone().filter(|url| url != "about:blank"))?;
-                let url = crate::address::shown_address(&url);
+                let url = crate::address::shown_address(&tab.open_address()?);
                 Some(OpenTab {
                     id: tab.id,
                     title: tab
