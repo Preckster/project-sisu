@@ -6,14 +6,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Visits one target site again and again, split and with the lockdown in turn (issue #942, Linux only).
+"""Visits one target site again and again, in the three modes in turn (issue #942, Linux only).
 
 Usage: hang.py OUT_DIR POSITION ROUNDS
 
-In the first measurements site 22 did not finish loading in two of two visits with the lockdown, and
-in none without it. This counts how often that happens, and for the first three hangs of each mode it
-writes down what every thread of every process is doing (`gdb`, through `sudo`), and what the engine
-printed, with the addresses taken out.
+In the first measurements site 22 did not finish loading in two of two visits with the lockdown on
+Linux, and on Windows in some visits of every mode, one process included. This counts how often that
+happens, and for the first three hangs of each mode it writes down what every thread of every process
+is doing (`gdb`, through `sudo`), and what the engine printed, with the addresses taken out.
 """
 
 import json
@@ -50,8 +50,8 @@ def main() -> None:
     out, position, rounds = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     url = measure.target_sites()[position]
-    hangs = {"split": 0, "lockdown": 0}
-    visits = {"split": 0, "lockdown": 0}
+    hangs = {"one": 0, "split": 0, "lockdown": 0}
+    visits = {"one": 0, "split": 0, "lockdown": 0}
     with open(out / "hang.jsonl", "w", encoding="utf-8") as results:
         for number in range(rounds):
             for mode in hangs:

@@ -10,6 +10,19 @@ Issue #942. Three modes are compared: every page in **one** process, pages in co
 (**split**, `--multiprocess`), and the same with the **lockdown** (`--multiprocess --sandbox`). The
 split and the lockdown are off by default; the figures are for deciding when that changes.
 
+## What was decided
+
+- **Acceptable is** at most twice the memory of one process with ten tabs of ten sites, and at most 100 ms more
+  to the first page.
+- **Memory:** ten target sites are inside the limit on both systems (x 1.35 on Linux, x 1.37 on Windows; with
+  the lockdown x 1.41 and x 1.37). Ten very small pages are just outside it on Windows (x 2.07), where the
+  process of the first `about:blank` weighs most.
+- **Different sites never share a process**, whatever the number of tabs: that would give up what the split is
+  for.
+- **The split becomes the default first**, and not before a tab stops keeping the process of every site that it
+  has left (#1170).
+- **The lockdown follows**, and not before the hang of site 22 (below) is explained.
+
 ## How it was measured
 
 A release build of `servoshell` without GStreamer, as a published build is, of `dev` at `97fa5edbe2`,
@@ -46,7 +59,16 @@ Medians in MiB; the factor compares with one process.
 | 10 | 2971 | 4023 | x 1.35 | 4184 | x 1.41 | 69 |
 | 20 | 5673 | 7713 | x 1.36 | 7904 | x 1.39 | 94 |
 
-Most of the processes belong to frames: site 22 alone had 46 and 48 with the split.
+**Target sites, Windows** (three rounds):
+
+| Tabs | One process | Split | | Split with lockdown | | Processes, split |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 170 | 186 | x 1.10 | 189 | x 1.11 | 3 |
+| 5 | 1191 | 1279 | x 1.07 | 1356 | x 1.14 | 18 |
+| 10 | 2501 | 3425 | x 1.37 | 3430 | x 1.37 | 61 |
+| 20 | 4988 | 6766 | x 1.36 | 6747 | x 1.35 | 97 |
+
+Most of the processes belong to frames: on Linux site 22 alone had 46 and 48 with the split.
 
 **Small pages, Windows** (three rounds, which differ by 3 MiB at most):
 
@@ -93,14 +115,31 @@ makes pages faster.
 Scrolling and typing on three heavy sites: the median time of one action differs by 16 ms at most, one step
 of the clock.
 
-## Target sites, Linux
+## Target sites
 
-36 sites, two visits in each mode. All 72 visits opened in one process and all 72 with the split; with the
-lockdown 70 of 72. A single site takes between x 1.04 and x 1.40 the memory of one process with the split.
+36 sites, two visits in each mode. Visits that opened, of 72:
 
-**Site 22 did not finish loading in either of its two visits with the lockdown**, within 60 seconds, and the
-page then answered no script. It is not always so: as the tenth tab of the memory measurement the same site
-loaded in all three rounds with the lockdown. The cause is being looked for with `process-split/hang.py`.
+| | One process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: |
+| Linux | 72 | 72 | 70 |
+| Windows | 70 | 71 | 71 |
+
+**Every visit that did not open was to site 22**: its load did not end within 60 seconds, and the page then
+answered no script.
+
+| Site 22, visits that hung | One process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: |
+| Linux | 0 of 2 | 0 of 2 | 2 of 2 |
+| Windows | 2 of 2 | 1 of 2 | 1 of 2 |
+
+On Windows it came in one process too, so a hang there needs neither the split nor the lockdown. Whether the
+hang on Linux has the same cause is not known, and two visits are too few to say whether the lockdown makes it
+more frequent. As the tenth tab of the memory measurement the same site loaded in every round, in all modes and
+on both systems. The cause is not known; `process-split/hang.py` is there to look for it on Linux.
+
+With the split, a single site takes between x 1.04 and x 1.40 the memory of one process on Linux. On Windows it
+is x 0.90 to x 1.40, and x 2.11 for site 12, which has about 40 frames and took 51 and 71 processes there. Its
+two visits with the split differ by almost 400 MiB.
 
 ## What the figures do not say
 
