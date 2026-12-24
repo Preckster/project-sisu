@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>The window that sends the messages</title>
+<!-- The other window of `flood.html`. -->
+<script>
+  const count = Number(new URLSearchParams(location.search).get("n"));
+  const server = (what, name) => fetch("/unending/" + what + "?name=" + name);
+  window.addEventListener("message", async function ({ ports: [port] }) {
+    await server("started", "away" + count);
+    for (let i = 0; i < count; i++) {
+      port.postMessage(i);
+    }
+    await server("mark", "sent" + count);
+  });
+  opener.postMessage("ready", "*");
+</script>

@@ -9,8 +9,8 @@
 
 /// The top-level page above the frame `sender`, if that page may be discarded: it is not the one
 /// that its tab shows, nor about to be, and a `GET` request loaded it. A frame can therefore not
-/// reload the page that a person is looking at, nor have a form sent again. A top-level page
-/// cannot discard itself with this either.
+/// reload the page that a person is looking at, nor have a form sent again. A top-level page that
+/// was left may ask for itself, when too many tasks are held for it (issue #795).
 ///
 /// `named_tab` is the tab that the message names and `tab_of` the one that holds a page: they
 /// have to agree, or the page would be noted for loading again in the history of another tab.
@@ -35,7 +35,7 @@ pub(crate) fn left_page_to_discard<Id: Copy + PartialEq, Tab: PartialEq>(
     }
     let is_left = current_of(top).is_some_and(|current| current != top);
     let is_coming = coming.into_iter().any(|page| page == top);
-    (top != sender && is_left && !is_coming && loaded_with_get(top)).then_some(top)
+    (is_left && !is_coming && loaded_with_get(top)).then_some(top)
 }
 
 #[cfg(test)]
@@ -94,8 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn a_top_level_page_does_not_discard_itself() {
-        assert_eq!(asked(1, |_| Some(9), &[], |_| true), None);
+    fn a_top_level_page_that_was_left_may_discard_itself() {
+        assert_eq!(asked(1, |_| Some(9), &[], |_| true), Some(1));
+        assert_eq!(asked(1, Some, &[], |_| true), None);
     }
 
     #[test]
