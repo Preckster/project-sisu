@@ -243,7 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
-- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*` and `step5-topics-counted.tsv`.
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv` and `step5-reading-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -530,11 +530,81 @@ Change of the instructions, one counted run for each build, first visit, step 3 
 | All added up | **-4.6%** | **-4.2%** | **-1.2%** | **-1.9%** |
 | Mean of the sites | -3.5% | -2.6% | -2.2% | -3.7% |
 
-- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They are to be counted again with the settings of the release.
+- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They were counted again with the settings of the release: next section.
 - **The columns must not be added up to a gain in time.** They are instructions, on eight or nine heavy sites, two of which (135 and 175) are more than half of the sum.
 - `binding-list` stands on one topic more in both of its builds, `cheaper-calls`, which is handed in with it.
 
 The file is `step5-topics-counted.tsv`.
+
+### Step 5, counted with the settings of the release
+
+One job on 24 December 2026, all builds with fat link-time optimisation and one codegen unit, one counted run each, first visit, step 3 on. Instructions in millions. Each column has the topics of the columns before it as well:
+
+| Position | Before | `lean-handlers`, `binding-list`, `lean-lexer` | and `simple-opcodes` | and `lean-calls` | All |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,993 | 2,761 | 2,708 | 2,701 | -9.7% |
+| 53 | 2,477 | 2,274 | 2,268 | 2,265 | -8.5% |
+| 119 | 4,025 | 3,619 | 3,599 | 3,597 | -10.6% |
+| 129 | 3,810 | 3,472 | 3,456 | 3,451 | -9.4% |
+| 135 | 24,584 | 21,547 | 20,864 | 20,584 | -16.3% |
+| 171 | 8,940 | 8,156 | 7,887 | 7,849 | -12.2% |
+| 173 | 4,681 | 4,088 | 4,057 | 4,022 | -14.1% |
+| 175 | 24,642 | 21,156 | 19,849 | 19,487 | -20.9% |
+| 184 | 10,410 | 9,401 | 9,316 | 9,268 | -11.0% |
+| All added up | 86,562 | 76,474 | 74,005 | 73,225 | **-15.4%** |
+| Mean of the sites | | -10.3% | -1.9% more | -0.6% more | -12.5% |
+
+- **"Before"** is the fork's `preck-0.22` with `own-write` and `check-names` (`c77172e2`).
+- **The three topics of the first step hold:** 11.7% together, where the single counts of the section before come to about 10%. They were not counted apart from each other here.
+- **`simple-opcodes`:** opcodes that only move, compare or count run within the loop of the machine, and so do reads and writes of captured variables. 3.2% in the sum, up to 6.2% (position 175), hardly anything where little code runs. Without the captured variables it is 1.4%; two jobs with the old settings had said the opposite.
+- **`lean-calls`:** a call no longer writes to a second list for backtraces, and does not count its variables again. 1.1% in the sum, up to 1.8%.
+- **With these settings small changes can be read.** Compared function by function, nearly all of the difference is in the functions that a topic changes: for `lean-calls`, 777 of 781 million in five functions that a call goes through.
+- `simple-opcodes` and `lean-calls` were not merged when this was written.
+
+The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
+
+### Step 5, two small topics for reading scripts
+
+Counted in the same way on 24 December 2026, on a newer state of the fork (`preck-0.22` at `f1a78756`, which has the three topics of the first step above, but not `simple-opcodes` and `lean-calls`). So the sums must not be compared with those of the table before. Instructions in millions:
+
+| Position | Before | `regexp-check` alone | `name-lists` alone | Both |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2,845 | -0.3% | -1.8% | -2.0% |
+| 53 | 2,389 | -1.4% | -3.6% | -5.0% |
+| 119 | 3,806 | -1.0% | -4.2% | -4.9% |
+| 129 | 3,636 | -1.1% | -2.5% | -3.5% |
+| 135 | 21,833 | -1.9% | -1.0% | -2.8% |
+| 171 | 8,124 | -0.3% | -0.4% | -0.7% |
+| 173 | 4,183 | 0.0% | -0.6% | -0.7% |
+| 175 | 21,553 | -0.3% | -0.9% | -1.3% |
+| 184 | 9,725 | -0.4% | -1.3% | -1.9% |
+| All added up | 78,094 | -0.8% | -1.3% | **-2.1%** |
+| Mean of the sites | | -0.7% | -1.8% | -2.5% |
+
+- **`regexp-check`:** a pattern is tested without the flag `i`, because the rules of its grammar do not depend on it and the test looked up every letter in a table.
+- **`name-lists`:** the lists of declared names answer at once whether they have a name; they were searched from the front.
+- Neither was merged when this was written.
+
+The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `recheck`, `names` and `two` for the columns above.
+
+### A step back that the counts did not show: the stack of a worker
+
+The fork's topic `stack-depth` lets the parser go deep without a crash. For that it looks at the stack that is left before it parses a text, compiles a function late or drops a syntax tree, and asks for 2 MiB in a release build. A thread that has only 2 MiB can never give that, so each time a piece of 8 MiB is mapped and unmapped.
+
+Microseconds for one round, the least of five runs of 5,000 rounds on 24 December 2026, Boa alone, built with the settings of the release. Before is the fork at `ceed37c6`, after is `preck-0.22` at `24036ff2`:
+
+| One round | Before, 2 MiB | After, 2 MiB | After, 8 MiB |
+| --- | ---: | ---: | ---: |
+| Parse two nested functions | 11.7 | 52.4 | 12.5 |
+| Run the script `1;` | 4.6 | 27.6 | 4.9 |
+| Run a script with two nested functions that throws | 13.7 | 65.2 | 17.1 |
+| `new Function` and a call of it | 17.1 | 50.3 | 17.2 |
+
+- **No released state of the browser was slower by it:** the Boa that it pins (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
+- **On 8 MiB the topic costs up to 9% more instructions** on such small texts (parsing the two functions: 55,609 before it and 60,751 with it).
+- **Counting instructions does not find such a thing.** On 2 MiB the parse takes 10% more instructions than before the topic and 4.5 times the time: the rest is spent in the kernel, which Callgrind does not count. It was found because one slow test took three times as long.
+
+The raw output is not in the repository.
 
 ### Where the time goes on all 99 sites after that
 

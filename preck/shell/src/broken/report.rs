@@ -577,9 +577,9 @@ pub fn build(facts: &Facts, choices: &Choices) -> String {
     lines.join("\n")
 }
 
-/// The version of the running browser: the package's.
+/// The version of the running browser, as `crate::version` says it.
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    crate::version::version()
 }
 
 #[cfg(test)]

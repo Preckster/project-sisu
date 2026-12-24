@@ -333,7 +333,14 @@ fn every_stop_of_history_draws_one_ring() {
         .expect("a row");
     menu.click(dots);
     assert!(matches!(menu.focus, history_page::Stop::NewTab(_)));
-    for mut page in [history, filled, form, menu] {
+    // A deletion, then the form opened and left: the line is gone, and "Undo" with it.
+    let mut left = filled.clone();
+    left.click(history_page::Stop::Delete(
+        "https://example.org/".to_owned(),
+    ));
+    left.click(history_page::Stop::ClearOpen);
+    left.click(history_page::Stop::ClearCancel);
+    for mut page in [history, filled, form, menu, left] {
         for _ in 0..page.stops().len() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
@@ -413,6 +420,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
             |_| (),
             true,
             None,
+            around(),
         ));
         assert_eq!(lines, [look::TARGET], "bookmarks, {stop:?}");
     }
@@ -458,14 +466,18 @@ fn every_stop_of_bookmarks_draws_one_ring() {
     import.click(bookmarks_page::Stop::Import);
     let mut export = filled.clone();
     export.click(bookmarks_page::Stop::Export);
-    let mut edit = filled.clone();
-    let row = edit
-        .stops()
-        .into_iter()
-        .find(|stop| matches!(stop, bookmarks_page::Stop::Edit(_)))
-        .expect("a row");
-    edit.click(row);
-    for mut page in [empty, filled, import, export, edit] {
+    let mut menu = filled.clone();
+    menu.click(bookmarks_page::Stop::More(vec![0]));
+    let mut edit = menu.clone();
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
+    let mut closed = filled.clone();
+    closed.click(bookmarks_page::Stop::Open(vec![1]));
+    // A deletion, then "Import": the line is gone, and "Undo" with it.
+    let mut deleted = filled.clone();
+    deleted.click(bookmarks_page::Stop::More(vec![0]));
+    deleted.click(bookmarks_page::Stop::Delete(vec![0]));
+    deleted.click(bookmarks_page::Stop::Import);
+    for mut page in [empty, filled, import, export, menu, edit, closed, deleted] {
         for _ in 0..page.stops().len() {
             let items = crate::bookmarks::describe::describe(&page);
             for paint in looks() {
@@ -477,6 +489,7 @@ fn every_stop_of_bookmarks_draws_one_ring() {
                         |_| (),
                         true,
                         None,
+                        around(),
                     ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);

@@ -12,11 +12,11 @@ use std::sync::Arc;
 use app_units::Au;
 use bitflags::bitflags;
 use embedder_traits::UntrustedNodeAddress;
-use euclid::{Point2D, Rect, Size2D};
+use euclid::{Box2D, Point2D, Rect, Size2D};
 use layout_api::{
-    AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
-    LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
-    ScrollContainerResponse, svg_element_hides_its_content,
+    AxesOverflow, BoxAreaType, CSSPixelRectVec, ContentBoxMapping, DangerousStyleElementOf,
+    LayoutElement, LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse,
+    ScrollContainerQueryFlags, ScrollContainerResponse, svg_element_hides_its_content,
 };
 use paint_api::display_list::ScrollTree;
 use script::layout_dom::ServoLayoutNode;
@@ -49,7 +49,7 @@ use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
 use style::values::specified::box_::DisplayInside;
 use style_traits::{CSSPixel, ParsingMode, ToCss};
-use webrender_api::units::LayoutPixel;
+use webrender_api::units::{LayoutPixel, RectExt};
 
 use crate::cell::RefOrAtomicRef;
 use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to_length_rect};
@@ -127,6 +127,47 @@ pub(crate) fn process_box_area_request(
         };
 
         transform_au_rectangle(rect_union, transform)
+    })
+}
+
+pub(crate) fn process_content_box_mapping_request(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+    rect: Rect<Au, CSSPixel>,
+    direction: ContentBoxMapping,
+) -> Option<Rect<Au, CSSPixel>> {
+    node.with_fragments(|fragments| {
+        // The content box before any transform.
+        let origin = fragments
+            .first()?
+            .cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())?
+            .origin
+            .to_vector();
+        let transform =
+            root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments)?;
+        match direction {
+            ContentBoxMapping::ToDocument => {
+                transform_au_rectangle(rect.translate(origin), transform)
+            },
+            ContentBoxMapping::FromDocument => {
+                // Projecting, as hit testing does, finds the point of the box's own
+                // plane also when the box is turned in space.
+                let inverse = transform.inverse()?;
+                let rect = au_rect_to_f32_rect(rect);
+                let mut corners = [Point2D::zero(); 4];
+                for (corner, point) in corners.iter_mut().zip([
+                    rect.origin,
+                    rect.top_right(),
+                    rect.bottom_left(),
+                    rect.bottom_right(),
+                ]) {
+                    *corner = inverse.project_point2d(point.cast_unit())?;
+                }
+                let mapped = f32_rect_to_au_rect(Box2D::from_points(corners).to_rect());
+                Some(mapped.cast_unit().translate(-origin))
+            },
+        }
     })
 }
 
