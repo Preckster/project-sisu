@@ -46,9 +46,10 @@ use servo_canvas_traits::webgl::{
 use webxr_api::Error as WebXRError;
 
 use crate::Refused;
-use crate::canvas::image_key_held;
+use crate::canvas::{image_key_held, image_key_refused};
 use crate::gate::gate_direct_inner;
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
+use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "webgl";
@@ -493,10 +494,6 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
         message => message,
     };
     match check(record, &message) {
-        // Late: the image keys went with the process (check 33).
-        Ok(()) if record.is_closed() && matches!(message, WebGLMsg::SetImageKey(..)) => {
-            return None;
-        },
         Ok(()) => {},
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);
@@ -513,6 +510,19 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
                     let _ = spare.send(Err("refused by the broker".to_owned()));
+                    return None;
+                },
+            }
+        },
+        WebGLMsg::SetImageKey(context, key) => {
+            match record.give_key_to_context(context.0, key) {
+                ForCanvas::Free => WebGLMsg::SetImageKey(context, key),
+                // The process has ended, or its window is gone (check 33).
+                ForCanvas::Late => return None,
+                // Another of the process's gates has used it up since the check.
+                ForCanvas::No => {
+                    let refused = image_key_refused("SetImageKey", key);
+                    record.refuse(CHANNEL, refused.message, refused.reason);
                     return None;
                 },
             }
