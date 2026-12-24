@@ -57,6 +57,7 @@ use servo_config::pref;
 
 use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
+use crate::boa::runtime::job_queue::surround_promise_jobs;
 use crate::boa::scripting::refuse_import;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
 use crate::dom::bindings::conversions::root_from_object;
@@ -123,6 +124,8 @@ impl Runtime {
         // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
         // reads them (issue 8, `boa/promise`).
         start_rejection_tracker(cx);
+        // The entry and incumbent settings objects of a promise job.
+        surround_promise_jobs(cx);
         // Modules are milestone 6c's: `import()` rejects.
         js::jobs::refuse_modules_with(cx, refuse_import);
         // `JS_SetSecurityCallbacks`: what `eval` and `Function` may compile.

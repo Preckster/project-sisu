@@ -17,14 +17,40 @@
   var total = 400;
   var fetched = 0;
   var failed = 0;
+  // When each fetch ended, in milliseconds from the start, for the report below (issue #1067).
+  var started = performance.now();
+  var ended = [];
+  function end(index, error) {
+    ended[index] = Math.round(performance.now() - started) + (error ? " " + error : "");
+  }
   function show() {
     document.getElementById("out").textContent =
       "Gallery: " + fetched + " of " + total + " fetched, " + failed + " failed";
   }
-  for (var index = 0; index < total; index++) {
+  for (let index = 0; index < total; index++) {
     fetch("/data.json?delay=1500&n=" + index)
       .then(function (response) { return response.json(); })
-      .then(function () { fetched++; show(); })
-      .catch(function () { failed++; show(); });
+      .then(function () { end(index); fetched++; show(); })
+      .catch(function (error) { end(index, error); failed++; show(); });
   }
+  // Shortly before the smoke test gives up (10 s): say which fetches are still missing, and when
+  // each of the others ended. A page that has all of them by now says nothing more.
+  setTimeout(function () {
+    if (fetched == total) {
+      return;
+    }
+    var missing = [];
+    var times = [];
+    for (var index = 0; index < total; index++) {
+      if (ended[index] === undefined) {
+        missing.push(index);
+      } else {
+        times.push(index + ":" + ended[index]);
+      }
+    }
+    var report = document.createElement("p");
+    report.textContent =
+      "Still missing after 8 s: [" + missing.join(", ") + "]. Ended (fetch:ms): " + times.join(", ");
+    document.body.appendChild(report);
+  }, 8000);
 </script>

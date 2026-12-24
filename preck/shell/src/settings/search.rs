@@ -634,10 +634,10 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_things_can_send_something_and_the_button_shows_them() {
+    fn nineteen_things_can_send_something_and_the_button_shows_them() {
         let context = Context::model();
         let profile = Profile::new(&context);
-        assert_eq!(can_leave(&context, &profile).len(), 18);
+        assert_eq!(can_leave(&context, &profile).len(), 19);
     }
 
     #[test]

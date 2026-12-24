@@ -29,22 +29,20 @@ use base64::Engine;
 use common::{
     ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
 };
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http::header::{CONTENT_TYPE, HeaderValue};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http_body_util::combinators::BoxBody;
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::body::{Bytes, Incoming};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use net::test_util::{Server, make_body, make_server};
+use preck_broker::Shown;
+use preck_broker::trail::{self, Step, Told};
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
     ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
     WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
 };
 use servo_base::generic_channel::GenericCallback;
+use servo_base::id::PipelineId;
 use servo_config::{opts, prefs};
 use url::Url;
 
@@ -119,6 +117,70 @@ const TESTS: &[(&str, fn())] = &[
         || typed_address_in_several_processes(typed_address::Part::DiscardedBeforeTheCut),
     ),
     (
+        "test_a_frame_cannot_take_the_next_page_in_one_process",
+        test_a_frame_cannot_take_the_next_page_in_one_process,
+    ),
+    (
+        "test_a_frame_cannot_take_the_next_page_in_several_processes",
+        test_a_frame_cannot_take_the_next_page_in_several_processes,
+    ),
+    (
+        "test_a_frame_cannot_take_the_next_page_of_another_site_in_one_process",
+        test_a_frame_cannot_take_the_next_page_of_another_site_in_one_process,
+    ),
+    (
+        "test_a_frame_cannot_take_the_next_page_of_another_site_in_several_processes",
+        test_a_frame_cannot_take_the_next_page_of_another_site_in_several_processes,
+    ),
+    (
+        "test_a_frame_cannot_take_the_next_page_of_its_frame_in_one_process",
+        test_a_frame_cannot_take_the_next_page_of_its_frame_in_one_process,
+    ),
+    (
+        "test_a_frame_cannot_take_the_next_page_of_its_frame_in_several_processes",
+        test_a_frame_cannot_take_the_next_page_of_its_frame_in_several_processes,
+    ),
+    (
+        "test_frames_of_a_left_page_are_told_in_one_process",
+        test_frames_of_a_left_page_are_told_in_one_process,
+    ),
+    (
+        "test_frames_of_a_left_page_are_told_in_several_processes",
+        test_frames_of_a_left_page_are_told_in_several_processes,
+    ),
+    (
+        "test_frames_in_a_frame_that_goes_on_are_told_in_one_process",
+        test_frames_in_a_frame_that_goes_on_are_told_in_one_process,
+    ),
+    (
+        "test_frames_in_a_frame_that_goes_on_are_told_in_several_processes",
+        test_frames_in_a_frame_that_goes_on_are_told_in_several_processes,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process",
+        test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes",
+        test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process",
+        test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes",
+        test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes,
+    ),
+    (
+        "test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process",
+        test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process,
+    ),
+    (
+        "test_a_frame_that_does_not_answer_holds_nothing_up_in_several_processes",
+        test_a_frame_that_does_not_answer_holds_nothing_up_in_several_processes,
+    ),
+    (
         "test_fonts_of_pages_that_go_in_one_process",
         test_fonts_of_pages_that_go_in_one_process,
     ),
@@ -144,12 +206,24 @@ const TESTS: &[(&str, fn())] = &[
         test_media_process_that_ends_by_itself,
     ),
     (
+        "test_records_are_told_what_a_tab_shows",
+        test_records_are_told_what_a_tab_shows,
+    ),
+    (
         "test_bitmaprenderer_after_an_empty_bitmap_in_one_process",
         test_bitmaprenderer_after_an_empty_bitmap_in_one_process,
     ),
     (
         BITMAPRENDERER_IN_SEVERAL_PROCESSES,
         test_bitmaprenderer_after_an_empty_bitmap_in_several_processes,
+    ),
+    (
+        "test_bitmaprenderer_canvases_that_go_in_one_process",
+        test_bitmaprenderer_canvases_that_go_in_one_process,
+    ),
+    (
+        CANVASES_THAT_GO_IN_SEVERAL_PROCESSES,
+        test_bitmaprenderer_canvases_that_go_in_several_processes,
     ),
 ];
 
@@ -427,7 +501,6 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
 
 /// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
 /// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
@@ -904,6 +977,416 @@ fn typed_address_in_several_processes(part: typed_address::Part) {
     typed_address::test(part, true, || content_processes(&list).len());
 }
 
+/// A document of [`frame_tree`]. Each one sends a beacon for what it is told, and also writes it
+/// into the storage of its origin, which keeps the order among the documents of one thread.
+const TOLD: &str = r#"<!DOCTYPE html><title>frames</title><body><script>
+const who = new URLSearchParams(location.search).get('who');
+const note = (what) => {
+  navigator.sendBeacon(`/beacon/${who}-${what}`);
+  localStorage.order = (localStorage.order || '') + `${who}-${what} `;
+};
+addEventListener('pagehide', (event) => note(`pagehide-${event.persisted}`));
+document.addEventListener('visibilitychange', () => note(document.visibilityState));
+addEventListener('pageshow', (event) => note(`pageshow-${event.persisted}`));
+// A frame is told neither of these when the page around it is left or closed, so a beacon from
+// here is one too many. `a` is left out: it is itself unloaded when it goes on to another page.
+if (who !== 'top' && who !== 'a') {
+  addEventListener('beforeunload', () => note('beforeunload'));
+  addEventListener('unload', () => note('unload'));
+}
+// Ignored while a page is being left. If it were not, it would take the listeners with it.
+addEventListener('pagehide', () => document.open());
+if (location.search.includes('hang') && who === 'c') {
+  addEventListener('pagehide', () => { const end = Date.now() + 15000; while (Date.now() < end); });
+}
+const here = location.hostname;
+const there = here === 'localhost' ? '127.0.0.1' : 'localhost';
+const children = {top: [['a', here], ['c', there]], a: [['b', here]], c: [['d', there]],
+  d: [['e', there]]}[who] || [];
+const flags = ['hang', 'meddle', 'within'].filter((flag) => location.search.includes(flag))
+  .map((flag) => `&${flag}`).join('');
+// Tries to take the page around the frame for itself: with `meddle` the frames of the page try
+// the tab, with `within` `b` tries the frame it is in. The page that comes next must not notice.
+if (location.search.includes('meddle') ? who !== 'top' && who !== 'b'
+    : location.search.includes('within') && who === 'b') {
+  addEventListener('pagehide', () => {
+    const page = who === 'b' ? parent : top;
+    for (const attempt of [
+      () => { page.location.href = '/frame?who=taken'; },
+      () => {
+        page.document.open();
+        page.document.write('<title>taken</title>');
+        page.document.close();
+      },
+      () => page.stop(),
+    ]) {
+      try { attempt(); } catch {}
+    }
+    note('meddled');
+  });
+}
+addEventListener('DOMContentLoaded', () => {
+  for (const [child, host] of children) {
+    const frame = document.createElement('iframe');
+    frame.src = `http://${host}:${location.port}/frame?who=${child}${flags}`;
+    document.body.append(frame);
+  }
+});
+</script>"#;
+
+/// The documents of [`TOLD`]: `top` holds `a` and `c`, `a` holds `b`, `c` holds `d` and `d`
+/// holds `e`. `a` and `b` are of the site of the page, `c` and `e` of another one, and `d` is of
+/// the page's site again.
+const DOCUMENTS: [&str; 6] = ["top", "a", "b", "c", "d", "e"];
+
+type Beacons = Arc<Mutex<Vec<String>>>;
+
+/// The server of [`TOLD`], the address of its page and of the empty one, and the beacons that
+/// have reached it.
+fn frame_tree() -> (Server, Url, Url, Beacons) {
+    let beacons = Beacons::default();
+    let received = beacons.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let path = request.uri().path();
+            if let Some(beacon) = path.strip_prefix("/beacon/") {
+                received.lock().unwrap().push(beacon.to_owned());
+            }
+            let body = if path == "/empty" {
+                "<!DOCTYPE html><title>empty</title>"
+            } else {
+                TOLD
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+    let mut base = url.url().into_url();
+    base.set_host(Some("localhost")).unwrap();
+    let page = base.join("page?who=top").unwrap();
+    let empty = base.join("empty").unwrap();
+    (server, page, empty, beacons)
+}
+
+/// Waits until each of `documents` has sent each of `told`, and gives what should not happen the
+/// time to happen. Returns all beacons since the last call, sorted.
+fn wait_for_beacons(
+    servo_test: &ServoTest,
+    beacons: &Beacons,
+    documents: &[&str],
+    told: &[&str],
+) -> Vec<String> {
+    let mut expected: Vec<String> = documents
+        .iter()
+        .flat_map(|who| told.iter().map(move |what| format!("{who}-{what}")))
+        .collect();
+    expected.sort();
+    spin_for_at_most(servo_test, Duration::from_secs(8), || {
+        let received = beacons.lock().unwrap();
+        !expected.iter().all(|beacon| received.contains(beacon))
+    });
+    spin_for_at_most(servo_test, Duration::from_millis(500), || true);
+    let mut received = std::mem::take(&mut *beacons.lock().unwrap());
+    received.sort();
+    assert_eq!(received, expected);
+    received
+}
+
+fn string(servo_test: &ServoTest, webview: &WebView, script: &str) -> String {
+    match evaluate_javascript(servo_test, webview.clone(), script) {
+        Ok(JSValue::String(value)) => value,
+        other => panic!("{script} gave {other:?}"),
+    }
+}
+
+/// What the documents named in `among` wrote into the storage of `host`, in the order in which
+/// they wrote it, which is then emptied.
+fn order(servo_test: &ServoTest, page: &Url, host: &str, among: &[&str]) -> String {
+    let mut url = page.join("empty").unwrap();
+    url.set_host(Some(host)).unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .build();
+    assert!(wait_for_title(servo_test, &webview, "empty"));
+    let written = string(
+        servo_test,
+        &webview,
+        "const order = localStorage.order || ''; localStorage.clear(); order",
+    );
+    written
+        .split_whitespace()
+        .filter(|line| among.contains(&line.split('-').next().unwrap()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A browser and [`frame_tree`], for the tests of issue #991.
+struct FrameTest {
+    servo_test: ServoTest,
+    _server: Server,
+    page: Url,
+    empty: Url,
+    beacons: Beacons,
+}
+
+/// What a document is told when its page is left or closed.
+const LEFT: [&str; 2] = ["pagehide-true", "hidden"];
+
+/// The order in which the documents of the page's own site are told when the page is left or
+/// closed.
+const PAGE_SITE_INNER_FIRST: &str =
+    "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden";
+
+impl FrameTest {
+    fn new(multiprocess: bool) -> Self {
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = multiprocess;
+            let mut preferences = servo::Preferences::default();
+            preferences.network_proxy_mode = "none".into();
+            builder.opts(opts).preferences(preferences)
+        });
+        let (_server, page, empty, beacons) = frame_tree();
+        Self {
+            servo_test,
+            _server,
+            page,
+            empty,
+            beacons,
+        }
+    }
+
+    /// The page in a new tab, with all its frames shown and nothing written down yet.
+    fn open(&self) -> WebView {
+        let webview = WebViewBuilder::new(
+            self.servo_test.servo(),
+            self.servo_test.rendering_context.clone(),
+        )
+        .url(self.page.clone())
+        .build();
+        self.wait_for(&DOCUMENTS, &["pageshow-false"]);
+        self.order("localhost", &[]);
+        self.order("127.0.0.1", &[]);
+        webview
+    }
+
+    fn wait_for(&self, documents: &[&str], told: &[&str]) {
+        wait_for_beacons(&self.servo_test, &self.beacons, documents, told);
+    }
+
+    fn order(&self, host: &str, among: &[&str]) -> String {
+        order(&self.servo_test, &self.page, host, among)
+    }
+
+    /// The innermost first, also where a document of another site is between the two.
+    fn assert_inner_first(&self) {
+        assert_eq!(
+            self.order("localhost", &["top", "a", "b"]),
+            PAGE_SITE_INNER_FIRST
+        );
+        assert_eq!(
+            self.order("127.0.0.1", &["c", "e"]),
+            "e-pagehide-true e-hidden c-pagehide-true c-hidden"
+        );
+    }
+}
+
+/// Issue #991: the frames of a page that is left or taken back out of the history are told so, on
+/// every level and of other sites too.
+fn test_frames_of_a_left_page_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    webview.load(test.empty.clone());
+    test.wait_for(&DOCUMENTS, &LEFT);
+    test.assert_inner_first();
+    webview.go_back(1);
+    test.wait_for(&DOCUMENTS, &["visible", "pageshow-true"]);
+    let shown = test.order("localhost", &["top", "a", "b"]);
+    for who in ["top", "a", "b"] {
+        let at = |what: &str| shown.find(&format!("{who}-{what}")).unwrap();
+        assert!(at("visible") < at("pageshow-true"), "{shown}");
+    }
+}
+
+/// Issue #991: the frames in a frame that goes on to another page are told before it.
+fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    string(
+        &test.servo_test,
+        &webview,
+        "document.querySelector('iframe').contentWindow.location = '/empty'; 'run'",
+    );
+    test.wait_for(&["a", "b"], &LEFT);
+    assert_eq!(
+        test.order("localhost", &["top", "a", "b"]),
+        "b-pagehide-true b-hidden a-pagehide-true a-hidden"
+    );
+}
+
+/// Issue #991: the frames of a tab that the embedder closes are told so.
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    drop(test.open());
+    test.wait_for(&DOCUMENTS, &LEFT);
+    test.assert_inner_first();
+}
+
+/// Issue #991: the frames of a page that closes itself are told so.
+fn test_frames_of_a_tab_closed_by_the_page_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    evaluate_javascript(&test.servo_test, webview.clone(), "window.close()").ok();
+    test.wait_for(&DOCUMENTS, &LEFT);
+    assert_eq!(
+        test.order("localhost", &["top", "a", "b"]),
+        PAGE_SITE_INNER_FIRST
+    );
+}
+
+/// Issue #991: whatever a frame does to the page around it in its `pagehide`, the next page
+/// loads. The next page is of the page's own site and then of the other frames' site, so that
+/// each kind of frame shares its script thread once.
+fn test_a_frame_cannot_take_the_next_page(multiprocess: bool, host: &str) {
+    let mut test = FrameTest::new(multiprocess);
+    test.page.set_query(Some("who=top&meddle"));
+    let webview = test.open();
+    let mut next = test.empty.clone();
+    next.set_host(Some(host)).unwrap();
+    webview.load(next);
+    assert_next_page_stays(&test, &webview, "document", &["a", "c"]);
+}
+
+/// The same for a frame that goes on to another page, and a frame in it.
+fn test_a_frame_cannot_take_the_next_page_of_its_frame(multiprocess: bool) {
+    let mut test = FrameTest::new(multiprocess);
+    test.page.set_query(Some("who=top&within"));
+    let webview = test.open();
+    string(
+        &test.servo_test,
+        &webview,
+        "document.querySelector('iframe').contentWindow.location = '/empty'; 'run'",
+    );
+    let frame = "document.querySelector('iframe').contentDocument";
+    assert_next_page_stays(&test, &webview, frame, &["b"]);
+}
+
+/// Waits until each of `meddlers` has had its try, and then expects `document` to be the empty
+/// page, loaded to its end.
+fn assert_next_page_stays(test: &FrameTest, webview: &WebView, document: &str, meddlers: &[&str]) {
+    let script = format!(
+        "{document}.title === 'empty' && {document}.location.pathname === '/empty' && \
+         {document}.readyState === 'complete'"
+    );
+    spin_for_at_most(&test.servo_test, Duration::from_secs(8), || {
+        let received = test.beacons.lock().unwrap();
+        !meddlers
+            .iter()
+            .all(|who| received.contains(&format!("{who}-meddled")))
+    });
+    assert!(comes_true(&test.servo_test, webview, &script));
+    spin_for_at_most(&test.servo_test, Duration::from_millis(500), || true);
+    assert!(comes_true(&test.servo_test, webview, &script));
+    let received = test.beacons.lock().unwrap();
+    for who in meddlers {
+        assert!(received.contains(&format!("{who}-meddled")), "{received:?}");
+    }
+}
+
+fn test_a_frame_cannot_take_the_next_page_in_one_process() {
+    test_a_frame_cannot_take_the_next_page(false, "localhost");
+}
+
+fn test_a_frame_cannot_take_the_next_page_in_several_processes() {
+    test_a_frame_cannot_take_the_next_page(true, "localhost");
+}
+
+fn test_a_frame_cannot_take_the_next_page_of_another_site_in_one_process() {
+    test_a_frame_cannot_take_the_next_page(false, "127.0.0.1");
+}
+
+fn test_a_frame_cannot_take_the_next_page_of_another_site_in_several_processes() {
+    test_a_frame_cannot_take_the_next_page(true, "127.0.0.1");
+}
+
+fn test_a_frame_cannot_take_the_next_page_of_its_frame_in_one_process() {
+    test_a_frame_cannot_take_the_next_page_of_its_frame(false);
+}
+
+fn test_a_frame_cannot_take_the_next_page_of_its_frame_in_several_processes() {
+    test_a_frame_cannot_take_the_next_page_of_its_frame(true);
+}
+
+fn test_frames_of_a_left_page_are_told_in_one_process() {
+    test_frames_of_a_left_page_are_told(false);
+}
+
+fn test_frames_of_a_left_page_are_told_in_several_processes() {
+    test_frames_of_a_left_page_are_told(true);
+}
+
+fn test_frames_in_a_frame_that_goes_on_are_told_in_one_process() {
+    test_frames_in_a_frame_that_goes_on_are_told(false);
+}
+
+fn test_frames_in_a_frame_that_goes_on_are_told_in_several_processes() {
+    test_frames_in_a_frame_that_goes_on_are_told(true);
+}
+
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process() {
+    test_frames_of_a_tab_closed_by_the_embedder_are_told(false);
+}
+
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes() {
+    test_frames_of_a_tab_closed_by_the_embedder_are_told(true);
+}
+
+fn test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process() {
+    test_frames_of_a_tab_closed_by_the_page_are_told(false);
+}
+
+fn test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes() {
+    test_frames_of_a_tab_closed_by_the_page_are_told(true);
+}
+
+/// Issue #991: a frame of another site that is still busy with its `pagehide` holds up neither
+/// the page around it nor the next one.
+fn test_a_frame_that_does_not_answer_holds_nothing_up(multiprocess: bool) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    });
+    let (_server, mut page, empty, beacons) = frame_tree();
+    page.set_query(Some("who=top&hang"));
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(page)
+        .build();
+    wait_for_beacons(&servo_test, &beacons, &DOCUMENTS, &["pageshow-false"]);
+
+    let start = Instant::now();
+    webview.load(empty);
+    assert!(wait_for_title(&servo_test, &webview, "empty"));
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+        !beacons.lock().unwrap().contains(&"top-hidden".to_owned())
+    });
+    assert!(beacons.lock().unwrap().contains(&"top-hidden".to_owned()));
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+fn test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process() {
+    test_a_frame_that_does_not_answer_holds_nothing_up(false);
+}
+
+fn test_a_frame_that_does_not_answer_holds_nothing_up_in_several_processes() {
+    test_a_frame_that_does_not_answer_holds_nothing_up(true);
+}
+
 /// A web font, and so one whose bytes WebRender holds and counts.
 const AHEM: &[u8] = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
 
@@ -924,8 +1407,8 @@ fn page_with_a_web_font(title: &str) -> Url {
     .expect("The URL of the page should be valid")
 }
 
-/// The bytes of the fonts that WebRender holds.
-fn font_bytes(servo_test: &ServoTest) -> usize {
+/// The bytes that WebRender holds of `kind`: `fonts` or `images`.
+fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -943,9 +1426,14 @@ fn font_bytes(servo_test: &ServoTest) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", "fonts"])
+        .filter(|report| report.path == ["webrender", kind])
         .map(|report| report.size)
         .sum()
+}
+
+/// The bytes of the fonts that WebRender holds.
+fn font_bytes(servo_test: &ServoTest) -> usize {
+    webrender_bytes(servo_test, "fonts")
 }
 
 /// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
@@ -1044,6 +1532,298 @@ fn test_fonts_of_pages_that_go_in_one_process() {
 
 fn test_fonts_of_pages_that_go_in_several_processes() {
     test_fonts_of_pages_that_go(true);
+}
+
+/// The steps of the constellation that a test has seen so far (`preck_broker::trail`).
+#[derive(Default)]
+struct Trail(RefCell<Vec<Told>>);
+
+impl Trail {
+    /// Take in the steps since the last call.
+    fn read(&self) {
+        self.0.borrow_mut().extend(trail::take());
+    }
+
+    /// Forget the steps so far: what comes next is about another navigation.
+    fn begin(&self) {
+        self.read();
+        self.0.borrow_mut().clear();
+    }
+
+    /// Where `step` of `page` is, the first time.
+    fn place(&self, page: PipelineId, step: Step) -> Option<usize> {
+        self.0
+            .borrow()
+            .iter()
+            .position(|told| told.pipeline == page && told.step == step)
+    }
+
+    /// That `page` had both steps, and the first one first.
+    fn assert_order(&self, first: (PipelineId, Step), then: (PipelineId, Step)) {
+        let places = (self.place(first.0, first.1), self.place(then.0, then.1));
+        assert!(
+            matches!(places, (Some(first), Some(then)) if first < then),
+            "{first:?} should come before {then:?}: {:#?}",
+            self.0.borrow()
+        );
+    }
+
+    /// Every page that was woken could show itself in its tab at that moment, and one at the top
+    /// could set the tab's title.
+    fn assert_pages_wake_in_their_tab(&self) {
+        for told in self.0.borrow().iter() {
+            if told.step != Step::Woken {
+                continue;
+            }
+            assert_eq!(told.shown, Shown::Now, "{told:?}");
+            assert!(
+                told.speaks_for_the_top || told.is_frame != Some(false),
+                "{told:?}"
+            );
+        }
+    }
+
+    /// The pages for which `is_asked` holds of some step, in the order of those steps.
+    fn pages(&self, is_asked: impl Fn(&Told) -> bool) -> Vec<PipelineId> {
+        let mut pages = Vec::new();
+        for told in self.0.borrow().iter().filter(|told| is_asked(told)) {
+            if !pages.contains(&told.pipeline) {
+                pages.push(told.pipeline);
+            }
+        }
+        pages
+    }
+}
+
+/// Issue #802: the constellation tells the records of the content processes what each tab shows
+/// before a page can act on it: for a navigation to another site, a frame that is made in a page
+/// while it is left, Back, a frame that is removed and a process that is lost.
+///
+/// The checks 26, 42 and 44 of `docs/design/process-broker.md` go by what the records were told.
+fn test_records_are_told_what_a_tab_shows() {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of content processes"),
+    );
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.hard_fail = false;
+        builder.opts(opts)
+    });
+    let (_server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let port = request
+                .headers()
+                .get("host")
+                .and_then(|host| host.to_str().ok())
+                .and_then(|host| host.rsplit(':').next())
+                .unwrap_or_default()
+                .to_owned();
+            let body = match request.uri().path() {
+                "/first" => format!(
+                    "<!DOCTYPE html><title>first</title>\
+                     <iframe id=frame src='http://127.0.0.1:{port}/frame'></iframe>\
+                     <script>addEventListener('pagehide', () => {{\
+                       document.body.append(document.createElement('iframe'));\
+                       const late = document.createElement('iframe');\
+                       late.src = 'http://127.0.0.1:{port}/late';\
+                       document.body.append(late);\
+                     }});</script>"
+                ),
+                "/second" => "<!DOCTYPE html><title>second</title>second".to_owned(),
+                "/lost" => "<!DOCTYPE html><title>lost</title>lost".to_owned(),
+                _ => "<!DOCTYPE html><p>a frame</p>".to_owned(),
+            };
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    // Three sites, so three content processes for one tab.
+    let on = |host: &str, path: &str| {
+        let mut url = url.url().into_url();
+        url.set_host(Some(host)).expect("a host");
+        url.set_path(path);
+        url
+    };
+    // The test runner ends a test after 20 seconds and shows only what it wrote until then. So the
+    // waits end before that, and each step is written down.
+    let limit = Duration::from_secs(12);
+    servo_test.set_deadline(Duration::from_secs(16));
+    let begun = Instant::now();
+    let step = |what: &str| eprintln!("after {:?}: {what}", begun.elapsed());
+    let trail = Trail::default();
+    trail::keep();
+
+    // The first page, with a frame of another site.
+    step("the first page");
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(on("localhost", "/first"))
+        .delegate(delegate.clone())
+        .build();
+    let shows = |title: &str| {
+        !spin_for_at_most(&servo_test, limit, || {
+            tab.page_title().as_deref() != Some(title) || tab.load_status() != LoadStatus::Complete
+        })
+    };
+    assert!(shows("first"), "the first page did not load");
+    trail.read();
+    let [first] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    let process_of = |page: PipelineId| {
+        let steps = trail.0.borrow();
+        let held = steps.iter().find(|told| told.pipeline == page);
+        held.expect("a step of the page").process.clone()
+    };
+    let first_process = process_of(first);
+    let [frame] = trail.pages(|told| {
+        told.step == Step::SentToProcess &&
+            told.is_frame == Some(true) &&
+            told.process != first_process
+    })[..] else {
+        panic!("one frame of another site should be there: {:#?}", trail.0);
+    };
+    for told in trail.0.borrow().iter() {
+        if told.step == Step::SentToProcess {
+            assert_eq!(told.shown, Shown::Now, "{told:?}");
+        }
+    }
+    trail.assert_pages_wake_in_their_tab();
+
+    // A navigation to a page of another site. The first page makes a frame while it is left.
+    step("the second page");
+    trail.begin();
+    tab.load(on("127.0.0.2", "/second"));
+    assert!(shows("second"), "the second page did not load");
+    let late_frames = || {
+        trail.read();
+        trail.pages(|told| told.step == Step::SentToProcess && told.shown == Shown::MadeOutOfTab)
+    };
+    step("the frames that are made late");
+    spin_for_at_most(&servo_test, limit, || late_frames().is_empty());
+    let [late] = late_frames()[..] else {
+        panic!("the frame that was made late: {:#?}", trail.0);
+    };
+    let [second] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    assert_ne!(process_of(second), first_process);
+    for left in [first, frame] {
+        trail.assert_order((left, Step::LeftTab), (second, Step::Woken));
+        trail.assert_order((left, Step::LeftTab), (second, Step::MadeActive));
+    }
+    trail.assert_pages_wake_in_their_tab();
+    for told in trail.0.borrow().iter() {
+        if told.pipeline == first && told.step == Step::LeftTab {
+            assert_eq!(told.shown, Shown::Lately);
+            assert!(!told.speaks_for_the_top);
+        }
+    }
+
+    // The page also made a frame without an address, before the late one (which began as such a
+    // frame too). Its document was there at once, and has to hear that it is not in the tab: only
+    // then does it draw itself anew when it is woken.
+    let empty_frames = trail.pages(|told| {
+        told.step == Step::Held &&
+            told.shown == Shown::MadeOutOfTab &&
+            told.process == first_process
+    });
+    let [empty, _] = empty_frames[..] else {
+        panic!("the two frames in the first process: {:#?}", trail.0);
+    };
+    trail.assert_order((empty, Step::Held), (empty, Step::ToldNotActive));
+    assert!(trail.place(empty, Step::Woken).is_none());
+
+    // Back: the first page and its frames are alive, and are shown before they are woken. The page
+    // says its title as it wakes, and the tab has it.
+    step("back");
+    trail.begin();
+    tab.go_back(1);
+    assert!(
+        !spin_for_at_most(&servo_test, limit, || {
+            trail.read();
+            tab.page_title().as_deref() != Some("first") ||
+                trail.place(first, Step::MadeActive).is_none()
+        }),
+        "the tab should have the title of the page that it went back to: {:#?}",
+        trail.0
+    );
+    trail.assert_order((second, Step::LeftTab), (first, Step::Woken));
+    trail.assert_order((second, Step::LeftTab), (first, Step::MadeActive));
+    for shown in [first, frame, empty] {
+        trail.assert_order((shown, Step::EnteredTab), (shown, Step::Woken));
+    }
+    assert!(trail.place(late, Step::EnteredTab).is_some());
+    trail.assert_pages_wake_in_their_tab();
+
+    // The page removes the frame: it leaves the tab without waiting for its process.
+    step("the frame is removed");
+    trail.begin();
+    let result = evaluate_javascript(
+        &servo_test,
+        tab.clone(),
+        "document.getElementById('frame').remove(); 1",
+    );
+    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    spin_for_at_most(&servo_test, limit, || {
+        trail.read();
+        trail.place(frame, Step::Released).is_none()
+    });
+    trail.assert_order((frame, Step::LeftTab), (frame, Step::Released));
+    assert!(trail.place(first, Step::LeftTab).is_none());
+
+    // A process that is lost: its page leaves the tab, and then the page in its place comes.
+    step("a page whose process will be lost");
+    trail.begin();
+    let before = content_processes(&list);
+    let delegate_of_lost = Rc::new(WebViewDelegateImpl::default());
+    let lost_tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(on("localhost", "/lost"))
+        .delegate(delegate_of_lost.clone())
+        .build();
+    spin_for_at_most(&servo_test, limit, || {
+        lost_tab.page_title().as_deref() != Some("lost") ||
+            lost_tab.load_status() != LoadStatus::Complete
+    });
+    trail.read();
+    let [lost] = trail.pages(|told| told.step == Step::MadeActive)[..] else {
+        panic!("one page should have become the tab's: {:#?}", trail.0);
+    };
+    let after = content_processes(&list);
+    let new: Vec<&u32> = after.iter().filter(|pid| !before.contains(pid)).collect();
+    let [process] = new[..] else {
+        panic!("the page should have a process of its own: {before:?} then {after:?}");
+    };
+    trail.begin();
+    step("its process is lost");
+    kill(*process);
+    let next = || {
+        trail.read();
+        trail.pages(|told| told.step == Step::MadeActive)
+    };
+    spin_for_at_most(&servo_test, limit, || {
+        delegate_of_lost.crashes.get() == 0 || next().is_empty()
+    });
+    let [in_its_place] = next()[..] else {
+        panic!(
+            "a page should have taken the place of the lost one: {:#?}",
+            trail.0
+        );
+    };
+    trail.assert_order((lost, Step::LeftTab), (in_its_place, Step::Woken));
+    trail.assert_order((lost, Step::LeftTab), (in_its_place, Step::MadeActive));
+    trail.assert_pages_wake_in_their_tab();
+
+    // Nothing that these pages did was refused, also while they were left.
+    assert_eq!(trail::refusals(), Vec::<String>::new());
+    assert_eq!(delegate.crashes.get(), 0);
+    step("all is as it should be, and the engine shuts down");
 }
 
 /// Two canvases beside each other, and `show`, which gives each of them an `ImageBitmap`: one of a
@@ -1150,22 +1930,29 @@ fn test_bitmaprenderer_after_an_empty_bitmap_in_one_process() {
 const BITMAPRENDERER_IN_SEVERAL_PROCESSES: &str =
     "test_bitmaprenderer_after_an_empty_bitmap_in_several_processes";
 
-/// Set in the program that [`test_bitmaprenderer_after_an_empty_bitmap_in_several_processes`]
-/// starts.
+/// Set in the program that [`no_image_is_refused`] starts.
 const REFUSALS_ARE_READ_VARIABLE: &str = "SERVO_TEST_REFUSALS_ARE_READ";
 
 /// The same with the process split, and the first process refuses none of the page's images. It
 /// writes a refusal to standard error, so the test runs in a program of its own whose standard
 /// error is a file that is read afterwards.
 fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
+    no_image_is_refused(BITMAPRENDERER_IN_SEVERAL_PROCESSES, || {
+        test_bitmaprenderer_after_an_empty_bitmap(true)
+    });
+}
+
+/// Run `test`, whose name is `name`, in a program of its own, and fail if the first process
+/// refused an image in it.
+fn no_image_is_refused(name: &str, test: fn()) {
     if std::env::var_os(REFUSALS_ARE_READ_VARIABLE).is_some() {
-        return test_bitmaprenderer_after_an_empty_bitmap(true);
+        return test();
     }
 
     let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
     let program = std::env::current_exe().expect("The test program should know its path");
     let status = Command::new(program)
-        .arg(BITMAPRENDERER_IN_SEVERAL_PROCESSES)
+        .arg(name)
         .env(REFUSALS_ARE_READ_VARIABLE, "1")
         .stderr(errors.reopen().expect("The file should open again"))
         .status()
@@ -1181,6 +1968,148 @@ fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
         !written.contains("refused paint::UpdateImages"),
         "An image of an honest page was refused"
     );
+}
+
+/// How many canvases each step of [`test_bitmaprenderer_canvases_that_go`] makes.
+const CANVASES: usize = 100;
+
+/// `fill` gives each canvas a new size and a picture of that size, `make` makes such canvases in a
+/// document, and `run` does some work and then makes the step's name the title.
+const CANVASES_PAGE: &str = "data:text/html,<!DOCTYPE html><title>canvases</title><body><script>\
+    async function fill(canvases, size) {\
+        for (const canvas of canvases) {\
+            canvas.width = canvas.height = size;\
+            const bitmap = await createImageBitmap(new ImageData(size, size));\
+            canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);\
+        }\
+    }\
+    async function make(owner, count, size) {\
+        const canvases = Array.from({ length: count }, () => owner.createElement('canvas'));\
+        await fill(canvases, size);\
+        return canvases;\
+    }\
+    async function run(step, work) {\
+        try { await work(); document.title = step; }\
+        catch (error) { document.title = 'error: ' + error; }\
+    }\
+    </script></body>";
+
+/// Issue #1128: WebRender keeps one picture for each `bitmaprenderer` canvas, and none of a canvas
+/// that was collected or whose page has ended.
+fn test_bitmaprenderer_canvases_that_go(multiprocess: bool) {
+    const LARGE: usize = 100 * 100 * 4;
+    const SMALL: usize = 50 * 50 * 4;
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.dom_testutils_enabled = true;
+        builder.opts(opts).preferences(preferences)
+    });
+    let open = |url: Url, title: &str| {
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(url)
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+    // Wait until the pictures take as many bytes as `wanted` accepts.
+    let wait = |step: &str, wanted: &dyn Fn(usize) -> bool| {
+        let start = Instant::now();
+        loop {
+            let bytes = webrender_bytes(&servo_test, "images");
+            if wanted(bytes) {
+                eprintln!("{step}: WebRender holds {bytes} bytes of images");
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "{step}: WebRender holds {bytes} bytes of images, which is wrong"
+            );
+            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
+        }
+    };
+
+    // A tab that stays: WebRender does not end with the other one.
+    let staying = open(page("staying"), "staying");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    let before = webrender_bytes(&servo_test, "images");
+    // One picture of `size` bytes for each canvas. The allocator may round a size up.
+    let one_for_each = |bytes: usize, size: usize| {
+        let pictures = CANVASES * size;
+        bytes >= before + pictures && bytes < before + pictures + pictures / 4
+    };
+
+    let url = Url::parse(CANVASES_PAGE).expect("The URL of the page should be valid");
+    let tab = open(url, "canvases");
+    let script = |script: &str| {
+        let result = evaluate_javascript(&servo_test, tab.clone(), format!("{script}; 0"));
+        assert_eq!(result, Ok(JSValue::Number(0.0)));
+    };
+    let run = |step: &str, work: &str| {
+        script(&format!("run('{step}', async () => {{ {work} }})"));
+        assert!(
+            wait_for_title(&servo_test, &tab, step),
+            "{step}: the title is {:?}",
+            tab.page_title()
+        );
+    };
+    let make = format!("window.made = await make(document, {CANVASES}, 100)");
+
+    run("made", &make);
+    wait("made", &|bytes| one_for_each(bytes, LARGE));
+
+    // Another size: the new picture takes the place of the old one.
+    run("smaller", "await fill(made, 50)");
+    wait("smaller", &|bytes| one_for_each(bytes, SMALL));
+
+    // All but one are let go. The collector may take a number on the stack for the address of a
+    // canvas, so a few may stay for a while.
+    let few_are_left = |bytes: usize| {
+        script("TestUtils.gc()");
+        bytes < before + CANVASES * SMALL / 10
+    };
+    script("made.length = 1");
+    let one_is_left = |bytes: usize| few_are_left(bytes) && bytes >= before + SMALL;
+    wait("let go", &one_is_left);
+
+    // The canvases of a frame, whose page ends while the page around it stays.
+    let frame = format!(
+        "made.length = 0; \
+         const frame = document.createElement('iframe'); \
+         frame.srcdoc = 'a frame'; \
+         const loaded = new Promise(resolve => frame.onload = resolve); \
+         document.body.append(frame); \
+         await loaded; \
+         frame.contentWindow.made = await make(frame.contentDocument, {CANVASES}, 100)"
+    );
+    run("in a frame", &frame);
+    wait("in a frame", &|bytes| bytes >= before + CANVASES * LARGE);
+    script("document.querySelector('iframe').remove()");
+    wait("the frame was removed", &few_are_left);
+
+    // The tab is closed. The test asks for no collection here.
+    run("made again", &make);
+    wait("made again", &|bytes| bytes >= before + CANVASES * LARGE);
+    drop(tab);
+    wait("the tab was closed", &|bytes| bytes <= before);
+}
+
+fn test_bitmaprenderer_canvases_that_go_in_one_process() {
+    test_bitmaprenderer_canvases_that_go(false);
+}
+
+const CANVASES_THAT_GO_IN_SEVERAL_PROCESSES: &str =
+    "test_bitmaprenderer_canvases_that_go_in_several_processes";
+
+/// The same with the process split, and the first process refuses none of the page's messages
+/// about its images, the last ones of a process that ends included.
+fn test_bitmaprenderer_canvases_that_go_in_several_processes() {
+    no_image_is_refused(CANVASES_THAT_GO_IN_SEVERAL_PROCESSES, || {
+        test_bitmaprenderer_canvases_that_go(true)
+    });
 }
 
 /// What a content process does first: write its process id into the list that the test program

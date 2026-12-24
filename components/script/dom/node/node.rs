@@ -122,6 +122,7 @@ use crate::dom::raredata::NodeRareData;
 use crate::dom::servoparser::html::HtmlSerialize;
 use crate::dom::servoparser::serialize_html_fragment;
 use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::traversal::LightDomNoGcTraversal;
 use crate::dom::types::{CDATASection, KeyboardEvent, ProcessingInstruction};
@@ -206,7 +207,9 @@ bitflags! {
         /// animating image. This flag is never cleared once it is set.
         const HAS_EVER_ANIMATED = 1 << 3;
 
-        // There is one free bit here.
+        /// Whether this is an `<svg>` in [`Document::inline_svg_pictures`], which has to know when
+        /// something in it changes.
+        const HAS_INLINE_SVG_PICTURE = 1 << 4;
 
         /// Whether the style declarations mapped from attributes (presentational hints)
         /// have been resolved already and are up-to-date.
@@ -722,6 +725,44 @@ impl Node {
         )
     }
 
+    /// Whether CSS and script animations of this node run. The elements inside an inline SVG
+    /// have no boxes of their own: they run while the outermost `<svg>` is rendered and none of
+    /// them, up to it, is taken out with `display: none`.
+    pub(crate) fn is_rendered_for_animations(&self, pseudo_element: Option<PseudoElement>) -> bool {
+        if self.is_being_rendered_or_delegates_rendering(pseudo_element) {
+            return true;
+        }
+        if pseudo_element.is_some() {
+            return false;
+        }
+        let Some(element) = self
+            .downcast::<Element>()
+            .filter(|element| *element.namespace() == ns!(svg))
+        else {
+            return false;
+        };
+        let mut current = DomRoot::from_ref(element);
+        while let Some(parent) = current
+            .upcast::<Node>()
+            .GetParentElement()
+            .filter(|parent| *parent.namespace() == ns!(svg))
+        {
+            // Without a style it is below an element with `display: none`.
+            if current
+                .style_without_reflow()
+                .is_none_or(|style| style.get_box().display.is_none())
+            {
+                return false;
+            }
+            current = parent;
+        }
+        // The outermost `<svg>` has a box if it is shown.
+        *current != *element &&
+            current
+                .upcast::<Node>()
+                .is_being_rendered_or_delegates_rendering(None)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#being-rendered>
     pub(crate) fn is_being_rendered(&self, pseudo_element: Option<PseudoElement>) -> bool {
         matches!(
@@ -933,7 +974,8 @@ impl Node {
         // its descendants version, and the document's version. Normally, this will just be
         // the document's version, but we do have to deal with the case where the node has moved
         // document, so may have a higher version count than its owning document.
-        let document = UnrootedDom::upcast::<Node>(self.owner_doc_unrooted(no_gc));
+        let owner_document = self.owner_doc_unrooted(no_gc);
+        let document = owner_document.upcast::<Node>();
         let version = cmp::max(
             self.inclusive_descendants_version(),
             document.inclusive_descendants_version(),
@@ -941,6 +983,11 @@ impl Node {
 
         for node in self.inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No) {
             node.inclusive_descendants_version.set(version);
+            if node.get_flag(NodeFlags::HAS_INLINE_SVG_PICTURE) &&
+                let Some(svg) = node.downcast::<SVGSVGElement>()
+            {
+                owner_document.inline_svg_pictures().note_change(svg);
+            }
         }
         document.inclusive_descendants_version.set(version);
     }

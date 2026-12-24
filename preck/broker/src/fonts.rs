@@ -35,8 +35,9 @@
 use std::sync::Arc;
 
 use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use paint_api::{unused_font_instance_key, unused_font_key};
+use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PainterId;
-use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::Refused;
 use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
@@ -119,17 +120,17 @@ pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Resu
 }
 
 /// What a refused message that waits for an answer is answered with, so that the page goes on.
-/// `Paint` answers a key for a painter that it does not know with the key 0 of that painter's
-/// namespace (it will never render for it); the answer here is the same, and a font that is drawn
-/// with it draws nothing.
+/// `Paint` answers a key for a painter that it does not know with a key of that painter's
+/// namespace that no font has (`unused_font_key`); the answer here is the same, and a font that
+/// is drawn with it draws nothing.
 fn answer_refusal(message: SystemFontServiceMessage) {
     match message {
         SystemFontServiceMessage::GetFontInstance(painter, .., reply) |
         SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
-            let _ = reply.send(FontInstanceKey::new(painter.into(), 0));
+            let _ = reply.send(unused_font_instance_key(painter));
         },
         SystemFontServiceMessage::GetFontKey(painter, reply) => {
-            let _ = reply.send(FontKey::new(painter.into(), 0));
+            let _ = reply.send(unused_font_key(painter));
         },
         SystemFontServiceMessage::GetFontTemplates(.., reply) => {
             let _ = reply.send(Vec::new());
@@ -199,4 +200,48 @@ pub fn rule(
             None
         },
     }
+}
+
+/// Ask `service` for what a `message` that [`rule`] passed asks for, if that is a key under which
+/// the process may then add a font or an instance (`GetFontKey`, `GetFontInstanceKey`): the key is
+/// noted on the record **before** the process has it, so that painting's rule knows it when the
+/// process names it (check 18, #1028). Any other message is given back, to be passed on as it is.
+///
+/// It waits for the service, on the gate's own thread: the service answers one request at a time
+/// in any case, and a thread for each request would need a bound that an honest page could reach.
+///
+/// The instance of a system font (`GetFontInstance`) is not noted: the service adds it to
+/// painting itself, and the process adds and deletes nothing under it.
+pub(crate) fn note_given_key(
+    record: &ProcessRecord,
+    service: &GenericSender<SystemFontServiceMessage>,
+    message: SystemFontServiceMessage,
+) -> Option<SystemFontServiceMessage> {
+    match message {
+        SystemFontServiceMessage::GetFontKey(painter, reply) => {
+            let (sender, receiver) = generic_channel::channel().expect("a channel for a font key");
+            service
+                .send(SystemFontServiceMessage::GetFontKey(painter, sender))
+                .ok()?;
+            // No answer: the service is gone, and dropping `reply` says so.
+            let key = receiver.recv().ok()?;
+            record.hold_font_key(key);
+            let _ = reply.send(key);
+        },
+        SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
+            let (sender, receiver) =
+                generic_channel::channel().expect("a channel for a font instance key");
+            service
+                .send(SystemFontServiceMessage::GetFontInstanceKey(
+                    painter, sender,
+                ))
+                .ok()?;
+            let key = receiver.recv().ok()?;
+            record.hold_font_instance_key(key);
+            let _ = reply.send(key);
+        },
+        message => return Some(message),
+    }
+    record.note_passed(CHANNEL);
+    None
 }

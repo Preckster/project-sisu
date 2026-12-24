@@ -380,21 +380,21 @@ mod tests {
 
     #[test]
     fn every_thing_has_a_name_and_a_specification_that_asks_for_it() {
-        assert_eq!(THINGS.len(), 45);
+        assert_eq!(THINGS.len(), 46);
         for thing in THINGS.iter() {
             assert!(!thing.name.is_empty(), "{}", thing.id);
         }
     }
 
     #[test]
-    fn forty_three_things_have_a_place_in_some_build() {
-        // Thirty settings, four lists and nine lines, buttons and pages (section 3.3).
-        assert_eq!(shown_things().count(), 43);
+    fn forty_four_things_have_a_place_in_some_build() {
+        // Thirty-one settings, four lists and nine lines, buttons and pages (section 3.3).
+        assert_eq!(shown_things().count(), 44);
         assert_eq!(
             shown_things()
                 .filter(|thing| thing.kind == Kind::Setting)
                 .count(),
-            30
+            31
         );
         assert_eq!(
             shown_things()
@@ -405,8 +405,8 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_things_can_send_something_or_tell_a_site_something() {
-        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 18);
+    fn nineteen_things_can_send_something_or_tell_a_site_something() {
+        assert_eq!(shown_things().filter(|thing| thing.can_leave()).count(), 19);
     }
 
     #[test]

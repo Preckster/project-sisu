@@ -20,7 +20,8 @@
 //! * **Sockets:** none can be made or connected. The sound server is no exception: a client of
 //!   it can do far more than play, so decoded sound leaves this process over its channel.
 //! * No new machine code, and no file mapped as code once the lockdown is on: whoever needs a
-//!   library loads it before. A limit on the address space and on the number of threads, no
+//!   library loads it before. A limit on the address space and, where the kernel counts them by
+//!   themselves, on the number of threads, no
 //!   capability in the new namespace, and no descriptor from before but the standard ones (not
 //!   the input) and the channels to the launcher.
 //!
@@ -38,14 +39,11 @@ use std::process::{Command, Stdio};
 use std::{fs, io};
 
 use libc::{c_int, c_long};
-use seccompiler::{
-    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, apply_filter_all_threads,
-};
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter_all_threads};
 
 use crate::kind::ChildKind;
-use crate::linux;
 use crate::lockdown::Lockdown;
+use crate::{allow_list, linux};
 
 const READ_VARIABLE: &str = "PRECK_MEDIA_READ";
 const PATH_RULE_VARIABLE: &str = "PRECK_MEDIA_PATH_RULE";
@@ -143,7 +141,9 @@ impl MediaLockdown {
         self
     }
 
-    /// The limit on the process's threads. The kernel does not apply it to the user `root`.
+    /// The limit on the process's threads. It is set only where the kernel counts them by
+    /// themselves: in a user namespace of its own, from Linux 5.14. The kernel does not apply it
+    /// to the user `root`.
     pub fn max_threads(mut self, threads: u64) -> MediaLockdown {
         self.max_threads = threads;
         self
@@ -260,8 +260,9 @@ impl Lockdown for MediaLockdown {
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
         only_media(kind)?;
         let told = MediaLockdown::from_environment()?;
-        let rule = told.hold_paths_counting_threads()?;
-        told.limit_time_and_size(rule)?;
+        let held = told.hold_listed_paths()?;
+        limit(libc::RLIMIT_AS, told.max_address_space)?;
+        linux::limit_threads(held, told.max_threads)?;
         // Unlike in a content process, a kernel that has no such ban stops the start.
         linux::ban_new_machine_code().map_err(|error| {
             context(
@@ -280,10 +281,7 @@ impl Lockdown for MediaLockdown {
             "preck-lockdown: media process {}: the listed files can be read ({}), nothing can be \
              written; other system calls are refused with EPERM and logged\n",
             std::process::id(),
-            match rule {
-                Rule::MountNamespace => "a mount namespace",
-                Rule::Landlock { .. } => "Landlock",
-            }
+            held.name()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
@@ -317,22 +315,12 @@ impl Held {
     }
 }
 
-/// The rule that came to hold the paths of a media process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Rule {
-    MountNamespace,
-    /// With the number of threads that the user had before the rule.
-    Landlock {
-        threads_of_the_user: u64,
-    },
-}
-
 /// The first half of the lockdown, without the system call filter: for the tests only, to show
 /// that the kernel rule over paths holds by itself.
 #[doc(hidden)]
 pub fn hold_media_paths_only() -> io::Result<()> {
     MediaLockdown::from_environment()?
-        .hold_paths_counting_threads()
+        .hold_listed_paths()
         .map(|_| ())
 }
 
@@ -341,14 +329,11 @@ pub fn hold_media_paths_only() -> io::Result<()> {
 ///
 /// With `own_threads` the list may also hold `/proc/self/task`, the one directory of `/proc` that
 /// is the process's own threads.
-///
-/// `before_landlock` runs when it is Landlock that is to hold the paths, just before it does.
 pub(crate) fn hold_paths(
     kind: ChildKind,
     list: &[PathBuf],
     path_rule: PathRule,
     own_threads: bool,
-    before_landlock: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Held> {
     // A namespace and Landlock hold the thread that asks, and those it starts afterwards.
     let threads = fs::read_dir("/proc/self/task")?.count();
@@ -373,7 +358,6 @@ pub(crate) fn hold_paths(
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
         return Ok(Held::MountNamespace);
     };
-    before_landlock()?;
     restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
         context(
             error,
@@ -385,33 +369,9 @@ pub(crate) fn hold_paths(
 }
 
 impl MediaLockdown {
-    fn hold_paths_counting_threads(&self) -> io::Result<Rule> {
+    fn hold_listed_paths(&self) -> io::Result<Held> {
         let list = self.checked_list()?;
-        let mut threads_of_the_user = 0;
-        let held = hold_paths(ChildKind::Media, &list, self.path_rule, false, || {
-            // Counted now: Landlock takes the list of processes away.
-            threads_of_the_user = self::threads_of_this_user()?;
-            Ok(())
-        })?;
-        Ok(match held {
-            Held::MountNamespace => Rule::MountNamespace,
-            Held::Landlock => Rule::Landlock {
-                threads_of_the_user,
-            },
-        })
-    }
-
-    fn limit_time_and_size(&self, rule: Rule) -> io::Result<()> {
-        limit(libc::RLIMIT_AS, self.max_address_space)?;
-        // In a user namespace of its own the kernel counts this process's threads. Without one it
-        // counts all of the user's, so those that there are now are added.
-        let others = match rule {
-            Rule::MountNamespace => 0,
-            Rule::Landlock {
-                threads_of_the_user,
-            } => threads_of_the_user,
-        };
-        limit(libc::RLIMIT_NPROC, self.max_threads.saturating_add(others))
+        hold_paths(ChildKind::Media, &list, self.path_rule, false)
     }
 }
 
@@ -433,7 +393,7 @@ fn c_string(text: &OsStr) -> io::Result<CString> {
 }
 
 /// Lower a limit to `value`; one that is lower already stays.
-fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Result<()> {
+pub(crate) fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Result<()> {
     let mut old = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -448,30 +408,6 @@ fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Result<()> {
     // SAFETY: `new` is a valid structure.
     check(unsafe { libc::setrlimit(resource, &new) })?;
     Ok(())
-}
-
-fn threads_of_this_user() -> io::Result<u64> {
-    // SAFETY: `getuid` takes no arguments.
-    let user = unsafe { libc::getuid() }.to_string();
-    let mut threads = 0;
-    for entry in fs::read_dir("/proc")? {
-        // A process that has ended meanwhile is left out.
-        let Ok(status) = fs::read_to_string(entry?.path().join("status")) else {
-            continue;
-        };
-        let field = |name: &str| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix(name))
-                .and_then(|rest| rest.split_whitespace().next())
-        };
-        if field("Uid:") == Some(user.as_str()) {
-            threads += field("Threads:")
-                .and_then(|number| number.parse::<u64>().ok())
-                .unwrap_or(0);
-        }
-    }
-    Ok(threads)
 }
 
 /// Put `/dev/null` in the place of every descriptor that is not one of the two outputs or one of
@@ -892,280 +828,7 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
     Ok(())
 }
 
-/// The system calls that are allowed whatever their arguments.
-fn allowed_calls() -> Vec<c_long> {
-    let mut calls = vec![
-        // Reading what is listed; writing to descriptors that there are.
-        libc::SYS_read,
-        libc::SYS_readv,
-        libc::SYS_pread64,
-        libc::SYS_preadv,
-        libc::SYS_write,
-        libc::SYS_writev,
-        libc::SYS_lseek,
-        libc::SYS_close,
-        libc::SYS_close_range,
-        libc::SYS_dup,
-        libc::SYS_dup3,
-        libc::SYS_fstat,
-        libc::SYS_newfstatat,
-        libc::SYS_statx,
-        libc::SYS_statfs,
-        libc::SYS_fstatfs,
-        libc::SYS_faccessat,
-        libc::SYS_faccessat2,
-        libc::SYS_readlinkat,
-        libc::SYS_getdents64,
-        libc::SYS_getcwd,
-        libc::SYS_fadvise64,
-        // Memory (`mmap`, `mprotect` and `memfd_create` have rules of their own).
-        libc::SYS_brk,
-        libc::SYS_munmap,
-        libc::SYS_mremap,
-        libc::SYS_madvise,
-        libc::SYS_ftruncate,
-        libc::SYS_membarrier,
-        // Threads and waiting.
-        libc::SYS_futex,
-        libc::SYS_set_robust_list,
-        libc::SYS_set_tid_address,
-        libc::SYS_rseq,
-        libc::SYS_sched_yield,
-        libc::SYS_sched_getaffinity,
-        libc::SYS_sched_getparam,
-        libc::SYS_sched_getscheduler,
-        libc::SYS_sched_get_priority_max,
-        libc::SYS_sched_get_priority_min,
-        libc::SYS_exit,
-        libc::SYS_exit_group,
-        libc::SYS_nanosleep,
-        libc::SYS_clock_nanosleep,
-        libc::SYS_clock_gettime,
-        libc::SYS_clock_getres,
-        libc::SYS_gettimeofday,
-        libc::SYS_ppoll,
-        libc::SYS_pselect6,
-        libc::SYS_epoll_create1,
-        libc::SYS_epoll_ctl,
-        libc::SYS_epoll_pwait,
-        libc::SYS_epoll_pwait2,
-        libc::SYS_eventfd2,
-        libc::SYS_pipe2,
-        libc::SYS_timerfd_create,
-        libc::SYS_timerfd_settime,
-        libc::SYS_timerfd_gettime,
-        // Signals (`tgkill` has a rule of its own).
-        libc::SYS_rt_sigaction,
-        libc::SYS_rt_sigprocmask,
-        libc::SYS_rt_sigreturn,
-        libc::SYS_rt_sigtimedwait,
-        libc::SYS_sigaltstack,
-        libc::SYS_restart_syscall,
-        // What the process is.
-        libc::SYS_getpid,
-        libc::SYS_getppid,
-        libc::SYS_gettid,
-        libc::SYS_getuid,
-        libc::SYS_geteuid,
-        libc::SYS_getgid,
-        libc::SYS_getegid,
-        libc::SYS_uname,
-        libc::SYS_sysinfo,
-        libc::SYS_getrandom,
-        libc::SYS_getrusage,
-        libc::SYS_getcpu,
-        // Sockets that there are (none can be made or connected; `socketpair` has its own rule).
-        libc::SYS_sendto,
-        libc::SYS_sendmsg,
-        libc::SYS_sendmmsg,
-        libc::SYS_recvfrom,
-        libc::SYS_recvmsg,
-        libc::SYS_recvmmsg,
-        libc::SYS_shutdown,
-        libc::SYS_getsockopt,
-        libc::SYS_setsockopt,
-        libc::SYS_getsockname,
-        libc::SYS_getpeername,
-        // Answered with an error by filters of their own, which win over this one.
-        libc::SYS_clone,
-        libc::SYS_clone3,
-        libc::SYS_openat2,
-    ];
-    // The older calls that x86-64 still has and aarch64 never had.
-    #[cfg(target_arch = "x86_64")]
-    calls.extend([
-        libc::SYS_stat,
-        libc::SYS_lstat,
-        libc::SYS_access,
-        libc::SYS_readlink,
-        libc::SYS_getdents,
-        libc::SYS_dup2,
-        libc::SYS_poll,
-        libc::SYS_select,
-        libc::SYS_epoll_create,
-        libc::SYS_epoll_wait,
-        libc::SYS_pipe,
-        libc::SYS_time,
-        libc::SYS_arch_prctl,
-    ]);
-    calls
-}
-
-/// A condition on argument `argument`: its bits under `mask` are `value`.
-pub(crate) fn masked(argument: u8, mask: u64, value: u64) -> io::Result<SeccompCondition> {
-    SeccompCondition::new(
-        argument,
-        SeccompCmpArgLen::Dword,
-        SeccompCmpOp::MaskedEq(mask),
-        value,
-    )
-    .map_err(linux::invalid)
-}
-
-pub(crate) fn equals(argument: u8, value: u64) -> io::Result<SeccompCondition> {
-    SeccompCondition::new(argument, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, value)
-        .map_err(linux::invalid)
-}
-
-pub(crate) fn rule(conditions: Vec<SeccompCondition>) -> io::Result<SeccompRule> {
-    SeccompRule::new(conditions).map_err(linux::invalid)
-}
-
-fn one_of(argument: u8, values: &[u64]) -> io::Result<Vec<SeccompRule>> {
-    values
-        .iter()
-        .map(|&value| rule(vec![equals(argument, value)?]))
-        .collect()
-}
-
-/// The flags of `clone` that make a new namespace.
-pub(crate) const NAMESPACE_FLAGS: [c_int; 7] = [
-    libc::CLONE_NEWNS,
-    libc::CLONE_NEWCGROUP,
-    libc::CLONE_NEWUTS,
-    libc::CLONE_NEWIPC,
-    libc::CLONE_NEWUSER,
-    libc::CLONE_NEWPID,
-    libc::CLONE_NEWNET,
-];
-
-/// The allow list: each call that is let through, with the conditions on its arguments under
-/// which it is. To be called in the process that the filter is for, whose number is in it.
-pub(crate) fn allowed_rules() -> io::Result<BTreeMap<i64, Vec<SeccompRule>>> {
-    // An empty list of rules allows every call of its number.
-    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = allowed_calls()
-        .into_iter()
-        .map(|call| (call, Vec::new()))
-        .collect();
-    // SAFETY: `getpid` takes no arguments.
-    let own = unsafe { libc::getpid() } as u64;
-
-    // Open to read, and nothing else.
-    let writes =
-        (libc::O_ACCMODE | libc::O_CREAT | libc::O_TRUNC | (libc::O_TMPFILE & !libc::O_DIRECTORY))
-            as u64;
-    rules.insert(libc::SYS_openat, vec![rule(vec![masked(2, writes, 0)?])?]);
-    #[cfg(target_arch = "x86_64")]
-    rules.insert(libc::SYS_open, vec![rule(vec![masked(1, writes, 0)?])?]);
-
-    // No new mapping is executable, whatever it maps: a file in memory that the process wrote,
-    // or was sent, would otherwise be code of its own making, which the ban on new machine code
-    // does not see.
-    rules.insert(
-        libc::SYS_mmap,
-        vec![rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?],
-    );
-    // Never writable and executable at once. That a mapping does not become executable is the
-    // ban's to hold.
-    rules.insert(
-        libc::SYS_mprotect,
-        vec![
-            rule(vec![masked(2, libc::PROT_WRITE as u64, 0)?])?,
-            rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?,
-        ],
-    );
-    // A file in memory that cannot be made a program. The flag does not keep it from being
-    // mapped as code; the rule for `mmap` does.
-    rules.insert(
-        libc::SYS_memfd_create,
-        vec![rule(vec![masked(
-            1,
-            (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
-            libc::MFD_NOEXEC_SEAL as u64,
-        )?])?],
-    );
-
-    // A connected pair, of the two types that cannot be sent to another address.
-    let mut pairs = Vec::new();
-    for socket_type in [libc::SOCK_STREAM, libc::SOCK_SEQPACKET] {
-        pairs.push(rule(vec![
-            equals(0, libc::AF_UNIX as u64)?,
-            masked(1, 0xf, socket_type as u64)?,
-        ])?);
-    }
-    rules.insert(libc::SYS_socketpair, pairs);
-    rules.insert(
-        libc::SYS_fcntl,
-        one_of(
-            1,
-            &[
-                libc::F_DUPFD as u64,
-                libc::F_GETFD as u64,
-                libc::F_SETFD as u64,
-                libc::F_GETFL as u64,
-                libc::F_SETFL as u64,
-                libc::F_DUPFD_CLOEXEC as u64,
-                libc::F_ADD_SEALS as u64,
-                libc::F_GET_SEALS as u64,
-            ],
-        )?,
-    );
-    rules.insert(
-        libc::SYS_ioctl,
-        one_of(
-            1,
-            &[libc::FIONBIO, libc::FIONREAD, libc::FIOCLEX, libc::TCGETS],
-        )?,
-    );
-    rules.insert(
-        libc::SYS_prctl,
-        one_of(
-            0,
-            &[
-                libc::PR_SET_NAME as u64,
-                libc::PR_GET_NAME as u64,
-                libc::PR_SET_VMA as u64,
-            ],
-        )?,
-    );
-
-    // Its own threads, memory and limits, and no other process's.
-    for call in [libc::SYS_tgkill, libc::SYS_process_vm_readv] {
-        rules.insert(call, vec![rule(vec![equals(0, own)?])?]);
-    }
-    let reads_a_limit = || {
-        SeccompCondition::new(2, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0)
-            .map_err(linux::invalid)
-    };
-    rules.insert(
-        libc::SYS_prlimit64,
-        vec![
-            rule(vec![equals(0, 0)?, reads_a_limit()?])?,
-            rule(vec![equals(0, own)?, reads_a_limit()?])?,
-        ],
-    );
-
-    Ok(rules)
-}
-
 fn build_filters() -> io::Result<Vec<BpfProgram>> {
-    let allowing = SeccompFilter::new(
-        allowed_rules()?,
-        SeccompAction::Trap,
-        SeccompAction::Allow,
-        linux::ARCHITECTURE,
-    )
-    .map_err(linux::invalid)?;
     // The C library falls back to `openat`, whose flags the filter can read.
     let without_openat2 = SeccompFilter::new(
         BTreeMap::from([(libc::SYS_openat2, Vec::new())]),
@@ -1175,25 +838,10 @@ fn build_filters() -> io::Result<Vec<BpfProgram>> {
     )
     .map_err(linux::invalid)?;
 
-    // A thread, not a process and not a namespace: any other `clone` is answered with `EPERM`.
-    // It is not trapped, and so not logged: the C library blocks every signal while it starts a
-    // program (`posix_spawn`), and a trap would then end the process.
-    let mut not_a_thread = vec![rule(vec![masked(0, libc::CLONE_THREAD as u64, 0)?])?];
-    for namespace in NAMESPACE_FLAGS {
-        not_a_thread.push(rule(vec![masked(0, namespace as u64, namespace as u64)?])?);
-    }
-    let threads_only = SeccompFilter::new(
-        BTreeMap::from([(libc::SYS_clone, not_a_thread)]),
-        SeccompAction::Allow,
-        SeccompAction::Errno(libc::EPERM as u32),
-        linux::ARCHITECTURE,
-    )
-    .map_err(linux::invalid)?;
-
     let mut programs = linux::keep_the_handler_and_hide_clone3()?;
-    programs.push(threads_only.try_into().map_err(linux::invalid)?);
+    programs.push(allow_list::threads_only()?);
     programs.push(without_openat2.try_into().map_err(linux::invalid)?);
-    programs.push(allowing.try_into().map_err(linux::invalid)?);
+    programs.push(allow_list::filter(allow_list::media_rules()?)?);
     Ok(programs)
 }
 
