@@ -277,11 +277,7 @@ pub fn plan(server: &Server) -> Vec<Step> {
             Expect::Loading(KEEPER_TITLE),
             "a page that uses Escape waits for its picture",
         ),
-        step(
-            key(false, Key::F6),
-            Expect::OnPage,
-            "F6 puts the keyboard on the page",
-        ),
+        // Typing an address moves no keyboard here: it is still on the page.
         step(
             Action::PageEscape,
             Expect::Kept,
@@ -405,7 +401,7 @@ mod tests {
             },
             Facts {
                 field: "never".to_owned(),
-                ..stopped.clone()
+                ..stopped
             },
         ] {
             assert!(!found(Expect::Stopped(PLAIN_TITLE), &wrong, 0), "{wrong:?}");

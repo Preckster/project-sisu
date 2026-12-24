@@ -1983,11 +1983,11 @@ fn test_stop_ends_a_pending_traversal() {
 
     webview.go_back(1);
     slow.wait_for_requests(&servo_test, "/a", 2);
+    // The history has moved to the first entry, while the second page is still shown.
+    spin_for(&servo_test, "the history to move back", || !webview.can_go_back());
     webview.stop();
-    spin_for(&servo_test, "the address of the page shown", || {
-        webview.url() == Some(second.clone())
-    });
-    assert!(webview.can_go_back());
+    spin_for(&servo_test, "the history to return", || webview.can_go_back());
+    assert_eq!(webview.url(), Some(second.clone()));
     assert!(!webview.can_go_forward());
     assert_eq!(
         shown_and_history_length(&servo_test, &webview),
