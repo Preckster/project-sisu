@@ -376,8 +376,9 @@ fn answered(thread: &CoreResourceThread, url: &ServoUrl) -> bool {
 
 /// End the private session of `thread`, tell it to leave, and wait until it has.
 fn retire(thread: &CoreResourceThread) {
-    thread.send(CoreResourceMsg::EndPrivateSession).unwrap();
-    thread.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+    // Sending fails if the thread has left already, on an order that was sent before.
+    let _ = thread.send(CoreResourceMsg::EndPrivateSession);
+    let _ = thread.send(CoreResourceMsg::RetirePrivateSession);
     let start = std::time::Instant::now();
     while thread
         .send(CoreResourceMsg::DeleteCookies(None, None))
