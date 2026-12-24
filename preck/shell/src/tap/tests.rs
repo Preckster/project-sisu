@@ -60,7 +60,7 @@ impl Window {
     }
 
     fn of(mut page: Page) -> Window {
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&page);
         let limits = layout::Limits::new(Size::ZERO, Size::new(200.0, 100.0));
         let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);

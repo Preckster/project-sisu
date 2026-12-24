@@ -1273,6 +1273,7 @@ impl ScriptThread {
         // queue resize events on a child and have those run in the same call to this method, so
         // that needs to be sorted out to fix this.
         let mut painters_generating_frames = FxHashSet::default();
+        let mut updated_documents = Vec::new();
         for pipeline_id in documents_in_order.iter() {
             let Some(document) = self.documents.borrow().find_document(*pipeline_id) else {
                 continue;
@@ -1412,6 +1413,7 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            updated_documents.push(DomRoot::from_ref(&*document));
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
@@ -1421,6 +1423,10 @@ impl ScriptThread {
         if should_generate_frame {
             self.paint_api
                 .generate_frame(painters_generating_frames.into_iter().collect());
+        }
+        // Only now, after the frame is asked for.
+        for document in updated_documents {
+            document.send_rendering_epoch();
         }
 
         // Perform a microtask checkpoint as the specifications says that *update the rendering*
@@ -4652,7 +4658,12 @@ impl ScriptThread {
         };
 
         let url_str = incomplete.load_data.url.as_str();
-        if url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some() {
+        // The page shown for a crash is fetched, whatever the page that crashed was made of:
+        // what is parsed here and now is that page's own content.
+        let is_crash_page = incomplete.load_data.crash.is_some();
+        if !is_crash_page &&
+            (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
@@ -4661,7 +4672,8 @@ impl ScriptThread {
         // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
         // again. A navigation by `location`, a link or a form is fetched: a network error.
         let is_srcdoc = url_str == "about:srcdoc";
-        if is_srcdoc &&
+        if !is_crash_page &&
+            is_srcdoc &&
             incomplete.parent_info.is_some() &&
             (incomplete.load_data.destination == Destination::IFrame ||
                 incomplete.load_data.reload_navigation)
