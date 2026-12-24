@@ -24,7 +24,7 @@ use std::rc::Rc;
 use data_url::DataUrl;
 use flate2::read::GzDecoder;
 use pixels::{MAX_ENTITY_GROWTH, svg_entity_growth};
-use resvg::usvg::roxmltree::{Document, Node, NodeId, ParsingOptions};
+use resvg::usvg::roxmltree::{Attribute, Document, Node, NodeId, ParsingOptions};
 use rustc_hash::{FxHashMap, FxHashSet};
 use simplecss::{
     AttributeOperator, Declaration, DeclarationTokenizer, Element, PseudoClass, StyleSheet,
@@ -62,6 +62,11 @@ const PICTURE_LEVELS: u32 = 20;
 /// What it costs to visit an element once more. At its end `usvg` goes through the whole picture
 /// several times, and through a resource again for each element that has it, also if they share it.
 const VISIT: u64 = 4;
+/// `usvg` keeps a text three times: as it was read, laid out, and as paths. Each has its own copy of a
+/// paint whose coordinates are those of the box of the text.
+const TEXT_COPIES: u64 = 3;
+/// The lines that `text-decoration` can draw. Each is a path of its own, with a paint.
+const TEXT_LINES: [&str; 3] = ["underline", "overline", "line-through"];
 
 /// Attributes that can be long and that no other element inherits.
 const NOT_INHERITED_VALUES: [&str; 13] = [
@@ -339,11 +344,15 @@ enum Property {
     MarkerStart,
     MarkerMid,
     MarkerEnd,
+    TextDecoration,
+    /// `xml:space`
+    Space,
 }
 
 impl Property {
-    const COUNT: usize = 9;
-    const NOT_INHERITED: [Self; 4] = [Self::ClipPath, Self::Mask, Self::Filter, Self::Display];
+    const COUNT: usize = 11;
+    /// These can keep an element from being drawn. No other element inherits them.
+    const HIDING: [Self; 4] = [Self::ClipPath, Self::Mask, Self::Filter, Self::Display];
     const MARKERS: [Self; 3] = [Self::MarkerStart, Self::MarkerMid, Self::MarkerEnd];
 
     fn from_name(name: &str) -> Option<Self> {
@@ -357,10 +366,15 @@ impl Property {
             "marker-start" => Self::MarkerStart,
             "marker-mid" => Self::MarkerMid,
             "marker-end" => Self::MarkerEnd,
+            "text-decoration" => Self::TextDecoration,
+            "space" => Self::Space,
             _ => return None,
         })
     }
 }
+
+/// The fill and the stroke of an element.
+type Paints<'a> = [Option<&'a str>; 2];
 
 /// What an element gets from the place where it is written.
 #[derive(Clone, Default)]
@@ -372,11 +386,17 @@ struct Style<'a> {
     ancestors: u64,
     /// The length of the long values that may be inherited.
     long_values: u64,
+    /// The paints of the lines at a text. They are those of the element that asks for the line.
+    lines: [Option<Paints<'a>>; TEXT_LINES.len()],
 }
 
 impl<'a> Style<'a> {
     fn get(&self, property: Property) -> Option<&'a str> {
         self.values[property as usize].filter(|value| *value != "none")
+    }
+
+    fn paints(&self) -> Paints<'a> {
+        [Property::Fill, Property::Stroke].map(|property| self.get(property))
     }
 
     fn is_hidden(&self) -> bool {
@@ -389,7 +409,7 @@ impl<'a> Style<'a> {
 struct State<'a> {
     in_clip_path: bool,
     /// What `context-fill` and `context-stroke` stand for.
-    context: [Option<&'a str>; 2],
+    context: Paints<'a>,
     /// The `<use>` that this is the content of.
     origin: Option<NodeId>,
 }
@@ -661,10 +681,12 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             has_transform: false,
             ancestors: parent.ancestors + 2,
             long_values: parent.long_values,
+            lines: parent.lines,
         };
-        for property in Property::NOT_INHERITED {
+        for property in Property::HIDING {
             style.values[property as usize] = None;
         }
+        style.values[Property::TextDecoration as usize] = None;
         let mut declared = [None; Property::COUNT];
 
         for attribute in node.attributes() {
@@ -724,6 +746,14 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 Some(("inherit", _)) => style.values[index] = parent.values[index],
                 Some((value, _)) => style.values[index] = Some(value),
                 None => {},
+            }
+        }
+        if let Some(value) = style.get(Property::TextDecoration) {
+            let paints = style.paints();
+            for (name, line) in TEXT_LINES.iter().zip(&mut style.lines) {
+                if value.split(' ').any(|word| word == *name) {
+                    *line = Some(paints);
+                }
             }
         }
         Ok(style)
@@ -806,7 +836,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         state.origin = Some(node.id());
         if place == Place::Drawn && !state.in_clip_path {
             self.take(style.ancestors + style.long_values)?;
-            self.paint(style, &state, depth)?;
+            self.paint(style.paints(), 1, 1, &state, depth)?;
             state.context = Self::context(style, &state);
         }
         let name = link.tag_name().name();
@@ -904,14 +934,11 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
     }
 
     /// The paints that `context-fill` and `context-stroke` stand for inside of this element.
-    fn context(style: &Style<'a>, state: &State<'a>) -> [Option<&'a str>; 2] {
-        [Property::Fill, Property::Stroke].map(|property| {
-            let value = style.get(property)?;
-            match value.trim() {
-                "context-fill" => state.context[0],
-                "context-stroke" => state.context[1],
-                _ => Some(value),
-            }
+    fn context(style: &Style<'a>, state: &State<'a>) -> Paints<'a> {
+        style.paints().map(|value| match value?.trim() {
+            "context-fill" => state.context[0],
+            "context-stroke" => state.context[1],
+            _ => value,
         })
     }
 
@@ -928,7 +955,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         if state.in_clip_path {
             return Ok(());
         }
-        self.paint(style, state, depth)?;
+        self.paint(style.paints(), 1, 1, state, depth)?;
 
         for property in Property::MARKERS {
             let Some(value) = style.get(property) else {
@@ -959,15 +986,24 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         state: &State<'a>,
         depth: u32,
     ) -> Result<()> {
-        let left = self.budget.left.get();
-        let before = self.searches;
+        let before = self.taken();
         self.take(ELEMENT)?;
         self.resource(marker, marker, state, depth)?;
         // It has been counted once. Counting it twice would double it with each marker in a marker.
-        let more = count - 1;
+        self.repeat(before, count - 1)
+    }
+
+    /// To be called before a part that is to be repeated.
+    fn taken(&self) -> (u64, Searches) {
+        (self.budget.left.get(), self.searches)
+    }
+
+    /// Take everything since `before` again, `more` times.
+    fn repeat(&mut self, before: (u64, Searches), more: u64) -> Result<()> {
+        let (left, searches) = before;
         let work = left - self.budget.left.get();
         self.take(work.saturating_mul(more))?;
-        self.searches.combine(&before, |now, before| {
+        self.searches.combine(&searches, |now, before| {
             now.saturating_add((now - before).saturating_mul(more))
         });
         Ok(())
@@ -1150,12 +1186,17 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         Ok(())
     }
 
-    /// Count the fill and the stroke of an element.
-    fn paint(&mut self, style: &Style<'a>, state: &State<'a>, depth: u32) -> Result<()> {
-        for property in [Property::Fill, Property::Stroke] {
-            let Some(value) = style.get(property) else {
-                continue;
-            };
+    /// Count the fill and the stroke of an element that becomes `paths` paths. If `usvg` cannot share
+    /// a paint, it makes `copies` of it for each.
+    fn paint(
+        &mut self,
+        paints: Paints<'a>,
+        paths: u64,
+        copies: u64,
+        state: &State<'a>,
+        depth: u32,
+    ) -> Result<()> {
+        for value in paints.into_iter().flatten() {
             // `usvg` makes a new copy for each shape that takes the paint of its context.
             let (value, is_context) = match value.trim() {
                 "context-fill" => (state.context[0], true),
@@ -1164,10 +1205,29 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             };
             for id in references(value.unwrap_or_default()) {
                 for pattern in self.linked(Some(id), &["pattern"]) {
+                    let mut before = self.taken();
                     self.pattern(pattern, is_context, state, depth)?;
+                    let mut more = paths.saturating_mul(copies) - 1;
+                    if !is_context && self.shared.contains_key(&pattern.id()) {
+                        // It is made only once. The other paths only visit it.
+                        more = paths - 1;
+                        if more > 0 {
+                            before = self.taken();
+                            self.pattern(pattern, is_context, state, depth)?;
+                            more -= 1;
+                        }
+                    }
+                    self.repeat(before, more)?;
                 }
                 for gradient in self.linked(Some(id), &["linearGradient", "radialGradient"]) {
                     self.gradient(gradient, is_context)?;
+                    let more = paths.saturating_mul(copies) - 1;
+                    if more > 0 {
+                        // The first time is more work than the others.
+                        let before = self.taken();
+                        self.gradient(gradient, is_context)?;
+                        self.repeat(before, more - 1)?;
+                    }
                 }
             }
         }
@@ -1228,7 +1288,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             // Stops at the same place are taken out one by one.
             self.take(16 * stops + stops * stops / 32)?;
             let has_radius = chain.iter().all(|link| {
-                link.attribute("r")
+                attribute(*link, "r")
                     .is_none_or(|radius| is_simple_number(radius, true))
             });
             if used_stops >= 2 && has_radius {
@@ -1290,34 +1350,49 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             characters: 0,
             spans: 0,
             path: 0,
+            position: 0,
+            placed_end: 0,
         };
-        self.text_content(node, style, depth, &mut text)?;
+        // `usvg` looks for the paint of a line no further out than here.
+        let mut style = style.clone();
+        let paints = style.paints();
+        for line in style.lines.iter_mut().flatten() {
+            *line = paints;
+        }
+        self.text_content(node, &style, depth, &mut text)?;
         self.end_chunk(&mut text)
     }
 
-    /// Returns the number of characters.
+    /// Begin an element of a text. The numbers in its `x` and `y` are the places of its first
+    /// characters, also of those in the elements inside of it. Returns what to set `placed_end` to
+    /// when the element ends.
+    fn begin_places(&self, node: Node<'a, 'input>, text: &mut Text) -> Result<u64> {
+        let places = accepted_attributes(node)
+            .filter(|attribute| matches!(attribute.name(), "x" | "y"))
+            .map(|attribute| count_numbers(attribute.value()))
+            .max()
+            .unwrap_or(0);
+        if places > 0 {
+            self.end_chunk(text)?;
+        }
+        let outer = text.placed_end;
+        text.placed_end = outer.max(text.position + places);
+        Ok(outer)
+    }
+
     fn text_content(
         &mut self,
         node: Node<'a, 'input>,
         style: &Style<'a>,
         depth: u32,
         text: &mut Text<'_, 'a>,
-    ) -> Result<u64> {
+    ) -> Result<()> {
         self.reach(depth)?;
-        let places = ["x", "y"]
-            .iter()
-            .filter_map(|name| node.attribute(*name))
-            .map(count_numbers)
-            .max()
-            .unwrap_or(0);
-        if places > 0 {
-            self.end_chunk(text)?;
-        }
-        let mut characters = 0;
+        let outer = self.begin_places(node, text)?;
         for child in node.children() {
             self.take(1)?;
             if child.is_text() {
-                characters += self.span(child.text().unwrap_or_default(), style, depth, text)?;
+                self.span(child.text().unwrap_or_default(), style, depth, text)?;
                 continue;
             }
             let name = child.tag_name().name();
@@ -1329,61 +1404,89 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 "tref" => {
                     // `usvg` goes through the whole file to find the element.
                     self.take(self.nodes / 4)?;
-                    if let Some(target) = self.use_target(child) {
+                    let outer = self.begin_places(child, text)?;
+                    let position = text.position;
+                    // Here `xlink:href` goes before `href`.
+                    let link = child
+                        .attribute((XLINK_NAMESPACE, "href"))
+                        .or_else(|| child.attribute("href"));
+                    let target = link.and_then(iri).and_then(|id| self.targets.get(id));
+                    if let Some(target) = target.copied() {
                         for content in target.descendants().filter(|content| content.is_text()) {
                             self.take(1)?;
                             let content = content.text().unwrap_or_default();
-                            characters += self.span(content, &child_style, depth, text)?;
+                            self.span(content, &child_style, depth, text)?;
                         }
                     }
+                    // `usvg` may not take the text. Then what follows has the places.
+                    text.position = position;
+                    text.placed_end = outer;
                 },
+                // `usvg` leaves out one that is deeper inside.
+                "textPath" if node.tag_name().name() != "text" => {},
                 "textPath" => {
                     self.end_chunk(text)?;
                     text.path = self.text_path_length(child);
                     self.take(text.path.saturating_mul(4))?;
-                    characters += self.text_content(child, &child_style, depth + 1, text)?;
+                    self.text_content(child, &child_style, depth + 1, text)?;
                     self.end_chunk(text)?;
                     text.path = 0;
                 },
-                _ => characters += self.text_content(child, &child_style, depth + 1, text)?,
+                _ => self.text_content(child, &child_style, depth + 1, text)?,
             }
         }
-        // Each character that has a place of its own is laid out by itself, with a copy of the style.
-        let work = PLACED_CHARACTER + style.long_values + 4 * text.path;
-        self.take(places.min(characters).saturating_mul(work))?;
-        Ok(characters)
+        text.placed_end = outer;
+        Ok(())
     }
 
-    /// Count a piece of text with one style. Returns the number of its characters.
+    /// Count a piece of text with one style.
     fn span(
         &mut self,
         content: &str,
         style: &Style<'a>,
         depth: u32,
         text: &mut Text<'_, 'a>,
-    ) -> Result<u64> {
+    ) -> Result<()> {
         // Each level of the text counts its characters.
         self.take(content.len() as u64 * (1 + u64::from(depth) / 8))?;
+        let keeps_spaces = style.get(Property::Space) == Some("preserve");
         let mut characters = 0;
+        let mut spaces = 0;
+        let mut pictures = 0;
         let mut was_space = false;
         for character in content.chars() {
             let is_space = character.is_ascii_whitespace();
-            if !is_space || !was_space {
+            if !is_space || !was_space || keeps_spaces {
                 characters += 1;
+                spaces += u64::from(is_space);
+                pictures += u64::from(can_be_picture(character));
             }
             was_space = is_space;
         }
-        if text.place == Place::Drawn && characters > 0 {
-            self.take(ELEMENT + 2 * style.ancestors + style.long_values)?;
-            if !text.state.in_clip_path {
-                self.paint(style, text.state, depth)?;
-            }
-            // A character can be a picture of its own. Otherwise a span is a path or a few.
-            self.visit(characters + 2);
-            text.characters += characters;
-            text.spans += 1;
+        let placed = characters.min(text.placed_end.saturating_sub(text.position));
+        // `usvg` may leave out a space, and then the next character has its place.
+        text.position += characters - spaces;
+        if text.place != Place::Drawn || characters == 0 {
+            return Ok(());
         }
-        Ok(characters)
+
+        self.take(ELEMENT + 2 * style.ancestors + style.long_values)?;
+        let lines = style.lines.iter().flatten().count() as u64;
+        // Each character that has a place of its own is laid out by itself, with a copy of the style.
+        let work = PLACED_CHARACTER + style.long_values + 4 * text.path + lines * ELEMENT;
+        self.take(placed.saturating_mul(work))?;
+        // It is a path of its own too, and so is what stands between two pictures.
+        let paths = placed.max(1) + pictures;
+        if !text.state.in_clip_path {
+            for paints in [style.paints()].into_iter().chain(style.lines.into_iter().flatten()) {
+                self.paint(paints, paths, TEXT_COPIES, text.state, depth)?;
+            }
+        }
+        // A character can be a picture of its own. Otherwise a span is a path or a few.
+        self.visit(characters + 2 + lines * paths);
+        text.characters += characters;
+        text.spans += 1;
+        Ok(())
     }
 
     /// `usvg` lays out the whole of a chunk again for each style in it, and goes through all its
@@ -1402,7 +1505,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         linked
             .into_iter()
             .chain([node])
-            .flat_map(|node| ["d", "points", "path"].map(|name| node.attribute(name)))
+            .flat_map(|node| ["d", "points", "path"].map(|name| attribute(node, name)))
             .map(|data| data.map_or(0, str::len) as u64)
             .sum()
     }
@@ -1433,6 +1536,10 @@ struct Text<'s, 'a> {
     spans: u64,
     /// The length of the data of the path that the text is put on.
     path: u64,
+    /// How many characters there were, without the spaces.
+    position: u64,
+    /// The characters before this one have places of their own.
+    placed_end: u64,
 }
 
 /// An element whose selectors are matched. A selector can go through the ancestors again and again,
@@ -1497,6 +1604,34 @@ fn is_shape(name: &str) -> bool {
     )
 }
 
+/// The attributes that `usvg` reads. It leaves out those with a namespace that it does not know.
+fn accepted_attributes<'a, 'input: 'a>(
+    node: Node<'a, 'input>,
+) -> impl Iterator<Item = Attribute<'a, 'input>> {
+    node.attributes().filter(|attribute| {
+        matches!(
+            attribute.namespace(),
+            None | Some(SVG_NAMESPACE | XLINK_NAMESPACE | XML_NAMESPACE)
+        )
+    })
+}
+
+/// The value of an attribute as `usvg` finds it. `Node::attribute` takes the first with the name, also
+/// if its namespace is another one.
+fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    accepted_attributes(node)
+        .find(|attribute| attribute.name() == name)
+        .map(|attribute| attribute.value())
+}
+
+/// Whether a font may have a picture for a character, and not an outline. These are the emoji, and
+/// the characters that emoji are put together from.
+fn can_be_picture(character: char) -> bool {
+    matches!(character,
+        '#' | '*' | '0'..='9' | '\u{a9}' | '\u{ae}' | '\u{200d}'..='\u{2bff}' |
+        '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..)
+}
+
 /// `href`, or `xlink:href` if there is none.
 fn href<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     let with_namespace = |namespace: Option<&str>| {
@@ -1532,7 +1667,7 @@ fn references(value: &str) -> impl Iterator<Item = &str> {
 fn has_user_space(chain: &[Node], name: &str, default: bool) -> bool {
     let mut values = chain
         .iter()
-        .filter_map(|node| node.attribute(name))
+        .filter_map(|node| attribute(*node, name))
         .peekable();
     if values.peek().is_none() {
         return default;
@@ -1546,12 +1681,12 @@ fn is_filter_part_sure(part: Node) -> bool {
         "feGaussianBlur" | "feOffset" | "feColorMatrix" | "feFlood" | "feBlend"
     ) && ["x", "y", "width", "height"]
         .iter()
-        .all(|name| part.attribute(*name).is_none())
+        .all(|name| attribute(part, name).is_none())
 }
 
 /// Whether nothing can keep `usvg` from drawing an element whose own content is good.
 fn is_plain(node: Node, style: &Style) -> bool {
-    Property::NOT_INHERITED
+    Property::HIDING
         .into_iter()
         .all(|property| style.values[property as usize].is_none()) &&
         !style.has_transform &&
@@ -1566,7 +1701,7 @@ fn is_plain(node: Node, style: &Style) -> bool {
 /// Whether a shape surely has a path. If one in a resource has, `usvg` keeps the resource. If not,
 /// it makes the resource again for the next shape that refers to it.
 fn is_shape_sure(node: Node) -> bool {
-    let is_number = |name: &str, is_needed: bool| match node.attribute(name) {
+    let is_number = |name: &str, is_needed: bool| match attribute(node, name) {
         Some(value) => is_simple_number(value, is_needed),
         None => !is_needed,
     };
@@ -1579,9 +1714,8 @@ fn is_shape_sure(node: Node) -> bool {
                     .all(|name| is_number(name, false))
         },
         "circle" => is_number("r", true) && is_number("cx", false) && is_number("cy", false),
-        "path" => node.attribute("d").is_some_and(is_path_sure),
-        "polygon" | "polyline" => node
-            .attribute("points")
+        "path" => attribute(node, "d").is_some_and(is_path_sure),
+        "polygon" | "polyline" => attribute(node, "points")
             .is_some_and(|points| take_numbers(points, 4).is_some() && has_small_numbers(points)),
         _ => false,
     }
@@ -1682,11 +1816,10 @@ fn count_numbers(value: &str) -> u64 {
 /// How many corners the path of a shape has, at most.
 fn corners(node: Node) -> u64 {
     if node.tag_name().name() != "path" {
-        return node
-            .attribute("points")
+        return attribute(node, "points")
             .map_or(16, |points| 1 + count_numbers(points) / 2);
     }
-    let data = node.attribute("d").unwrap_or_default();
+    let data = attribute(node, "d").unwrap_or_default();
     let is_command = |byte: &u8| byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E');
     let mut corners = 1;
     let mut rest = data;
@@ -2210,6 +2343,244 @@ mod test {
         let long = |length: usize| is_refused("", &format!("<text>{}</text>", "a".repeat(length)));
         assert!(!long(20_000));
         assert!(long(120_000));
+    }
+
+    /// A pattern with a long path. It can be shared if it has the coordinates of the picture.
+    fn long_pattern(is_shared: bool) -> String {
+        let units = if is_shared { USER_SPACE } else { "" };
+        format!(
+            r#"<pattern id="a" {units}><path d="{}"/></pattern>"#,
+            long_path(10_000)
+        )
+    }
+
+    /// How often the long path of a pattern is taken for this content.
+    fn times_painted(content: &str) -> u64 {
+        let pattern = |content: &str| work(&long_pattern(false), content) - work("", content);
+        (pattern(content) - pattern("")) / 20_000
+    }
+
+    #[test]
+    fn a_paint_is_copied_for_each_character_with_a_place() {
+        let text = |attributes: &str, content: &str| {
+            times_painted(&format!(
+                r#"<text fill="url(#a)" {attributes}>{content}</text>"#
+            ))
+        };
+        // Three copies for each path.
+        assert_eq!(text("", "abcdef"), 3);
+        assert_eq!(text(r#"x="1""#, "abcdef"), 3);
+        assert_eq!(text(r#"x="1 2 3 4""#, "abcdef"), 12);
+        assert_eq!(text(r#"y="1 2 3 4" x="1""#, "abcdef"), 12);
+        assert_eq!(text(r#"x="1 2 3 4""#, "ab"), 6);
+        // The places are also for the characters in the elements inside, but only so many.
+        let spans = "<tspan>abc</tspan>".repeat(3);
+        assert_eq!(text(r#"x="1 2 3 4""#, &spans), 3 * (3 + 1 + 1));
+        // They end with their element.
+        let first = r#"<tspan x="1 2 3 4 5 6">ab</tspan><tspan>abcd</tspan>"#;
+        assert_eq!(text("", first), 3 * (2 + 1));
+        // What `usvg` may leave out takes no place away from what follows.
+        for left_out in [
+            "<tspan> </tspan>",
+            r##"<tref href="#none"/><tref href="#b"/>"##,
+            r#"<tspan><textPath path="M0 0h1">a</textPath></tspan>"#,
+        ] {
+            let content = format!(r#"{left_out}<tspan fill="url(#a)">bcde</tspan>"#);
+            let content =
+                format!(r#"<foo id="b">a</foo><text x="1 2 3 4">{content}</text>"#);
+            assert_eq!(times_painted(&content), 12, "{left_out}");
+        }
+        assert_eq!(times_painted(r#"<text stroke="url(#a)" x="1 2">ab</text>"#), 6);
+    }
+
+    #[test]
+    fn a_shared_paint_is_made_once_for_a_text() {
+        let text = |places: usize| {
+            format!(
+                r#"<text fill="url(#a)" x="{}">{}</text>"#,
+                "1 ".repeat(places),
+                "a".repeat(places)
+            )
+        };
+        let painted = |places| work(&long_pattern(true), &text(places)) - work("", &text(places));
+        // It is read once and made once.
+        assert!(painted(100) < 3 * 20_000);
+        assert!(painted(100) > painted(1));
+        // But a shape that takes it from its context gets a copy.
+        let defs = format!(
+            r#"{}<text id="b" fill="context-fill">a</text>"#,
+            long_pattern(true)
+        );
+        let used = |paint: &str| work(&defs, &format!(r##"<use href="#b" {paint}/>"##));
+        assert!(used(r#"fill="url(#a)""#) > used("") + 3 * 20_000);
+    }
+
+    #[test]
+    fn shared_patterns_in_texts_multiply() {
+        let nested = |levels: usize, attributes: &str| {
+            let shape = r#"<rect width="9" height="9"/>"#;
+            let patterns: String = (1..=levels)
+                .map(|level| {
+                    let below = level - 1;
+                    format!(
+                        r#"<pattern id="l{level}" {USER_SPACE}>{shape}
+                        <text {attributes} fill="url(#l{below})">ab</text></pattern>"#
+                    )
+                })
+                .collect();
+            is_refused(
+                &format!(r#"<pattern id="l0" {USER_SPACE}>{shape}</pattern>{patterns}"#),
+                &format!(r#"<rect width="9" height="9" fill="url(#l{levels})"/>"#),
+            )
+        };
+        assert!(!nested(30, r#"x="1""#));
+        for attributes in [r#"x="1 9""#, r#"y="1 9""#, r#"text-decoration="underline""#] {
+            assert!(!nested(8, attributes), "{attributes}");
+            assert!(nested(30, attributes), "{attributes}");
+        }
+    }
+
+    #[test]
+    fn a_line_at_a_text_has_the_paint_of_the_element_that_asks_for_it() {
+        let paint = r#"fill="url(#a)""#;
+        for (content, expected) in [
+            (format!(r#"<text {paint}>a</text>"#), 1),
+            (format!(r#"<text {paint} text-decoration="none">a</text>"#), 1),
+            (format!(r#"<text {paint} text-decoration="underline">a</text>"#), 2),
+            (
+                format!(r#"<text {paint} text-decoration="underline overline line-through">a</text>"#),
+                4,
+            ),
+            (format!(r#"<text {paint} style="text-decoration:overline">a</text>"#), 2),
+            // Only the line has the pattern.
+            (
+                format!(
+                    r#"<text {paint} text-decoration="underline"><tspan fill="red">a</tspan></text>"#
+                ),
+                1,
+            ),
+            (
+                format!(
+                    r#"<text><tspan {paint} text-decoration="line-through"><tspan fill="red"
+                    text-decoration="none">a</tspan></tspan></text>"#
+                ),
+                1,
+            ),
+            // From outside of the text, it has the paint of the text.
+            (
+                format!(r#"<g text-decoration="underline"><text {paint}>a</text></g>"#),
+                2,
+            ),
+            (
+                format!(
+                    r#"<g text-decoration="underline"><text {paint}><tspan fill="red">a</tspan></text></g>"#
+                ),
+                1,
+            ),
+            (
+                format!(
+                    r#"<g {paint} text-decoration="underline"><text fill="red">a</text></g>"#
+                ),
+                0,
+            ),
+        ] {
+            assert_eq!(times_painted(&content), 3 * expected, "{content}");
+        }
+        // Drawing programs write this at shapes too. They can still be shared.
+        let defs = format!(
+            r#"<clipPath id="a"><path style="text-decoration:none" d="{}"/></clipPath>"#,
+            long_path(10_000)
+        );
+        assert!(!is_repeated(&defs, r#"<g clip-path="url(#a)"/>"#));
+    }
+
+    #[test]
+    fn a_picture_in_a_text_divides_it() {
+        let text = |content: &str| {
+            times_painted(&format!(r#"<text fill="url(#a)">{content}</text>"#))
+        };
+        assert_eq!(text("a\u{1f600}b\u{1f600}c"), 3 * 3);
+        assert_eq!(text("a\u{4e00}b\u{4e00}c"), 3);
+    }
+
+    #[test]
+    fn a_long_gradient_is_copied_for_each_character_with_a_place() {
+        let defs = format!(
+            r#"<linearGradient id="a">{}</linearGradient>"#,
+            r#"<stop offset="0"/>"#.repeat(1_000)
+        );
+        let text = |places: usize| {
+            format!(
+                r#"<text fill="url(#a)" x="{}">{}</text>"#,
+                "1 ".repeat(places),
+                "a".repeat(100)
+            )
+        };
+        let painted = |places| work(&defs, &text(places)) - work("", &text(places));
+        assert!(painted(100) > painted(1) + 99 * 3 * 2_000);
+        assert!(painted(100) < painted(1) + 100 * 3 * 2_500);
+    }
+
+    #[test]
+    fn a_long_value_is_copied_for_each_character_with_a_place() {
+        // The places are on the text, and the value is on the element inside.
+        let text = |places: usize| {
+            work(
+                "",
+                &format!(
+                    r#"<text x="{}"><tspan font-family="{}">{}</tspan></text>"#,
+                    "1 ".repeat(places),
+                    "a".repeat(10_000),
+                    "a".repeat(100)
+                ),
+            )
+        };
+        assert!(text(100) > text(1) + 99 * 10_000);
+    }
+
+    #[test]
+    fn spaces_count_if_they_are_kept() {
+        let text = |space: &str| {
+            let spaces = " ".repeat(120_000);
+            is_refused("", &format!(r#"<g {space}><text>a{spaces}a</text></g>"#))
+        };
+        assert!(!text(""));
+        assert!(!text(r#"xml:space="default""#));
+        assert!(text(r#"xml:space="preserve""#));
+    }
+
+    #[test]
+    fn a_tref_takes_the_xlink_address_first() {
+        let defs = format!(
+            r#"<text id="a">{}</text><text id="b">b</text>"#,
+            "a".repeat(10_000)
+        );
+        let text = |attributes: &str| work(&defs, &format!("<text><tref {attributes}/></text>"));
+        assert!(text(r##"href="#b" xlink:href="#a""##) > 10_000 * CHARACTER);
+        assert!(text(r##"href="#a""##) > 10_000 * CHARACTER);
+        assert!(text(r##"href="#a" xlink:href="#b""##) < 10_000 * CHARACTER);
+    }
+
+    #[test]
+    fn an_attribute_with_another_namespace_is_not_read() {
+        let clip_path = |attributes: &str| {
+            let defs = format!(
+                r#"<clipPath id="a" xmlns:z="z" xmlns:s="{SVG_NAMESPACE}" {attributes}>
+                    <path d="{}"/></clipPath>"#,
+                long_path(10_000)
+            );
+            is_repeated(&defs, r#"<g clip-path="url(#a)"/>"#)
+        };
+        let shared = r#"clipPathUnits="userSpaceOnUse""#;
+        let not_shared = r#"clipPathUnits="objectBoundingBox""#;
+        assert!(!clip_path(shared));
+        assert!(clip_path(&format!("z:{shared} {not_shared}")));
+        assert!(!clip_path(&format!("z:{not_shared} {shared}")));
+        // That of SVG is as good as none.
+        assert!(clip_path(&format!("s:{not_shared}")));
+        // The places of a text.
+        let text = r#"<text fill="url(#a)" xmlns:z="z" z:x="1" x="1 2 3">abc</text>"#;
+        assert_eq!(times_painted(text), 9);
     }
 
     #[test]

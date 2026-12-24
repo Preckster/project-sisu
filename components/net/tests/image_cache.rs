@@ -882,6 +882,17 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
             ),
         ),
         (
+            "a pattern of a text",
+            svg(
+                &format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#),
+                &format!(
+                    r#"<text fill="url(#c)" x="{}">{}</text>"#,
+                    "1 ".repeat(5_000),
+                    "a".repeat(5_000)
+                ),
+            ),
+        ),
+        (
             "a marker",
             svg(
                 &format!(r#"<marker id="c">{path}</marker>"#),
