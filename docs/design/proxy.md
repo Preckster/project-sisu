@@ -100,9 +100,12 @@ The same holds for the window's own settings file. **A file that is there and ca
 
 **Where it is.** Windows downloads the list by itself and keeps it in the registry: the binary value `DisallowedCertEncodedCtl` of `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate` ([Microsoft, Certificates and trust management](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/certificate-trust)). It is read there without the network. Reading needs no administrator: the keys below `HKEY_LOCAL_MACHINE\SOFTWARE` are readable by every user unless a permission was changed. The browser downloads nothing for it, and asks Windows for nothing that would make Windows download it.
 
-**By what it names a certificate.** By the **key**: each entry is the MD5 hash of the content of `subjectPublicKey` (the list says `szOID_DISALLOWED_HASH`, 1.3.6.1.4.1.311.10.11.15). This was checked against the certificates that Microsoft publishes beside the list (`disallowedcert.sst`, December 2026). So a listed key is refused wherever it is met: as the server's certificate, as one that the server sends, and as a root (built in, the system's or the person's), whatever certificate carries it.
+**By what it names a certificate.** The list says `szOID_DISALLOWED_HASH` (1.3.6.1.4.1.311.10.11.15), and its entries are of two kinds, told apart by their length. This was checked against the certificates that Microsoft publishes beside the list (`disallowedcert.sst`, December 2026):
 
-**What is checked before it is used.** It is a signed trust list (PKCS #7). Its signature must be good, and the certificate of its signer must be for signing such lists (1.3.6.1.4.1.311.10.3.9) and lead to a Microsoft root that the system trusts. The chain is judged at the time the list says it was made, because the signer's certificate is valid for a year or so, and it is built from the list and the system's stores only. The list must say that it is the list of distrusted certificates (1.3.6.1.4.1.311.10.3.30) and name them by the hash above.
+* Most (90 of 96) name a **key**: the MD5 hash (16 bytes) of the content of `subjectPublicKey`. A listed key is refused wherever it is met: as the server's certificate, as one that the server sends, and as a root (built in, the system's or the person's), whatever certificate carries it.
+* The others (6, all SHA-384) name **one certificate**: the hash of its signed part, made with the hash of its signature. Lengths of SHA-1 and SHA-2 hashes (20, 32, 48 and 64 bytes) are read so. Such a certificate is refused as the server's, as one that the server sends and as a root of the system's or the person's; another certificate with the same key is not. A built-in root is held without its certificate and cannot be matched this way; none of the six is one.
+
+**What is checked before it is used.** It is a signed trust list (PKCS #7). Its signature must be good, and the certificate of its signer must be for signing such lists (1.3.6.1.4.1.311.10.3.9) and lead to a Microsoft root that the system trusts. The chain is judged at the time the list says it was made, because the signer's certificate is valid for a year or so, and it is built from the list and the system's stores only. The list must say that it is the list of distrusted certificates (1.3.6.1.4.1.311.10.3.30) and name them by the hashes above.
 
 **Missing, old, broken.**
 
@@ -110,7 +113,7 @@ The same holds for the window's own settings file. **A file that is there and ca
 | --- | --- |
 | Missing (a new installation that was never online, or the download switched off) | Nothing is distrusted by it; the `Disallowed` store still holds. Refusing everything would stop such a computer for good |
 | Old | Used, however old. What was distrusted stays distrusted, and the browser does not fetch a newer one |
-| There and broken: cannot be read, not such a list, a bad signature, a signer that is not trusted, a way of naming certificates that is not known | Every certificate is refused while the connection is not direct (XP3), and the log says why. Without a proxy the system's own check is used, as before |
+| There and broken: cannot be read, not such a list, a bad signature, a signer that is not trusted, a way of naming certificates that is not known, an entry of another length | Every certificate is refused while the connection is not direct (XP3), and the log says why. Without a proxy the system's own check is used, as before |
 
 The list is read once in a run, like the system's roots.
 

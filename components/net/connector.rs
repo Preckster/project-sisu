@@ -29,6 +29,8 @@ use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use servo_config::pref;
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
@@ -449,11 +451,15 @@ pub struct Distrusted {
     /// such a list: elsewhere there is no way to compare them, and a certificate that would have
     /// to be compared with one counts as listed.
     pub keys: HashSet<[u8; 16]>,
+    /// Single certificates, each named by the SHA-1 or SHA-2 hash of its signed part. Only the
+    /// list of Windows names any. A built-in root, held without a certificate, cannot be matched.
+    pub signed_parts: HashSet<Vec<u8>>,
 }
 
 /// What this system distrusts, read locally without using the network. On Windows this is the
 /// `Disallowed` store of the user, which includes those of the machine and of its administrator,
-/// and the list of keys that Windows has downloaded from Microsoft (see [`crate::distrust_list`]).
+/// and the list of hashes that Windows has downloaded from Microsoft (see
+/// [`crate::distrust_list`]).
 /// An expired certificate, or one that is not for servers, counts too. `None` if either is there
 /// and cannot be read: no certificate is accepted then.
 #[cfg(windows)]
@@ -473,21 +479,25 @@ pub fn local_distrusted() -> Option<Distrusted> {
         .certs()
         .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
         .collect();
-    let keys = downloaded_keys(downloaded_list(), Signer::Microsoft)?;
-    Some(Distrusted { certificates, keys })
+    let listed = downloaded_hashes(downloaded_list(), Signer::Microsoft)?;
+    Some(Distrusted {
+        certificates,
+        keys: listed.keys,
+        signed_parts: listed.signed_parts,
+    })
 }
 
-/// The keys of the downloaded list, from what reading it gave. A system that has not downloaded
+/// The hashes of the downloaded list, from what reading it gave. A system that has not downloaded
 /// one yet distrusts nothing by it; a list that cannot be read or checked gives `None`.
 #[cfg(windows)]
-pub fn downloaded_keys(
+pub fn downloaded_hashes(
     list: io::Result<Option<Vec<u8>>>,
     signer: crate::distrust_list::Signer,
-) -> Option<HashSet<[u8; 16]>> {
+) -> Option<crate::distrust_list::Listed> {
     let problem = match list {
-        Ok(None) => return Some(HashSet::new()),
-        Ok(Some(list)) => match crate::distrust_list::listed_keys(&list, signer) {
-            Ok(keys) => return Some(keys),
+        Ok(None) => return Some(Default::default()),
+        Ok(Some(list)) => match crate::distrust_list::listed_hashes(&list, signer) {
+            Ok(listed) => return Some(listed),
             Err(problem) => problem.to_owned(),
         },
         Err(error) => error.to_string(),
@@ -528,12 +538,21 @@ fn signed_part(certificate: &[u8]) -> &[u8] {
         .map_or(certificate, |(signed, _)| signed)
 }
 
-/// Whether `certificate` is one of the `distrusted` ones. Only the signed parts are compared: the
-/// rest can be changed without a key (an ECDSA signature has a second valid form), and the
-/// certificate stays as good as before.
-fn is_distrusted(certificate: &[u8], distrusted: &[CertificateDer<'static>]) -> bool {
+/// Whether `certificate` is one of the `distrusted` ones, or its signed part has a listed hash.
+/// Only the signed parts are compared: the rest can be changed without a key (an ECDSA signature
+/// has a second valid form), and the certificate stays as good as before.
+fn is_distrusted(certificate: &[u8], distrusted: &Distrusted) -> bool {
     let signed = signed_part(certificate);
-    distrusted.iter().any(|other| signed_part(other) == signed)
+    let hashes = &distrusted.signed_parts;
+    distrusted
+        .certificates
+        .iter()
+        .any(|other| signed_part(other) == signed) ||
+        (!hashes.is_empty() &&
+            (hashes.contains(&Sha1::digest(signed)[..]) ||
+                hashes.contains(&Sha256::digest(signed)[..]) ||
+                hashes.contains(&Sha384::digest(signed)[..]) ||
+                hashes.contains(&Sha512::digest(signed)[..])))
 }
 
 /// The MD5 hash, by which the list of Windows names a key.
@@ -599,10 +618,7 @@ pub fn trusted_roots(
     added: Vec<CertificateDer<'static>>,
     distrusted: &Distrusted,
 ) -> rustls::RootCertStore {
-    let Distrusted {
-        certificates: distrusted,
-        keys: listed,
-    } = distrusted;
+    let listed = &distrusted.keys;
     let mut root_store =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // A system's store may hold certificates that cannot be a root here; they are left out.
@@ -618,7 +634,7 @@ pub fn trusted_roots(
     }
     // A built-in root is held as a name and a key, not as a certificate, so it is matched by
     // those.
-    let keys = distrusted_keys(distrusted);
+    let keys = distrusted_keys(&distrusted.certificates);
     // A listed key is distrusted wherever it is met.
     root_store.roots.retain(|root| {
         !has_name_and_key(root, &keys) && !is_listed_key(&root.subject_public_key_info, listed)
@@ -671,16 +687,13 @@ impl ServerCertVerifier for RootsVerifier {
                 "The system's distrusted certificates could not be read".into(),
             ));
         };
-        let Distrusted {
-            certificates: distrusted,
-            keys: listed,
-        } = distrusted;
+        let listed = &distrusted.keys;
         if is_distrusted(end_entity, distrusted) || has_listed_key(end_entity, listed) {
             return Err(rustls::CertificateError::Revoked.into());
         }
         // Without the distrusted ones, no path that is found can hold one. A distrusted key
         // that another authority has certified as well is left out too.
-        let keys = distrusted_keys(distrusted);
+        let keys = distrusted_keys(&distrusted.certificates);
         let intermediates: Vec<_> = intermediates
             .iter()
             .filter(|certificate| {

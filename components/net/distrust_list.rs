@@ -8,8 +8,9 @@
 //! `docs/design/proxy.md`). Windows downloads it on its own and stores it in the registry, where
 //! every user can read it; nothing here uses the network.
 //!
-//! The list is a signed certificate trust list (CTL, PKCS #7). It names each certificate by the
-//! MD5 hash of its public key: the content of `subjectPublicKey`.
+//! The list is a signed certificate trust list (CTL, PKCS #7). It names most certificates by the
+//! MD5 hash of their public key (the content of `subjectPublicKey`), and single certificates by the
+//! hash of their signed part, made with the hash of their signature.
 
 // The registry and the trust list are read through the system's own functions.
 #![expect(unsafe_code)]
@@ -123,9 +124,18 @@ impl Drop for Ctl {
     }
 }
 
-/// The key hashes that `list` names, if it is a list of distrusted certificates with a good
-/// signature under `signer`.
-pub fn listed_keys(list: &[u8], signer: Signer) -> Result<HashSet<[u8; 16]>, &'static str> {
+/// What a list names.
+#[derive(Debug, Default, PartialEq)]
+pub struct Listed {
+    /// MD5 hashes of the content of `subjectPublicKey`.
+    pub keys: HashSet<[u8; 16]>,
+    /// SHA-1 or SHA-2 hashes of the signed part of single certificates.
+    pub signed_parts: HashSet<Vec<u8>>,
+}
+
+/// The hashes that `list` names, if it is a list of distrusted certificates with a good signature
+/// under `signer`.
+pub fn listed_hashes(list: &[u8], signer: Signer) -> Result<Listed, &'static str> {
     let length = u32::try_from(list.len()).map_err(|_| "it is too long")?;
     // SAFETY: `list` holds `length` bytes.
     let context = unsafe {
@@ -160,16 +170,22 @@ pub fn listed_keys(list: &[u8], signer: Signer) -> Result<HashSet<[u8; 16]>, &'s
         {
             return Err("it names certificates in a way that is not known");
         }
-        slice_of(info.rgCTLEntry, info.cCTLEntry)
-            .iter()
-            .map(|entry| {
-                <[u8; 16]>::try_from(slice_of(
-                    entry.SubjectIdentifier.pbData,
-                    entry.SubjectIdentifier.cbData,
-                ))
-                .map_err(|_| "it holds an entry that is not a key hash")
-            })
-            .collect()
+        let mut listed = Listed::default();
+        for entry in slice_of(info.rgCTLEntry, info.cCTLEntry) {
+            let hash = slice_of(
+                entry.SubjectIdentifier.pbData,
+                entry.SubjectIdentifier.cbData,
+            );
+            // The length tells which hash it is.
+            match hash.len() {
+                16 => listed.keys.extend(<[u8; 16]>::try_from(hash)),
+                20 | 32 | 48 | 64 => {
+                    listed.signed_parts.insert(hash.to_vec());
+                },
+                _ => return Err("it holds an entry that is not a hash of a known length"),
+            }
+        }
+        Ok(listed)
     }
 }
 

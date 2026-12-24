@@ -65,6 +65,77 @@ fn distrust(certificates: Vec<CertificateDer<'static>>) -> Distrusted {
     }
 }
 
+// SHA-1, SHA-256, SHA-384 and SHA-512 of the signed part of certificates of the second chain, as
+// `openssl asn1parse -strparse 4` cuts it out and `openssl dgst` hashes it.
+const D_ROOT_HASHES: [&str; 4] = [
+    "82656473034bb34114ed1c1b079e0a54c2495326",
+    "b59a2ca1b3febfcd8c26ccb7527cadb11f502e417dc071d1d5165a681b17b371",
+    "5c2da7ce5b6b0bb60c6de0b7c1f056f87919d70609a6b2b26192329ae30d37df763ee6b4df8506ddcbce3ef28d1ac07a",
+    "4867647f487ffbfb3f80fb9e3985fa39ca95c1b3718f94f01ddc054a368f3837db5ff2a004e3dd604ed775f1637aebab550d420cced60fde5b10e90a027e3d0d",
+];
+const D_INTERMEDIATE_HASHES: [&str; 4] = [
+    "07ad90a8c0747bbed734eb450f9f3f74a16fced7",
+    "ff5ec6d0d529f0f5516d62e3b4e20081bd8cdce1f67e0084566802ac3a68ce3f",
+    "0b4a9ba8809c1fb93afd1709723662bfad603e4d24a99cb9ea6936a9acc1fdbab3a76f71e58711e773fb347c3bde5048",
+    "ae549858dada70530ad2acd40ed9c98fdbd3ff91f25db6179600ceb20c6f807eaa504d73ec0cd6ec49d46e12366c9dffdb60b203a56ac13b2054d6950312b3b7",
+];
+const D_LEAF_HASHES: [&str; 4] = [
+    "8334a603531de21e640184d9d8016543fe118471",
+    "24901ee524d78458d14d3080743febda2b2474145a19994123d93e157b73db53",
+    "9a1d6613a5fe786cd1a7bfb6f4c45052e4791fadeeef347f75f1d96242df7ce4d1b12c312d53af836c243c9d9185438c",
+    "aa699f17c0faf243bc60baae3d0fb82f94083005a4f6c6d27d019ebe4a8688ffa7704cf57f2f6f0d2976a30b414a74b1b94145d2647896bc3d2c4d7815359b54",
+];
+const D_CROSS_SHA384: &str = "a1bbd185301324725a560e5ca5b59c47340e4eb0de0adfb10a69d745bab37d462501aa4d5213704fd947f4387658725d";
+
+fn bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// A certificate that the list names by the hash of its signed part is refused, whether the server
+/// sent it or it is a root of the system's or the person's; its twin too, and no other.
+#[test]
+fn test_certificate_with_a_listed_hash_is_refused() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    let listed = |hash: &str| Distrusted {
+        signed_parts: [bytes(hash)].into(),
+        ..Default::default()
+    };
+    for (local, added) in [(Some(D_ROOT), None), (None, Some(D_ROOT))] {
+        let with = |hash: &str| {
+            accepts(roots_verifier(
+                local.into_iter().map(certificate).collect(),
+                added.into_iter().map(certificate).collect(),
+                Some(listed(hash)),
+            ))
+        };
+        // The cross-certificate has the root's name and key, but is another certificate.
+        assert!(with(D_CROSS_SHA384), "another certificate is listed");
+        for hashes in [D_LEAF_HASHES, D_INTERMEDIATE_HASHES, D_ROOT_HASHES] {
+            for hash in hashes {
+                assert!(!with(hash), "{hash}");
+            }
+        }
+    }
+    let twin = |certificate_of_server: &[u8], intermediate: &[u8], hash: &str| {
+        roots_verifier(vec![certificate(D_ROOT)], Vec::new(), Some(listed(hash)))
+            .verify_server_cert(
+                &certificate(certificate_of_server),
+                &[certificate(intermediate)],
+                &ServerName::try_from("localhost").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+            .is_ok()
+    };
+    assert!(twin(D_LEAF_TWIN, D_INTERMEDIATE_TWIN, D_CROSS_SHA384));
+    assert!(!twin(D_LEAF_TWIN, D_INTERMEDIATE, D_LEAF_HASHES[2]));
+    assert!(!twin(D_LEAF, D_INTERMEDIATE_TWIN, D_INTERMEDIATE_HASHES[2]));
+}
+
 fn manual(bypass: &str) -> ProxyConfig {
     ProxyConfig::new("manual", "http://127.0.0.1:1", bypass, |_| None)
 }
@@ -354,8 +425,8 @@ fn test_distrusted_certificate_is_not_taken_as_a_root() {
 mod downloaded_list {
     use std::collections::HashSet;
 
-    use net::connector::{downloaded_keys, local_distrusted};
-    use net::distrust_list::{Signer, downloaded_list, listed_keys, read_value};
+    use net::connector::{downloaded_hashes, local_distrusted};
+    use net::distrust_list::{Listed, Signer, downloaded_list, listed_hashes, read_value};
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_BINARY, RegDeleteTreeW, RegSetKeyValueW,
     };
@@ -434,21 +505,24 @@ mod downloaded_list {
     const LIST: &[u8] = include_bytes!("certificates/list.stl");
     const LIST_ROOT: &[u8] = include_bytes!("certificates/list_root.crt");
 
-    fn expected() -> HashSet<[u8; 16]> {
-        listed(&[D_INTERMEDIATE_KEY, D_OTHER_ROOT_KEY]).keys
+    fn expected() -> Listed {
+        Listed {
+            keys: listed(&[D_INTERMEDIATE_KEY, D_OTHER_ROOT_KEY]).keys,
+            signed_parts: [bytes(D_CROSS_SHA384)].into(),
+        }
     }
 
     #[test]
     fn test_list_is_read_under_its_signer() {
         let root = certificate(LIST_ROOT);
-        assert_eq!(listed_keys(LIST, Signer::Root(&root)), Ok(expected()));
+        assert_eq!(listed_hashes(LIST, Signer::Root(&root)), Ok(expected()));
     }
 
     #[test]
     fn test_list_that_is_broken_or_not_signed_as_it_must_be_is_refused() {
         let root = certificate(LIST_ROOT);
         let signer = Signer::Root(&root);
-        let problem = |list: &[u8], signer| listed_keys(list, signer).unwrap_err();
+        let problem = |list: &[u8], signer| listed_hashes(list, signer).unwrap_err();
 
         // The signer is not Microsoft, and not under the root that is asked for.
         assert_eq!(
@@ -486,7 +560,7 @@ mod downloaded_list {
         );
         assert_eq!(
             problem(include_bytes!("certificates/list_long_entry.stl"), signer),
-            "it holds an entry that is not a key hash"
+            "it holds an entry that is not a hash of a known length"
         );
     }
 
@@ -503,7 +577,7 @@ mod downloaded_list {
             LIST_ROOT,
         );
         assert_eq!(
-            listed_keys(LIST, Signer::Microsoft),
+            listed_hashes(LIST, Signer::Microsoft),
             Err("its signer is not to be trusted")
         );
     }
@@ -513,14 +587,14 @@ mod downloaded_list {
     fn test_missing_and_broken_list() {
         let root = certificate(LIST_ROOT);
         let signer = Signer::Root(&root);
-        assert_eq!(downloaded_keys(Ok(None), signer), Some(HashSet::new()));
+        assert_eq!(downloaded_hashes(Ok(None), signer), Some(Listed::default()));
         assert_eq!(
-            downloaded_keys(Ok(Some(LIST.to_vec())), signer),
+            downloaded_hashes(Ok(Some(LIST.to_vec())), signer),
             Some(expected())
         );
-        assert_eq!(downloaded_keys(Ok(Some(Vec::new())), signer), None);
+        assert_eq!(downloaded_hashes(Ok(Some(Vec::new())), signer), None);
         assert_eq!(
-            downloaded_keys(Err(std::io::ErrorKind::PermissionDenied.into()), signer),
+            downloaded_hashes(Err(std::io::ErrorKind::PermissionDenied.into()), signer),
             None
         );
     }
@@ -551,7 +625,7 @@ mod downloaded_list {
         assert_eq!(missing.unwrap(), None);
 
         let root = certificate(LIST_ROOT);
-        let keys = downloaded_keys(read, Signer::Root(&root)).unwrap();
+        let keys = downloaded_hashes(read, Signer::Root(&root)).unwrap().keys;
         // Installs the crypto provider of the tests.
         let _context = new_fetch_context(None, None, None);
         let with = |keys| {
@@ -575,11 +649,15 @@ mod downloaded_list {
         let distrusted = local_distrusted().expect("the system's distrust cannot be read");
         match downloaded_list().unwrap() {
             Some(list) => {
-                let keys = listed_keys(&list, Signer::Microsoft).unwrap();
-                assert!(!keys.is_empty());
-                assert_eq!(distrusted.keys, keys);
+                let listed = listed_hashes(&list, Signer::Microsoft).unwrap();
+                assert!(!listed.keys.is_empty());
+                assert_eq!(distrusted.keys, listed.keys);
+                assert_eq!(distrusted.signed_parts, listed.signed_parts);
             },
-            None => assert!(distrusted.keys.is_empty()),
+            None => {
+                assert!(distrusted.keys.is_empty());
+                assert!(distrusted.signed_parts.is_empty());
+            },
         }
     }
 }
