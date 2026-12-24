@@ -187,6 +187,7 @@ def self_test() -> int:
     """Run `fetch` and `prune` against made-up runs. Nothing is asked of GitHub."""
     import tempfile
     import time
+    from unittest import mock
 
     repository = "o/r"
 
@@ -344,16 +345,16 @@ def self_test() -> int:
             # The two bytes of U+00CF in UTF-8. cp1252 has no character for the second.
             file.write('#!/bin/sh\nprintf \'{"title": "\\303\\217"}\'\n')
         os.chmod(os.path.join(temporary, "gh"), 0o755)
-        path, encoding = os.environ["PATH"], subprocess._text_encoding
-        os.environ["PATH"], subprocess._text_encoding = f"{temporary}{os.pathsep}{path}", lambda: "cp1252"
-        try:
+        path = f"{temporary}{os.pathsep}{os.environ['PATH']}"
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(subprocess, "_text_encoding", lambda: "cp1252"),
+        ):
             try:
                 answer = ask(gh, "any")
             except (UnicodeDecodeError, TypeError) as error:
                 answer = type(error).__name__
-            expect("an answer in UTF-8 on Windows", answer, {"title": "\u00cf"})
-        finally:
-            os.environ["PATH"], subprocess._text_encoding = path, encoding
+        expect("an answer in UTF-8 on Windows", answer, {"title": "\u00cf"})
 
     def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux", delete_error=""):
         environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
