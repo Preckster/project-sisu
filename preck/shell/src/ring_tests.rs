@@ -14,7 +14,7 @@
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::widget::operation::Operation;
 use iced::advanced::widget::{Id, Tree};
-use iced::{Element, Font, Pixels, Rectangle, Renderer, Size};
+use iced::{Element, Font, Pixels, Rectangle, Size};
 
 use crate::bookmarks::model::Bookmarks;
 use crate::bookmarks::page as bookmarks_page;
@@ -379,7 +379,7 @@ fn caret_lines(mut page: Element<'_, ()>) -> Vec<f32> {
         }
     }
 
-    let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let mut tree = Tree::new(&page);
     let limits = Limits::new(Size::ZERO, Size::new(1000.0, 900.0));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);

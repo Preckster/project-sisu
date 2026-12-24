@@ -142,7 +142,7 @@ impl App {
                 // The tab stays on its page (rule DL1): what an address that turned out to be a
                 // file left in the field goes.
                 if let Some(tab) = self.tabs.get_mut(view) {
-                    tab.after_download();
+                    tab.after_no_page();
                 }
             }
         }

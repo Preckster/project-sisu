@@ -88,7 +88,7 @@
 | Mark "in use" on a tab | Camera or microphone in use (in the tab's name) | [Permissions](permission-prompts.md) PI3; [tabs](tabs.md) TB10; sketches 1 | **not built, no code** | | `video` | Microphone alone has no name; candidate `mic`. Beside the site button the mark is words (PI2) |
 | Permission question, its kind | Which permission is asked for | [Permissions](permission-prompts.md) PQ5; sketches 4 | **not built, no code** (the question is built without an icon, `question_view.rs` `card`) | | `map-pin` | For the location. Notifications have no name; candidate `bell` |
 | New tab page, pin a site | "Pin a site" | Sketches 5 | **not built, no code** | | `plus` | |
-| New tab page, blocked line | What was blocked | [Settings](settings.md) EG5; sketches 5 | **not built, no code** | | `shield` | |
+| New tab page, blocked line | What was blocked | [Settings](settings.md) EG5; sketches 5 | `start_view.rs` `new_tab` | | `shield` | |
 | Window, minimise | "Minimise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `minus` | #546 |
 | Window, maximise | "Maximise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `square` | #546 |
 | Window, close | "Close" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `x` | #546 |

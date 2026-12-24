@@ -500,7 +500,7 @@ where
     F: FnOnce(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
 {
     record.begin_reply().map_err(|reason| {
-        Refused::new(
+        Refused::asked_by_a_page(
             message,
             format!("it asked for something more, and {reason}"),
         )
@@ -526,7 +526,7 @@ where
         Ok(_) => Ok(sender),
         // The system would not give the first process another thread: the request is refused
         // and the first process goes on (`pending` went with the closure).
-        Err(error) => Err(Refused::new(
+        Err(error) => Err(Refused::asked_by_a_page(
             message,
             format!("the first process could not start a thread for it: {error}"),
         )),
