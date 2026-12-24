@@ -58,6 +58,13 @@ pub trait Lockdown: Send + Sync {
         Ok(())
     }
 
+    /// The most threads that a child of `kind` is to have, for the first process to hold it to
+    /// ([`ChildProcess::threads_over_limit`]). `None`, the default, is no limit.
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        let _ = kind;
+        None
+    }
+
     /// In the child, before it receives any channel, option or preference: confine this process.
     /// It is called by [`enter`](crate::enter), so a child that skips `enter` is not confined. For
     /// that reason what only the child can do belongs here, and what must hold whatever the child

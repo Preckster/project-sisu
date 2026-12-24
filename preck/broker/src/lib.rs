@@ -70,7 +70,7 @@ pub use crate::gpu::{
 };
 pub use crate::lifeline::{
     CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
-    watch_reading as watch_lifeline_reading, what_was_read,
+    wait_within_thread_limit, watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::media::admit as admit_media_process;
 pub use crate::record::{

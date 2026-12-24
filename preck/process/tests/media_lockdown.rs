@@ -48,6 +48,10 @@ struct ForTest {
 }
 
 impl Lockdown for ForTest {
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        self.lockdown.thread_limit(kind)
+    }
+
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.standard_error)?));
         command.env(BEFORE_VARIABLE, &self.before);
@@ -181,6 +185,7 @@ fn start_then(
     let root = File::open("/").unwrap();
     // SAFETY: `root` is open; 101 is a number that nothing else here uses.
     assert_eq!(unsafe { libc::dup2(root.as_raw_fd(), 101) }, 101);
+    let told_threads = lockdown.thread_limit(ChildKind::Media);
     let started = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
         .lockdown(Some(Arc::new(ForTest {
@@ -194,6 +199,7 @@ fn start_then(
         Ok(process) => process,
         Err(error) => return Err((error, log())),
     };
+    assert_eq!(process.thread_limit(), told_threads);
     locked_down();
     let report = replies.recv();
     let status = process.wait().expect("the child's end can be read");
