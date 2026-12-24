@@ -257,11 +257,14 @@ pub struct Settings {
     pub incumbent: fn(&mut JSContext) -> *mut JSObject,
     /// HTML's "prepare to run script" and "clean up after running script" around `run`, with the global object
     /// of the realm of a promise job, which makes it the entry settings object.
-    pub run_a_script: fn(&mut JSContext, *mut JSObject, &mut dyn FnMut(&mut JSContext)),
+    pub run_a_script: RunAround,
     /// HTML's "prepare to run a callback" and "clean up after running a callback" around `run`, with the
     /// global object that was incumbent when the callback was recorded (HostCallJobCallback).
-    pub run_a_callback: fn(&mut JSContext, *mut JSObject, &mut dyn FnMut(&mut JSContext)),
+    pub run_a_callback: RunAround,
 }
+
+/// Runs the closure between two steps of the host, for the settings object of the global object.
+pub type RunAround = fn(&mut JSContext, *mut JSObject, &mut dyn FnMut(&mut JSContext));
 
 /// Has every promise job of the runtime run as `settings` prepares it, and every callback that the engine
 /// records keep the settings object that was incumbent then.
