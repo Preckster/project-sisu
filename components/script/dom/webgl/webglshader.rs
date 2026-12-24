@@ -197,7 +197,12 @@ impl WebGLShader {
             WebGLVersion::WebGL2 => {
                 let output_format = if api_type == GlType::Gles {
                     Output::Essl
-                } else if glsl_version >= (WebGLSLVersion { major: 3, minor: 30 }) {
+                } else if glsl_version >=
+                    (WebGLSLVersion {
+                        major: 3,
+                        minor: 30,
+                    })
+                {
                     // The oldest version that has all of GLSL ES 3.00. The WebGL thread takes no
                     // newer one, whatever the driver has (`components/webgl/shaders.rs`).
                     Output::Glsl330Core
