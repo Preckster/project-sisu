@@ -28,6 +28,7 @@ The script computes which pixels have their source inside: a pixel counts by its
 ## Which image is attached
 
 * **Two images are the same only if they are the same object.** GL gives the name of a deleted renderbuffer or texture to a new one, also while a framebuffer still holds the deleted one. The script compared the names.
+* **A deleted image is never attached by its name.** The name can belong to a new object that nothing was drawn to. A page that attaches a deleted renderbuffer or texture gets `INVALID_OPERATION`. In WebGL 1 a framebuffer that was not bound keeps a deleted image; where the images for depth and stencil would be attached again, the script takes the deleted one out instead, and the page finds the point empty.
 * **A side of a cube map keeps its side.** In WebGL 1 the script attaches the images for depth and stencil again after one of them went. It named the cube map and not the side, which GL refuses.
 
 ## The time for new textures
@@ -41,7 +42,7 @@ A texture for which no time is left is not used: it samples black, and the log s
 ## Tests
 
 * `components/webgl/webgl_thread.rs`: the clearing, for bytes and both kinds of integers, with every choice of draw buffers and with the discard; what is not cleared; the blit with and without the page's scissor; the pixels with a source, compared one by one for all small rectangles; the budget.
-* `components/servo/tests/webgl_copy.rs`: the same from a page, on a renderer of Mesa that does not clear new memory, and which image is attached.
+* `components/servo/tests/webgl_copy.rs`: the same from a page, on a renderer of Mesa that does not clear new memory, and which image is attached. Mesa is told there to give the names of deleted objects to new ones, as other drivers do.
 
 ## What is left
 

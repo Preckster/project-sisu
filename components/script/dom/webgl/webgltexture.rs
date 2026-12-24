@@ -310,6 +310,10 @@ impl WebGLTexture {
         self.droppable.delete(operation_fallibility);
     }
 
+    pub(crate) fn is_deleted(&self) -> bool {
+        self.droppable.is_deleted.get()
+    }
+
     pub(crate) fn is_invalid(&self) -> bool {
         // https://immersive-web.github.io/layers/#xrwebglsubimagetype
         #[cfg(feature = "webxr")]

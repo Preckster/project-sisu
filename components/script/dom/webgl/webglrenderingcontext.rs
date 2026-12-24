@@ -3793,9 +3793,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 return self.webgl_error(error);
             }
             for (target, slot) in self.framebuffer_slots() {
+                // Not by id, which can be that of a framebuffer that was deleted before.
                 if slot
                     .get()
-                    .is_some_and(|bound_object| bound_object.id() == framebuffer.id())
+                    .is_some_and(|bound_object| std::ptr::eq(&*bound_object, framebuffer))
                 {
                     slot.set(None);
                     self.send_command(WebGLCommand::BindFramebuffer(

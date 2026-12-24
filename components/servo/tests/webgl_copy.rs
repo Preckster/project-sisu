@@ -385,6 +385,127 @@ const ATTACHMENTS: &str = r#"
     if (error !== expected) problems.push(`${what}: error ${error}`);
   };
 
+  // Draws white all over with `drawArrays(gl.TRIANGLES, 0, 3)`, in the middle of the depth.
+  const prepareToDraw = gl => {
+    const program = gl.createProgram();
+    for (const [kind, source] of [
+      [gl.VERTEX_SHADER, `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`],
+      [gl.FRAGMENT_SHADER, `void main() { gl_FragColor = vec4(1.0); }`],
+    ]) {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.bindAttribLocation(program, 0, "p");
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  };
+
+  // GL may give the name of a deleted object to a new one. A framebuffer that was not bound keeps
+  // the deleted one, and nothing attaches the new one in its place.
+  {
+    const gl = context("webgl");
+    prepareToDraw(gl);
+    const type = point => gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER, point, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+    // One of several new ones gets the name. Whatever is drawn is behind their depth.
+    const newBuffers = format => {
+      gl.clearDepth(0);
+      for (let i = 0; i < 8; i++) {
+        framebuffer(gl);
+        attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+        attachBuffer(gl, format === gl.DEPTH_STENCIL ? gl.DEPTH_STENCIL_ATTACHMENT
+                                                     : gl.DEPTH_ATTACHMENT, buffer(gl, format, 16));
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+      }
+      gl.clearDepth(1);
+    };
+    const drawsWhite = what => {
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) problems.push(`${what}: status ${status}`);
+      gl.enable(gl.DEPTH_TEST);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.DEPTH_TEST);
+      const pixels = new Uint8Array(16 * 16 * 4);
+      gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      const count = pixels.reduce((count, value) => count + (value !== 255), 0);
+      if (count) problems.push(`${what}: ${count} bytes are not drawn`);
+      noError(gl, what);
+    };
+
+    for (const [what, format, held, emptied] of [
+      ["a deleted depth", gl.DEPTH_COMPONENT16, "DEPTH_ATTACHMENT", "DEPTH_STENCIL_ATTACHMENT"],
+      ["a deleted depth and stencil", gl.DEPTH_STENCIL, "DEPTH_STENCIL_ATTACHMENT",
+       "DEPTH_ATTACHMENT"],
+    ]) {
+      const holder = framebuffer(gl);
+      attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+      const old = buffer(gl, format, 16);
+      attachBuffer(gl, gl[held], old);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteRenderbuffer(old);
+      newBuffers(format);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+      noError(gl, `${what}, before`);
+      attachBuffer(gl, gl[emptied], null);
+      for (const point of [gl.DEPTH_ATTACHMENT, gl.STENCIL_ATTACHMENT]) {
+        if (type(point) !== gl.NONE) problems.push(`${what}: ${type(point)} is at ${point}`);
+      }
+      drawsWhite(what);
+      attachBuffer(gl, gl[held], old);
+      noError(gl, `${what}, attached by the page`, gl.INVALID_OPERATION);
+      drawsWhite(`${what}, attached by the page`);
+    }
+
+    // It is taken out when another one is deleted, and no longer counts for the status: its size
+    // was another one than that of the rest.
+    {
+      const holder = framebuffer(gl);
+      attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+      const old = buffer(gl, gl.DEPTH_COMPONENT16, 8);
+      attachBuffer(gl, gl.DEPTH_ATTACHMENT, old);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteRenderbuffer(old);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+      const other = buffer(gl, gl.DEPTH_STENCIL, 16);
+      attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, other);
+      gl.deleteRenderbuffer(other);
+      drawsWhite("after the other one was deleted");
+    }
+
+    // The same with a texture.
+    const holder = framebuffer(gl);
+    const old = texture(gl, 16, 255);
+    attach(gl, gl.DEPTH_ATTACHMENT, old);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(old);
+    for (let i = 0; i < 8; i++) texture(gl, 16, 255);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+    attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, null);
+    if (type(gl.DEPTH_ATTACHMENT) !== gl.NONE) problems.push("a deleted texture is attached again");
+    noError(gl, "a deleted texture");
+    attach(gl, gl.COLOR_ATTACHMENT0, old);
+    noError(gl, "a deleted texture, attached by the page", gl.INVALID_OPERATION);
+
+    // Deleting a framebuffer once more leaves the bound one alone that has its name now.
+    const deleted = framebuffer(gl);
+    gl.deleteFramebuffer(deleted);
+    for (let i = 0; i < 8; i++) {
+      const bound = framebuffer(gl);
+      gl.deleteFramebuffer(deleted);
+      if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== bound) {
+        problems.push(`framebuffer ${i} is not bound any more`);
+      }
+    }
+    noError(gl, "a framebuffer that is deleted twice");
+  }
+
   // WebGL 1: a side of a cube map is at the point for depth. What comes and goes at the point for
   // depth and stencil takes it out of GL's framebuffer, and it is put back.
   {
@@ -483,23 +604,7 @@ const ATTACHMENTS: &str = r#"
   // A renderbuffer that is there for its depth only is not cleared for its stencil. That is done
   // when it is there for both: then the stencil is 0 everywhere, and each pixel is drawn.
   {
-    const program = gl.createProgram();
-    for (const [kind, source] of [
-      [gl.VERTEX_SHADER, `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`],
-      [gl.FRAGMENT_SHADER, `void main() { gl_FragColor = vec4(1.0); }`],
-    ]) {
-      const shader = gl.createShader(kind);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      gl.attachShader(program, shader);
-    }
-    gl.bindAttribLocation(program, 0, "p");
-    gl.linkProgram(program);
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    prepareToDraw(gl);
     dirty();
     const both = buffer(gl, gl.DEPTH24_STENCIL8, size);
     framebuffer(gl);
@@ -619,6 +724,13 @@ const ATTACHMENTS: &str = r#"
     if (attached(first) !== oldTexture) problems.push("the deleted texture is gone");
     if (attached(second) !== null) problems.push("the other texture is still there");
     noError(gl, "after the other texture was deleted");
+
+    const layers = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, layers);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 16, 16, 2);
+    gl.deleteTexture(layers);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, second, layers, 0, 1);
+    noError(gl, "a layer of a deleted texture", gl.INVALID_OPERATION);
   }
   return problems.join("; ") || "ok";
 })()
@@ -631,7 +743,11 @@ const ATTACHMENTS: &str = r#"
 fn test_what_a_page_reads_where_nothing_was_drawn() {
     // SAFETY: this is the only test of the program, and no other thread has been started yet that
     // reads the environment.
-    unsafe { std::env::set_var("GALLIUM_DRIVER", "softpipe") };
+    unsafe {
+        std::env::set_var("GALLIUM_DRIVER", "softpipe");
+        // Mesa gives the name of a deleted object to a new one, as other drivers do.
+        std::env::set_var("reuse_gl_names", "true");
+    }
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();

@@ -104,6 +104,13 @@ impl WebGLFramebufferAttachment {
         }
     }
 
+    fn is_deleted(&self) -> bool {
+        match self {
+            WebGLFramebufferAttachment::Renderbuffer(rb) => rb.is_deleted(),
+            WebGLFramebufferAttachment::Texture { texture, .. } => texture.is_deleted(),
+        }
+    }
+
     fn detach(&self) {
         match self {
             WebGLFramebufferAttachment::Renderbuffer(rb) => rb.detach_from_framebuffer(),
@@ -749,7 +756,8 @@ impl WebGLFramebuffer {
 
         let rb_id = match rb {
             Some(rb) => {
-                if !rb.ever_bound() {
+                // GL may have given the name of a deleted one to another renderbuffer.
+                if !rb.ever_bound() || rb.is_deleted() {
                     return Err(WebGLError::InvalidOperation);
                 }
                 *binding.borrow_mut() =
@@ -839,6 +847,35 @@ impl WebGLFramebuffer {
         }
     }
 
+    /// Take the deleted images out of the attachment points for depth and stencil, here and in GL.
+    /// They cannot be attached again: GL may have given their names to new objects.
+    fn drop_deleted_depth_stencil(&self) {
+        let mut dropped = false;
+        for (slot, attachment_point) in [
+            (&self.depth, constants::DEPTH_ATTACHMENT),
+            (&self.stencil, constants::STENCIL_ATTACHMENT),
+            (&self.depthstencil, constants::DEPTH_STENCIL_ATTACHMENT),
+        ] {
+            match &*slot.borrow() {
+                Some(attachment) if attachment.is_deleted() => attachment.detach(),
+                _ => continue,
+            }
+            *slot.borrow_mut() = None;
+            // Without a renderbuffer it empties the point, also of a texture.
+            self.upcast()
+                .send_command(WebGLCommand::FramebufferRenderbuffer(
+                    self.target.get().unwrap(),
+                    attachment_point,
+                    constants::RENDERBUFFER,
+                    None,
+                ));
+            dropped = true;
+        }
+        if dropped {
+            self.update_status();
+        }
+    }
+
     fn reattach_depth_stencil(&self) -> WebGLResult<()> {
         // Opaque framebuffers cannot have their attachments changed
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
@@ -848,6 +885,9 @@ impl WebGLFramebuffer {
         if self.webgl_version == WebGLVersion::WebGL2 {
             return Ok(());
         }
+
+        // First, because it can empty GL's points of what is attached again below.
+        self.drop_deleted_depth_stencil();
 
         let reattach = |attachment: &WebGLFramebufferAttachment, attachment_point| {
             let webgl_object = self.upcast();
@@ -968,6 +1008,11 @@ impl WebGLFramebuffer {
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
         self.validate_transparent()?;
         if let Some(texture) = texture {
+            // GL may have given the name of a deleted one to another texture.
+            if texture.is_deleted() {
+                return Err(WebGLError::InvalidOperation);
+            }
+
             //     "If texture is not zero, then texture must either
             //      name an existing texture object with an target of
             //      textarget, or texture must name an existing cube
@@ -1080,6 +1125,11 @@ impl WebGLFramebuffer {
 
         let tex_id = match texture {
             Some(texture) => {
+                // See `texture2d`.
+                if texture.is_deleted() {
+                    return Err(WebGLError::InvalidOperation);
+                }
+
                 let (target, max_level, max_layer) = match texture.target() {
                     Some(target @ constants::TEXTURE_3D) => (
                         target,
