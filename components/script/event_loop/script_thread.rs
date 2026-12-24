@@ -4719,9 +4719,9 @@ impl ScriptThread {
                     self.handle_navigation_redirect(pipeline_id, metadata);
                     return;
                 },
-                Some(Err(ref error)) => NetworkError::ResourceLoadError(format!(
-                    "Location URL parse failure: {error}"
-                )),
+                Some(Err(ref error)) => {
+                    NetworkError::ResourceLoadError(format!("Location URL parse failure: {error}"))
+                },
                 _ => NetworkError::UnsupportedScheme,
             };
             self.handle_fetch_metadata(cx, pipeline_id, Err(error.clone()));
