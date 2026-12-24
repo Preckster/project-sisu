@@ -60,6 +60,7 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMode, SlotAssignmentMode,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -511,7 +512,7 @@ impl ServoParser {
 
         // Nothing more of a navigation response is wanted (issue #795). A parser of another
         // document of this window, such as one of `DOMParser`, has no request of its own.
-        if *self.document.window().Document() == *self.document {
+        if self.document.window().Document() == DomRoot::from_ref(&*self.document) {
             with_script_thread(|script_thread| {
                 script_thread.end_navigation_fetch(self.document.window().pipeline_id())
             });

@@ -1693,16 +1693,14 @@ impl ScriptThread {
     /// Cancels the request of a document that throws the rest of its response away: a refused
     /// frame, or a media document, whose element fetches by itself.
     fn end_discarded_navigation_fetch(&self, pipeline_id: PipelineId) {
-        let discarded =
-            self.incomplete_parser_contexts
-                .0
-                .borrow()
-                .iter()
-                .any(|(id, context)| {
-                    *id == pipeline_id &&
-                        context.get_document().is_some() &&
-                        context.discards_body()
-                });
+        let discarded = self
+            .incomplete_parser_contexts
+            .0
+            .borrow()
+            .iter()
+            .any(|(id, context)| {
+                *id == pipeline_id && context.get_document().is_some() && context.discards_body()
+            });
         if discarded {
             self.end_navigation_fetch(pipeline_id);
         }

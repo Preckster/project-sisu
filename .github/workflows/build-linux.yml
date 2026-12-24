@@ -293,6 +293,8 @@ jobs:
           bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-order.png" "$RUNNER_TEMP/handler-order-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-onerror.png" "$RUNNER_TEMP/handler-onerror-expected.png"
+          # Not build-check-muted.html (issue 767): SpiderMonkey tells the page of the muted script's rejections too
+          # when a timer or a job calls eval, so only the Boa part renders that page.
           # A content security policy and Trusted Types on eval and Function (issue 630).
           bash "$check" same "$RUNNER_TEMP/eval.png" "$RUNNER_TEMP/eval-expected.png"
           bash "$check" same "$RUNNER_TEMP/trusted-eval.png" "$RUNNER_TEMP/trusted-eval-expected.png"
@@ -476,6 +478,42 @@ jobs:
               exit 1
             fi
           done
+
+      # Typing in the address field sends nothing (issue #551, test T1 of
+      # docs/design/ux/address-field.md). The window opens two pages of its own in tabs, keeps a
+      # bookmark, and types eight texts one character at a time, among them names that would be
+      # looked up and a number that would be connected to in advance. The kernel is asked, and no
+      # internet socket and no socket of a service that looks names up may appear. Two controls,
+      # which show that the trace would have seen them: the same run that then presses Enter on an
+      # address of a server on the loopback address, and one that presses Enter on a name that
+      # does not exist, which must show the name lookup. About 2 minutes.
+      - name: Typing in the address field sends nothing (preck-shell --check-typing, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          typing() {
+            local run="$1"
+            shift
+            trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
+            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
+            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          }
+          lookup='htons\(53\)|systemd/resolve|avahi-daemon'
+          typing quiet
+          if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
+            echo "::error::typing in the address field used the network"
+            exit 1
+          fi
+          python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          sleep 2
+          typing enter --check-typing-enter 127.0.0.1:8732/one.html
+          grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
+          typing lookup --check-typing-enter tripwire.invalid/
+          grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
 
       # The same question for a notification (issue #333): a page of a small server on the loopback
       # address, allowed to show notifications by the profile's file, shows one; the program waits
@@ -1023,7 +1061,7 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          for page in scripts handlers handler-order handler-onerror eval trusted-eval; do
+          for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do

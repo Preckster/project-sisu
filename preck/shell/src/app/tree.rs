@@ -44,12 +44,15 @@ impl App {
             star: self.star_state(),
             find: self.find.bar.facts(),
             zoom: self.zoom_indicator(),
-            suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
-                access::SuggestionList {
-                    rows: rows.iter().map(Suggested::name).collect(),
-                    highlighted: *highlighted,
-                }
-            }),
+            suggestions: self
+                .suggestions
+                .as_ref()
+                .map(|panel| access::SuggestionList {
+                    enter: panel.enter_line().spoken(),
+                    announced: self.announced.text().to_owned(),
+                    rows: panel.rows.iter().map(|row| row.name()).collect(),
+                    highlighted: panel.highlighted,
+                }),
             question: if self.shows_a_site() {
                 self.permissions.question()
             } else {
@@ -403,6 +406,11 @@ impl App {
             AccessAction::Click if request.target_node == access::STAR => {
                 eprintln!("preck-shell: an assistive tool pressed the star");
                 self.bookmark_this_page()
+            },
+            AccessAction::Click if request.target_node == access::ENTER_LINE => {
+                eprintln!("preck-shell: an assistive tool pressed the Enter line");
+                let opened = self.submit_address();
+                Task::batch([opened, self.set_focus(Focus::Page)])
             },
             AccessAction::Click if access::suggestion_of(request.target_node).is_some() => {
                 match access::suggestion_of(request.target_node) {

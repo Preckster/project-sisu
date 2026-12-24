@@ -85,10 +85,7 @@ const GONE_PAGES: [(&str, &str); 7] = [
         "/unending-keepalive.html",
         include_str!("../tests/broker/unending-keepalive.html"),
     ),
-    (
-        "/flood.html",
-        include_str!("../tests/broker/flood.html"),
-    ),
+    ("/flood.html", include_str!("../tests/broker/flood.html")),
     (
         "/flood-helper.html",
         include_str!("../tests/broker/flood-helper.html"),
