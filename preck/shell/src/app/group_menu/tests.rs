@@ -97,8 +97,8 @@ fn gr4_a_name_and_a_colour_take_effect_at_once_and_the_menu_stays() {
     let (mut app, group) = opened();
     send(&mut app, Message::GroupNamed("Research".to_owned()));
     assert_eq!(app.tabs.group(group).expect("it").name, "Research");
-    // Space and Home are the field's, and leave the menu as it is.
-    for pressed in [Key::Space, Key::Home] {
+    // Space, Home and End are the field's, and leave the menu as it is.
+    for pressed in [Key::Space, Key::Home, Key::End] {
         key(&mut app, false, pressed);
         assert_eq!(app.focus, NAME);
     }

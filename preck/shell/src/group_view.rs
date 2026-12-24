@@ -113,3 +113,37 @@ pub fn label<'a, M: 'a>(
     .center_y(look::TAB_HEIGHT + 2.0 * look::RING_WIDTH)
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::{Tree, tree};
+
+    use super::*;
+    use crate::look::{Colours, Scheme, System, Variant};
+
+    /// What the widget in the cell of a label is, with this whole name behind a cut one.
+    fn kind(whole: Option<&str>, hints: bool) -> tree::Tag {
+        let paint = Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let cut = Label {
+            group: 1,
+            colour: Colour::ALL[0],
+            folded: false,
+            words: "A name".to_owned(),
+            whole: whole.map(str::to_owned),
+            width: look::TAB_MAX_WIDTH,
+        };
+        let element: Element<'_, ()> = label(paint, &cut, false, hints);
+        // A container has the tag of what is in it.
+        Tree::new(&element).tag
+    }
+
+    #[test]
+    fn a_cut_name_has_no_tooltip_over_an_open_menu() {
+        assert_ne!(kind(Some("A long name"), true), kind(None, true), "a tooltip");
+        assert_eq!(kind(Some("A long name"), false), kind(None, false), "none");
+    }
+}
