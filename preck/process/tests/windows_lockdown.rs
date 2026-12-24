@@ -1454,14 +1454,14 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
 ];
 
 /// What a child may hold that the first process holds too: the object itself, and not one like
-/// it. The directories are Windows' own, which every process opens; the files that cannot be
-/// named are standard output and standard error; and of the pipes, those of the launcher.
-/// Everything else on the list above has to be the child's own: an entry there is a type and a
-/// name, which an object of the first process can have as well.
+/// it. The directories are Windows' own, which every process opens, and the files that cannot
+/// be named are standard output and standard error. No pipe of the launcher is among them: each
+/// end of a channel is an object of its own, and the launcher keeps none of the ends that it
+/// puts into the child. Everything else on the list above has to be the child's own: an entry
+/// there is a type and a name, which an object of the first process can have as well.
 const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
     ("Directory", r"\KnownDlls"),
     ("Directory", r"\Sessions\N\BaseNamedObjects"),
-    ("File", r"\Device\NamedPipe\rust-ipc-*"),
     ("File", "(cannot be asked)"),
     ("File", "(no answer)"),
 ];
@@ -1470,6 +1470,10 @@ const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
 /// their names is not answered. Such an answer says nothing about the file, so these are
 /// counted, and a child holds no more than the two.
 const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
+
+/// The two directories of Windows that are on the list. A child holds no more than one handle
+/// of each: a second one would be of the same object, and pass as the first does.
+const DIRECTORIES_HELD_ONCE: [&str; 2] = [r"\KnownDlls", r"\Sessions\N\BaseNamedObjects"];
 
 /// A name as the written list has it: each run of digits as `N`, and the folder that this
 /// process is in, which a child is started in, in words.
@@ -1639,6 +1643,19 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 held.iter().any(|handle| handle.kind == kind),
                 "no handle of type {kind} under {description}"
             );
+        }
+        for directory in DIRECTORIES_HELD_ONCE {
+            let handles = held
+                .iter()
+                .filter(|handle| {
+                    handle.kind == "Directory" && as_written(&handle.name) == directory
+                })
+                .count();
+            if handles > 1 {
+                not_listed.push(format!(
+                    "{description}: {handles} handles of the directory {directory:?}, and not one"
+                ));
+            }
         }
         let mut not_named = 0;
         for handle in held {
