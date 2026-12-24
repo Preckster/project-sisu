@@ -2038,6 +2038,11 @@ fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableO
             format!("bytes {first}-{last}/7"),
             "{range:?}"
         );
+        assert_eq!(
+            response.headers[header::CONTENT_LENGTH],
+            (last - first + 1).to_string(),
+            "{range:?}"
+        );
         assert_eq!(body, b"content"[first..=last], "{range:?}");
     }
 
