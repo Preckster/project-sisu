@@ -263,6 +263,8 @@ fn each_promise_job_runs_as_the_host_prepares_it_with_the_global_of_its_realm() 
         rooted!(&in(page.cx()) let global = global_of(&other).as_ptr());
         Page::in_global(page.cx(), global.handle())
             .check("Promise.resolve().then(() => 1); return true;");
+        // A task is not a promise job: the host is not told of it.
+        js::rust::microtasks::enqueue(page.cx(), Box::new(|_| {}));
         page.run_jobs();
 
         SURROUNDED.with_borrow(|seen| {
