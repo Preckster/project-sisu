@@ -89,6 +89,10 @@ const FALLBACK_RIPPY: &[u8] = include_bytes!("resources/rippy.png");
 /// width/height of the pixmap allocated for rasterization.
 const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 
+/// Rasterizing an SVG at this size panics, for the test of what happens then.
+#[cfg(feature = "test-util")]
+pub const SIZE_THAT_PANICS: DeviceIntSize = DeviceIntSize::new(4999, 1);
+
 //
 // TODO(gw): Remaining work on image cache:
 //     * Make use of the prefetch support in various parts of the code.
@@ -1208,20 +1212,18 @@ impl ImageCache for ImageCacheImpl {
         {
             let mut store = self.store.lock();
             let key = (image_id, requested_size);
+            // Nothing will come of an image or a task that is unknown, for example because the
+            // rasterization has failed. Whoever asks is told so at once, and does not wait.
             if !store.vector_images.contains_key(&image_id) {
                 warn!("Unknown image requested for rasterization for key {key:?}");
-                return;
-            };
-
-            let Some(task) = store.rasterized_vector_images.get_mut(&key) else {
+            } else if let Some(task) = store.rasterized_vector_images.get_mut(&key) {
+                // If `result` is `None`, the task is still pending.
+                if task.result.is_none() {
+                    task.listeners.push((pipeline_id, callback));
+                    return;
+                }
+            } else {
                 warn!("Image rasterization task not found in the cache for key {key:?}");
-                return;
-            };
-
-            // If `result` is `None`, the task is still pending.
-            if task.result.is_none() {
-                task.listeners.push((pipeline_id, callback));
-                return;
             }
         }
 
@@ -1319,7 +1321,7 @@ impl ImageCache for ImageCacheImpl {
             // Some SVG documents, primarily ones created by fuzzers, can cause resvg to fail
             // assertions and panic. We catch any panics in `resvg::render` here so that we don't
             // crash the whole engine for such cases. In case of a panic, the completion listeners
-            // added for this request will never get called.
+            // are called all the same, and find that there is no image.
             //
             // `catch_decoder_panic` also tells servoshell's custom panic hook not to end the
             // process, as it would when run in hard_fail mode.
@@ -1328,6 +1330,9 @@ impl ImageCache for ImageCacheImpl {
             // from `store.vector_images` and won't use it again. This assumes `resvg::render`
             // doesn't use internal global state that could become invalid after the panic.
             let resvg_result = catch_decoder_panic(|| {
+                #[cfg(feature = "test-util")]
+                assert_ne!(requested_size, SIZE_THAT_PANICS, "wanted by a test");
+
                 resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
 
                 let bytes = pixmap.take();
@@ -1370,7 +1375,7 @@ impl ImageCache for ImageCacheImpl {
                     store
                         .svg_rasterization_task_store
                         .remove_being_rasterized(image_id, requested_size);
-                    store
+                    let task = store
                         .rasterized_vector_images
                         .remove(&(image_id, requested_size));
 
@@ -1380,6 +1385,12 @@ impl ImageCache for ImageCacheImpl {
                     // a different `requested_size` will also fail, but the panics in resvg so far
                     // seem indepenent of the size, so this should be good enough.
                     store.vector_images.remove(&image_id);
+                    drop(store);
+
+                    // Whoever waits for this rasterization would wait forever.
+                    if let Some(task) = task {
+                        notify_rasterization_listeners(task.listeners, image_id, requested_size);
+                    }
                 },
             }
         });
