@@ -93,6 +93,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
     report(check_page_left_while_frames_load(&server, &options.load));
+    report(check_scripts_of_frames_left_while_loading(
+        &server,
+        &options.load,
+    ));
+    report(check_frame_larger_than_kept(&server, &options.load));
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
@@ -1025,6 +1030,85 @@ fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A frame whose response arrives while its page is away runs its scripts once the page is shown
+/// again, each once, those of its parser in order, and none while the page is away (issue #736).
+/// Nothing is kept of a response that the frame may not show.
+fn check_scripts_of_frames_left_while_loading(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let ran = "ran inline1 blocking inline2 defer module module-src, async 1, while away 0";
+    check_left_page(
+        server,
+        options,
+        "frames: the scripts of a frame that loads while its page is away run after Back",
+        "/left-scripts.html",
+        &format!(
+            "left page: held-cross {ran}; held-same {ran}; split-cross {ran}; \
+             split-held-same {ran}; refused asked 1."
+        ),
+    )
+}
+
+/// A frame that receives more than is kept of a response while its page is away: its fetch is
+/// cancelled, the whole page is loaded again after Back, and the frame is asked for a second time
+/// (issue #736).
+fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> CheckResult {
+    check_left_page(
+        server,
+        options,
+        "frames: a page is loaded again when a frame got more than is kept while it was away",
+        "/left-big.html",
+        "left big page: loaded again; big-cross ran inline1 blocking inline2 defer module \
+         module-src, async 1, request 2, cut off true.",
+    )
+}
+
+/// Opens a page that leaves itself and comes back, and waits for the text that it then shows.
+fn check_left_page(
+    server: &Server,
+    options: &LoadOptions,
+    name: &str,
+    path: &str,
+    wanted: &str,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: name.to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url(path);
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait. Twice the usual time: the page takes some
+            // seconds by itself, and one frame's response is large.
+            let deadline = Instant::now() + 2 * PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }
