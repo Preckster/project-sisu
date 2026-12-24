@@ -13,7 +13,10 @@
      and plays on. To seek, the media element asks for a part from the middle of the file, whose
      bytes do not say that they are video: in several processes the first process lets it through
      because it saw the start of the file sniff as video (opaque response blocking). The test
-     reads the text. -->
+     reads the text.
+
+     With `?kept` the video may be cached, and the page seeks only after the whole file has
+     arrived (`suspend`), so that the HTTP cache answers the request for the part. -->
 <pre id="state">waiting</pre>
 <video id="video" muted></video>
 <script>
@@ -25,7 +28,18 @@
       document.getElementById("state").textContent = what;
     }
   }
-  video.onloadedmetadata = function () { say("waiting: seeking"); video.currentTime = target; };
+  var kept = location.search === "?kept";
+  var loaded = false;
+  var arrived = !kept;
+  function seek() {
+    if (loaded && arrived) {
+      loaded = false;
+      say("waiting: seeking");
+      video.currentTime = target;
+    }
+  }
+  video.onloadedmetadata = function () { loaded = true; seek(); };
+  video.onsuspend = function () { arrived = true; seek(); };
   video.onseeked = function () { say("waiting: playing on"); video.play(); };
   video.ontimeupdate = function () {
     if (video.currentTime > target + 0.5) {
@@ -34,5 +48,6 @@
     }
   };
   video.onerror = function () { say("video: error " + video.error.code); done = true; };
-  video.src = "http://localhost:" + location.port + "/cross-site/clip.webm";
+  video.src = "http://localhost:" + location.port + "/cross-site/" +
+    (kept ? "kept.webm" : "clip.webm");
 </script>

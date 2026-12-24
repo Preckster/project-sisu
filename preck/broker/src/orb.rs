@@ -83,7 +83,8 @@ use servo_url::ServoUrl;
 /// How much of the answer is waited for before it is sniffed.
 const SNIFF_LENGTH: usize = 1024;
 
-/// How many addresses of media are remembered for one content process; the oldest goes first.
+/// How many addresses of media are remembered for one content process; the one that has not been
+/// asked for the longest goes first.
 const MEDIA_ADDRESSES: usize = 512;
 
 /// The longest address that is remembered, so that what a process makes the first process keep
@@ -228,8 +229,16 @@ impl SniffedMedia {
         addresses.push_back(address.clone());
     }
 
+    /// Whether `address` is known as media. One that is asked for is the last to be forgotten.
     fn holds(&self, address: &ServoUrl) -> bool {
-        self.addresses().contains(address)
+        let mut addresses = self.addresses();
+        let Some(at) = addresses.iter().position(|known| known == address) else {
+            return false;
+        };
+        if let Some(hit) = addresses.remove(at) {
+            addresses.push_back(hit);
+        }
+        true
     }
 }
 
@@ -1316,6 +1325,18 @@ mod tests {
     }
 
     #[test]
+    fn a_part_from_the_middle_teaches_no_address() {
+        // Not even one whose bytes look like the start of a video.
+        for content_type in ["video/mp4", "text/plain", "application/octet-stream"] {
+            let media = Arc::default();
+            let part = middle(CLIP, content_type, &[]);
+            assert!(!goes_on(get(&media), part, MP4), "{content_type}");
+            let later = middle(CLIP, content_type, &[]);
+            assert!(!goes_on(get(&media), later, b"frames"), "{content_type}");
+        }
+    }
+
+    #[test]
     fn only_a_get_teaches_or_uses_what_is_media() {
         let post = |media| OpaqueResponseBlocking::new(&Method::POST, media);
         // Not taught by one.
@@ -1347,10 +1368,11 @@ mod tests {
         }
         // One that is known already takes no place.
         media.note(&numbered(1));
+        // The oldest is asked for, so the next oldest is the one to go.
         assert!(media.holds(&numbered(0)));
         media.note(&numbered(MEDIA_ADDRESSES));
-        assert!(!media.holds(&numbered(0)));
-        assert!(media.holds(&numbered(1)));
+        assert!(!media.holds(&numbered(1)));
+        assert!(media.holds(&numbered(0)));
         assert!(media.holds(&numbered(MEDIA_ADDRESSES)));
         let long = address(format!(
             "https://video.example/{}",

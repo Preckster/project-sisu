@@ -51,6 +51,8 @@ const CROSS_SITE_VIDEO_PAGE: &str = include_str!("../tests/broker/cross-site-vid
 const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/white.webm");
 /// The address of that video.
 pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
+/// The same video, which the HTTP cache may keep.
+pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -371,14 +373,18 @@ fn handle(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH => {
+        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
             let length = CROSS_SITE_VIDEO.len();
             let type_ = "video/webm";
-            let no_store = ("Cache-Control", "no-store");
+            let caching = if path == CROSS_SITE_VIDEO_PATH {
+                ("Cache-Control", "no-store")
+            } else {
+                ("Cache-Control", "max-age=3600")
+            };
             match part_from.filter(|&start| start < length) {
                 Some(start) => {
                     let range = format!("bytes {start}-{}/{length}", length - 1);
-                    let headers = [no_store, ("Content-Range", range.as_str())];
+                    let headers = [caching, ("Content-Range", range.as_str())];
                     respond(
                         &mut stream,
                         206,
@@ -387,7 +393,7 @@ fn handle(
                         &CROSS_SITE_VIDEO[start..],
                     )
                 },
-                None => respond(&mut stream, 200, type_, &[no_store], CROSS_SITE_VIDEO),
+                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
             }
         },
         "/cross-site-answers.html" => respond(
