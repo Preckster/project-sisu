@@ -6044,10 +6044,22 @@ where
 
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
-            !self.webview_is_navigating(webview_id)
+        let frame = change.browsing_context_id;
+        if frame == BrowsingContextId::from(webview_id) {
+            if !self.webview_is_navigating(webview_id) {
+                self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+            }
+        } else if !self.asked_frame_loads.contains_key(&frame) &&
+            !self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == frame)
+            })
         {
-            self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+            // Answered with 204 or 205: the `<iframe>` may wait for this page. Not while
+            // another load of the frame is asked for or on its way.
+            self.settle_frame(frame);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {

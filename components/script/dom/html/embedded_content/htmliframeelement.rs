@@ -444,7 +444,8 @@ impl HTMLIFrameElement {
             self.reloaded_pipeline_id.set(Some(current));
             self.load_finished(cx, current, false, false);
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
-        } else if known {
+        } else if known || self.load_blocker.borrow().is_some() {
+            // Nothing more to wait for, or a load of this element's own holds `load` already.
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
         } else {
             // A page that this element did not hear of is still loading.
@@ -993,6 +994,14 @@ impl HTMLIFrameElement {
         self.adopt_asked_load(cx, loaded_pipeline);
         // The page in the frame has asked for another: whether this one stays is not known yet.
         if self.asked_pipeline_id.get().is_some() {
+            // A load of this element's own is on its way, and another page has ended: the hold
+            // on `load` is that of the page to come.
+            if self.load_blocker.borrow().is_some() &&
+                Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
+                Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
+            {
+                return;
+            }
             if !aborted && !initial_about_blank {
                 self.held_load.set(Some(loaded_pipeline));
             }

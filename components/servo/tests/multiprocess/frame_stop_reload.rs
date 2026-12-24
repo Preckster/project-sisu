@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use http::StatusCode;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
@@ -40,6 +41,12 @@ tests![
     test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_several_processes,
     test_the_page_waits_for_the_load_its_frame_asked_for_in_one_process,
     test_the_page_waits_for_the_load_its_frame_asked_for_in_several_processes,
+    test_the_old_page_that_ends_late_leaves_the_new_src_in_one_process,
+    test_the_old_page_that_ends_late_leaves_the_new_src_in_several_processes,
+    test_a_204_lets_the_page_load_in_one_process,
+    test_a_204_lets_the_page_load_in_several_processes,
+    test_a_204_leaves_the_next_load_the_frame_asked_for_in_one_process,
+    test_a_204_leaves_the_next_load_the_frame_asked_for_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -65,6 +72,16 @@ addEventListener('load', () => setTimeout(() => {
 }, 100));
 </script>"#;
 
+/// A first page of the frame that reloads in its `load` handler, and whose own `load` ends
+/// only after the question was asked.
+const RELOADS_IN_ITS_LOAD: &str = r#"<!DOCTYPE html><title>frame</title><script>
+addEventListener('load', () => {
+  parent.postMessage('go', '*');
+  location.reload();
+  const end = Date.now() + 500; while (Date.now() < end);
+});
+</script>"#;
+
 /// Answers a message of the page around it.
 const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')</script>";
 
@@ -72,6 +89,8 @@ const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')
 type Asked = Arc<Mutex<Vec<String>>>;
 
 const RELOAD: &str = "location.reload()";
+/// Not a script: the frame's first page is `RELOADS_IN_ITS_LOAD`.
+const IN_ITS_LOAD: &str = "in-its-load";
 
 fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
     let asked = Asked::default();
@@ -89,6 +108,13 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                 "/page" => PAGE
                     .replace("ON_GO", on_go)
                     .replace("IMAGE", if image { "<img src='/image'>" } else { "" }),
+                "/frame" if before == 0 && then == IN_ITS_LOAD => RELOADS_IN_ITS_LOAD.to_owned(),
+                // Answered with no document.
+                "/nothing" => {
+                    thread::sleep(Duration::from_millis(1500));
+                    *response.status_mut() = StatusCode::NO_CONTENT;
+                    String::new()
+                },
                 // Only the first answer goes on, or the frame would do so for ever.
                 "/frame" if before == 0 => FRAME
                     .replace("THEN", then)
@@ -357,6 +383,79 @@ fn test_the_page_waits_for_the_load_its_frame_asked_for(multiprocess: bool) {
         "log.length === 3 && log.includes('window')"
     ));
     assert_eq!(log(&servo_test, &webview), "first first window");
+}
+
+/// Issue #1322: the frame's old page ends after its reload was asked for, while a new `src`
+/// of the page around it is on its way. Only the new page gets a `load` event.
+fn test_the_old_page_that_ends_late_leaves_the_new_src(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let on_go = "busy(1000); frame.src = `${there}/new`;";
+    let (_server, page, asked) = server(on_go, IN_ITS_LOAD, 0, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    spin_for_at_most(&servo_test, Duration::from_secs(7), || {
+        times(&asked, "/new") == 0
+    });
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.includes('new') && log.includes('window')"
+    ));
+    spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
+    assert_eq!(log(&servo_test, &webview), "new window");
+    assert_eq!(times(&asked, "/frame"), 1);
+}
+
+/// Issue #1322: the page that the frame asked for is answered with 204 while the page around
+/// it still loads. That page gets its `load` event.
+fn test_a_204_lets_the_page_load(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let (_server, page, _asked) = server("", "location.href = '/nothing'", 100, true);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    assert!(comes_true(&servo_test, &webview, "log.includes('window')"));
+    assert_eq!(log(&servo_test, &webview), "first window");
+}
+
+/// Issue #1322: the frame asks for another page while one that will be answered with 204 is
+/// on its way. The `<iframe>` still waits for the second.
+fn test_a_204_leaves_the_next_load_the_frame_asked_for(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let then = "{ location.href = '/nothing'; \
+                setTimeout(() => location.href = '/slow-page', 500); }";
+    let (_server, page, _asked) = server("", then, 100, true);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.length === 3 && log.includes('window')"
+    ));
+    assert_eq!(log(&servo_test, &webview), "first first window");
+}
+
+fn test_the_old_page_that_ends_late_leaves_the_new_src_in_one_process() {
+    test_the_old_page_that_ends_late_leaves_the_new_src(false);
+}
+
+fn test_the_old_page_that_ends_late_leaves_the_new_src_in_several_processes() {
+    test_the_old_page_that_ends_late_leaves_the_new_src(true);
+}
+
+fn test_a_204_lets_the_page_load_in_one_process() {
+    test_a_204_lets_the_page_load(false);
+}
+
+fn test_a_204_lets_the_page_load_in_several_processes() {
+    test_a_204_lets_the_page_load(true);
+}
+
+fn test_a_204_leaves_the_next_load_the_frame_asked_for_in_one_process() {
+    test_a_204_leaves_the_next_load_the_frame_asked_for(false);
+}
+
+fn test_a_204_leaves_the_next_load_the_frame_asked_for_in_several_processes() {
+    test_a_204_leaves_the_next_load_the_frame_asked_for(true);
 }
 
 fn test_the_page_waits_for_the_load_its_frame_asked_for_in_one_process() {
