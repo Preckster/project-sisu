@@ -9,9 +9,8 @@
 
 use std::ops::Bound;
 use std::path::PathBuf;
-use std::sync::Arc as StdArc;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc as StdArc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use headers::{
@@ -1172,7 +1171,11 @@ impl HttpCache {
         let waiting = WAITING.lock();
         cached_resources
             .iter()
-            .map(|resource| waiting.get(&body_address(&resource.body)).map_or(0, Vec::len))
+            .map(|resource| {
+                waiting
+                    .get(&body_address(&resource.body))
+                    .map_or(0, Vec::len)
+            })
             .sum()
     }
 

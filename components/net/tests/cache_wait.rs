@@ -159,9 +159,8 @@ fn wait_for_waiting(context: &FetchContext, url: &ServoUrl, count: usize) {
     loop {
         let cache = context.state.clone();
         let request = request.clone();
-        let waiting = spawn_blocking_task(async move {
-            cache.http_cache.waiting_consumers(&request).await
-        });
+        let waiting =
+            spawn_blocking_task(async move { cache.http_cache.waiting_consumers(&request).await });
         if waiting == count {
             return;
         }
@@ -292,7 +291,9 @@ fn test_a_cancelled_load_makes_who_waits_for_it_ask_again() {
     cancellable.cancellation_listener.cancel();
     // The cancellation is seen when the next part arrives.
     server.release.send(()).unwrap();
-    let _ = first.recv_timeout(WAIT).expect("the first load did not end");
+    let _ = first
+        .recv_timeout(WAIT)
+        .expect("the first load did not end");
     assert_eq!(end(&waiting), Ok(b"again".to_vec()));
     assert_eq!(server.asked.load(Ordering::SeqCst), 2);
 }
