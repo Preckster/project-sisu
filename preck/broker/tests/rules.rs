@@ -418,7 +418,10 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
         record.hold_pipeline(stays, stays_in, &own());
         // In the tab of the closed page, the other page is one that was left: in the history.
         if stays_in == webview {
-            record.leave_tab_at(stays, Instant::now() - RELEASED_GRACE - Duration::from_secs(1));
+            record.leave_tab_at(
+                stays,
+                Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+            );
         }
         if registers {
             let job = Job::create_job(
