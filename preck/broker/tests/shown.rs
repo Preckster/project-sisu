@@ -784,6 +784,9 @@ fn check_44_a_page_that_is_left_while_it_asks_leaves_no_question_open() {
     const TIMES: usize = 100_000;
     let [tab] = tabs();
     let record = process_with_a_page_in(tab);
+    // One question stays open all the while. If one is passed on and was not counted, its answer
+    // closes this one instead, and a place too many is free in the end.
+    assert!(record.open_question());
     let ask = || permission(tab, page(1), false, callback());
     let read = || {
         let reader = ClipboardReader::Page(source(page(1), false));
@@ -821,9 +824,9 @@ fn check_44_a_page_that_is_left_while_it_asks_leaves_no_question_open() {
     assert_eq!(reads_passed, 0, "reads without an act of the person");
     assert_eq!(titles_refused, 0, "a late title is no fault");
 
-    // The page is shown, and every place for an open question is free.
+    // The page is shown, and every place for an open question but the first is free.
     let ask = || fate(&record, Said::Embedder(ask()));
-    for number in 1..=preck_broker::MOST_OPEN_QUESTIONS {
+    for number in 2..=preck_broker::MOST_OPEN_QUESTIONS {
         assert_eq!(ask(), Fate::Passed, "question {number}");
     }
     assert_eq!(ask(), Fate::Refused, "one more than may be open");
