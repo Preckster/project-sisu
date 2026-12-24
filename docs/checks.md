@@ -207,38 +207,18 @@ What it does in full, and why: [Sign-off](checks/sign-off.md).
 
 ### Clippy
 
-**What it does.** It runs `./mach clippy --locked -- -- --deny warnings`, which is the command Servo's own lint workflow runs for clippy.[1] Clippy is Rust's linter. It compiles the whole workspace in "check" mode (no code is produced, but every dependency is analysed), so it is slow for a lint and quick for a build. Any warning is an error. `./mach clippy` cannot be combined with `--use-crown` (the `mach` command refuses it), which is why the two are separate jobs.
+Rust's linter on the whole workspace and on our crates with their tests, with each warning an error, and checks that the builds on Boa and without content processes still compile. Run it here:
 
-**How the runner is prepared.** As for the Linux build job below, less `crown`, `nextest` and the build itself: `uv`, `cargo-binstall`, then `./mach bootstrap --yes --skip-lints --skip-nextest` for the system packages and the Rust toolchain (with its `clippy` component, named in `rust-toolchain.toml`).
+```sh
+./mach clippy --locked -- -- --deny warnings
+./mach clippy --locked --all-targets -p preck-broker -- -- --deny warnings  # one of our crates, with its tests
+```
 
-**Our crates and their tests (issue #841).** The first command looks only at what `servoshell` is built of: no test, and none of the crates under `preck/` that `servoshell` does not use. A second step runs the same lint for every target (`--all-targets`: libraries, programs, tests, benchmarks and examples) of every crate under `preck/`. It asks `cargo metadata` for their names, so a new crate is linted without a change to the workflow, and it goes on after a crate fails (`--keep-going`), so that one run shows as much as it can. A warning in a test fails the check. Servo's own crates, and their tests, are left out: nobody has checked that their tests are clean under this lint. Code that is built only for Windows is not looked at, as the job runs on Linux.
-
-**Run it yourself.** `./mach clippy --locked -- -- --deny warnings`, and for one of our crates with its tests `./mach clippy --locked --all-targets -p preck-broker -- -- --deny warnings`.
-
-**The stand-in on Boa.** `./mach clippy` builds `preck-js` with SpiderMonkey, so it never compiles the stand-in on Boa (`preck/js/src/boa/`, issue #39).
-Another step runs the same lint on it, with Boa and not SpiderMonkey: `cargo clippy --locked --all-targets -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial -p preck-js-measure --no-default-features --features boa -- --deny warnings` (since issue #148 with `preck-dom-trial`, the trial's checks, and since issue #6 with `preck-js-measure`, the measurement program of [`measurements/boa-vs-spidermonkey.md`](measurements/boa-vs-spidermonkey.md)).
-It adds the time of compiling Boa and Wasmtime in check mode.
-
-**The bindings crate on Boa.** Another step, since issue #299 (milestone 3 of the Boa plan, `design/boa-swap/milestone-3.md`), checks `servo-script-bindings` with Boa and not SpiderMonkey: `cargo check --locked -p servo-script-bindings --no-default-features --features boa,subtlecrypto,webgpu,webgl,webxr,gamepad,devtools` (every web feature of a real build since issue 2 of milestone 4, [`design/boa-swap/milestone-4.md`](design/boa-swap/milestone-4.md), issue #431: before it the step had `--features boa` alone, and the generated code of `SubtleCrypto` and the trace of `WebXR`'s `Finger` were not compiled by it). The default features are `spidermonkey`, and with both features on the crate is built for SpiderMonkey only, so the check must turn the default off. `./mach clippy` builds the crate with SpiderMonkey, so it never compiles the other side: `build.rs` makes the generator write its Boa output, `import.rs` offers only the names that exist on Boa, and the library files that do not compile on Boa yet are left out, each with a `// not yet ported: issue N` marker above its `#[cfg(feature = "spidermonkey")]` (`docs/design/boa-swap/measure/stub_count.py` counts them with the stubs, and also the `js::boa_stub!` that the crate's own files hold, and each issue that ports a file removes its markers). It is a check and not a lint, because the Boa side carries stubs that clippy would only repeat. **Run it yourself**, in a checkout that has built the workspace once: the command above. It takes about as long as a build of the crate, a few minutes.
-
-**servoshell on Boa.** Another step, since issue 14 of milestone 4 (`design/boa-swap/milestone-4.md`, decisions D1 to D4; issue #443), checks the Boa build of `servoshell`: `cargo check --locked -p servoshell --no-default-features --features boa,default_engine,media-gstreamer`. It is what `./mach build --features boa` builds (`mach` turns the default features off and gives `default_engine`, the media stack and `boa`, without `js_jit` and `spidermonkey`; see [building.md](building.md#building-with-boa-the-experimental-engine)), checked and not built: `preck-js` and the four scripting crates (`script`, `script_bindings`, `script_webcrypto`, `script_webgpu`), `layout`, `servo` and `servoshell` are type-checked and borrow-checked with every web feature of a real build and the developer tools. `script`, `script_webcrypto`, `script_webgpu`, `servo` and `servoshell` have the features `spidermonkey` (the default) and `boa`, as `script_bindings` has, each handed on to `js`, `script_bindings`, `malloc_size_of` and the crates below it; with both engines on, the build is SpiderMonkey's only, so the check turns the default off. **Until issue 14 this step was a ratchet** (issue 1 of the milestone, decision D2): `cargo check` of `script` ended with status 101 while files did not build, and a script compared the files with an error with lists of the files that did not build yet, one list for each issue of the milestone (`docs/design/boa-swap/measure/boa-not-yet/issue-NN.txt`), and failed for a file that had an error and was on no list, and for a listed file that had none, so that a list only shrank. The last lists, 17 files of issue 3 (tracing) and one of issue 4, were emptied by issue 14, which also fixed the errors that stood behind them in `layout`, `servo` and `servoshell` (there were none: those crates name no engine) and in the stand-in; the lists, the ratchet, `script_on_boa.py manifests` and `stand-ins` and `script_on_boa.sh` are gone, and **a file that stops building on Boa fails this step**. The step also runs the self-test of `stub_count.py` and prints `stub_count.py --scripting`: the count of `js::boa_stub!` in the scripting crates and the stand-in, by the marker of the milestone that ports the path (decision D3: `5`, `6a` to `6e`, `7`, `8`, `9`, never an issue of milestone 4; a stub with another marker fails the step). The warnings of the build are not turned into errors: a file of `script` that carries two engines has imports that only one of them uses (75 warnings of `servo-script` on Boa when issue 14 was written). **Run it yourself**, in a checkout that has built the workspace once: the command above. The build itself is a step of the Linux job (below).
-
-**The browser without content processes (issue #1211).** Every build of the browser has the feature `multiprocess`, but it can be left out: `servo` has it in its default features only, and the workspace depends on `servo` without them. The C API (`ffi/capi`) does not name the feature. A last step keeps that build compiling: `cargo check --locked -p servo-capi`, which builds `servo` and `servo-constellation` without it. The tests of `servo-constellation` need the feature, and say so when it is missing.
+What it does in full, and why: [Clippy](checks/clippy.md).
 
 ### Documents only
 
-**What is skipped, and when (issue #566).** `Linux build and test` and `Windows build and test` each begin with a small job (`Linux changed files` and `Windows changed files`) that runs `python3 etc/ci/builds_needed.py decide`; `Clippy`, which is one job, runs it in its second step. It reads the list of files that the pull request changes: the checked-out merge commit against its first parent, the base branch, with a renamed file listed under both names. The builds are skipped only when **all** of this holds:
-
-- the run is for a pull request into `dev`;
-- its branch does not begin with `upstream-merge/`, the name of a monthly merge of Servo;
-- every changed file is under `docs/` and is Markdown or a picture (`.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`);
-- none of them is a document that a build or a test reads (`READ_BY_TESTS` in the script), or one of the licence texts in `docs/third-party-licences/`, which go into the Windows download.
-
-In every other case everything is built, as before: a push to `dev` or `main`, a release, a merge of Servo, a change to any other file (`README.md`, a program or data under `docs/`, a workflow), an empty list. `Style`, `Dependencies` and `Sign-off` always run.
-
-**What a skip looks like.** On Linux and Windows the parts show as skipped; in `Clippy` the steps that lint do. The check that the rulesets require still runs, passes, and says "Nothing was built" and why, in a notice and in its summary. On Linux and Windows it passes in that case only if the first job succeeded and said `build=false` and the parts were skipped. **A first job (in `Clippy`: the step that decides) that fails or is cancelled makes the check fail or be cancelled**, neither of which passes, and no build starts. A check that GitHub skips counts as passed by a ruleset, which is why the required check is never skipped while its run goes on.
-
-**The documents that are read.** The tests compare some documents with the code, for example the table of [`design/ux/commands.md`](design/ux/commands.md). The step `python3 etc/ci/builds_needed.py check` of `Style` reads the code (all of it outside `docs/`, and the programs in `docs/` that this code names) and fails when it names a document that would be skipped. Add the document to `READ_BY_TESTS`; if the code only names it, in a message for instance, add the file and the name to `ONLY_NAMED`. The check reads names written in the code. It does not see a name inside a longer string with spaces in Rust or Python (`"cat docs/design/proxy.md"`), a program that lists a folder of `docs/` and reads what it finds, or one that puts a name together from pieces: add the documents of such a program to `READ_BY_TESTS` by hand. **Run it yourself**, from the root of any checkout: `python3 etc/ci/builds_needed.py check`.
+A pull request into `dev` that changes only documents that no build or test reads skips the builds. Exactly when: [Documents only](checks/documents-only.md).
 
 ### Drafts
 
@@ -626,15 +606,15 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 
 | Command | Runs on | What it is |
 | --- | --- | --- |
-| `cargo test --manifest-path ../ipc-channel-fork/Cargo.toml` | Windows | The tests of our fork of `ipc-channel`. More [below](#cargo-test---manifest-path-ipc-channel-forkcargotoml). |
+| `cargo test --manifest-path ../ipc-channel-fork/Cargo.toml` | Windows | The tests of our fork of `ipc-channel`. More [on its page](checks/tests/ipc-channel-fork.md#cargo-test---manifest-path-ipc-channel-forkcargotoml). |
 | `cargo test -p preck-blocker` | Linux and Windows | The content blocker (issue #248, [`design/blocker-lists.md`](design/blocker-lists.md), [decision record 0005](decisions/0005-blocker-library.md)). It builds the matching library, which the build above does not, and runs, with the model's made-up lists and no real one: tests BT1 (the questions of section 5.3, the 29 files of section 7.2 (with the notices part of pull request #256), the seven starts of section 7.3, the files of section 7.4 and the 14 rows of section 9.4), BT4 (a file that fails changes nothing, and one that arrived as named and failed a later check is not asked for twice), BT5 (requests that come in while the lists are being read, made slow, wait, and nothing goes out towards a stopped host) and BT8 (a lists file of the first version, kept in the repository, is read by every later version; a file of a later year with entries, options and rules that this version does not know is read too); the reading of conditions (`!#if`, `!#else`, `!#endif`, which the library takes for comments); and that no source of the crate reaches for the network. BT2 and BT3 are not in this row: BT2 needs the real lists, which may not be shipped yet, and the page test of BT3 has a row of its own, `cargo test -p preck-shell --test blocker_page`. |
 | `cargo test -p preck-broker` | Linux and Windows | What the first process checks of what a content process asks for (issue #95, [`design/process-broker.md`](design/process-broker.md)). A check that is taken out of the code fails its own test (section 4 of the design note). One item for each test file [below](#cargo-test--p-preck-broker). |
 | `cargo test -p preck-dom-trial --features boa` | Linux | The trial's checks as unit tests (issue #148, [`design/boa-swap/trial-checks.md`](design/boa-swap/trial-checks.md)): a model of the DOM (an event target, a node, an element and a document) written with the real `#[dom_struct]` and `#[derive(JSTraceable)]` on `js::dom`'s own reflector, run in a Boa context with a job executor and host hooks of ours, one test for each area that the phase 0 trial covered: inheritance, wrapper identity, events, collection (also with a collection at every allocation), jobs, realms and proxies. It is Boa only and builds Boa and Wasmtime, so it is a step of its own and not a package of the row for `preck-js` with `--features boa`. `./mach test-unit` does not cover it. It runs on Linux only for now; the Windows job does not build Boa. |
-| `cargo test -p preck-fonts-check` | Linux | Holds the font backend of `servo-fonts` to the recorded figures of the FreeType backend. More [below](#cargo-test--p-preck-fonts-check). |
+| `cargo test -p preck-fonts-check` | Linux | Holds the font backend of `servo-fonts` to the recorded figures of the FreeType backend. More [on its page](checks/tests/preck-fonts-check.md#cargo-test--p-preck-fonts-check). |
 | `cargo test -p preck-headless` | Linux | The unit tests of the headless program. |
 | `cargo test -p preck-js --no-default-features --features boa` | Linux | The check that nothing in a content process maps executable memory ([below](#no-new-machine-code)). It exists on Linux only, because on Windows it would only skip, so the Windows job does not run it. The job runs it with `--nocapture`, and the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa` runs it too, without `--nocapture`; this one is the run that prints the kernel and every check in the log. |
-| `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa` | Linux | JavaScript engine tests, issue #39, with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`): the same test source as the row for `cargo test -p preck-js-check -p preck-dom-check`, built and run once with SpiderMonkey and once with the stand-in on Boa. More [below](#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check---no-default-features---features-boa). |
-| `cargo test -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress` | Linux | The tests of the row above and the trial's checks, collecting at every allocation. More [below](#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check--p-preck-dom-trial---no-default-features---features-boagc-stress). |
+| `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa` | Linux | JavaScript engine tests, issue #39, with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`): the same test source as the row for `cargo test -p preck-js-check -p preck-dom-check`, built and run once with SpiderMonkey and once with the stand-in on Boa. More [on its page](checks/tests/preck-js.md#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check---no-default-features---features-boa). |
+| `cargo test -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress` | Linux | The tests of the row above and the trial's checks, collecting at every allocation. More [on its page](checks/tests/preck-js.md#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check--p-preck-dom-trial---no-default-features---features-boagc-stress). |
 | `cargo test -p preck-js-check -p preck-dom-check` | Linux | JavaScript engine tests, issue #39, and the model of the DOM structs, issue #142, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`. Both builds must pass. The packages and features of both commands are repeated in `preck/dom-check/tests/compile_fail.rs` (`OUTER`); change them together. The doc tests of `preck-js-check` (`borrow_rules`, issue 19) run in it as well. `./mach test-unit` covers none of them. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-js-measure` | Linux | The program of the measurement of Boa against SpiderMonkey ([`measurements/boa-vs-spidermonkey.md`](measurements/boa-vs-spidermonkey.md), issue #6), built with SpiderMonkey: the tests run it on small files and check what it reports (`ok`, `threw`, `aborted`, the promise jobs of a file, the stand-in for the page). `./mach test-unit` covers none of them. |
 | `cargo test -p preck-js-measure --no-default-features --features boa` | Linux | The same tests with the program built on Boa, so that both engines give the same answers to them. |
@@ -643,24 +623,24 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-process --release --test lockdown_log` | Linux | A release build does not contain that mode (issue #935): neither its lines nor the names of its variables are in a program that has the whole lockdown in it, and a child that is told to log starts and writes nothing. It runs without `sccache`, so that nothing of a release build goes into the build cache; it compiles some 30 small crates, under a minute. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
 | `cargo test -p preck-shell --lib` | Linux and Windows | The unit tests of the browser window that need the feature `window`, which is on by default (issue #848): the keys of the window and of the page, the drawing, the focus ring, the downloads panel and the rest of what is compiled only with the window and the engine. It runs the library's other unit tests a second time. It needs no display. On Linux it is in the part of the page tests, which builds the engine; on Windows in the part of the window, and only there the tests for Windows run. |
-| `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. One item for each test file [below](#cargo-test--p-preck-shell---no-default-features). |
-| `cargo test -p preck-shell --test animating_page` | Linux | The page test of what script animations cost. More [below](#cargo-test--p-preck-shell---test-animating_page). |
-| `cargo test -p preck-shell --test blocker_no_tab` | Linux | The page test of the requests that the content blocker could miss. More [below](#cargo-test--p-preck-shell---test-blocker_no_tab). |
-| `cargo test -p preck-shell --test blocker_page` | Linux | The page test of the content blocker. More [below](#cargo-test--p-preck-shell---test-blocker_page). |
+| `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. One item for each test file [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---no-default-features). |
+| `cargo test -p preck-shell --test animating_page` | Linux | The page test of what script animations cost. More [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---test-animating_page). |
+| `cargo test -p preck-shell --test blocker_no_tab` | Linux | The page test of the requests that the content blocker could miss. More [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---test-blocker_no_tab). |
+| `cargo test -p preck-shell --test blocker_page` | Linux | The page test of the content blocker. More [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---test-blocker_page). |
 | `cargo test -p preck-shell --test check_box` | Linux | The tick of the check box of the window's own pages (issue #500, `preck/shell/tests/check_box.rs`). A box is drawn by the software renderer into memory, in an area that scrolls: in view, its tick is in its middle; across the lower edge, nothing of the tick is drawn below the edge. A second frame is then painted over a first one as the window paints it (only what changed), with a scroll bar that goes or comes: the picture is the same as one painted whole, also where the area begins inside a pixel; and a frame like the one before it paints nothing again. It needs no display and no engine. |
 | `cargo test -p preck-shell --test check_limit` | Linux | The time limit of a run of the window's program (issues #646 and #701, `preck/shell/tests/check_limit.rs`): a step that hangs on purpose ends the program and is named, and, with the built program, a run for a picture prints its steps from the start on. It needs no display. |
 | `cargo test -p preck-shell --test clear_page` | Linux | The page test of clearing cookies, site data and the cache on the engine (issue #358, rules CL1 and CL2 of [`design/ux/history.md`](design/ux/history.md), `preck/shell/tests/clear_page.rs`). The test starts a small server on the loopback address and the engine with no window. The server sets a cookie, a page keeps a value in `localStorage` and in `sessionStorage`, and a page of the same site reads all three into its title; the server writes down the `Cookie` header of every request. After `Engine::clear_cookies_and_site_data` the page reads no cookie and no value, the next request has no `Cookie` header, and the engine lists no data for the site; a cookie that the site sets again is seen again. A resource that the server lets be cached (`Cache-Control: max-age=600`) is asked for once and served from the cache the second time, and asked for again after `Engine::clear_cache`. Last, since nothing is drawn after it, it ends the engine's drawing thread and finds that the window is told within a second (issue #968; the window then says that it has to be started again). The model of the form (the five times, the five boxes, none ticked, what the history keeps of each time) is tested without the engine in `preck/shell/src/history/` and in `tests/history_page.rs`. If it fails, the message says which step; the calls are in `preck/shell/src/engine/clear.rs`. |
 | `cargo test -p preck-shell --test downloads_page` | Linux | The page test of downloads on the engine (issue #348, [`design/ux/downloads.md`](design/ux/downloads.md), `preck/shell/tests/downloads_page.rs`). The test starts a server on the loopback address that sends files of known bytes, a piece at a time, and the engine with a page of it. A page that is not a file is a page and nothing is offered. The address of a file (a type the engine cannot show) is a download: the window's download code (`download_manager.rs`) takes it as the window does, the row shows progress before the end, `name.part` is in the folder while it arrives, and the tab stays on its page (rules DL1, DL4 and DL6). When it ends the file has the name and the bytes the server sent, and no `.part` is left. A second file is cancelled while it arrives: the row says so and nothing is left in the folder. A third is paused, and the part file has what the row says; resumed, it asks the server again with a `Range` header from that byte and `If-Range` with the validator, and the finished file, from two requests, has the bytes the server sent (rule DL9). A fourth, which has no validator and whose server cuts the connection in the middle, fails with the words "the connection was cut", offers Retry and not Resume, and after Retry ends with the right bytes under the name that the server gave in `Content-Disposition`. A page with a frame that is sandboxed without `allow-downloads`, whose script goes to a file, is offered nothing, though the server is asked for the file (rule DL1). Two downloads of one name, both started before the first byte of either, are two rows (`same.bin` and `same (1).bin`) and two files with the right bytes (rule DL2). It needs no display, and no network beyond the loopback address. It runs on Linux only: the engine's build for it is the one the window's step has made. |
 | `cargo test -p preck-shell --test failure_pages` | Linux | The page test of the engine's side of the broken-site flow (issue #291, sections 5, 6 and 16 of [`design/ux/broken-site.md`](design/ux/broken-site.md), `preck/shell/tests/failure_pages.rs`). The engine does not say that a load failed: it shows a page of its own and reports that the load completed, so the window reads the page (`PageState::failure`, by the page's title and shape). The test starts a small server and a TLS server on the loopback address, and loads, in one engine and one after the other: a plain `http:` page (no failure, and the site button's connection is "this computer"); a host that cannot be found, and a connection that is refused, each of which gives the engine's error page whose reason names no kind, so that `kind_from_words` makes the page "unknown", with the heading "This page could not be loaded" and the engine's words behind "Details"; an address whose certificate expired in 2020 (the files `preck/shell/tests/pages/localhost-cert.pem` and `localhost-key.pem`, made for the test), which gives the engine's page for a certificate and never reaches the server's page; the plain page again, with the failure gone; and a page with two links, of which the one to `mailto:ana@example.org` is refused (`Engine::take_refused` holds the address, and the tab stays on its page, with no load) and the one to a page of the same server loads; and a page with a frame whose own link goes to a `mailto:` address, which is clicked and brings no refusal and no line, because a part of a page that asks for such an address is the page's matter (rule NM8); and a page of which only the first part comes, from which the test goes Back and then Forward, twice: `Engine::is_loading`, which the window's sign for loading reads, is false on the page before and true again on the page that still loads (issue #1245). It needs no display, and no network beyond the loopback address (the host that cannot be found is under `.invalid`, which never resolves). This command runs in `Linux part (page tests)`. The test itself runs in two more places, both with the pages in content processes, as part of `cargo test -p preck-shell --tests --no-fail-fast` (its row below): again in `Linux part (page tests)`, and in `Windows part (browser window, UI Automation)`. |
 | `cargo test -p preck-shell --test find_page` | Linux | The page test of find in the page and zoom on the engine (issue #365, [`design/ux/find-and-zoom.md`](design/ux/find-and-zoom.md), `preck/shell/tests/find_page.rs`). The test starts a small server on the loopback address with a page in which `needle` appears three times in text that is shown (and again in a paragraph that is not displayed, one that is hidden, a script and a template), and the engine with it. The bar (`find::bar::Bar`) is opened and the word typed: the page answers "1 of 3" and has the first match selected; the next match twice gives "2 of 3" (case ignored) and "3 of 3" with the page scrolled to it, one more goes round to "1 of 3", and the previous goes back to "3 of 3". A word that is not there, text that is only hidden, a word that a tag splits and a phrase over a line break are counted as the rules say, and closing the bar keeps the match selected. The page of the test also spies on every string built-in that a search could be handed (`charAt`, `toLowerCase`, `indexOf`, `RegExp.prototype.test`, `Array.prototype.join`, `JSON.stringify` and more) and records what each is given: words typed into the bar (some in the page, in other letters than the page's, some not) must never be in that record, and the record must hold the page's own text and a text that the test hands it itself, so that a spy that catches nothing cannot pass (rule FP9, which is the typed text never entering the page). Then the site is zoomed with the steps of the keys to 150%, the zoom is written to the profile folder and read again as a start reads it, the engine is given it (the page reports a device pixel ratio of 1.5), the word is found again at 150% with the same three matches, and a reset takes the host out of the file and gives the page 100%. What UI Automation reads of the bar, its count and the zoom indicator is checked on Windows by the step "Read the window through UI Automation" (`Read-Window 'find'`, above) against `preck/shell/uia-expected-find-tree.txt`, and by a unit test of `access.rs` against the same file (the AccessKit tree that the platform adapters publish). If the test fails, the line of its message says which step; the bar and the memory are `preck/shell/src/find/` and `preck/shell/src/zoom/`, the engine side `preck/shell/src/engine/find.rs` and `engine/zoom.rs`. |
-| `cargo test -p preck-shell --test kept_page` | Linux | What websites keep from one run of the window to the next. More [below](#cargo-test--p-preck-shell---test-kept_page). |
+| `cargo test -p preck-shell --test kept_page` | Linux | What websites keep from one run of the window to the next. More [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---test-kept_page). |
 | `cargo test -p preck-shell --test less_motion_page` | Linux | The page test of what pages are told of less motion. More [below](#cargo-test--p-preck-shell---test-less_motion_page). |
 | `cargo test -p preck-shell --test location_page` | Linux | The page test of the location on the engine (issue #372, test LT3 and the first eight steps of LT5 of [`design/location.md`](design/location.md), `preck/shell/tests/location_page.rs`, which is the run of `preck-shell --check-location`, `preck/shell/src/check_location.rs`). The test starts a small server on the loopback address with a page that asks for the position once and a page that watches, each writing what it was told into its title, and the engine with no window, with its own test position switched on so that its own source, if it were reached, would be seen (the figures -37.0675 and -12.3111). The test allows every request for the location itself, and sets the place on the engine as the window will set it from its setting. With no place the page is told that no position is available (error 2); with a town it is told the town's point and 10000 m; with typed coordinates the point and 100 m for three decimals, 788 m for two, 7872 m for one and 78716 m for none, a negative zero as 0, and in every case no height, direction or speed. A page that watches is told once when it starts and nothing when its tab goes behind and comes back; when the place changes while it is behind it is told nothing, and the new place when the tab is in front; when the place is removed it is told that no position is available; when it is chosen again it is told it; and while a page of the window is in front of it (`Engine::set_covered_of`, which is what Settings is) it is told nothing until that page is gone. A place changed while the window is minimised (`Engine::set_minimised`) tells it nothing until the window comes back (issue #990). The tables of sections 5.3 and 5.5 are also unit tests of the code that decides (`preck/shell/src/permission/location.rs`), without the engine. If it fails, the line of its message says which step; what answers the engine is `preck/shell/src/engine/location.rs`. |
 | `cargo test -p preck-shell --test location_question_page` | Linux | The page test of the question for the location (issue #375, tests LT3 and LT4 of [`design/location.md`](design/location.md), `preck/shell/tests/location_question_page.rs`). The test starts a small server on the loopback address (and on `127.0.0.2`, which is another host) and a page that asks once for the position after a click and writes what it was told into its title, and does what the window does with the engine (`Held::step_in`, `Permissions`, `Engine::set_place`): with no place chosen the question's second line says so (rule LQ2), and after "Allow this time" the page is told that no position is available and the engine says that it told it so, which is what the label "No place chosen" stands on (LQ3); Settings is put in front of the page, a place is chosen and Settings is left, and "Allow this time" has lasted through it, the label is gone and the page, asking again after a click, is told the place with no second question; on another site the second line names the place (LQ1) and "Allow this time" gives the page the place; a place changed while a question is open changes the line, and a typed place is shown with its numbers named; the place is removed and the label stands again; a new document has no label. The engine's own source of positions is armed with a test position and no page is told it (LT2). It needs no display. |
 | `cargo test -p preck-shell --test location_system_page` | Linux | The page test of the system's location service (issue #376, test LT6 of [`design/location.md`](design/location.md), `preck/shell/tests/location_system_page.rs`, which is the run of `preck-shell --check-system-location`, `preck/shell/src/check_system_location.rs`). The test does what the window does with the engine (`Held::step_in`, `Permissions`, `Engine::set_source`) with a stand-in for the system's service that answers what it is told to and counts how often it was asked, and a small server on the loopback address (and on `127.0.0.2`) with a page that asks after a click and a page that watches. With the usual value nothing is asked of the stand-in; choosing the system's service asks it nothing either, a site that was allowed under the place is asked again with the line of the system's service in its question, and nothing is asked of the stand-in until a site is allowed under the new source and asks; "Allow this time" then gives the page what the stand-in answers, and not the place that is also set; a refusal and a service that finds nothing give the page the answer that no position is available (error 2) and the window can tell which; an answer holds only for the source it was given under, is written into the profile with it, and holds again when the setting is changed back; a page that watches is told what the service says and nothing more after the setting is changed back; and, on Linux, an answer of the engine's own source, armed with its test position so that GeoClue is not asked, is told to the page through the window's delegate. If it fails, its message names the step. It needs no display. |
 | `cargo test -p preck-shell --test minimised_page` | Linux | The page test of a minimised window (issue #990, `preck/shell/tests/minimised_page.rs`). The engine loads a page from a server on the loopback address. With the window said to be minimised (`Engine::set_minimised`) the page is told that it is hidden and keeps its size, another tab that comes to the front is hidden as well, also one that comes because the shown tab is closed, and when the window comes back the page is told that it is visible, with no `resize`. It needs no display. That the window says so is checked on Windows (`etc/ci/check-title-bar.ps1`). |
 | `cargo test -p preck-shell --test notification_page` | Linux | The page test of notifications (issue #333, section 15.1 of [`design/ux/permission-prompts.md`](design/ux/permission-prompts.md), `preck/shell/tests/notification_page.rs`). The test starts a small server on the loopback address and a page that asks for notifications, makes one whether it was allowed or not, and writes into its title what it was told (`asked:granted`, `asked:denied` or `asked:default`, then `shown` or `error`), and does what the window does with the engine (`Held::step`, `Permissions`, the profile folder, `Notifications`). A page with no click first is refused, makes a notification, is told `error`, and the engine hands the window nothing. After a click and "Block" the same. After "Remove" and "Always allow" the page is told `shown`, and the engine hands the window one notification, with the origin of the page (`http://127.0.0.1:` and the port), the title, the text with its line break and the tag; the window's list shows it with the host named ("Notification from 127.0.0.1:…") and the text on one line, and closing it empties the list. After the window is started again from the same profile folder, the page makes one with no click and no question, and it arrives as before. It needs no display, and no network beyond the loopback address. |
-| `cargo test -p preck-shell --test permission_page` | Linux | The page test of permission questions. More [below](#cargo-test--p-preck-shell---test-permission_page). |
+| `cargo test -p preck-shell --test permission_page` | Linux | The page test of permission questions. More [on its page](checks/tests/preck-shell.md#cargo-test--p-preck-shell---test-permission_page). |
 | `cargo test -p preck-shell --test second_start` | Linux | A second start on a folder that is held (issue #1126, `preck/shell/tests/second_start.rs`): the test holds the folder, starts the built program with an address and with none, and finds the address handed over and the program ended with code 0, with no display. The lock, the hand-over and the folders that cannot be used are unit tests of `data_folder.rs`. |
 | `cargo test -p preck-shell --test settings_search_field` | Linux | The search field and the switches of Settings (issue #548, `preck/shell/tests/settings_search_field.rs`). They are laid out as the window lays them out: a long text must stay in one line, inside the field, with its end in view; the mouse and a finger must press the field, and a switch and the rest of its row when they lift. It needs no display and no engine. |
 | `cargo test -p preck-shell --test site_button_page` | Linux | The page test of the site button (issue #278, section 11.4 of [`design/ux/site-button.md`](design/ux/site-button.md), `preck/shell/tests/site_button_page.rs`). The test starts a small server on the loopback address and loads a page into the engine with the blocker and the site button's own code (`SiteState`, the same that the window uses): a page with a script from another host that the lists stop and a script of its own that they let go. The tracker never reaches the server, and the button's count and the panel's "Show" say how many were blocked. The panel's switch is then turned off, as the window does: the list of sites where blocking is off holds the site and so does the profile's file, the count is cleared, the page is loaded again, and this time the tracker reaches the server. The switch is turned on again: the site is out of the list and of the file, the page is loaded again, and the tracker does not reach the server. A last step (rule SW1) turns blocking off for `127.0.0.1` and loads a page of one site with a frame from another (`127.0.0.1` and `localhost` on the same server), each way round: with blocking off for the page's site the frame's tracker reaches the server, and in a page of `localhost` a frame from `127.0.0.1` still has its tracker stopped. It needs no display, and no network beyond the loopback address. |
@@ -668,39 +648,10 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-shell --test typing_page` | Linux | The page test of typing (issue #331, `preck/shell/tests/typing_page.rs`, [`design/ux/commands.md`](design/ux/commands.md) section 4). The test starts a small server on the loopback address and a page with a text field that writes into its title what the field holds, which keys went down on the page and how many came up, and presses keys with the same code as the window (`keys.rs`: which keys are the page's, and the engine's key made from Iced's). A click puts the keyboard in the field; `h e l l o` are typed and read back, then a Space, a capital (Shift+W), and Backspace. Every key of the table that has a key (F6, F5, Tab, Shift+Tab, Alt+Left, Alt+Right, Ctrl+L, Alt+D, Ctrl+R, Ctrl+,) is pressed and released, and the page's list of keys and its field are the same afterwards: none of them, and none of their releases, reached the page. A letter then still arrives. Enter and Escape reach the page; Escape does not while the address field is edited and Escape has work to do; Ctrl+Shift+L is not Ctrl+L and reaches it. Last, the page's count of key releases is the count of key presses that it was given, so a release is passed on only for a press that was. It needs no display, and no network beyond the loopback address. |
 | `cargo test -p preck-shell --tests --no-fail-fast` | Linux and Windows | Every test of the browser window's crate, run with `PRECK_SHELL_TEST_MULTIPROCESS=1`: the page tests with the pages in content processes, and `crash_page` ([The window with pages in content processes](#the-window-with-pages-in-content-processes), issue #934). Windows runs it a second time, in the same step, with `PRECK_SHELL_TEST_SANDBOX=1` too: the content processes are under the lockdown (issue #945). This also runs on Windows the page tests whose own rows name Linux only: a failure of one of them can come from either system. |
 | `cargo test -p preck-uia-check` | Windows | The comparison that the UI Automation step of the Windows job makes ([The Windows tree of the browser window](#the-windows-tree-of-the-browser-window), issue #120): the file of expected controls is read, a mistake in it names its line, and a control that lost its name or its type, one that is missing, one that is new and one that moved are each named, and so is a value that the file expects and the field does not hold (issue #118, `value="…"` in the file). It needs no window and no Windows, and runs on Windows only because the step it belongs to does; `cargo test -p preck-uia-check` passes on Linux too. |
-| `cargo test -p script_tests --no-default-features --features boa,gc-stress` | Linux | The generated glue of the real interfaces runs. More [below](#cargo-test--p-script_tests---no-default-features---features-boagc-stress). |
-| `cargo test -p servo-script-bindings --features generator-tests` | Linux | The tests of generated glue. More [below](#cargo-test--p-servo-script-bindings---features-generator-tests). |
-| `cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests` | Linux | The same test build and the same test with Boa. More [below](#cargo-test--p-servo-script-bindings---no-default-features---features-boagenerator-tests). |
+| `cargo test -p script_tests --no-default-features --features boa,gc-stress` | Linux | The generated glue of the real interfaces runs. More [on its page](checks/tests/script_tests.md#cargo-test--p-script_tests---no-default-features---features-boagc-stress). |
+| `cargo test -p servo-script-bindings --features generator-tests` | Linux | The tests of generated glue. More [on its page](checks/tests/servo-script-bindings.md#cargo-test--p-servo-script-bindings---features-generator-tests). |
+| `cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests` | Linux | The same test build and the same test with Boa. More [on its page](checks/tests/servo-script-bindings.md#cargo-test--p-servo-script-bindings---no-default-features---features-boagenerator-tests). |
 | `cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress` | Linux | The same, collecting at every allocation. More [below](#cargo-test--p-servo-script-bindings---no-default-features---features-boagenerator-testsgc-stress). |
-
-#### `cargo test --manifest-path ../ipc-channel-fork/Cargo.toml`
-
-The tests of our fork of `ipc-channel` ([decision record 0004](decisions/0004-windows-transport.md), issue #91), in a checkout of the commit that the root `Cargo.toml` pins, which the step fetches into a directory beside the checkout.
-The fork's repository runs no checks of its own, and its Windows back end, which passes every handle between the engine's processes through the first process, can be tested on Windows only: tickets that are given out and redeemed once, in the first process and through a control pipe;
-numbers that are not handles refused;
-a message whose handles cannot be had;
-handles in both directions between a test process and a process that it starts;
-and a first channel that a started process inherits.
-Since issue #243 also: a large message (more than about 64 KiB) whose receiver is gone.
-Each of those four tests runs again in a process of its own and prints what it measured: the first process sends such a message to a process that it started, which holds the receiving end, reads nothing and is then killed, and `send`, which waited until then, returns an error within 5 seconds of the kill (it asks every tenth of a second);
-with a limit of 3 seconds set, `send` to a process that is there and never reads returns a time-out error;
-a started process whose large message the first process drops unread gets the error too;
-and the same in one process.
-In each, the handles that the message was to take with it are out of the first process's table afterwards, and a channel end among them is closed.
-Since issue #272 also: a started process asks the first process for every channel that it makes ([decision record 0004, section 9](decisions/0004-windows-transport.md#9-a-child-asks-the-first-process-for-its-channels)).
-Eight tests: the handles that come back from a request are the only ones to the channel's two ends, so that a send is an error once the receiving end is dropped, and the receiving end says that the channel has closed once the sending end is;
-several channels of both kinds come from one request;
-more than 64 in one request are refused and the next request is still answered;
-a kind of channel that does not exist ends the service for that process;
-a started process makes a channel, a channel for a message too large for one write among them, counts that it asked for each and made none itself, and the step prints what one costs beside one that the first process makes itself;
-and a started process that holds one end of a channel that it asked for is killed, after which a small message to it is an error within 5 seconds, and a receiving end whose sender it held says that the channel has closed.
-Since issue #772 also: what the first process sends to a child and the child does not redeem is counted for that child, in handles and in bytes of shared memory, refused beyond a bound, and closed when the child has ended (100 messages with shared memory each, to a child that redeems none);
-a child whose control pipe another process holds leaves no thread behind (issue #718);
-and a receiver in a set that cannot be read again ends alone (issue #800).
-Since issue #816 also: a receiver that a set refuses ends alone, with a set and through the router.
-Since issue #873 also: a set passes over completion packets that belong to none of its reads, reports a read that ended without a packet, reports the messages of different channels in the order in which they came, and can be dropped while such packets come.
-ipc-channel's own tests run with them.
-On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its tests there before the pin moves.
 
 #### `cargo test -p preck-broker`
 
@@ -757,33 +708,6 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
   at most 4 sessions are granted, the fifth is answered as no device, a session that the process ends itself leaves room for another, the sessions end when the process ends, and one that was being made when the process ended is ended when it is made;
   and the thread of the gate that tells a process's callbacks ends with the process.
 - `tests/workers.rs`: what the first process lets a worker's manager say to the constellation (check 37, issue #400). Issue #844: what a manager says for a page that has gone does not count towards the end of its process.
-
-#### `cargo test -p preck-fonts-check`
-
-Holds the font backend of `servo-fonts` (Skrifa) to what the FreeType backend returned for the repository's test fonts, which was recorded before FreeType was removed (`preck/fonts-check/tests/freetype-figures.tsv`, read by `freetype_figures.rs`): glyph numbers, advances (FreeType's whole-pixel advance is the backend's exact advance rounded, with and without synthetic bold), ink boxes and font-wide measurements of five DejaVu faces, of a variable font at nine settings, and of the bitmap test fonts of `components/fonts/tests/support/bitmap-strikes` (colour emoji: which strike is picked, how the measurements are scaled), within the limits the test records (`docs/design/fonts-skrifa.md`, sections 3 and 4).
-The tests of the figures exist on Linux only, where they were taken;
-the other tests (the comparison of screenshots) run everywhere, but the Windows job does not run them.
-
-#### `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`
-
-JavaScript engine tests, issue #39, with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`): the same test source as the row for `cargo test -p preck-js-check -p preck-dom-check`, built and run once with SpiderMonkey and once with the stand-in on Boa.
-Both builds must pass.
-`preck-dom-check` (issue #142, [`design/boa-swap/dom-structs.md`](design/boa-swap/dom-structs.md)) is the model of four DOM structs written with the real `#[dom_struct]` and `#[derive(JSTraceable)]`: what the derive reports and in which order, the `#[no_trace]` and alignment checks that must not compile, and on Boa the probe's inheritance checks.
-Since #143 ([`design/boa-swap/dom-cells.md`](design/boa-swap/dom-cells.md)) it also holds the tests of `MutNullableDom`, `DomRefCell` and `UnrootedDom` (the last with programs that must not compile).
-Since issue 19 ([`design/boa-swap/script-bindings-buffer-sources.md`](design/boa-swap/script-bindings-buffer-sources.md)) the doc tests of `preck-js-check` run in the same command: `borrow_rules` holds the programs that must and must not compile for the rule that a slice of a buffer lives as long as a `&NoGC`.
-`./mach test-unit` covers none of them.
-They run on Linux only for now;
-the Windows job does not build Boa.
-
-#### `cargo test -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress`
-
-The tests of the row above, and the trial's checks (`preck-dom-trial`, issue #148), run in the mode that collects at every allocation (issue #147, [`design/boa-swap/gc-stress.md`](design/boa-swap/gc-stress.md)): with the feature `gc-stress` the thread of each test starts with a threshold of 0 and the growth rule off (the few tests outside it are listed in the document), so every allocation runs a full collection first.
-About 17 seconds of wall time to run, against 5 for the same tests without it;
-the cost on top of the row above is compiling the four packages again for the new feature (not Boa, whose features do not change).
-The tests of `preck-dom-check` that must not compile are left out under the feature, because their file is empty with it.
-The command of the issue, which runs the tests of `preck-js` alone, is `cargo test -p preck-js --no-default-features --features boa,gc-stress`.
-They run on Linux only for now;
-the Windows job does not build Boa.
 
 #### `cargo test -p preck-process`
 
@@ -881,84 +805,6 @@ the Windows job does not build Boa.
   `send` returns an error within 5 seconds of the kill (the step prints how long it took), a receiving end inside the message is closed, and the launcher has set the limit for a receiver that is there and takes nothing (`LARGE_SEND_LIMIT`, 30 seconds).
   Since issue #272 also, for a small message, which a pipe takes without a reader: the first process holds the sending ends of two channels whose receiving ends are in such a child, one that it made itself and one that the child asked it for, and after the child is killed a `send` on each returns an error within 5 seconds, which it does only if no other process holds the receiving end (the step prints how long each took).
 
-#### `cargo test -p preck-shell --no-default-features`
-
-- `src/access.rs`: Among them is the accessibility tree of the window (`preck/shell/src/access.rs`, issue #116), which they read back with AccessKit's own reader and which must have a node, with a name and a role, for every control.
-- `src/commands.rs`: The commands and their keys (`preck/shell/src/commands.rs`, issue #73), which they compare with the page `docs/design/ux/commands.md` (the same names, labels and keys on Windows and on Linux, no key twice, and a source for every key of Firefox and Chrome), so that the page and the code cannot drift.
-- `src/field.rs`: The address field's text, caret and selection (`preck/shell/src/field.rs` and `access.rs`, issue #118), which they read back from the tree for short, empty, long, accented, backwards and too-far carets, and the self-check's script of what an assistive tool does to the field.
-- `src/focus.rs`: The keyboard focus of the window (`preck/shell/src/focus.rs`, issue #117), which they drive with Tab, Shift+Tab and F6 and which the accessibility tree must report as the focused node.
-- `src/loading.rs`: The moving line (`loading.rs`): that it does not fill up, that it stands still with less motion, and that a screen reader is told "Loading {host}" once and "Page loaded" once and nothing in between (rules NG2 and NG3).
-- `src/report_page.rs`: The report page (issue #291, `report_page.rs`, `access.rs`, `check.rs`) is tested with the table of its text (`broken/report.rs`): what is chosen and ticked, which stops there are and in what order Tab visits them, that Copy copies the text and nothing else, and the nodes of the page.
-- `src/settings/`: The tables of the settings page (issue #285, `docs/design/ux/settings.md`, rule ET1) are unit tests in `preck/shell/src/settings/`: the keys of section 5.5, the searches of 6.3, the putting back of 7.3, the file of 8.2, the older profiles of 9.2 and the runs of keys of 10.3, and the words of the page.
-- `src/settings/place.rs`: the field of the place in Settings (`settings/place.rs`) lists the towns, takes Down, Up, Enter and a click, keeps a town under the name that the list shows it, refuses a name that the list does not have, and says that no town is found.
-- `src/settings/towns.rs`: The list of towns (issue #374, `preck/shell/src/settings/towns.rs`, `preck/shell/data/towns/`) is held to its file: every line is a comment or a row that can be read, the first line is the credit that the licence asks for, there are 31,721 rows in 244 countries (the figures of the `README.md` beside it), no two rows read alike (compared as written and with capital letters taken as small ones), a region is added where a name and a country are not enough and only there, a search by the beginning of a name finds the larger towns first and is not told apart by capital letters, marks on letters or spaces, and a name that is typed and not picked is no town.
-- `src/site.rs`: The site button and its panel (issue #278, [`design/ux/site-button.md`](design/ux/site-button.md);
-  `site.rs`, `site_button.rs`, `counter.rs`, `switch.rs`, `icons.rs`, `panel.rs`, `site_state.rs`, and the button's and the panel's nodes in `access.rs` and `focus.rs`), which they test with the tables of the specification, ported from its model: the 25 pages of section 3.4, the ten kinds of connection of section 4.2, the 13 examples of counting of section 6.3, the five cases of the switch of section 7.3, the four shapes drawn in one colour and told apart at each scaling and in each palette (rule SB6), the words of the panel (none mentions a donation), the keyboard going through the panel and staying in it (rules SK1 to SK3), and the nodes that a screen reader is given for the button and the panel (section 10).
-- `tests/bookmarks_page.rs`: The page test of bookmarks (issue #345, section 4 of [`design/ux/bookmarks.md`](design/ux/bookmarks.md), `preck/shell/tests/bookmarks_page.rs`) runs in this command, as the page test of the settings does: it needs no window and no engine.
-  It keeps a page, finds it on the page of bookmarks by search and through the suggestions of the address field, edits its name, moves it into a folder, deletes it and takes the deletion back, and starts again on the same profile folder after each stage, reading what was kept.
-  The tree of the page of bookmarks and the names of the star are tested in `access.rs`, against `preck/shell/uia-expected-bookmarks-tree.txt`.
-  Import and export as an HTML file (issue #83, section 5 of the same note) are tested in the same command: `preck/shell/src/bookmarks/html.rs` (what is written is read back;
-  the forms of Firefox's and of Chrome's files;
-  the forgiving cases) and `transfer.rs` (the typed place, free names, refusals, the folder an import goes into), and the page test imports the two files of `preck/shell/tests/data/` through the form with the keys of a person, finds their folders after a restart, exports, reads the export back as the same folders and pages, and checks that an existing file is never replaced and that a whole import is taken back with Delete and Undo.
-  Those two files are made to the structure of the browsers' real exports, not copied from them;
-  the reviewer imports a file that Firefox itself exported and one from Chrome.
-- `tests/history_page.rs`: The page test of history (issue #358, [`design/ux/history.md`](design/ux/history.md), `preck/shell/tests/history_page.rs`) runs in this command in the same way, with no window and no engine: three pages are visited and found on the page of history and through the suggestions of the address field, one is deleted, a whole site is deleted and both are taken back, the window is started again on the same profile folder after each stage and what was kept is read, a page that is a bookmark is offered once, with the setting "Keep a list of the pages I visit" turned off on the page of settings with the keys of a person a visit changes nothing in the profile folder, and a file that cannot be read is left as it is.
-  The tree of the page of history is tested in `access.rs`, against `preck/shell/uia-expected-history-tree.txt`.
-- `tests/other_programs.rs`: the window starts other programs, such as the file manager, with `preck_process::start_program` and not with Rust's `Command` (issue #1066). It reads the source of `download_manager.rs`.
-- `tests/settings_persist.rs`: The test of the page across a restart (`preck/shell/tests/settings_persist.rs`, test ET6 and rule EN3) is part of the same command: a setting is changed on the page with the keys of a person (Tab to it, Enter, Down, Enter), the settings are written to a profile folder, and the folder is read again as the window does at its start.
-  The text size is found as it was left, with its mark "Changed by you" and its "Put back: …" button, and "Put back" gives the usual value, which is kept as well.
-  A setting that `fixed-settings.json` fixes cannot be changed, and the page says why;
-  an entry of the file that is not used is listed;
-  a word of a setting's sentence finds it;
-  and a file of settings that cannot be read is left exactly as it was, with the page saying so.
-
-#### `cargo test -p preck-shell --test animating_page`
-
-The page test of what script animations cost (issue #663, `preck/shell/tests/animating_page.rs`).
-The engine loads an empty page from a server on the loopback address, and the test runs scripts in it and looks whether the page still asks for rendering updates.
-It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
-An element inside an inline SVG counts as shown while its `<svg>` is (issue #849).
-A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
-200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay and the others must be collected.
-The time for a frame must grow in line with the number of animations (issue #1043): 800 of them, each on its own element, may take at most 11 times as long as 100 when one is sought or all are, and at most 5 times as long in rendering updates with filled ones; a ratio does not depend on the speed of the machine.
-It needs no display.
-If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
-
-#### `cargo test -p preck-shell --test blocker_no_tab`
-
-The page test of the requests that the content blocker could miss (issue #787, `preck/shell/tests/blocker_no_tab.rs`).
-A server on the loopback address says what reached it.
-A page sends a beacon, a `keepalive` request, both kinds of policy report (`report-uri` and `report-to`), a notification with an icon, a picture and a badge, and the requests of a dedicated and of a shared worker to another host that the one made-up rule stops: with blocking switched off for the site each arrives, and with it on none does, each is put to the blocker with the page's address (under `no-referrer`) and its kind, and each stop is counted for the page.
-A download that the window asks for itself is not stopped.
-Then a tab is closed with a beacon on the way, which the server then sends on to the other host, with a beacon each of a frame of another site and of a sandboxed frame on the way, and with a shared worker that a second tab goes on using: the beacons and the worker's next request are stopped with the closed page as their source, which is also the page the switch is asked about, and counted for no other tab, and arrive where blocking is off;
-when the history is cleared after the tab was closed, the frames' beacons are stopped with no known page as their source.
-The `keepalive` requests of issue #876 are among them: one under way when the tab is closed and one sent from `pagehide` as the tab closes are stopped with the closed page as their source, and arrive where blocking is off; one sent from `pagehide` as a page is left for another arrives (with blocking off).
-It needs no display and runs on Linux only, like the test below.
-
-#### `cargo test -p preck-shell --test blocker_page`
-
-The page test of the content blocker (issue #248, test BT3 of [`design/blocker-lists.md`](design/blocker-lists.md), `preck/shell/tests/blocker_page.rs`).
-The test starts a small server on the loopback address, loads a page into the engine with the blocker's lists (two made-up rules), and asks the server what reached it: the page's own document is loaded and is not put to the blocker;
-a script from another host that the lists stop is put to the blocker and never reaches the server (no connection is made);
-a script from the page's own host that they let go is put to the blocker and arrives;
-the icon that the engine asks for when a page names none (`/favicon.ico`) is put to the blocker, stopped by a rule, and never reaches the server;
-a frame of the page that goes on by its own script to a host that the lists stop is asked about as a frame, and that address never reaches the server (issue #717);
-and a script whose server redirects to a host that the lists stop is let go, the blocker is asked again about the address that the redirect points to (`redirect_url`, issue #249), and that address never reaches the server.
-The same engine then loads a second page of the same server whose head says `<meta name="referrer" content="no-referrer">` (issue #248, round 2): the engine applies the referrer policy before it tells the window about a request, so every request's referrer is empty, and the test checks that the tracker is still asked about as a third party of the page that made the request, stopped and never connected to, that the page's own script arrives, that the redirect's target is stopped, and that every question about this page names this page and not the previous one (issue #389: the tab's own address names the previous page for a moment after a load starts, so the page comes from the request, `WebResourceRequest::page_url`).
-Then come two pages with a frame whose address the lists stop (issue #853), one from the start and one that the page sends its frame on to while it loads: each page finishes loading and gets its `load` event, the frame keeps the document it had, and the address never reaches the server.
-It needs no display, since the engine draws in software, and no network beyond the loopback address.
-It runs on Linux only: the engine's build for it is the one the window's step has made, and the loopback server is the only part that would differ on Windows.
-
-#### `cargo test -p preck-shell --test kept_page`
-
-What websites keep from one run to the next (issue #1126, [`design/ux/data-folder.md`](design/ux/data-folder.md), `preck/shell/tests/kept_page.rs`).
-The test runs itself several times on one folder, each run with the engine and no window, against a small server on the loopback address.
-After a first run that set them, a cookie with an expiry date and `localStorage` are there in the next run; a session cookie and `sessionStorage` are not, and neither the session cookie's value nor that of a cookie that expired during the run is in the cookie file.
-A run that clears cookies and site data without opening the site leaves the run after it nothing.
-With "Delete cookies and site data on close", a run leaves no cookie or HSTS file and the next one reads nothing; so does a start after a run that was killed.
-It needs no display.
-How the window uses this, and that a second start's text that is no address is refused, is a unit test with the engine (`preck/shell/src/app/kept_tests.rs`).
-
 #### `cargo test -p preck-shell --test less_motion_page`
 
 The page test of the setting that asks websites for less motion (issue #852, `preck/shell/tests/less_motion_page.rs`).
@@ -966,67 +812,6 @@ The engine loads a page with a frame of the same site and a frame of another, fr
 All three must answer `reduce` through `matchMedia` and through a style sheet, `no-preference` once the setting is turned off and `reduce` once it is on again, each time without being loaded again and with a `change` event; a new tab must be told what the setting says.
 It needs no display.
 If it fails, the message says which step and what the page and its frames said; the code is `Engine::set_less_motion`, `components/servo/servo.rs` (the observer of the preferences), `components/script/event_loop/script_thread.rs` (a change of the preferences) and `components/layout/layout_impl.rs`.
-
-#### `cargo test -p preck-shell --test permission_page`
-
-The page test of permission questions (issue #322, sections 14.2 to 14.4 of [`design/ux/permission-prompts.md`](design/ux/permission-prompts.md), `preck/shell/tests/permission_page.rs`).
-The test starts a small server on the loopback address, and a page that asks for notifications and writes the answer it got into its title, and does what the window does with the engine (`Held::step`, `Permissions`, the profile folder).
-With no click first, the request is refused quietly, the page's title says `asked:default` (the request was refused and nothing is remembered, so the page may ask again), there is no question, and the panel has the row "asked, not answered" (rule PG3).
-After a click the question appears, for "Show notifications?", and the page is not answered until the person answers;
-a press on "Allow this time" in the first half second does nothing (rule PQ10). "Allow this time" gives the page what it asked for in this tab and writes nothing to the profile;
-after a restart the question comes again. "Block" refuses, is written, and after a restart the page is refused at once with the label "Notifications blocked" and the row "blocked"; "Remove" forgets it, in the file too. "Always allow" gives the page what it asked for, is written with the day of last use, and after a restart the page is allowed with no question.
-A key press brings the question as a click does, with a page that asks 300 milliseconds after a key went down on it (issue #331);
-Escape, and Shift pressed on its own, do not, and that page is refused quietly (rule PG1).
-Issue #332 added four checks, in the same test.
-While a question is open a timer of the page goes on (a counter raised every 100 milliseconds keeps rising, rule PQ5).
-In one document, with no reload: a request with no click is refused and then asks again at the next click;
-after "Allow this time" or "Block" the page is answered again with no question, and after "Remove" (`Engine::reset_permission`) the same document is asked again, for each of the two;
-a question closed with no answer tells the page `default`, not `denied`, and writes nothing.
-A page with two frames: a frame of the page's own origin asks, the question names the page, the window is told that it is a frame and gives its origin, and "Remove" reaches the frame's document;
-a frame of another host (`127.0.0.2`) is refused with no question and told `denied`.
-Issue #334 added the clipboard, in the same test: a page that writes to it after a click is told it did, with no question;
-the same page's write 5.6 seconds after that click, and a write 800 milliseconds after a page loads with no click, are rejected with `NotAllowedError`, with no question, and do not replace the text (the read that follows gets the text of the first write);
-a page that reads with no click first gets a rejected promise (`NotAllowedError`) and no question, and the panel has the row "asked, not answered";
-after a click the question "Read your clipboard?" comes and "Allow this time" gives the page the text that the first page wrote;
-a second read 5.6 seconds after the click is refused with no question, also though it is allowed (rule PA5);
-a click again reads with no question;
-after "Remove" the same click asks again, and "Block" refuses it.
-When a step fails, the process ends with a segmentation fault while the engine is stopped, and the log shows only `signal: 11` unless the test is run with `-- --nocapture`, which prints the line that failed.
-It needs no display, and no network beyond the loopback address.
-
-#### `cargo test -p script_tests --no-default-features --features boa,gc-stress`
-
-The generated glue of the real interfaces runs (issue 18 of milestone 4, issue #447, [`design/boa-swap/milestone-4-glue.md`](design/boa-swap/milestone-4-glue.md)): the tests of `tests/unit/script/glue.rs` make a real `Window` for `about:blank` in a script thread of their own (`script::test::real_window`: the `ScriptThread`, `Window`, `WindowProxy` and `Document` that a page load makes, with the real layout and image cache and every interface object of the real `DomTypeHolder` defined in the realm), evaluate JavaScript in the window's realm, and call the getters, setters and methods that the generator wrote: `Node.appendChild`, `Element.setAttribute`, `Document.createElement`, a `DOMTokenList` read by index, an event dispatched from script and one fired by the browser with its `isTrusted`, and a page that holds many nodes, listeners and shadow roots.
-Each test ends with the script thread told to exit, as the constellation tells it, every handle dropped, and the thread's collector emptied;
-it **fails if one DOM object is still alive**, and a failing test is reported with the script's message and still ends its thread in order (the thread's own abort would hide it).
-With `gc-stress` the collector collects at every allocation in what the test does;
-the set-up (a script thread and a page load, hundreds of thousands of allocations) is not under it (`SCRIPT_TEST_STRESS_SETUP=1` leaves it on).
-**Only the tests of `glue.rs` and `size_of.rs` run:** the other tests of the crate are SpiderMonkey's and `./mach test-unit` runs them.
-`size_of.rs` holds the size of each DOM struct on both engines, and this is the step that compares Boa's (issue #848).
-It is a step of the Linux job's part `servoshell on Boa` (since issue #477;
-in the workflow file after the preck-shell page tests and before the tests of the generated glue), runs `cargo test --locked -p script_tests --no-default-features --features boa,gc-stress -- glue:: size_of::` (the row is the command without `--locked` and without what follows `--`, as `etc/ci/check_checks_doc.py` compares them), and prints the seconds that its build and its tests take together (260 to 401 s, about 4 to 7 minutes, on the GitHub runner in three runs of the pull request, 401 s in the one with `sccache` off;
-about 2 minutes 20 seconds in the team's build container, which has the engine's crates warm: 126 to 139 s of build and 3 to 6 s of tests).
-Its compiles (some 600: `boa_engine`, `stylo`, `webrender`, `script`, `layout`) go into the part's [own store](#the-parts-own-stores-issue-592).
-The times above are from before the store, without `sccache`.
-`./mach test-unit` covers none of it, and the Windows job does not build Boa.
-The time and bytes of defining every interface of the real realm are measured by `cargo run --release -p script_tests --no-default-features --features boa,dom-live-count --example define_interfaces_real` (not a check;
-the figures are in the document).
-
-#### `cargo test -p servo-script-bindings --features generator-tests`
-
-The tests of generated glue (issue #301, milestone 3 of the Boa plan, [`design/boa-swap/milestone-3.md`](design/boa-swap/milestone-3.md), issue 7), with SpiderMonkey: `servo-script-bindings` built with the feature `generator-tests`, which makes `build.rs` read the small set of WebIDL files (`codegen/tests/webidls/`, which the generator's own tests use, and `tests/webidls/`, the 13 interfaces that the crate's own code names, each as small as the crate allows) and `tests/Bindings.conf` instead of the 589 files of `webidls/`.
-`components/script_bindings/tests/generator_tests/` has the test `DomTypes` (DOM structs written with `#[dom_struct]`, in `tests/generator_tests/dom.rs`, `helpers.rs` and `methods.rs`: they do nothing, and say so when a test calls them) and a harness (`harness.rs`) that starts a runtime with a global, runs script in it and ends the thread.
-The first test proves the harness: the runtime, the global (with a world on Boa and the interface objects of the set under SpiderMonkey), script and the errors that script throws.
-The harness is written in SpiderMonkey's own names, which `js` has on Boa too, so the same assertions run under both engines.
-With the feature off, nothing changes.
-
-#### `cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests`
-
-The same test build and the same test with Boa (the crate's default is SpiderMonkey, and with both on `spidermonkey` wins, so the default is turned off).
-The test `DomTypes` is built on both engines: the concrete `Wrap` of each interface (issue 9), `js::typedarray` (issue 19) and `DomObjectIteratorWrap::ITER_WRAP` (issue 21) were the last pieces that it needed on Boa, so `tests/generator_tests/main.rs` has no `// not yet ported: issue 21` marker left, and `design/boa-swap/measure/stub_count.py` counts none.
-The harness gives the page's global a world on Boa (`PAGE_WORLD`, `js::dom::install_world`) that is exposed as a window (`js::dom::set_world_exposure`), and defines the generated interface objects on it under SpiderMonkey (`typeof EventTarget === 'function'`);
-on Boa `with_page` does not define them (`with_window_page`, issue 21, does: its global is made by the generated `Wrap` of `Window` and every interface of the set is defined from the generated `InterfaceObjectMap`, and `iterables.rs` runs in it, see `design/boa-swap/script-bindings-iterable.md`), so `interface_objects.rs` (issue 10) defines the interfaces that it needs with the hand-written text of the generated `DefineDOMInterface`, over the library's own functions, and `constructors.rs` (issue 11) adds the hand-written text of the generated constructors, the legacy factory function and the HTML constructor (with a test double for the custom element registry).
-Since issue 6 of milestone 4 (`design/boa-swap/global-interfaces.md`, "Known limits for milestone 6e") `window_proxy.rs` tests the `WindowProxy` of a window on Boa: the plain object that is the `this` of the window's realm and points at the window, a second window's own, navigation replacing the target, and the realms (a worker's, the runtime's) that have none. It also tests that the realm of a `Location` is entered, and the object converted, only from a realm that may reach its window.
 
 #### `cargo test -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress`
 
@@ -1247,6 +1032,11 @@ What the other checks and workflows do:
 - [Releases](checks/releases.md)
 - [Code scanning](checks/code-scanning.md)
 - [The build cache](checks/build-cache.md)
+- [Clippy](checks/clippy.md)
+- [Documents only](checks/documents-only.md)
+- [Branch protection](checks/branch-protection.md)
+- [How we know that nothing runs for `servo-upstream`](checks/servo-upstream.md)
+- Tests of a crate: [ipc-channel-fork](checks/tests/ipc-channel-fork.md), [preck-fonts-check](checks/tests/preck-fonts-check.md), [preck-js](checks/tests/preck-js.md), [preck-shell](checks/tests/preck-shell.md), [script_tests](checks/tests/script_tests.md), [servo-script-bindings](checks/tests/servo-script-bindings.md)
 
 What only tells the past:
 
@@ -1254,207 +1044,11 @@ What only tells the past:
 - [How long the checks took](checks/history/times.md), with the memory and disk they used.
 - [How the Sign-off exceptions were tried](checks/history/sign-off.md).
 
-## How we know that nothing runs for `servo-upstream`
-
-The branch `servo-upstream` holds Servo's own `.github/workflows` in its tree, by design (decision record, sections 3 and 6). Three things keep our workflows away from it, and one was observed.
-
-1. **Our triggers name `main` and `dev` only.** Each file has `push: branches: [main, dev]` and `pull_request: branches: [main, dev]`. A push to `servo-upstream` matches neither. A pull request whose base branch is neither `main` nor `dev` does not match the second. Check: `git grep -n -A2 -E '^  (push|pull_request):' -- .github/workflows`.
-2. **Our workflows are not in the branch.** A push runs the workflow files in the tree that was pushed. `servo-upstream` has none of ours.
-3. **Servo's workflows in that branch do not start on a push to it.** Read at the tip of `servo-upstream`, every `push:` trigger of Servo's lists branches (`main`, `try`, `release/**`, `gh-readonly-queue/**`) and none of those names matches `servo-upstream`. This is step 3 of "A later upstream merge" in the decision record, and it has to be repeated before each monthly push.
-4. **Observed.** After the pull request of #4, the three throwaway pull requests of its demonstrations, the pull request of #16 and its throwaway demonstration, with branches pushed and deleted, `gh api "repos/Preckster/project-sisu/actions/runs?branch=servo-upstream" --jq .total_count` prints `0`, and the list of the head branches of every run in the repository holds no `servo-upstream`. The branches pushed for the throwaway pull requests started pull request runs only, and no run for the push itself. That is the branch filter at work on a branch that is not `main`.
-
-**One gap, outside our workflows.** Two of Servo's workflows (`main.yml`, with `branches: ["**"]`, and `wpt-image.yml`, with no branch list) start on any pull request, whatever its base. A pull request whose **base** is `servo-upstream` would therefore start them, from that branch's own files. No part of our process opens a pull request against `servo-upstream`, since nobody commits to it. Do not open one. The comparison page `https://github.com/preck-dev/project-sisu/compare/servo-upstream...dev` is for reading only; do not press "Create pull request" on it.
-
 ## Branch protection
 
-These settings are written down here and applied by the owner or the orchestrator. The workers who wrote them cannot apply them.
+The rulesets of `dev` and `main`, the commands that change them and what each setting does: [Branch protection](checks/branch-protection.md).
 
-Two branches are protected, and so is `servo-upstream`:
-
-- **`dev`**, the default branch, where every pull request lands. It has the rules that `main` had before the two-branch flow (`docs/decisions/0002-dev-and-main.md`).
-- **`main`**, which moves only at a release. It has the same rules, with one change: only a merge commit can land a pull request on it.
-- **`servo-upstream`**, unchanged since #4.
-
-This section gives the changes needed from the state of the repository on 9 December 2026, read with `gh api repos/Preckster/project-sisu/rulesets`. There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). The first two were made from the commands of issue #25 and require `Style`, `Dependencies` and `Sign-off`. Read any of them with `gh api repos/preck-dev/project-sisu/rulesets/<id>`.
-
-The change is to add the three jobs of issue #16 to the required checks of `dev` and `main`. It is applied after the pull request that adds the jobs has been merged and the jobs have proved stable, not before: a required check that no workflow produces would never report, and nothing could be merged.
-
-### Rulesets, not classic branch protection
-
-GitHub has two ways to say the same thing: classic branch protection rules (`PUT /repos/{owner}/{repo}/branches/{branch}/protection`) and rulesets (`POST /repos/{owner}/{repo}/rulesets`).[2][3] We use **rulesets**, for these reasons:
-
-- **"No bypass, administrators included" is a field you can read.** A ruleset has a list of actors who may bypass it, and `"bypass_actors": []` is an empty list, which anyone can check. Classic protection says it with `enforce_admins`, and the reading is less direct.
-- **The merge methods are part of the rule.** The pull request rule names the methods allowed. Classic rules leave them to the repository's general settings. This matters here: `main` allows `merge` only, and `dev` allows more, though the repository's general settings are the same for both.
-- **Opt-in rules.** In a ruleset, "Require linear history" and "Require signed commits" are rules of their own (`required_linear_history`, `required_signatures`). A ruleset that does not contain them leaves both off, and you can see that by reading it. Classic protection needs a separate call to turn signatures on or off.
-- **One place to look.** `gh api repos/preck-dev/project-sisu/rules/branches/<branch>` lists every rule that applies to a branch, from whatever source.
-- **GitHub's own direction.** Rulesets are where GitHub puts new rules.
-
-Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as the commands below do.[4]
-
-Neither kind is read by Gitea. The mirror (#8) needs its own protection settings.
-
-### The two commands: adding the three build jobs as required checks
-
-Issue #16 adds the jobs `Clippy`, `Linux build and test` and `Windows build and test`. They are not required until the owner or the orchestrator runs the two commands below, **once the jobs have proved stable** (see [Before and after applying](#before-and-after-applying)). Until then they run and report on every pull request, and a red one does not stop a merge.
-
-Each command is a `PUT` on the id of an existing ruleset, with the whole body: the rules are replaced, not merged. Both bodies are what `gh api repos/preck-dev/project-sisu/rulesets/<id>` returns today, less the fields GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass`, `_links`), with exactly one change in each: three more entries in `required_status_checks`. Run them with `gh` logged in as an account that administers the repository. The names of the checks are those of the jobs; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
-
-**1. `dev`** (ruleset `29120974`, `dev: pull requests and checks`):
-
-```sh
-gh api --method PUT repos/preck-dev/project-sisu/rulesets/29120974 --input - <<'JSON'
-{
-  "name": "dev: pull requests and checks",
-  "target": "branch",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/heads/dev"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    {
-      "type": "pull_request",
-      "parameters": {
-        "required_approving_review_count": 0,
-        "dismiss_stale_reviews_on_push": false,
-        "required_reviewers": [],
-        "require_code_owner_review": false,
-        "require_last_push_approval": false,
-        "required_review_thread_resolution": false,
-        "require_extra_approval_for_unattributed_changes": true,
-        "allowed_merge_methods": ["merge", "squash", "rebase"]
-      }
-    },
-    {
-      "type": "required_status_checks",
-      "parameters": {
-        "strict_required_status_checks_policy": false,
-        "do_not_enforce_on_create": false,
-        "required_status_checks": [
-          { "context": "Style", "integration_id": 15368 },
-          { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 },
-          { "context": "Clippy", "integration_id": 15368 },
-          { "context": "Linux build and test", "integration_id": 15368 },
-          { "context": "Windows build and test", "integration_id": 15368 }
-        ]
-      }
-    }
-  ]
-}
-JSON
-```
-
-**2. `main`** (ruleset `29118210`, `main: pull requests and checks`). The same, with `refs/heads/main`, and with `allowed_merge_methods` `["merge"]` as it is today:
-
-```sh
-gh api --method PUT repos/preck-dev/project-sisu/rulesets/29118210 --input - <<'JSON'
-{
-  "name": "main: pull requests and checks",
-  "target": "branch",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/heads/main"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    {
-      "type": "pull_request",
-      "parameters": {
-        "required_approving_review_count": 0,
-        "dismiss_stale_reviews_on_push": false,
-        "required_reviewers": [],
-        "require_code_owner_review": false,
-        "require_last_push_approval": false,
-        "required_review_thread_resolution": false,
-        "require_extra_approval_for_unattributed_changes": true,
-        "allowed_merge_methods": ["merge"]
-      }
-    },
-    {
-      "type": "required_status_checks",
-      "parameters": {
-        "strict_required_status_checks_policy": false,
-        "do_not_enforce_on_create": false,
-        "required_status_checks": [
-          { "context": "Style", "integration_id": 15368 },
-          { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 },
-          { "context": "Clippy", "integration_id": 15368 },
-          { "context": "Linux build and test", "integration_id": 15368 },
-          { "context": "Windows build and test", "integration_id": 15368 }
-        ]
-      }
-    }
-  ]
-}
-JSON
-```
-
-The ruleset for `servo-upstream` (`29118211`) needs no change. Running a command a second time changes nothing.
-
-Afterwards, read the result (these only read):
-
-```sh
-gh api repos/preck-dev/project-sisu/rulesets/29120974 --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
-gh api repos/preck-dev/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
-gh api repos/preck-dev/project-sisu/rules/branches/dev --jq '.[].type'
-gh api repos/preck-dev/project-sisu/rules/branches/main --jq '.[].type'
-gh api repos/preck-dev/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "pull_request") | .parameters.allowed_merge_methods'
-```
-
-The first two should each print the six names, `Style`, `Dependencies`, `Sign-off`, `Clippy`, `Linux build and test` and `Windows build and test`. The third and fourth should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order). The fifth should still print `["merge"]`.
-
-### What each setting does, and why
-
-**`dev`** (the rules `main` had until the two-branch flow)
-
-| Setting | Value | Why |
-| --- | --- | --- |
-| Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
-| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of this page. A pull request cannot be merged until all of them have passed on its latest commit. |
-| Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
-| Branch must be up to date (`strict_required_status_checks_policy`) | off | [Below](#why-a-branch-need-not-be-up-to-date). |
-| No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
-| Force pushes blocked (`non_fast_forward`) | on | History on `dev` is shared, and the record's history is never rewritten. |
-| Deletion blocked (`deletion`) | on | `dev` is the default branch and the repository would be left without one. |
-| Merge commits allowed (`allowed_merge_methods` includes `merge`) | on | Every monthly merge of Servo lands on `dev` as a merge commit (decision record 0001, sections 3 and 4). Squash is how every other pull request lands. Rebase is left allowed, as it was on `main`; drop `rebase` from the list if you want GitHub to refuse it. The monthly merge pull request must still be merged with `--merge`, never `--squash` or `--rebase`. |
-| Require linear history (`required_linear_history`) | **not in the ruleset, so off** | The rule forbids merge commits, so every monthly merge of Servo would be impossible. |
-| Require signed commits (`required_signatures`) | **not in the ruleset, so off** | The rule checks every commit that a pull request brings in, not just the newest. Of the 59,811 commits Servo had when we forked, 38,300 are unsigned, and a monthly merge brings hundreds of Servo's commits, which we cannot sign. Our own commits are signed, and the `Sign-off` check covers exactly the commits that are ours. |
-
-#### Why a branch need not be up to date
-
-With it on, every merge would force every other open pull request to be updated and to run all six checks again, which is about 18 to 24 minutes of waiting for the slowest of them.
-The checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own.
-
-**`main`** (the same rules, except for the one below)
-
-| Setting | Value | Why |
-| --- | --- | --- |
-| Merge method (`allowed_merge_methods`) | `merge` only | A release is a pull request from `dev` into `main`, and it must be merged with a merge commit. A squash or a rebase would give `main` commits that `dev` does not have, and every later release would conflict with them (`docs/decisions/0002-dev-and-main.md`). With `merge` as the only method, GitHub refuses the other two for any pull request into `main`. |
-| Everything else | as for `dev` | Pull requests only, the same required checks pinned to GitHub Actions, no bypass, no force pushes, no deletion, and linear history and signed commits left off for the reasons above. Deletion is blocked because released history is permanent. |
-
-The ruleset does not say that only `dev` may be the head of a pull request into `main`. Nothing in GitHub's rulesets can say it. It is a rule for the people who merge: a pull request into `main` is a release, and a release comes from `dev`.
-
-**`servo-upstream`**
-
-| Setting | Value | Why |
-| --- | --- | --- |
-| Force pushes blocked (`non_fast_forward`) | on | The branch only ever moves forward along Servo's `main` (decision record, section 3). A forced push would break the "this is pristine Servo" promise and `servo-upstream..dev`, on which the sign-off check relies. |
-| Deletion blocked (`deletion`) | on | The branch is the record of the last Servo commit we merged. |
-| Anything else | not set | In particular there is no pull request rule and no `update` rule. The branch is moved by an ordinary fast-forward push, directly, once a month: `git push origin "$NEW:refs/heads/servo-upstream"`. Those are not force pushes, so the ruleset lets them through. |
-
-### A chain of pull requests
+## A chain of pull requests
 
 Pull requests that are all reviewed and change the same lines can run their checks side by side, in place of one after the other:
 
@@ -1465,29 +1059,8 @@ Pull requests that are all reviewed and change the same lines can run their chec
 - The order is kept, and before the later one lands, `git diff origin/dev <its head>` shows only its own changes and what `dev` has gained.
 - When a pull request of a chain was squashed by mistake, a merge with `git merge -s ours <its last head>` on top of `dev`, landed as a merge commit, tells git the same afterwards. It must not change a file that the squash brought: the squash has the tree that a merge would have had.
 
-### Before and after applying
-
-- **When to apply the two commands.** After the pull request of issue #16 is merged, the first push run on `dev` has passed all six checks (the merge itself starts it), and the jobs have been seen to pass on a few pull requests in a row, so that nothing red for a reason of the runner holds up a merge. Apply `dev` first, then `main`. Do not apply them in the middle of a release.
-- **Open pull requests do not get the new jobs by themselves.** GitHub starts a workflow for a pull request when the pull request is opened or pushed to, and it takes the workflow files from the merge of the branch with its base. A pull request that was last pushed to before #16 was merged has no run of the three new jobs, so, once they are required, it would wait for them for ever. Push to it again (or close and reopen it) to start them. Do this after the commands, and look at each open pull request.
-- **A required job that fails for a reason of the runner.** If GitHub changes the image of `ubuntu-24.04` or `windows-2022` and a job fails with no change of ours (the first thing the Windows job prints is the versions of the tools the image provides), the fix is a pull request that adapts the workflow. Until then, nothing can be merged. The commands can be undone with the same `PUT` and the three names taken out, which is the break-glass step; say so in the pull request if it is used.
-- Pull requests that were opened before the two-branch flow, against `main`, run under the old triggers. A pull request into `main` that is not a release has no place in the new flow: close it and open it again against `dev`.
-- Once the ruleset for `main` has `merge` as its only method (issue #25), the first release shows whether it works as intended: its pull request offers "Create a merge commit" only. Check that the `Sign-off` check passes on it, since it reads a release differently from other pull requests ([Sign-off](checks/sign-off.md)). The build jobs run on that pull request too, since it is a pull request into `main`.
-- The decision record asks (section "Consequences for other issues", for #4) that once the branches are protected, someone tries "Sync fork" once to confirm that it is refused. Now that `dev` is the default branch, the button is on `dev`. It should be refused, since it writes to the branch without a pull request. If it is not, tell the owner: classic branch protection has an explicit `allow_fork_syncing` setting (default `false`) that would then be added on top.
-- The next monthly move of `servo-upstream` is the real test of its ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
-- Issue #16 stays open until the two commands have been run and the reads above give the expected answer.
-
-## Checked against GitHub's documentation
-
-The shape of the bodies of both commands was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`, which the update call (`PUT`, operation `repos/update-repo-ruleset`) takes; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`), the two optional ones that GitHub returns for both rulesets (`required_reviewers` and `require_extra_approval_for_unattributed_changes`), and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The bodies were also compared with the output of `gh api repos/preck-dev/project-sisu/rulesets/29120974` and of `.../29118210`, read on 9 December 2026: leaving out the fields that GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass` and `_links`), the only difference is the three added entries in `required_status_checks`. The commands themselves were not run, because workers may not write through `gh api`.
-
 ## Sources
 
 - [1] Servo's lint workflow, kept on `servo-upstream`: `git show origin/servo-upstream:.github/workflows/lint.yml`
-- [2] GitHub Docs: REST API endpoints for rules, "Create a repository ruleset": https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset
-- [3] GitHub Docs: Available rules for rulesets: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
-- [4] GitHub Docs: REST API endpoints for rules, "Update a repository ruleset": https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset
-- GitHub Docs: About rulesets: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
-- GitHub Docs: REST API endpoints for protected branches (classic protection, for comparison): https://docs.github.com/en/rest/branches/branch-protection
 - GitHub's REST API description (the schema the bodies were compared with): https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.2022-11-28.json
-- GitHub Docs: Secure use reference (pinning actions to a full commit, least-privilege tokens): https://docs.github.com/en/actions/reference/security/secure-use
 - cargo-deny 0.20.2: https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2
