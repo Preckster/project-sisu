@@ -1414,7 +1414,7 @@ fn check_8_a_named_page_that_redirects_is_not_a_way_to_read_another_site() {
     assert!(resource::rule(&record, message).is_none());
     assert!(answered_with_an_error(&answered));
     // And the redirect that the network answered with is not this process's to follow.
-    let (message, answered) = redirect_to(page, Some(Ok(bank.clone())), RequestMode::Navigate);
+    let (message, answered) = redirect_to(page, Some(Ok(bank)), RequestMode::Navigate);
     assert!(resource::rule(&record, message).is_none());
     assert!(answered_with_an_error(&answered));
 }
