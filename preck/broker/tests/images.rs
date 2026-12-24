@@ -144,8 +144,10 @@ fn delete(key: ImageKey) -> ImageUpdate {
     ImageUpdate::DeleteImage(key)
 }
 
+type OnAnImage = fn(ImageKey) -> ImageUpdate;
+
 /// Each way to name an image that must be in painting.
-const ON_AN_IMAGE: [(&str, fn(ImageKey) -> ImageUpdate); 3] =
+const ON_AN_IMAGE: [(&str, OnAnImage); 3] =
     [("update", update), ("animate", animate), ("delete", delete)];
 
 #[test]

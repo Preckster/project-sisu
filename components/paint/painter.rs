@@ -64,7 +64,9 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::font_resources::transaction_adding_font;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
-use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver};
+use crate::refresh_driver::{
+    AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
+};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
