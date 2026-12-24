@@ -1574,6 +1574,24 @@ fn check_18_a_font_and_an_instance_are_added_only_under_a_key_that_the_process_w
 }
 
 #[test]
+fn check_18_font_keys_are_asked_of_painting_by_the_first_process_only() {
+    // The font service of the first process asks, and a content process gets its keys from it.
+    // The window is the process's own, so that only the sender is what refuses.
+    let world = world();
+    let record = &world.record;
+    let (reply, _answer) = channel().expect("a channel");
+    let message = PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(world.webview));
+    assert!(paint::rule(record, message).is_none(), "not passed on");
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+    let refused = &record.refusals()[0];
+    assert_eq!(refused.message, "GenerateFontKeys");
+    assert!(
+        refused.reason.contains("only the first process"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn check_18_a_system_font_is_added_by_the_first_process_only() {
     // The handle names a file, which painting opens.
     let world = world();
@@ -2260,7 +2278,7 @@ fn saved_state() -> SavedHistoryState {
 /// Issue #832: the history state that a page starts with is not the process's to choose, in no
 /// message that carries a load, and a new or replaced history entry names a number that is free.
 #[test]
-fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
+fn check_52_a_process_cannot_say_which_history_state_a_page_starts_with() {
     let world = world();
     let (sender, _receiver) = channel().expect("a channel");
     let forged = || {

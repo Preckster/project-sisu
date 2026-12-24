@@ -340,6 +340,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::ChangeWorkerAnimationFrameProviderState(..) |
         M::LoadFinished { .. } |
         M::AbortLoadUrl |
+        M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
         M::LogEntry(..) |
@@ -441,7 +442,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        // The number of the state must be free, as when it is set (check 49): the constellation
+        // The number of the state must be free, as when it is set (check 52): the constellation
         // names it in what it later tells documents. Not `owns_history_state`: the state is set
         // through another gate, which may not have got to it yet.
         M::PushHistoryState(state, url) => {
@@ -577,6 +578,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LoadFinished { .. } |
         M::LoadUrl(..) |
         M::AbortLoadUrl |
+        M::Stopped |
         M::NavigatedToFragment(..) |
         M::TraverseHistory(_) |
         M::PushHistoryState(..) |
@@ -843,6 +845,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::LoadFinished { .. } |
         M::LoadUrl(..) |
         M::AbortLoadUrl |
+        M::Stopped |
         M::NavigatedToFragment(..) |
         M::TraverseHistory(_) |
         M::PushHistoryState(..) |
@@ -923,7 +926,7 @@ fn stamp_bodies(
     }
 }
 
-/// Which history state a page starts with is the constellation's to say (check 49): what a
+/// Which history state a page starts with is the constellation's to say (check 52): what a
 /// process puts into a load is cleared, or the page could be given a state that another of its
 /// site's processes saved.
 fn clear_history_states(message: &mut ScriptToConstellationMessage) {
