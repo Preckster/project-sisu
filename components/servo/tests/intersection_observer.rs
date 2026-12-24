@@ -309,5 +309,8 @@ fn test_transformed_frame_is_placed_by_its_content_box() {
     // frame's page is at 40 of the window and its right edge at -60. Scaled to no width:
     // nothing of the page can be seen. Turned an eighth and wholly in view: all of the
     // target, and no more than it, although its bounding box in the window is larger.
-    assert_eq!(told, "true:20,0,80,100 true:0,0,40,100 false:0,0,0,0 true:0,0,100,100");
+    assert_eq!(
+        told,
+        "true:20,0,80,100 true:0,0,40,100 false:0,0,0,0 true:0,0,100,100"
+    );
 }
