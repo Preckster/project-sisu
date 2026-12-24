@@ -352,5 +352,6 @@ fn test_way_back_into_a_frame_with_a_slanted_horizon() {
            'left:0;top:0;width:200px;height:200px;\
             transform:rotate(45deg) perspective(20px) rotateY(30deg)'));"
     ));
-    assert_eq!(told, "true:0,0,100,100");
+    // What is left of 68 pixels in the frame's page is drawn above or left of the window.
+    assert_eq!(told, "true:68,0,32,100");
 }
