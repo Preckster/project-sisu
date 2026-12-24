@@ -610,7 +610,12 @@ mod tests {
             SURROUNDED.with_borrow(|seen| {
                 assert_eq!(
                     *seen,
-                    [(true, first), (false, first), (true, second), (false, second)]
+                    [
+                        (true, first),
+                        (false, first),
+                        (true, second),
+                        (false, second)
+                    ]
                 );
             });
         });

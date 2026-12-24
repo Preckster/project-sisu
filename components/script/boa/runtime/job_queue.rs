@@ -78,7 +78,10 @@ fn prepare_promise_job(_: &mut JSContext, global: *mut JSObject) {
 
 fn clean_up_promise_job(_: &mut JSContext, _: *mut JSObject) {
     <DomTypeHolder as DomHelpers<DomTypeHolder>>::settings_stack().with(|stack| {
-        let entry = stack.borrow_mut().pop().expect("the entry of the promise job");
+        let entry = stack
+            .borrow_mut()
+            .pop()
+            .expect("the entry of the promise job");
         assert_eq!(entry.kind, StackEntryKind::Entry);
     });
 }

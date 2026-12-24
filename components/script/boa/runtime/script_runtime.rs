@@ -57,6 +57,7 @@ use servo_config::pref;
 
 use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
+use crate::boa::runtime::job_queue::surround_promise_jobs;
 use crate::boa::scripting::refuse_import;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
 use crate::dom::bindings::conversions::root_from_object;
@@ -67,7 +68,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::engine::handle::current_js_engine_handle;
 use crate::messaging::ScriptEventLoopSender;
-use crate::runtime::job_queue::{JobQueue, job_queue_clear, surround_promise_jobs};
+use crate::runtime::job_queue::{JobQueue, job_queue_clear};
 
 /// What `RuntimeCallbackData` of SpiderMonkey's was for, the engine's callbacks that reach the script thread, has no
 /// use on Boa (see the table above): so the runtime is the engine's runtime and the queue's place.
