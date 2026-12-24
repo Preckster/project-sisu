@@ -560,7 +560,7 @@ mod tests {
     fn the_panel_shows_the_whole_state_of_a_row() {
         use iced::advanced::layout::{Layout, Limits};
         use iced::advanced::widget::{Operation, Tree};
-        use iced::{Font, Pixels, Rectangle, Renderer, Size};
+        use iced::{Font, Pixels, Rectangle, Size};
 
         struct Words(Vec<String>);
 
@@ -604,7 +604,7 @@ mod tests {
         };
         let mut element = panel(paint, &screen, None, |_| (), around);
         let mut tree = Tree::new(&element);
-        let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
         let limits = Limits::new(Size::ZERO, Size::new(1000.0, 700.0));
         let node = element
             .as_widget_mut()
