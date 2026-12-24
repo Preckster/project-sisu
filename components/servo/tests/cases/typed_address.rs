@@ -208,6 +208,9 @@ impl Browser {
     /// does not arrive, and it cannot send the tab anywhere.
     fn handle_is_of_no_use(&self, opener: &WebView, name: &str, popup: &WebView) {
         assert_eq!(self.ask(opener, &format!("{name}.closed")), "true");
+        // Nor does it see into the page that is there now.
+        self.run(popup, "document.body.append(document.createElement('iframe'))");
+        assert_eq!(self.ask(opener, &format!("{name}.length")), "0");
         let shown = self.ask(popup, "location.href");
         self.run(popup, "window.heard = ''; onmessage = e => heard += e.data");
         let led_away = self.one("/led-away");
