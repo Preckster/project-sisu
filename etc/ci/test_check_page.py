@@ -125,7 +125,7 @@ class Step(unittest.TestCase):
         # A page whose picture is taken once.
         red, runs, kept = self.run_step("stubs-plain.png")
         self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
-        self.assertEqual(runs, all_runs)
+        self.assertEqual(runs, all_runs, red.stdout + red.stderr)
         self.assertNotEqual(runs[-1], "stubs-plain.png")
         self.assertIn("log of the run that wrote stubs-plain.png", red.stderr)
         self.assertIn("Failed: check-page.sh same ", red.stdout)
@@ -144,14 +144,16 @@ class Step(unittest.TestCase):
         ):
             green, runs, kept = self.run_step(differs)
             self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
-            self.assertEqual(runs, once[:after] + more + once[after:])
+            self.assertEqual(runs, once[:after] + more + once[after:], green.stdout + green.stderr)
             for name in differs.split():
                 self.assertIn("log of the run that wrote " + name, green.stderr)
                 self.assertIn(name, kept)
 
         red, runs, kept = self.run_step("stubs-ban.png stubs-ban-2.png stubs-ban-3.png")
         self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
-        self.assertEqual(runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:])
+        self.assertEqual(
+            runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:], red.stdout + red.stderr
+        )
         self.assertIn("Failed: check-page.sh same ", red.stdout)
         for name in ("stubs-ban.png", "stubs-ban-2.png", "stubs-ban-3.png"):
             self.assertIn(name, kept)

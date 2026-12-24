@@ -52,6 +52,7 @@ is_png() {
 # Serves this folder until the script ends, and sets `served` to its address.
 serve() {
     local log="${1}" port=""
+    : >"${log}"
     python3 -u -m http.server --bind 127.0.0.1 --directory "${here}" 0 >"${log}" 2>&1 &
     # shellcheck disable=SC2064 # The process of now.
     trap "kill ${!}" EXIT
