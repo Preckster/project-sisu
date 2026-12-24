@@ -740,6 +740,8 @@ Added with issue #876. A request with `keepalive` (`fetch()`, `Request`, `naviga
 - **The blocker** is asked about it as above, with the page's address as its source. Redirects after the tab has gone are asked about too.
 - **Private windows** (there are none yet). When a private window closes, its `keepalive` requests that are under way are ended at once, and nothing is sent for it afterwards: closing the window says that its pages are done with. A tab that is closed while the private window stays is like any other tab. Whoever builds private windows builds this with them.
 
+With the process split there is one exception to "no page is open for which a stop would be counted". A shared worker goes on naming the tab of the page that made it. When that tab has been closed for 10 seconds, the worker's requests go on for the tab of another page that uses the worker, if there is one ([process broker, check 42](process-broker.md#41t-check-42-the-tab-that-a-request-is-for-717-f47)), and what the blocker stops there is counted for that tab.
+
 These stay outside the blocker, and these only:
 
 | Request | Why |

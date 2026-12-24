@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    IFrameVisiblePart, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -98,6 +98,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::audio::baseaudiocontext::BaseAudioContext;
@@ -155,6 +156,7 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
 use crate::dom::document_embedder_controls::DocumentEmbedderControls;
@@ -192,7 +194,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, visible_part_of_iframe};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -422,6 +424,9 @@ bitflags! {
         const FontReadyPromiseFulfilled = 1 << 2;
         /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
         const IntersectionObserverDelayEnded = 1 << 3;
+        /// The page that embeds this one, or one above it, said that another part of it can be
+        /// seen, which changes what `IntersectionObserver`s report here and in frames below.
+        const VisiblePartChanged = 1 << 4;
     }
 }
 
@@ -655,6 +660,8 @@ pub(crate) struct Document {
     timeline: Dom<DocumentTimeline>,
     /// Animations for this Document
     animation_manager: AnimationManager,
+    /// The animations that script knows about.
+    script_animations: ScriptAnimations,
     /// The nearest inclusive ancestors to all the nodes that require a restyle.
     dirty_root: MutNullableDom<Element>,
     /// <https://html.spec.whatwg.org/multipage/#will-declaratively-refresh>
@@ -1250,6 +1257,11 @@ impl Document {
             media.resume(&client_context_id);
         }
 
+        // Step 4.6.3 of "reactivate a document": update the visibility state to the system
+        // visibility state. This comes before the checks below: a frame is not told that
+        // its page is left, so it is still "showing", and it may not have finished loading.
+        self.system_visibility_state_changed(cx);
+
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
         }
@@ -1270,8 +1282,6 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to "visible".
-                document.update_visibility_state(cx, DocumentVisibilityState::Visible);
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(
@@ -3925,6 +3935,49 @@ impl Document {
         self.add_rendering_update_reason(RenderingUpdateReason::IntersectionObserverDelayEnded);
     }
 
+    /// Tell the page in each `<iframe>` of this document that runs in another script thread
+    /// what part of it can be seen, if that is not what it was told last.
+    pub(crate) fn tell_remote_iframes_their_visible_part(&self, cx: &mut JSContext) {
+        let remote_iframes: Vec<_> = self
+            .iframes()
+            .iter()
+            .filter(|iframe| {
+                iframe
+                    .pipeline_id()
+                    .is_some_and(|id| ScriptThread::find_document(id).is_none())
+            })
+            .collect();
+        if remote_iframes.is_empty() {
+            return;
+        }
+        self.window()
+            .reflow_for_non_flushing_update_the_rendering_queries(cx);
+
+        let mut parts = Vec::new();
+        for iframe in remote_iframes {
+            let (Some(pipeline_id), Some(browsing_context_id)) =
+                (iframe.pipeline_id(), iframe.browsing_context_id())
+            else {
+                continue;
+            };
+            // The size is unknown until layout has said it once.
+            let Some(size) = self.iframes().viewport_details(browsing_context_id) else {
+                continue;
+            };
+            let visible_part = visible_part_of_iframe(cx, iframe.upcast(), size.size);
+            if iframe.note_told_visible_part(pipeline_id, visible_part) {
+                parts.push(IFrameVisiblePart {
+                    browsing_context_id,
+                    visible_part,
+                });
+            }
+        }
+        if !parts.is_empty() {
+            self.window()
+                .send_to_constellation(ScriptToConstellationMessage::IFrameVisibleParts(parts));
+        }
+    }
+
     /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
     fn update_single_intersection_observer_steps(
         &self,
@@ -4619,6 +4672,7 @@ impl Document {
             selection: MutNullableDom::new(None),
             timeline: Dom::from_ref(timeline),
             animation_manager: AnimationManager::new(),
+            script_animations: Default::default(),
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
@@ -5559,6 +5613,7 @@ impl Document {
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        self.script_animations.update(cx, self);
 
         // > 3. Perform a microtask checkpoint.
         self.window().perform_a_microtask_checkpoint(cx);
@@ -5566,6 +5621,30 @@ impl Document {
         // Steps 4 through 7 occur inside `send_pending_events().`
         self.animation_manager()
             .send_pending_events(self.window(), cx);
+        self.script_animations.send_events(cx, self);
+    }
+
+    pub(crate) fn script_animations(&self) -> &ScriptAnimations {
+        &self.script_animations
+    }
+
+    pub(crate) fn timeline(&self) -> &DocumentTimeline {
+        &self.timeline
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    pub(crate) fn animations_in_tree(
+        &self,
+        cx: &mut JSContext,
+        root: &Node,
+    ) -> Vec<DomRoot<Animation>> {
+        let filter = |node: &Node, _: bool| {
+            node.inclusive_ancestors(ShadowIncluding::No)
+                .last()
+                .is_some_and(|top| &*top == root)
+        };
+        self.script_animations
+            .get_animations(cx, self, filter, vec![])
     }
 
     pub(crate) fn set_has_pending_animated_image_update(&self) {
@@ -5668,6 +5747,29 @@ impl Document {
     }
     pub(crate) fn set_declarative_refresh(&self, refresh: DeclarativeRefresh) {
         *self.declarative_refresh.borrow_mut() = Some(refresh);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn system_visibility_state(&self) -> DocumentVisibilityState {
+        if self.window.webview_hidden() {
+            DocumentVisibilityState::Hidden
+        } else {
+            DocumentVisibilityState::Visible
+        }
+    }
+
+    /// Takes over the system visibility state in a document that no script has seen yet, so
+    /// there is nobody to tell.
+    pub(crate) fn set_initial_visibility_state(&self) {
+        self.visibility_state.set(self.system_visibility_state());
+    }
+
+    /// Updates a fully active document after its `WebView` was hidden or shown. One that is in
+    /// the history stays as it is until it is reactivated.
+    pub(crate) fn system_visibility_state_changed(&self, cx: &mut JSContext) {
+        if self.is_fully_active() {
+            self.update_visibility_state(cx, self.system_visibility_state());
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>
@@ -6200,6 +6302,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     /// <https://html.spec.whatwg.org/multipage/#dom-document-activeelement>
     fn GetActiveElement(&self) -> Option<DomRoot<Element>> {
         self.document_or_shadow_root.active_element(self.upcast())
+    }
+
+    fn GetAnimations(&self, cx: &mut JSContext) -> Vec<DomRoot<Animation>> {
+        self.animations_in_tree(cx, self.upcast())
     }
 
     /// <https://dom.spec.whatwg.org/#dom-documentorshadowroot-customelementregistry>

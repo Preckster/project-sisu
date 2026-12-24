@@ -22,8 +22,9 @@ use net_traits::request::{
     RequestBuilder, RequestId, RequestMode, ServiceWorkersMode,
 };
 use net_traits::{
-    CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg, FilteredMetadata,
-    Metadata, NetworkError, ResourceFetchTiming, fetch_async, send_blocking_fetch,
+    CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg,
+    FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
+    send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;
@@ -31,6 +32,7 @@ use script_bindings::cformat;
 use script_bindings::js::{JS_IsExceptionPending, JS_SetPendingException};
 use script_bindings::root::Dom;
 use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::TryReceiveError;
 use servo_base::id::WebViewId;
 use servo_url::ServoUrl;
 use timers::TimerEventRequest;
@@ -865,7 +867,13 @@ pub(crate) trait CspViolationsProcessor {
     fn process_csp_violations(&self, cx: &mut JSContext, violations: Vec<Violation>);
 }
 
+/// How often a worker that waits for the network looks whether it has been told to end.
+pub(crate) const CLOSING_CHECK_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Convenience function for synchronously loading a whole resource.
+///
+/// A worker that is told to end while it waits here cancels the request and gets a network error.
+/// Whoever ends a worker joins its thread, so the wait must not depend on the server.
 ///
 /// The network can end while a worker waits here, because a worker's thread is still running when
 /// the engine shuts down. That is a network error, not a panic.
@@ -877,16 +885,24 @@ pub(crate) fn load_whole_resource(
     cx: &mut JSContext,
 ) -> Result<(Metadata, Vec<u8>, bool), NetworkError> {
     let url = request.url.url();
+    let request_id = request.id;
     let action_receiver = send_blocking_fetch(core_resource_thread, request)?;
 
     let mut buf = vec![];
     let mut metadata = None;
     let mut muted_errors = false;
     loop {
-        match action_receiver
-            .recv()
-            .map_err(|_| NetworkError::ConnectionFailure)?
-        {
+        if global.must_stop_loading() {
+            // Not through `cancel_async_fetch`: the fetch thread may never have started.
+            let _ = core_resource_thread.send(CoreResourceMsg::Cancel(vec![request_id]));
+            return Err(NetworkError::LoadCancelled);
+        }
+        let response = match action_receiver.try_recv_timeout(CLOSING_CHECK_INTERVAL) {
+            Ok(response) => response,
+            Err(TryReceiveError::Empty) => continue,
+            Err(TryReceiveError::ReceiveError(_)) => return Err(NetworkError::ConnectionFailure),
+        };
+        match response {
             FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessResponse(_, Ok(m)) => {
                 muted_errors = m.cors_status() == CorsStatus::Unsafe;
