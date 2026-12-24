@@ -53,6 +53,36 @@ static BACKEND_BASE_TIME: LazyLock<gstreamer::ClockTime> =
 
 static BACKEND_THREAD: OnceLock<bool> = OnceLock::new();
 
+/// Set in a media process (issue #460): it is locked down, so it looks for no device, drops the
+/// sound and writes no file.
+static MEDIA_PROCESS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn in_media_process() -> bool {
+    MEDIA_PROCESS.load(Ordering::Relaxed)
+}
+
+/// What a media process does before it locks itself down: the library reads its registry and
+/// loads every plug-in that it may use, so that it has nothing left to load afterwards.
+pub fn load_for_media_process() -> Result<(), String> {
+    MEDIA_PROCESS.store(true, Ordering::Relaxed);
+    gstreamer::init().map_err(|error| error.to_string())?;
+    allowed_plugins::remove_devices();
+    allowed_plugins::remove_all_others();
+    allowed_plugins::load_all();
+    Ok(())
+}
+
+/// The containers and codecs that a player of this computer can play, read from the registry
+/// alone: no plug-in is loaded into this process. For the first process, which gives the table to
+/// its content processes. It is not to be used in a process that makes players.
+pub fn type_table_without_loading() -> Result<(Vec<String>, Vec<String>), String> {
+    gstreamer::init().map_err(|error| error.to_string())?;
+    // A media process has no device plug-in, so their decoders are not in the table.
+    allowed_plugins::remove_devices();
+    allowed_plugins::remove_all_others_without_loading();
+    Ok(registry_scanner::GSTREAMER_REGISTRY_SCANNER.supported_types())
+}
+
 pub type WeakMediaInstance = Weak<Mutex<dyn MediaInstance>>;
 pub type WeakMediaInstanceHashMap = HashMap<ClientContextId, Vec<(usize, WeakMediaInstance)>>;
 
@@ -97,7 +127,7 @@ impl GStreamerBackend {
         // . This will hold a connection to the server but it won't create
         // streams. This happens during READY -> PAUSED.
         #[cfg(target_os = "linux")]
-        {
+        if !in_media_process() {
             static PULSESINK_KEEPALIVE: std::sync::OnceLock<Option<gstreamer::Element>> =
                 std::sync::OnceLock::new();
             PULSESINK_KEEPALIVE.get_or_init(|| {
