@@ -689,7 +689,7 @@ git grep -n '<name of the message>' -- components preck
 
 **5. A new version of a library whose work we count is a new count.** The limit for SVG pictures (`components/net/svg_drawing.rs`) follows what `resvg` does. Compare the sources of the two releases, not only the names that no longer compile.
 
-**6. The licence pages change with nearly every merge.** `python3 etc/ci/licence_pages.py write` belongs in the first job, together with the lock file, and the pages in the same push. The `Dependencies` check shows only the first lines of the difference.
+**6. The licence pages change with nearly every merge.** `python3 etc/ci/licence_pages.py write` belongs in the first job, together with the lock file, and the pages in the same push. The `Dependencies` check shows only the first lines of the difference. The versions of AWS-LC and SQLite are written by hand in `etc/about.hbs` and `docs/licences-native.md`, and no check compares them: look at the native crates (`*-sys`) in the lock file.
 
 ## What was run to check this record
 
