@@ -429,7 +429,7 @@ A content process's channel to the constellation is a gate of its own since #396
 | `ServiceWorkerStateUpdateDone`, `MediaSessionEvent`, `TitleChanged` | a page, the sender's own | 14 |
 | `LoadUrl` | the creator of the load, the sender's own | 14 |
 | `ScriptNewIFrame` | the parent, the web view, a new page and a new browsing context of the process's own namespace, `about:blank` | 14 |
-| `ScriptLoadedURLInIFrame` | the parent, the web view, a new page of the process's own namespace; the iframe (embedded by a page of the process) | 14, 17 |
+| `ScriptLoadedURLInIFrame` | the parent, the web view, a new page of the process's own namespace; an answer for a load of a frame of another process is one that was asked for, once ([#843](process-broker/843-a-frame-navigates-itself.md)); the iframe (embedded by a page of the process) | 14, 17 |
 | `CreateAuxiliaryWebView` | the opener page and web view, the creator of the load | 14 |
 | `PostMessage` | the page that posts and its origin, the target browsing context | 14, 15, 17 |
 | `TraverseHistory` | a web view, the sender's own | 14 |
