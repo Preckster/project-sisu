@@ -227,6 +227,17 @@ const COPIES: &str = r#"
     }
     checkRead(gl, `${kind}, a side after copies from it`, 256, all, 0);
 
+    // A framebuffer that was not bound keeps a texture that is deleted. A new texture is another
+    // image, also when GL gives it the name of the deleted one.
+    const gone = filled(gl, 256, 255);
+    const holder = framebuffer(target, gone);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(gone);
+    gl.bindFramebuffer(target, holder);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gives("a deleted texture into a new one", gl.NO_ERROR, () => into(gl.TEXTURE_2D, 0, 0, 0, 256));
+    check(gl, `${kind}, a copy of a deleted texture`, 256, all, 0);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (kind === "webgl") continue;
 
