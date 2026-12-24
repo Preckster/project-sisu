@@ -1051,11 +1051,14 @@ fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
     source
 }
 
-/// The body of the next test, which runs this in a process of its own with little memory.
+/// The body of the next test, which runs this in processes of their own with little memory. Each
+/// takes the pictures of its part.
 #[test]
 #[ignore = "test_svg_that_grows_is_broken runs this"]
 fn svg_that_grows_with_little_memory() {
-    for (name, source) in svgs_that_grow() {
+    let number = |name: &str| std::env::var(name).unwrap().parse::<usize>().unwrap();
+    let (part, parts) = (number("SVG_PART"), number("SVG_PARTS"));
+    for (name, source) in svgs_that_grow().into_iter().skip(part).step_by(parts) {
         assert!(source.len() < 2 * 1024 * 1024, "{name}");
         let start = std::time::Instant::now();
         assert!(!is_svg_shown(&source), "{name}");
@@ -1067,22 +1070,39 @@ fn svg_that_grows_with_little_memory() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_svg_that_grows_is_broken() {
-    // `ulimit` counts in kilobytes: 1.5 GB of addresses, with the program and its threads.
-    let output = std::process::Command::new("sh")
-        .args(["-c", r#"ulimit -v 1500000 && exec "$0" "$@""#])
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "image_cache::svg_that_grows_with_little_memory",
-        ])
-        .env("MALLOC_ARENA_MAX", "1")
-        .output()
-        .unwrap();
-    let log = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{log}{errors}");
-    assert!(log.contains("1 passed"), "{log}");
+    // One after another the pictures take nearly as long as a test may, so the parts run together.
+    let parts = 4;
+    let processes: Vec<_> = (0..parts)
+        .map(|part: usize| {
+            // `ulimit` counts in kilobytes: 1.5 GB of addresses, with the program and its threads.
+            std::process::Command::new("sh")
+                .args(["-c", r#"ulimit -v 1500000 && exec "$0" "$@""#])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "image_cache::svg_that_grows_with_little_memory",
+                ])
+                .env("MALLOC_ARENA_MAX", "1")
+                .env("SVG_PART", part.to_string())
+                .env("SVG_PARTS", parts.to_string())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    // All of them end before one can fail the test.
+    let outputs: Vec<_> = processes
+        .into_iter()
+        .map(|process| process.wait_with_output().unwrap())
+        .collect();
+    for output in outputs {
+        let log = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}{errors}");
+        assert!(log.contains("1 passed"), "{log}");
+    }
 }
 
 #[test]
