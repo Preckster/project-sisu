@@ -636,14 +636,16 @@ fn read_list(
         },
         descriptor,
     );
-    let (embedded, has_snapshot, left_out) = catch_unwind(AssertUnwindSafe(|| {
+    let (embedded, has_snapshot, left_out, items_read) = catch_unwind(AssertUnwindSafe(|| {
         let mut embedded = Vec::new();
+        let mut items_read = 0;
         let mut has_snapshot = false;
         // Where in the data the text items are that are to be taken out, in their order.
         let mut left_out = Vec::new();
         let start_of_data = list.items_data().as_ptr() as usize;
         let mut items = list.iter();
         while let Some(item) = items.next_raw() {
+            items_read += 1;
             match item.item() {
                 DisplayItem::Iframe(frame) => {
                     embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
@@ -665,7 +667,7 @@ fn read_list(
                 _ => {},
             }
         }
-        (embedded, has_snapshot, left_out)
+        (embedded, has_snapshot, left_out, items_read)
     }))
     .map_err(|_| {
         *unreadable = true;
@@ -677,6 +679,21 @@ fn read_list(
     let (mut payload, _) = list.into_data();
     if !left_out.is_empty() {
         payload.items_data = without(&payload.items_data, &left_out);
+        // The gate reads the list again as painting will read it.
+        let cut = BuiltDisplayList::from_data(payload, descriptor);
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let mut items = cut.iter();
+            let mut count = 0;
+            while items.next_raw().is_some() {
+                count += 1;
+            }
+            count
+        }));
+        if read.ok() != Some(items_read - left_out.len()) {
+            *unreadable = true;
+            return Err("its display list cannot be read".to_owned());
+        }
+        payload = cut.into_data().0;
     }
     Ok(ReadList {
         embedded,

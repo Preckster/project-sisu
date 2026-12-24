@@ -1140,6 +1140,34 @@ fn check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process()
     assert_eq!(other.record.refused(), 0);
 }
 
+/// The gate reads the list again as painting will read it.
+#[test]
+fn check_18_the_gate_reads_a_display_list_again_after_text_was_taken_out() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    let list = text_list(process.page, &[(instance_key(1), 50, false)]);
+    // Without the rectangle and the zeroes after the text.
+    let mut builder = DisplayListBuilder::new(process.page.into());
+    builder.begin();
+    let zeroes = builder.end().1.items_data().len();
+    let mut after = DisplayListBuilder::new(process.page.into());
+    after.begin();
+    let place = SpaceAndClipInfo::root_scroll(process.page.into());
+    let common = CommonItemProperties::new(LayoutRect::zero(), place);
+    after.push_rect(&common, LayoutRect::zero(), ColorF::BLACK);
+    let rectangle = after.end().1.items_data().len() - zeroes;
+    let items = &list.items_data()[..list.items_data().len() - zeroes - rectangle];
+
+    send_list(&process, info(&process, 1), items);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(
+        process.record.refused(),
+        1,
+        "{:?}",
+        process.record.refusals()
+    );
+}
+
 /// The instance of a system font is the service's own, and every process that asks for it may
 /// draw with it: one that did not ask may not.
 #[cfg(target_os = "linux")]
