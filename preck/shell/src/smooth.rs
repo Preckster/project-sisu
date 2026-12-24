@@ -572,8 +572,9 @@ mod tests {
     fn the_report_says_what_times_the_pictures() {
         let mut record = Recorder::default();
         record.begin(Part::Scroll, ms(0));
-        // At 100 a second: on time, one picture missed, three missed.
-        for (picture, late) in [(10, 1), (20, 2), (40, 9), (80, 3)] {
+        // At 100 a second: on time, one picture missed, three missed, and one that is only a
+        // little late (1.4 pictures), which is none missed.
+        for (picture, late) in [(10, 1), (20, 2), (40, 9), (80, 3), (94, 2)] {
             record.after_the_clock(Some(ms(late)));
             record.picture(ms(picture));
         }
