@@ -346,6 +346,10 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
 const FEW: u32 = 100;
 const MANY: u32 = 800;
 const RATIO: f64 = 11.;
+/// The limit for the ten rendering updates. The small case takes no longer than the updates
+/// are apart, so time in line with the number gives a ratio near 1, and the square one of 10
+/// or more.
+const RATIO_OF_UPDATES: f64 = 5.;
 
 /// Issue #1043: the work of a frame grows in line with the number of animations. Each animation
 /// is on an element of its own.
@@ -421,7 +425,7 @@ fn how_the_time_grows(engine: &Engine, report: &mut Report) {
     };
     let (few, many) = (time(FEW), time(MANY));
     report.check(
-        many < few * RATIO,
+        many < few * RATIO_OF_UPDATES,
         format!("ten frames: {FEW} filled animations take {few} ms, {MANY} take {many} ms"),
     );
 
