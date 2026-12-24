@@ -38,6 +38,7 @@ use std::path::Path;
 use std::pin::pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::task::{self, Poll, Waker};
 
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
@@ -138,7 +139,17 @@ impl JobExecutor for Jobs {
     }
 
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        // What another thread sets to end the script (`ThreadSafeJSContext`).
+        let stop = context.interrupt_flag();
         loop {
+            // A job of native functions only may make the next one without end, and the engine
+            // looks at the flag nowhere in it.
+            if stop.load(Ordering::Relaxed) {
+                // Taken out first: dropping a job must not find the queue borrowed.
+                let dropped = std::mem::take(&mut *self.queue.borrow_mut());
+                drop(dropped);
+                return Ok(());
+            }
             // The borrow ends before the job runs: a job enqueues more jobs.
             let job = self.queue.borrow_mut().pop_front();
             let Some(job) = job else {
