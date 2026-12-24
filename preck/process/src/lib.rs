@@ -109,6 +109,9 @@ pub use crate::environment::set_child_environment;
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use crate::lifetime::close_descriptors_one_by_one;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

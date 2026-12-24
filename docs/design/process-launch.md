@@ -117,12 +117,12 @@ and the child must answer on one of the channels that it was sent. A second test
 
 ### 3.1 What a child writes
 
-A child is given no standard stream of the first process (issue #936): with them, a child that has been taken over could write to the terminal or the log as if it were the first process, read them, and cut the log. Standard input is nothing (`/dev/null`; on Windows none). Standard output and standard error are each a pipe of the child's own. On Linux every other descriptor that the first process was started with is closed when the child's program starts (this needs Linux 5.11 or later; on an older kernel they stay open). On Windows a child has no console, and the first process's standard handles are made not inheritable.
+A child is given no standard stream of the first process (issue #936): with them, a child that has been taken over could write to the terminal or the log as if it were the first process, read them, and cut the log. Standard input is nothing (`/dev/null`; on Windows none). Standard output and standard error are each a pipe of the child's own. On Linux every other descriptor that the first process was started with is closed when the child's program starts (Linux 5.11 or later does this in one call; on an older kernel the first process marks each number up to its limit of descriptors, at most 1048576, by itself). On Windows a child has no console, and the first process's standard handles are made not inheritable.
 
 The first process reads each pipe on a thread of its own and passes what comes to its own stream of the same kind, a line at a time, marked with the process: `[content 4242] ...`, `[worker 4300] ...`, `[media 4301] ...`. A line that does not begin with such a mark is the first process's own. What a child writes is read with limits (`preck/process/src/output.rs`):
 
-- a line of more than 16 KiB is passed on in marked pieces;
-- control characters other than a tab are written out (`\x1b`);
+- a line that would be more than 4096 bytes with its mark and newline is passed on in marked pieces, each in one write;
+- control characters other than a tab, the line and paragraph separators and the controls of the direction of text are written out (`\x1b`, `\u{2028}`);
 - after 8 MiB, and then more than 1 MiB a second, what a child writes is left out, and a line says how many lines that were. The bytes counted are those passed on, with the marks, the written-out characters and these lines (only the last one, when a pipe ends, is not counted). The pipe is read all the same.
 
 A line is passed on when it is whole, so a child that stops in the middle of one holds up nobody; what it had written of it follows when it has ended. When the first process collects a child, and when the engine shuts down, it waits up to a second for what is still in the pipes. Output that is still on its way when the first process is killed is lost.

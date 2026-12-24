@@ -15,9 +15,12 @@
 //!
 //! What a child writes is not to be trusted, so it is read with limits:
 //!
-//! * a line of more than [`LONGEST_LINE`] bytes is passed on in pieces, each marked;
-//! * control characters other than a tab are written out (`\x1b`), so that a child cannot move
-//!   the cursor of a terminal, or make a line that looks like one of another process;
+//! * a line that would be more than [`LONGEST_MARKED_LINE`] bytes as it is passed on is passed
+//!   on in pieces, each marked and written at once, so that whoever reads this process's output
+//!   does not cut a line, or mix it with another, where the child's text would begin one;
+//! * control characters other than a tab, the line and paragraph separators and the controls of
+//!   the direction of text are written out (`\x1b`, `\u{2028}`), so that a child cannot move the
+//!   cursor of a terminal, or make a line that looks like one of another process;
 //! * once more than [`BURST`] bytes, and then more than [`PER_SECOND`] bytes a second, would
 //!   be passed on for a child, the rest is left out, and a line says how many lines that was.
 //!   The bytes are those that are written, with the marks, the characters written out and these
@@ -36,8 +39,10 @@ use std::time::{Duration, Instant};
 
 use crate::kind::ChildKind;
 
-/// The most bytes of a line that are kept before it is passed on as it is.
-const LONGEST_LINE: usize = 16 * 1024;
+/// The most bytes of a line that is passed on, with its mark and its newline. It is `PIPE_BUF`
+/// of Linux, the most that is written to a pipe without another writer's text coming inside it,
+/// and less than journald takes as one line.
+const LONGEST_MARKED_LINE: usize = 4096;
 
 /// What a child may write at once before the limit by time holds.
 const BURST: u64 = 8 * 1024 * 1024;
@@ -161,6 +166,7 @@ fn pass_on(mark: &str, mut pipe: impl Read, to: impl Write, allowance: &Mutex<Al
     };
     let mut buffer = [0; 4096];
     let mut line = Vec::new();
+    let longest = longest_kept(mark);
     loop {
         let read = match pipe.read(&mut buffer) {
             Ok(0) => break,
@@ -176,7 +182,7 @@ fn pass_on(mark: &str, mut pipe: impl Read, to: impl Write, allowance: &Mutex<Al
             }
             // Cut before the first byte of a character, not inside one.
             let continues = byte & 0xc0 == 0x80;
-            if line.len() >= LONGEST_LINE && (!continues || line.len() >= LONGEST_LINE + 3) {
+            if line.len() >= longest && (!continues || line.len() >= longest + 3) {
                 passing.line(&line);
                 line.clear();
             }
@@ -191,6 +197,13 @@ fn pass_on(mark: &str, mut pipe: impl Read, to: impl Write, allowance: &Mutex<Al
     passing.write(&notice);
 }
 
+/// The most bytes of a line that are kept before it is passed on as it is: what fits in one
+/// line after `mark`, with room for the rest of a character and the newline. So a line in which
+/// nothing has to be written out is not cut a second time.
+fn longest_kept(mark: &str) -> usize {
+    LONGEST_MARKED_LINE - mark.len() - 4
+}
+
 /// Where the lines of one pipe go.
 struct Passing<'a, W: Write> {
     mark: &'a str,
@@ -202,21 +215,23 @@ struct Passing<'a, W: Write> {
 
 impl<W: Write> Passing<'_, W> {
     fn line(&mut self, line: &[u8]) {
-        // The allowance is for what is written: the marked line with its characters written
-        // out, and the notice before it.
-        let mut text = self.notice();
-        text.push_str(&marked(self.mark, line));
-        let allowed = self
-            .allowance
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(text.len() as u64, Instant::now());
-        if !allowed {
-            self.left_out += 1;
-            return;
+        for piece in marked(self.mark, line) {
+            // The allowance is for what is written: the marked line with its characters written
+            // out, and the notice before it.
+            let notice = self.notice();
+            let allowed = self
+                .allowance
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take((notice.len() + piece.len()) as u64, Instant::now());
+            if !allowed {
+                self.left_out += 1;
+                continue;
+            }
+            self.left_out = 0;
+            self.write(&notice);
+            self.write(&piece);
         }
-        self.left_out = 0;
-        self.write(&text);
     }
 
     /// The line that says how many lines were left out, or nothing if none was.
@@ -239,19 +254,34 @@ impl<W: Write> Passing<'_, W> {
 }
 
 /// `line` with the mark before it and a newline after it, with nothing in it that is more than
-/// text.
-fn marked(mark: &str, line: &[u8]) -> String {
-    let mut marked = String::with_capacity(mark.len() + line.len() + 1);
-    marked.push_str(mark);
+/// text; in several such lines if it would be longer than [`LONGEST_MARKED_LINE`].
+fn marked(mark: &str, line: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut marked = mark.to_owned();
+    let mut written = String::new();
     for character in String::from_utf8_lossy(line).chars() {
-        if character == '\t' || !character.is_control() {
-            marked.push(character);
-        } else {
-            let _ = write!(marked, "\\x{:02x}", u32::from(character));
+        written.clear();
+        match character {
+            // The line and paragraph separators, which many programs show as the end of a
+            // line, and the characters that change the direction of what follows them.
+            '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}' |
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(written, "\\u{{{:x}}}", u32::from(character));
+            },
+            _ if character != '\t' && character.is_control() => {
+                let _ = write!(written, "\\x{:02x}", u32::from(character));
+            },
+            _ => written.push(character),
         }
+        if marked.len() + written.len() + 1 > LONGEST_MARKED_LINE {
+            marked.push('\n');
+            lines.push(std::mem::replace(&mut marked, mark.to_owned()));
+        }
+        marked.push_str(&written);
     }
     marked.push('\n');
-    marked
+    lines.push(marked);
+    lines
 }
 
 /// How many bytes a child may still write.
@@ -324,15 +354,60 @@ mod tests {
     }
 
     #[test]
+    fn line_separators_and_direction_controls_are_written_out() {
+        assert_eq!(
+            passed_on(
+                "a\u{2028}preck-broker: x\u{202e}y\u{2029}\u{2066}\u{200f}\n".as_bytes(),
+                u64::MAX
+            ),
+            "[content 7] a\\u{2028}preck-broker: x\\u{202e}y\\u{2029}\\u{2066}\\u{200f}\n"
+        );
+    }
+
+    /// What is written, one entry for each write.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn no_line_that_is_passed_on_is_longer_than_one_write_to_a_pipe() {
+        // 16 KiB each of what is written longer than it came: a control character, a byte
+        // that is not UTF-8, and a control character of two bytes.
+        for unit in [&b"\x01"[..], b"\xff", b"\xc2\x9b"] {
+            let input = unit.repeat(16 * 1024 / unit.len());
+            let mut writes = Writes::default();
+            let allowance = Mutex::new(Allowance::new(u64::MAX, 0, Instant::now()));
+            pass_on("[content 7] ", &input[..], &mut writes, &allowance);
+            assert!(writes.0.len() > 1);
+            for write in &writes.0 {
+                assert!(write.len() <= 4096, "{unit:?}: {}", write.len());
+                assert!(write.starts_with(b"[content 7] "), "{unit:?}");
+                assert_eq!(write.iter().position(|&b| b == b'\n'), Some(write.len() - 1));
+            }
+        }
+    }
+
+    #[test]
     fn a_long_line_is_passed_on_in_marked_pieces() {
         // The limit falls inside the two bytes of `é`, which stay together.
-        let input = format!("{}é{}", "a".repeat(LONGEST_LINE - 1), "b".repeat(10));
+        let longest = longest_kept("[content 7] ");
+        let input = format!("{}é{}", "a".repeat(longest - 1), "b".repeat(10));
         let out = passed_on(input.as_bytes(), u64::MAX);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{}", out.len());
         assert_eq!(
             lines[0],
-            format!("[content 7] {}é", "a".repeat(LONGEST_LINE - 1))
+            format!("[content 7] {}é", "a".repeat(longest - 1))
         );
         assert_eq!(lines[1], format!("[content 7] {}", "b".repeat(10)));
     }
@@ -340,7 +415,7 @@ mod tests {
     #[test]
     fn a_line_without_an_end_does_not_grow_without_limit() {
         // Bytes that only continue a character: there is no place to cut before one.
-        let out = passed_on(&vec![0x80; 3 * LONGEST_LINE], u64::MAX);
+        let out = passed_on(&vec![0x80; 3 * LONGEST_MARKED_LINE], u64::MAX);
         assert!(out.lines().count() >= 2);
     }
 
@@ -362,7 +437,7 @@ mod tests {
         // A control character is written as four bytes, a byte that is not UTF-8 as three.
         for byte in [0x01, 0xff] {
             let most = 100_000;
-            let out = passed_on(&vec![byte; 10 * LONGEST_LINE], most);
+            let out = passed_on(&vec![byte; 40 * LONGEST_MARKED_LINE], most);
             assert!(out.len() <= most as usize + NOTICE, "{byte}: {}", out.len());
         }
     }

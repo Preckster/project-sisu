@@ -156,6 +156,12 @@ fn the_first_process() {
         },
         "collects" => collects(),
         "holds" => holds(),
+        // As on a kernel before 5.11, where the descriptors are marked one by one.
+        #[cfg(target_os = "linux")]
+        "holds on an old kernel" => {
+            preck_process::close_descriptors_one_by_one();
+            holds();
+        },
         other => panic!("no role {other:?}"),
     }
 }
@@ -308,6 +314,12 @@ fn a_child_is_collected_only_when_its_output_is_passed_on() {
 #[test]
 fn no_child_holds_the_terminal_a_log_or_the_pipe_of_another() {
     run("holds");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_without_close_range_leaves_nothing_open_either() {
+    run("holds on an old kernel");
 }
 
 /// What each of the descriptors of process `pid` is open on.
