@@ -789,7 +789,10 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         };
         if name == "marker" {
             Property::MARKERS.into_iter().for_each(declare);
-        } else if let Some(property) = Property::from_name(name) {
+        } else if let Some(property) = Property::from_name(name) &&
+            property != Property::Space
+        {
+            // `usvg` reads `xml:space` only as an attribute.
             declare(property);
         }
         Ok(())
@@ -2478,6 +2481,14 @@ mod test {
                 ),
                 1,
             ),
+            // Another line further inside does not change the paint of the first.
+            (
+                format!(
+                    r#"<text {paint} text-decoration="underline"><tspan fill="red"
+                    text-decoration="overline">a</tspan></text>"#
+                ),
+                1,
+            ),
             // From outside of the text, it has the paint of the text.
             (
                 format!(r#"<g text-decoration="underline"><text {paint}>a</text></g>"#),
@@ -2562,6 +2573,8 @@ mod test {
         assert!(!text(""));
         assert!(!text(r#"xml:space="default""#));
         assert!(text(r#"xml:space="preserve""#));
+        // `usvg` reads it only as an attribute.
+        assert!(text(r#"xml:space="preserve" style="space:default""#));
     }
 
     #[test]
