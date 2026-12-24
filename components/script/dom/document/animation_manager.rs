@@ -67,6 +67,9 @@ pub(crate) struct AnimationManager {
     /// Whether or not we have animations that are running.
     has_running_animations: Cell<bool>,
 
+    /// Whether animations that script knows about need rendering updates.
+    script_animations_present: Cell<bool>,
+
     /// A map of nodes with in-progress CSS transitions or pending events.
     rooted_animation_nodes: DomRefCell<FxHashMap<NoTrace<OpaqueNode>, Dom<Node>>>,
 
@@ -93,6 +96,7 @@ impl AnimationManager {
             sets: Default::default(),
             animating_images: Default::default(),
             has_running_animations: Cell::new(false),
+            script_animations_present: Cell::new(false),
             rooted_animation_nodes: Default::default(),
             rooted_image_nodes: Default::default(),
             pending_events: Default::default(),
@@ -220,6 +224,7 @@ impl AnimationManager {
         self.root_newly_animating_dom_nodes(&sets);
 
         for (key, set) in sets.iter_mut() {
+            self.tell_script_of_canceled(window, key, set);
             self.handle_canceled_animations(key, set, now, pipeline_id);
             self.handle_new_animations(key, set, now, pipeline_id);
         }
@@ -229,6 +234,12 @@ impl AnimationManager {
         // a node.
         sets.retain(|_, state| !state.is_empty());
         let have_running_animations = sets.values().any(|state| state.needs_animation_ticks());
+        drop(sets);
+
+        // After layout: a script animation without an end asks for updates only while its
+        // target is shown, and a canceled CSS animation has to be told of.
+        let document = window.Document();
+        document.script_animations().update_presence(&document);
 
         self.update_running_animations_presence(window, have_running_animations);
 
@@ -338,7 +349,8 @@ impl AnimationManager {
     }
 
     fn handle_animation_presence_or_pending_events_change(&self, window: &Window) {
-        let has_running_animations = self.has_running_animations.get();
+        let has_running_animations =
+            self.has_running_animations.get() || self.script_animations_present.get();
         let has_pending_events = !self.pending_events.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
@@ -350,6 +362,24 @@ impl AnimationManager {
         window.send_to_constellation(ScriptToConstellationMessage::ChangeRunningAnimationsState(
             state,
         ));
+    }
+
+    pub(crate) fn set_script_animations_present(&self, window: &Window, present: bool) {
+        if self.script_animations_present.replace(present) != present {
+            self.handle_animation_presence_or_pending_events_change(window);
+        }
+    }
+
+    pub(crate) fn script_animations_present(&self) -> bool {
+        self.script_animations_present.get()
+    }
+
+    /// The node that a CSS animation or transition is on.
+    pub(crate) fn animating_node(&self, node: OpaqueNode) -> Option<DomRoot<Node>> {
+        self.rooted_animation_nodes
+            .borrow()
+            .get(&NoTrace(node))
+            .map(|node| DomRoot::from_ref(&**node))
     }
 
     pub(crate) fn running_animation_count(&self) -> usize {
@@ -429,6 +459,30 @@ impl AnimationManager {
                     now,
                     pipeline_id,
                 );
+            }
+        }
+    }
+
+    fn tell_script_of_canceled(
+        &self,
+        window: &Window,
+        key: &AnimationSetKey,
+        set: &ElementAnimationSet,
+    ) {
+        let Some(node) = self.animating_node(key.node) else {
+            return;
+        };
+        let document = window.Document();
+        let script_animations = document.script_animations();
+        for transition in &set.transitions {
+            if transition.state == AnimationState::Canceled {
+                let name = Atom::from(&*transition.property_animation.property_id().name());
+                script_animations.css_canceled(&node, key.pseudo_element, &name, true);
+            }
+        }
+        for animation in &set.animations {
+            if animation.state == AnimationState::Canceled {
+                script_animations.css_canceled(&node, key.pseudo_element, &animation.name, false);
             }
         }
     }

@@ -156,8 +156,14 @@ icon_field = 15.0
 icon_history = 17.0
 icon_reload = 16.0
 icon_download = 16.0
-# Where the suggestions under the address field begin.
-suggestions_left = 126.0
+# The panel under the address field (issue #551): as wide as the field, its rows and the column
+# of their titles. Its two sides are measured from the page area, which begins 10 inside the
+# window (the gap and the page's ring). Below the narrowest width it goes across the whole window.
+suggestions_left = 115.0
+suggestions_right = 35.0
+suggestions_narrowest = 560.0
+suggestion_row = 38.0
+suggestion_title = 200.0
 # How far from the left edge of the page area the address field begins, as near as the window has
 # it: the message about an address that was refused is put there, under the field.
 address_field_left = 126.0
@@ -199,6 +205,28 @@ menu_line_padding = 10.0
 menu_dot = 7.0
 menu_dot_ring = 2.0
 menu_dot_inset = 3.0
+# The pages of a list, Bookmarks, History and Downloads (issue #549): the room over and at the
+# sides of the page, under the search field and under the head; the room over and under the
+# heading of a day or a part; the room over and under a row and between its parts; the column of
+# the time; the square at the start of a row and the picture in it; the buttons of a row and the
+# picture on them; the width of a row's menu; and the room in the bar that offers "Undo".
+list_top = 18.0
+list_side = 30.0
+list_search_bottom = 20.0
+list_head_bottom = 16.0
+list_group_top = 20.0
+list_group_bottom = 8.0
+list_row_pad = 8.0
+list_row_gap = 12.0
+list_time_width = 36.0
+list_tile = 32.0
+list_tile_icon = 16.0
+list_button = 30.0
+list_button_icon = 16.0
+list_cross_icon = 15.0
+list_menu_width = 220.0
+list_menu_gap = 10.0
+list_bar_pad = 8.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that

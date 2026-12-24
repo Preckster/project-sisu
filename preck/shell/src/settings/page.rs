@@ -235,6 +235,20 @@ impl Page {
         self.focus == Stop::Thing(place::ID)
     }
 
+    /// Everything that says where on the page the keyboard is: the stop, and what the arrow keys
+    /// move while the stop stays (the category, the value of a list or of the modes and whether
+    /// the list is open, the button of a list, the town). What is typed is not in it.
+    pub fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.cat,
+            self.on.clone(),
+            self.open,
+            self.inside,
+            self.placing.as_ref().and_then(|field| field.chosen),
+        )
+    }
+
     /// Opens the page (rule EL3, EL7).
     pub fn open(
         context: Context,

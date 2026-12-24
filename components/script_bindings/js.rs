@@ -322,6 +322,48 @@ pub fn JS_NewSimpleGlobal(cx: &mut JSContext) -> *mut JSObject {
 #[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
 pub type PrincipalsCallbacks = js::glue::JSPrincipalsCallbacks;
 
+/// Look at what SpiderMonkey answers when it is asked to finish the loading of an imported module
+/// (`FinishLoadingImportedModuleFailed` and its relatives): `finished` is false when it could not. A caller that
+/// goes on regardless would leave the exception pending, for the next load to be finished with. Out of memory ends
+/// the thread with a panic. Any other exception is cleared, as Gecko does (`HandleFinishLoadingFailure`).
+#[cfg(feature = "spidermonkey")]
+pub fn check_finished_module_load(cx: &mut JSContext, finished: bool) {
+    if finished {
+        return;
+    }
+    assert!(
+        !unsafe { js::rust::wrappers2::JS_IsThrowingOutOfMemory(cx) },
+        "out of memory while finishing the loading of a module"
+    );
+    unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+}
+
+/// The end of a dynamic import: `namespace` is what `GetModuleNamespace` answered for the module. Resolves `promise`
+/// with it. A null answer rejects the promise with the pending exception (undefined if none is pending), as the engine
+/// does in its own dynamic import (`DynamicImportResolved`).
+#[cfg(feature = "spidermonkey")]
+pub fn settle_with_module_namespace(
+    cx: &mut JSContext,
+    namespace: *mut JSObject,
+    promise: HandleObject,
+) {
+    js::rooted!(&in(cx) let mut value = js::jsval::UndefinedValue());
+    let settled = if namespace.is_null() {
+        unsafe {
+            // Leaves `value` undefined when there is no exception to take.
+            js::rust::wrappers2::JS_GetPendingException(cx, value.handle_mut());
+            js::rust::wrappers2::JS_ClearPendingException(cx);
+            js::rust::wrappers2::RejectPromise(cx, promise, value.handle())
+        }
+    } else {
+        value.set(js::jsval::ObjectValue(namespace));
+        unsafe { js::rust::wrappers2::ResolvePromise(cx, promise, value.handle()) }
+    };
+    if !settled {
+        unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+    }
+}
+
 /// For the test build's runtime on SpiderMonkey, which makes a DOM global with the generated `Wrap` (its realm
 /// holds the principals that `ServoJSPrincipals` makes): the callback that frees those principals, which `script`'s
 /// `Runtime::new` sets and which the engine calls, through a null pointer if it is not set, when the last
@@ -342,6 +384,34 @@ pub fn JS_InitTestPrincipalsCallbacks(cx: &mut JSContext) {
     // SAFETY: `cx` is a context, and the callback is a function that lives as long as the process.
     unsafe {
         js::rust::wrappers2::JS_InitDestroyPrincipalsCallback(cx, Some(destroy_principals));
+    }
+}
+
+/// For the test build's runtime on SpiderMonkey: the callbacks that preserve a DOM object's wrapper, which
+/// `script`'s `Runtime::new` sets (to callbacks that do nothing, as here) for every runtime of the browser. Since
+/// SpiderMonkey 153.9 (`mozjs` 0.29) setting the prototype of a DOM object, which the generated `Wrap` of a global
+/// does, queues the object for preservation, and the next collection of the runtime (at the latest the one when
+/// it is dropped) calls the preserve callback for it, through a null pointer if it is not set. A safe wrapper,
+/// like `JS_InitTestPrincipalsCallbacks`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+#[allow(non_snake_case)]
+pub fn JS_InitTestPreserveWrapperCallbacks(cx: &mut JSContext) {
+    unsafe extern "C" fn preserve_wrapper(
+        _: *mut js::jsapi::JSContext,
+        _: js::jsapi::HandleObject,
+    ) -> bool {
+        true
+    }
+    unsafe extern "C" fn has_released_wrapper(_: js::jsapi::HandleObject) -> bool {
+        false
+    }
+    // SAFETY: `cx` is a context, and the callbacks are functions that live as long as the process.
+    unsafe {
+        js::rust::wrappers2::SetPreserveWrapperCallbacks(
+            cx,
+            Some(preserve_wrapper),
+            Some(has_released_wrapper),
+        );
     }
 }
 
@@ -376,5 +446,90 @@ mod tests {
         // -> 0
         let method = PropertyFlags::WRITABLE | PropertyFlags::CONFIGURABLE;
         assert_eq!(method.as_jsprop_flags(), 0);
+    }
+}
+
+#[cfg(all(test, feature = "spidermonkey"))]
+mod module_load_tests {
+    use js::jsapi::{OnNewGlobalHookOption, PromiseState};
+    use js::jsval::UndefinedValue;
+    use js::realm::AutoRealm;
+    use js::rooted;
+    use js::rust::{JSEngine, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS};
+
+    use super::*;
+
+    // One test, because the engine can be started once in a process.
+    #[test]
+    fn test_check_finished_module_load() {
+        let engine = JSEngine::init().expect("the engine starts once in a process");
+        let mut runtime = Runtime::new(engine.handle());
+        let context = runtime.cx();
+        let options = RealmOptions::default();
+        rooted!(&in(context) let global = unsafe {
+            js::rust::wrappers2::JS_NewGlobalObject(
+                context,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*options,
+            )
+        });
+        let mut realm = AutoRealm::new_from_handle(context, global.handle());
+        let cx: &mut JSContext = &mut realm;
+        let pending = |cx: &mut JSContext| JS_IsExceptionPending(cx);
+
+        // A load that was finished: nothing is touched.
+        js::error::throw_type_error(cx, c"not ours to clear");
+        check_finished_module_load(cx, true);
+        assert!(pending(cx));
+
+        // A load that could not be finished leaves nothing behind.
+        check_finished_module_load(cx, false);
+        assert!(!pending(cx));
+
+        // Nothing pending: an uncatchable failure.
+        check_finished_module_load(cx, false);
+        assert!(!pending(cx));
+
+        // Out of memory does not go on.
+        unsafe { js::rust::wrappers2::JS_ReportOutOfMemory(cx) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_finished_module_load(cx, false)
+        }));
+        assert!(result.is_err());
+        unsafe { js::rust::wrappers2::JS_ClearPendingException(cx) };
+
+        // What the engine answers when asked for a module's namespace. No answer rejects with the pending error.
+        let state =
+            |promise: HandleObject| unsafe { js::rust::wrappers2::GetPromiseState(promise) };
+        rooted!(&in(cx) let executor = ptr::null_mut::<JSObject>());
+        rooted!(&in(cx) let mut result = UndefinedValue());
+        rooted!(&in(cx) let mut error = UndefinedValue());
+
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        js::error::throw_type_error(cx, c"no namespace");
+        assert!(unsafe { js::rust::wrappers2::JS_GetPendingException(cx, error.handle_mut()) });
+        settle_with_module_namespace(cx, ptr::null_mut(), promise.handle());
+        assert!(!pending(cx));
+        assert!(state(promise.handle()) == PromiseState::Rejected);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert!(error.is_object());
+        assert_eq!(result.to_object(), error.to_object());
+
+        // With nothing pending it rejects with undefined.
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        settle_with_module_namespace(cx, ptr::null_mut(), promise.handle());
+        assert!(state(promise.handle()) == PromiseState::Rejected);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert!(result.is_undefined());
+
+        // An answer resolves the promise with that object.
+        rooted!(&in(cx) let promise = unsafe { js::rust::wrappers2::NewPromiseObject(cx, executor.handle()) });
+        rooted!(&in(cx) let namespace = unsafe { js::rust::wrappers2::JS_NewPlainObject(cx) });
+        settle_with_module_namespace(cx, namespace.get(), promise.handle());
+        assert!(state(promise.handle()) == PromiseState::Fulfilled);
+        unsafe { js::rust::wrappers2::JS_GetPromiseResult(promise.handle(), result.handle_mut()) };
+        assert_eq!(result.to_object(), namespace.get());
     }
 }

@@ -39,7 +39,7 @@ impl ProtocolHandler for FileProtocolHander {
         }
         // Windows connects to the computer that such an address names (rule XP16 of
         // `docs/design/proxy.md`), so it is refused before the path is looked at.
-        if url.host().is_some() && !context.state.proxy.is_direct() {
+        if url.host().is_some() && !context.state.road().proxy.is_direct() {
             let why = Refusal::FileOfAnotherComputer.to_string();
             return Box::pin(ready(Response::network_error(NetworkError::HttpError(why))));
         }

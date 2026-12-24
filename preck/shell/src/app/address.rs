@@ -7,6 +7,23 @@
 //! The address bar: what is shown in it, what is typed into it, and the suggestions under it.
 
 use super::*;
+use crate::address::{Typed, read_typed, search_address};
+
+/// How long typing must have paused before a screen reader is told (rule A5).
+const ANNOUNCE_AFTER: Duration = Duration::from_millis(500);
+
+/// Ready once `delay` has passed. A thread of its own does the waiting: a thread of Iced's pool
+/// that slept would hold up everything else that the pool does for the window.
+pub(super) fn after(delay: Duration) -> impl Future<Output = ()> + Send + 'static {
+    let (send, wait) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let _ = send.send(());
+    });
+    async move {
+        let _ = wait.await;
+    }
+}
 
 impl App {
     /// The host of the page on screen, for the line under the toolbar: the lines that were closed
@@ -53,7 +70,10 @@ impl App {
     /// What the panel over the page says, if it is shown.
     pub(super) fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
-        if self.demo_panel {
+        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) {
+            // It stays: nothing that the window does brings the pages back (issue #968).
+            Some(strings::DRAWING_STOPPED.to_string())
+        } else if self.demo_panel {
             Some(strings::OVERLAY_DEMO.to_string())
         } else if let Some(problem) = &self.problem {
             Some(problem.clone())
@@ -86,7 +106,27 @@ impl App {
         tab.address = value;
         tab.address_edited = true;
         tab.notice = None;
-        operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey())
+        // An open panel speaks of the text in the field: it is made again for the new one.
+        let told = if self.suggestions.is_some() {
+            let value = self.tabs.active().address.clone();
+            self.open_panel(&value);
+            self.tell_after_a_pause()
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            told,
+            operation::move_cursor_to_end(ADDRESS_ID).chain(self.survey()),
+        ])
+    }
+
+    /// The text has changed: a screen reader is told once it has stayed for a moment (A5).
+    fn tell_after_a_pause(&mut self) -> Task<Message> {
+        self.typed_count += 1;
+        let count = self.typed_count;
+        Task::perform(after(ANNOUNCE_AFTER), move |()| {
+            Message::TypingPaused(count)
+        })
     }
 
     /// Moves the caret of the address field, or selects part of its text, where an assistive
@@ -113,13 +153,97 @@ impl App {
             .chain(self.survey())
     }
 
-    pub(super) fn submit_address(&mut self) -> Task<Message> {
-        // The row of the suggestions that is highlighted is what Enter goes to (section 7.1 of
-        // the address field's specification). Any other Enter closes the list.
-        if let Some((rows, Some(index))) = self.suggestions.take() &&
-            let Some(row) = rows.get(index)
+    /// The tabs that the panel may offer to switch to: those that show a page of the web, and
+    /// never the one in front (rule G8).
+    fn open_tabs(&self) -> Vec<OpenTab> {
+        let front = self.tabs.active_index();
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| *index != front && tab.content == Content::Web)
+            .filter_map(|(_, tab)| {
+                let url = tab.page.url.clone().filter(|url| url != "about:blank")?;
+                let url = crate::address::shown_address(&url);
+                Some(OpenTab {
+                    id: tab.id,
+                    title: tab
+                        .page
+                        .title
+                        .clone()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| crate::bookmarks::suggest::resting_form(&url)),
+                    url,
+                    used: tab.used,
+                })
+            })
+            .collect()
+    }
+
+    /// Opens, or makes again, the panel under the address field for this text (rule G3). All of
+    /// it comes from this computer: nothing is sent (rule G2).
+    pub(super) fn open_panel(&mut self, typed: &str) {
+        let mut rows = address_suggest::suggest(
+            &self.open_tabs(),
+            &self.bookmarks.bookmarks,
+            &self.history.history,
+            typed,
+            history::now(),
+        );
+        rows.truncate(suggest_view::rows_that_fit(self.window_height));
+        self.suggestions = Suggestions::new(typed, rows);
+        if self.suggestions.is_none() {
+            self.close_panel_of_field();
+        }
+    }
+
+    /// The panel closes, and what a screen reader was told of it is forgotten.
+    pub(super) fn close_panel_of_field(&mut self) {
+        self.suggestions = None;
+        self.announced = Default::default();
+    }
+
+    /// The press that began in the panel is over. If it took the keyboard from the field and no
+    /// line acted, the panel closes now.
+    pub(super) fn let_go_of_panel(&mut self) {
+        if std::mem::take(&mut self.suggestions_held) && self.focus != Focus::Address {
+            self.close_panel_of_field();
+        }
+    }
+
+    /// The text of the field was typed or pasted. The text is shown at once; the panel follows.
+    pub(super) fn type_address(&mut self, typed: String) -> Task<Message> {
+        self.open_panel(&typed);
+        let tab = self.tabs.active_mut();
+        tab.address = typed;
+        tab.address_edited = true;
+        tab.notice = None;
+        self.tell_after_a_pause()
+    }
+
+    /// Typing has paused (rule A5).
+    pub(super) fn typing_paused(&mut self, count: u64) {
+        if count == self.typed_count &&
+            let Some(panel) = &self.suggestions
         {
-            self.tabs.active_mut().address = row.url.clone();
+            self.announced.pause(panel);
+        }
+    }
+
+    pub(super) fn submit_address(&mut self) -> Task<Message> {
+        // The row of the panel that is highlighted is what Enter goes to (section 7.1 of the
+        // address field's specification). Any other Enter closes the panel.
+        let chosen = self
+            .suggestions
+            .as_ref()
+            .and_then(|panel| panel.chosen().cloned());
+        self.close_panel_of_field();
+        if let Some(row) = chosen {
+            if let Some(place) = row.tab.and_then(|id| self.tabs.place_of(id)) {
+                // The tab that was typed in shows its own page again.
+                self.tabs.active_mut().restore_address();
+                return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
+            }
+            self.tabs.active_mut().address = row.url;
         }
         // The address of the bookmarks page opens it, as the address of settings opens that.
         if self
@@ -191,36 +315,47 @@ impl App {
             return Task::none();
         }
         let tab = self.tabs.active_mut();
-        match parse_address(&tab.address) {
-            Ok(url) => {
-                // A name typed with no scheme is tried with encryption first, and is asked about
-                // when nobody answers (NH2); one that the person agreed to open without
-                // encryption is loaded with `http:` straight away (NH4).
-                let url = self.notice.typed(&tab.address, url);
-                tab.notice = None;
-                tab.address = url.to_string();
-                tab.address_edited = false;
-                tab.content = Content::Web;
-                tab.report = None;
-                // The page of settings stays where it is if another tab shows it.
-                self.refresh_settings();
-                if let Some(engine) = &self.engine {
-                    engine.load(url);
-                }
+        let (typed, url) = match read_typed(&tab.address) {
+            // Enter does nothing with nothing (rule S1).
+            Typed::Nothing => return Task::none(),
+            Typed::Address { url, .. } => (tab.address.trim().to_owned(), url),
+            Typed::Search(text) => {
+                let url = search_address(&text);
+                (url.to_string(), url)
             },
-            Err(error) => tab.refuse_address(&error),
+            Typed::Refused(error) => {
+                tab.refuse_address(&error);
+                return Task::none();
+            },
+        };
+        // A name typed with no scheme is tried with encryption first, and is asked about when
+        // nobody answers (NH2); one that the person agreed to open without encryption is loaded
+        // with `http:` straight away (NH4).
+        let url = self.notice.typed(&typed, url);
+        tab.notice = None;
+        tab.address = url.to_string();
+        tab.address_edited = false;
+        tab.content = Content::Web;
+        tab.report = None;
+        // The page of settings stays where it is if another tab shows it.
+        self.refresh_settings();
+        if let Some(engine) = &self.engine {
+            engine.load(url);
         }
         Task::none()
     }
 
-    /// Down and Up in the address field while the suggestions are open (section 7.1 of the
-    /// address field's specification): the highlight moves, the text does not change.
+    /// Down and Up in the address field while the panel is open (section 7.1 of the address
+    /// field's specification): the highlight moves, the text does not change.
     pub(super) fn move_suggestion(&mut self, down: bool) -> Task<Message> {
-        let Some((rows, highlighted)) = self.suggestions.as_mut() else {
+        let Some(panel) = self.suggestions.as_mut() else {
             return Task::none();
         };
-        let count = rows.len();
-        *highlighted = match (*highlighted, down) {
+        let count = panel.rows.len();
+        if count == 0 {
+            return Task::none();
+        }
+        panel.highlighted = match (panel.highlighted, down) {
             (None, true) => Some(0),
             (Some(row), true) if row + 1 < count => Some(row + 1),
             (Some(0) | None, false) | (Some(_), true) => None,
@@ -229,17 +364,33 @@ impl App {
         Task::none()
     }
 
-    /// A row of the suggestions was chosen with the pointer or an assistive tool: its page is
-    /// opened in this tab, and the keyboard is in the page (section 7.2).
+    /// A row of the panel was chosen with the pointer or an assistive tool: it does what Enter
+    /// would do with it highlighted, and the keyboard is in the page (section 7.2).
     pub(super) fn open_suggestion(&mut self, index: usize) -> Task<Message> {
-        let Some((rows, _)) = self.suggestions.take() else {
-            return Task::none();
-        };
-        let Some(row) = rows.get(index) else {
-            return Task::none();
-        };
-        self.tabs.active_mut().address = row.url.clone();
+        match self.suggestions.as_mut() {
+            Some(panel) if index < panel.rows.len() => panel.highlighted = Some(index),
+            _ => return Task::none(),
+        }
         let opened = self.submit_address();
         Task::batch([opened, self.set_focus(Focus::Page)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll, Waker};
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn waiting_does_not_hold_the_thread_that_asks() {
+        let started = Instant::now();
+        let mut wait = std::pin::pin!(after(Duration::from_secs(2)));
+        let asked = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert_eq!(asked, Poll::Pending);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        iced::futures::executor::block_on(wait);
+        assert!(started.elapsed() >= Duration::from_secs(2));
     }
 }

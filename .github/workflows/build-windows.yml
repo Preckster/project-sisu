@@ -66,13 +66,18 @@ jobs:
   # the engine's GStreamer back end; the programs are built without it). Every part restores the
   # same build cache. None of them saves it: after a push to dev each hands on what it added
   # (except the Boa part), and the job `windows-cache` below puts the other three together and saves
-  # the one cache (docs/checks.md, "The build cache").
+  # the one cache. The Boa part has a store of its own instead, which a push to dev uploads as an
+  # artifact (docs/checks.md, "The build cache").
   parts:
     name: Windows part ${{ matrix.title }}
     needs: [changes]
     if: ${{ needs.changes.outputs.build != 'false' }}
     runs-on: windows-2022
     timeout-minutes: 150
+    # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -175,12 +180,27 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_CACHE_SIZE=3500M'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '3500M' }}"
           & "$bin\sccache.exe" --version
 
-      # Every run reads the cache. Only a push to dev writes it (the job `windows-cache`), so that a
-      # pull request cannot put anything into the cache that dev and its pull requests read.
+      # The Boa part's own store (issue #592): the folder of sccache as the last push to dev left it,
+      # from an artifact that only a push run of this workflow on dev is asked for, never a pull
+      # request's (etc/ci/build_store.py). Without one the part goes on.
+      - name: Fetch the Boa part's store (etc/ci/build_store.py)
+        id: store
+        if: ${{ matrix.group == 'boa' }}
+        continue-on-error: true
+        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python etc/ci/build_store.py fetch windows-boa
+
+      # Only a push to dev writes the cache (the job `windows-cache`), so that a pull request cannot
+      # put anything into the cache that dev and its pull requests read. The Boa part reads it only
+      # in a pull request that found no store: on dev its store holds what the part itself compiled.
       - name: Restore the build cache
+        if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
@@ -1249,8 +1269,8 @@ jobs:
       # part of its own for the same reasons (build-linux.yml): Cargo compiles the engine's crates
       # again for it. As there, the part hands nothing on to the build cache, on purpose: its
       # compiles would push SpiderMonkey's entries, which every later run needs, out of a cache
-      # that is at its size limit. It still reads the cache that was restored. Its warnings are not
-      # turned into errors.
+      # that is at its size limit. They are kept in the part's own store instead (issue #592, above).
+      # Its warnings are not turned into errors.
       - name: Build servoshell on Boa (.\mach build --media-stack dummy --features boa)
         id: build-boa
         if: ${{ !cancelled() && matrix.group == 'boa' }}
@@ -1527,6 +1547,32 @@ jobs:
           '{0:N1} GiB in the cache folder' -f ((Get-ChildItem -Recurse -File $env:SCCACHE_DIR | Measure-Object Length -Sum).Sum / 1GB)
           sccache --stop-server
 
+      # Only a push to dev uploads the Boa part's store (issue #592). sccache has stopped by now
+      # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
+      # The names are relative: the runner's `tar` takes `D:` in the name of an archive for a host.
+      - name: Pack the Boa part's store
+        id: pack
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group == 'boa' }}
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:RUNNER_TEMP
+          tar -C sccache -cf store.tar .
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          Get-Item store.tar | Select-Object Name, Length
+
+      - name: Upload the Boa part's store
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.pack.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sccache-store-windows-boa
+          path: ${{ runner.temp }}\store.tar
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
       # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
       # `windows-cache`, which no pull request runs). Two lists are made of the files that are newer
       # than the marker made after the restore: the files that the cache did not hold before (new
@@ -1707,7 +1753,7 @@ jobs:
   # step that compiles, has the permission to delete.
   windows-cache-prune:
     name: Windows build cache, older ones deleted
-    needs: [windows-cache]
+    needs: [windows-cache, windows-publish]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.windows-cache.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1724,6 +1770,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/prune_build_caches.py windows
+
+      - name: Delete the older stores of the parts
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/build_store.py prune windows
+
+      # What each part added to the cache is in the cache now, and the folder of programs is in the download once
+      # that was made (docs/checks.md, "What is stored").
+      - name: Delete what the jobs handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.windows-publish.result == 'success' }}
+        run: python3 etc/ci/build_store.py handed-on windows
 
   # Offers the test build for download, after a push to dev and only when every part passed. The
   # programs were built, collected and tried (preck-shell.exe with `--check` only) by the build part.
@@ -1742,18 +1803,18 @@ jobs:
           name: windows-programs-staged
           path: ${{ runner.temp }}/windows-test-build
 
-      - name: Upload the programs (kept for 30 days)
+      - name: Upload the programs (kept for 7 days)
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-test-build-${{ github.sha }}
           path: ${{ runner.temp }}/windows-test-build
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
       - name: Say where the download is
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
-          echo "Windows test build (unsigned, kept for 30 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Windows test build (unsigned, kept for 7 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           echo "Download: $ARTIFACT_URL"

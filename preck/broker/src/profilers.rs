@@ -75,17 +75,18 @@ fn reporter_names() -> std::sync::MutexGuard<'static, HashSet<String>> {
 /// process registers its system reporter before the constellation has returned from starting it.
 const PROCESS_ID_WAIT: Duration = Duration::from_secs(10);
 
-/// Let go of a reporter name that a process held, when the constellation has collected the process
-/// and taken the reporter out of the profiler itself (`system-content-<number>`): the name is the
-/// number that the system gave the process, and the system gives it again to a later process.
+/// Let go of a reporter name that a process held, when the first process is done with the process
+/// and has taken the reporter out of the profiler itself (`system-content-<number>`): the name is
+/// the number that the system gave the process, and the system gives it again to a later process.
 /// Call it after the profiler was told, so that a registration of the name that follows reaches
 /// the profiler after the removal.
 pub fn release_reporter_name(name: &str) {
     reporter_names().remove(name);
 }
 
-/// The constellation has collected the process that `record` stands for: take every reporter that
-/// the process registered out of the profiler, and let their names go. The record is closed
+/// The process that `record` stands for has ended or is being ended, and is about to be
+/// collected: take every reporter that the process registered out of the profiler, and let their
+/// names go. The record is closed
 /// first, so that a registration still on its way through the gate is not passed on and none is
 /// left behind (it is not counted either, if the process had the right to it). The names are let
 /// go after the profiler was told, so that a registration of the same name that follows reaches

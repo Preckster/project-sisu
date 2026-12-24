@@ -88,6 +88,23 @@ impl ScreenshotTaker {
         }
     }
 
+    /// Fails every pending request: WebRender draws no more (#968).
+    pub(crate) fn fail_all_requests(&self) {
+        for screenshot_request in self.requests.borrow_mut().drain(..) {
+            self.fail_new_request(screenshot_request.callback);
+        }
+    }
+
+    /// Fails a request that is made when WebRender draws no more.
+    pub(crate) fn fail_new_request(
+        &self,
+        callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
+    ) {
+        self.pending_callbacks.borrow_mut().push(Box::new(move || {
+            callback(Err(ScreenshotCaptureError::DrawingStopped))
+        }));
+    }
+
     pub(crate) fn request_screenshot(
         &self,
         webview_id: WebViewId,
