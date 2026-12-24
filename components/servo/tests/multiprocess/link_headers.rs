@@ -64,7 +64,8 @@ enum Click {
 }
 
 /// `/from?<policy>&<rel>&<target>&<host>&<name>` has one link, over all of it, to `/to/<name>`;
-/// `/redirect/<name>` leads to `/to/<name>`.
+/// `/redirect/<name>` leads to `/to/<name>`. If `<name>` starts with `empty-`, the link has an
+/// empty `referrerpolicy`.
 fn answer(
     log: &Mutex<Vec<Asked>>,
     request: HyperRequest<Incoming>,
@@ -104,8 +105,13 @@ fn answer(
             Some(own) if !host.is_empty() => format!("http://{}", own.replace("localhost", host)),
             _ => String::new(),
         };
+        let attribute = if name.starts_with("empty-") {
+            "referrerpolicy=''"
+        } else {
+            ""
+        };
         body = format!(
-            "{body}<a href='{origin}/to/{name}' rel='{rel}' target='{target}' \
+            "{body}<a href='{origin}/to/{name}' rel='{rel}' target='{target}' {attribute} \
              style='position:fixed;inset:0'>link</a>"
         );
     } else if let Some(name) = path.strip_prefix("/redirect/") {
@@ -237,6 +243,16 @@ fn link_headers(multiprocess: bool) {
             true,
             Left,
         ),
+        ("empty-left", "no-referrer", "", "", "", false, Left),
+        (
+            "empty-private",
+            "unsafe-url",
+            "",
+            "",
+            "127.0.0.1",
+            true,
+            Left,
+        ),
     ] {
         let from = address(&format!("/from?{policy}&{rel}&{target}&{host}&{name}"));
         let webview = open(from.clone(), private);
@@ -276,7 +292,16 @@ fn link_headers(multiprocess: bool) {
     expect("private-middle", None, "cross-site");
     expect("private-control", None, "same-origin");
     expect("private-blank", None, "same-origin");
-    expect("private-unsafe", Some(origin.clone()), "cross-site");
+    // In the same tab the page's own policy holds there, as before.
+    expect(
+        "private-unsafe",
+        page("private-unsafe", "unsafe-url", "&&127.0.0.1"),
+        "cross-site",
+    );
+    // An empty `referrerpolicy` leaves it to the page too; a private window then takes only
+    // what sends less than the default.
+    expect("empty-left", None, "same-origin");
+    expect("empty-private", Some(origin.clone()), "cross-site");
 
     // What the person does with the browser: a tab's first page, then a typed address, a
     // bookmark or a link from another program (all three are `WebView::load`).

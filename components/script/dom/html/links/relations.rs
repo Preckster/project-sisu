@@ -494,8 +494,9 @@ pub(crate) fn hyperlink_load_data(
     let is_private = ScriptThread::is_private();
 
     let mut referrer_policy = hyperlink_referrer_policy(subject, relations);
-    // An element that says nothing leaves it to its page (`Referrer-Policy`, `<meta>`). A
-    // private window only takes what sends less than the default does.
+    // `hyperlink_referrer_policy` gives the page's policy (`Referrer-Policy`, `<meta>`) for an
+    // element without the attribute. An empty or unknown attribute leaves it to the page as
+    // well. A private window then only takes what sends less than the default does.
     if referrer_policy == ReferrerPolicy::EmptyString {
         let of_the_page = document.get_referrer_policy();
         if !is_private ||
