@@ -144,6 +144,27 @@ Everything else a content process does with a Windows font goes through DirectWr
 - **Whether DirectWrite works in the locked-down process.** Chromium's renderer is a process whose resources the browser acquired and handed over (the "target process" of its [sandbox design](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md)), and Chromium moved its text from GDI to DirectWrite so that the renderer could lose win32k (Project Zero, [Breaking the Chain](https://projectzero.google/2016/11/breaking-chain.html)). Whether Servo's use of `dwrote` (`FontFile::new_from_buffer` and the glyph code of the Windows backend) works under the policies that #96 will choose is not known until it is run. If it does not, the Skrifa backend is the way out: it reads the same bytes and makes no system call. It is Linux only today (`platform/skrifa`), so a Windows build of it is its own piece of work.
 - **Fallback.** Chromium does font fallback over IPC. Servo's fallback already goes through the service: `find_fallback_using_system_font_list` (`components/fonts/font.rs`) asks the proxy for the templates of the families that `fallback_font_families` names (`platform/windows/font_list.rs`). Read, not run.
 
+### 4.6 The memory, measured (issue #1082)
+
+With #943 a system font on Windows is made from its bytes, and the service keeps what it answered until the browser ends. `font_data_and_index` read the whole file into memory. Since #1082 it maps the file, and reads it only if the font has no file that can be mapped.
+
+Private bytes of `servoshell`, in MB, on a Windows machine of GitHub (a debug build, one process, headless). Each figure is the middle one of three runs, each of which started the browser anew. "Before" is `ff8856f3eda` (before #943), "read" is `48c8e434959` (#943) and "mapped" is #943 with the map. The script is [process-fonts/memory.py](process-fonts/memory.py), which also has the text of the pages; the CJK and emoji pages hold the Latin text too.
+
+| Page | Tabs | Before | Read | Mapped | Read, more than before | Mapped, more than before |
+| --- | --- | --- | --- | --- | --- | --- |
+| Latin | 1 | 65.1 | 70.3 | 65.1 | 5.2 | 0.0 |
+| Latin | 10 | 204.0 | 211.7 | 206.8 | 7.7 | 2.8 |
+| Chinese, Japanese and Korean | 1 | 66.0 | 157.1 | 67.7 | 91.1 | 1.7 |
+| Chinese, Japanese and Korean | 10 | 207.1 | 304.8 | 217.7 | 97.7 | 10.6 |
+| Emoji | 1 | 65.5 | 72.5 | 65.8 | 7.0 | 0.3 |
+| Emoji | 10 | 205.0 | 215.8 | 208.9 | 10.8 | 3.9 |
+| All of them | 1 | 66.3 | 156.2 | 67.5 | 89.9 | 1.2 |
+| All of them | 10 | 207.8 | 308.9 | 220.3 | 101.1 | 12.5 |
+
+Reading the files took up to 101 MB more, over the 30 MB that the issue allows; with the map it is 12.5 MB at most. The working set moved in the same way (one tab with all of the pages' text: 102.5, 192.0 and 106.2 MB). The screenshots of the three builds are the same, byte for byte.
+
+Not measured: a release build, and the browser with more than one process. There the service still copies each file into shared memory once, which every process maps (section 2.1).
+
 ## 5. What this does not do
 
 | Not done | Why |
