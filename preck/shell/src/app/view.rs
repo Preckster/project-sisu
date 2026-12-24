@@ -294,7 +294,15 @@ impl App {
                     .into(),
             },
             Content::Start(StartPage::NewTab) => {
-                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
+                start_view::new_tab(
+                    paint,
+                    &self.pinned,
+                    self.blocked_days
+                        .line(self.site.blocks_anything(), blocked_days::today()),
+                    self.pixel_scale(),
+                    stop,
+                    Message::OpenSite,
+                )
             },
             Content::Start(StartPage::Welcome) => start_view::welcome(
                 paint,

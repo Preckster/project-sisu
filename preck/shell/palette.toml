@@ -101,6 +101,13 @@ chrome_height = 103
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
 page_padding = 32.0
+# The new tab page: its column, the space over it, its heading, the space between its parts and
+# the icon of the line that counts what was blocked.
+new_tab_column = 620.0
+new_tab_top = 48.0
+new_tab_heading = 18.0
+new_tab_gap = 20.0
+icon_blocked_line = 18.0
 sidebar_width = 226.0
 # The sidebar of the four pages (issue #548): the height of a row, the icon at its start, the
 # space inside a row and between the icon and the words, the space round the column and above its

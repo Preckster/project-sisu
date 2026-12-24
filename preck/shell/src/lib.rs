@@ -86,6 +86,7 @@
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod blocked_days;
 pub mod bookmarks;
 pub mod broken;
 pub mod check;
