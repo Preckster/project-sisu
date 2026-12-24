@@ -2193,6 +2193,34 @@ fn test_stop_ends_a_reload() {
     assert_eq!(webview.load_status(), LoadStatus::Stopped);
 }
 
+/// The page that follows a stopped one is reported as started, although the stopped one never got
+/// further than that.
+#[test]
+fn test_a_page_loaded_after_a_stop_is_reported_as_started() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let body = "<!DOCTYPE html><title>a page</title>";
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer_headers("/a", body.len());
+    spin_for(&servo_test, "the first address", || {
+        webview.url() == Some(slow.url("/a"))
+    });
+
+    webview.stop();
+    webview.load(slow.url("/b"));
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the second address", || {
+        webview.url() == Some(slow.url("/b"))
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    slow.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+}
+
 /// Holds each navigation for the test to answer.
 #[derive(Default)]
 struct NavigationHeld(RefCell<Vec<NavigationRequest>>);
