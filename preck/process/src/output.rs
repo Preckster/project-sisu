@@ -264,8 +264,13 @@ fn marked(mark: &str, line: &[u8]) -> Vec<String> {
         match character {
             // The line and paragraph separators, which many programs show as the end of a
             // line, and the characters that change the direction of what follows them.
-            '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}' |
-            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            '\u{2028}' |
+            '\u{2029}' |
+            '\u{61c}' |
+            '\u{200e}' |
+            '\u{200f}' |
+            '\u{202a}'..='\u{202e}' |
+            '\u{2066}'..='\u{2069}' => {
                 let _ = write!(written, "\\u{{{:x}}}", u32::from(character));
             },
             _ if character != '\t' && character.is_control() => {
@@ -392,7 +397,10 @@ mod tests {
             for write in &writes.0 {
                 assert!(write.len() <= 4096, "{unit:?}: {}", write.len());
                 assert!(write.starts_with(b"[content 7] "), "{unit:?}");
-                assert_eq!(write.iter().position(|&b| b == b'\n'), Some(write.len() - 1));
+                assert_eq!(
+                    write.iter().position(|&b| b == b'\n'),
+                    Some(write.len() - 1)
+                );
             }
         }
     }
