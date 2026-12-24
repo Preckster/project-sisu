@@ -36,6 +36,8 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. `--check` does it with a check of the whole syntax that makes no tree (`check.rs`), on the scripts as they are and with one token changed, and `--test262` runs that check on Test262. It has a workspace of its own, so the browser's build does not see it |
 | `reads.js`, `reads.py` | Which scripts read something that can change between two visits: the time, a random number, storage, the size of the window |
 | `path.js`, `path.py` | Whether a start-up runs the same instructions with another clock and other random numbers. Needs a Boa from the fork's branch `probe/path-hash`, which is for measuring only |
+| `visit.js`, `visits.py`, `visits.tsv` | The same for the next visit: with what the visit before stored, another size of the window, and all together. In the table 1 stands for the same path with that change. Measured with the branch `probe/path-hash-2`, the same probe on a newer Boa |
+| `next_day.py` | How much of the time comes before the first script whose text changed between the two recordings, from the two frozen lists and `visits.tsv` |
 
 A site is named by its position in [`compatibility-target-sites.csv`](../compatibility-target-sites.csv).
 

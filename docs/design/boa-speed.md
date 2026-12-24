@@ -764,7 +764,7 @@ The right column is the honest one: twelve domains of one company are not twelve
 
 **The same a day later:** the sites were recorded again on 23 December 2026, about a day after the first time. 54.8% of the bytes were the same file on the same site, and 58.7% without the five sites that gave no scripts on the second day (positions 46, 99, 131, 167 and 170). On the middle site it is 57.4%; two sites had not changed at all, and on 40 less than half was the same. The figures come from the SHA-256 sums of all scripts of both days, compared by a small script; neither the full list of sums of the second day nor the script is in the repository. The two `frozen` lists hold the sums of the heavy sites of each day only. So code that is kept between visits by whole files (step 7 of the plan) can serve little more than half of a site's script on the next day. How much single functions would add is not known: the texts of the first recording are lost.
 
-**Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
+**Where they stand:** A as a whole picture is dead; with holes it is dead for a visit on the next day, and open only for one soon after the last. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
 
 **A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window.
 
@@ -788,6 +788,22 @@ A picture of the beginning saves 3.6%. Even a picture for each script, if script
 | Another clock and other random numbers | 98.3% | 85.3% | 84 (72.0% of the time) |
 
 So for the clock and the random numbers the idea is open: 84 of 108 sites take one path whatever these say, and 85.3% of the time comes before the first script that takes another. This run did not change what a site stored, the size of the window or the answers of servers, and it says nothing yet about how to find the holes in a picture.
+
+*The next visit, run on 24 December 2026.* [`visits.py`](../measurements/boa-speed/visits.py) runs two visits of each of the 99 sites of the second recording, one after the other, and then the second again with one thing changed. The storage is what the visit before really left behind. The rule was written before the run: kept code (step 7) saves the 44% of a visit that is not running, and a picture is only worth its risks if it leaves at most half of what kept code leaves. So at least 72% of the time has to come before the first script that takes another path.
+
+| Changed | Time in scripts with the same path | Time before the first other path | Sites with one path |
+| --- | ---: | ---: | ---: |
+| Nothing | 100.0% | 100.0% | 99 (100.0% of the time) |
+| The clock and the random numbers | 91.9% | 81.4% | 76 (72.0% of the time) |
+| What the site stored | 88.4% | 82.0% | 76 (76.1% of the time) |
+| The size of the window (only this, for comparison) | 98.9% | 93.4% | 89 (92.8% of the time) |
+| The next visit: clock, random numbers and storage | 85.1% | **74.0%** | 73 (67.0% of the time) |
+
+That is just above the limit, and it is the best case: every script is the same file on all visits, and no request gets an answer.
+
+*But the files are not the same.* [`next_day.py`](../measurements/boa-speed/next_day.py) compares the sums of the two recordings, about a day apart, on the 93 sites that are in both, with the same limit of 72%, also set before the run. Only **4.8%** of the time comes before the first script that the site did not have the day before (4.0% if it must also stand at the same place), and 2 of the 93 sites had no new script. A picture holds what all scripts before a point have done together, so it ends there. **For a visit on the next day the idea is dead, with or without holes.** Kept code does not have this limit, because each script counts for itself: 53.9% of the time is in scripts that the site had the day before.
+
+*What is not known:* how much changes within minutes or an hour. Of the scripts that stand in the page itself, 34% were new after a day, and of the loaded files 22%; how many of them change with every request was not measured. The smallest experiment is to record the sites twice, a few minutes apart, and run `next_day.py` on the two lists. A picture for so short a time would be kept in memory and not on disk, so it competes with E, which is much simpler.
 
 **B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. 
 
