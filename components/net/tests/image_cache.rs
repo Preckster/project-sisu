@@ -987,10 +987,6 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
             ),
         ),
         (
-            "a broken compressed picture inside",
-            svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
-        ),
-        (
             "shared clip paths in clip paths",
             svg(
                 &shared_clip_paths(40, 2),
@@ -1058,10 +1054,23 @@ fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
 fn svg_that_grows_with_little_memory() {
     let number = |name: &str| std::env::var(name).unwrap().parse::<usize>().unwrap();
     let (part, parts) = (number("SVG_PART"), number("SVG_PARTS"));
-    for (name, source) in svgs_that_grow().into_iter().skip(part).step_by(parts) {
+    let mut pictures: Vec<_> = svgs_that_grow()
+        .into_iter()
+        .skip(part)
+        .step_by(parts)
+        .collect();
+    // It takes long to compress this one in a debug build, so only one of the processes does it.
+    if part == 0 {
+        pictures.push((
+            "a broken compressed picture inside",
+            svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
+        ));
+    }
+    for (name, source) in pictures {
         assert!(source.len() < 2 * 1024 * 1024, "{name}");
         let start = std::time::Instant::now();
         assert!(!is_svg_shown(&source), "{name}");
+        println!("{name}: {:?}", start.elapsed());
         // It takes a fraction of a second. This leaves room for a busy machine and a debug build.
         assert!(start.elapsed() < Duration::from_secs(20), "{name}");
     }

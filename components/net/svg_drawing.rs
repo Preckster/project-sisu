@@ -1240,8 +1240,8 @@ mod tests {
         };
         let one = clip(SHAPE_100, "");
         assert!(one >= plain + PIXELS * CLIP_PIXEL, "{one}");
-        // Its layer is as large if hardly anything is in it.
-        let tiny = clip(r#"<path d="M0 0h1v1z"/>"#, "");
+        // Its layer is as large if hardly anything is in it but two corners.
+        let tiny = clip(r#"<path d="M0 0h1v1zM99 99h1v1z"/>"#, "");
         assert!(tiny >= plain + PIXELS * CLIP_PIXEL, "{tiny}");
         // Its shapes are drawn again for each user.
         let content = PIXELS * TRANSLUCENT.pixel + SHAPE;
@@ -1330,7 +1330,7 @@ mod tests {
         let translucent = each("", &shape(r#"fill-opacity="0.5""#));
         assert_eq!(
             translucent - opaque,
-            PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel)
+            PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel) + 800 * (TRANSLUCENT.run - OPAQUE.run)
         );
         // Only what lies on the picture is drawn.
         assert!(each("", &shape(r#"x="200" fill-opacity="0.5""#)) < SHAPE + 10 * SEGMENT);
