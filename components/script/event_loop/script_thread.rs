@@ -4109,8 +4109,7 @@ impl ScriptThread {
         // A frame that history loads again. Not after a redirect: the state is not for the page
         // at the other address.
         if let Some(state_id) = incomplete.load_data.history_state_id &&
-            final_url[..Position::AfterQuery] ==
-                incomplete.load_data.url[..Position::AfterQuery]
+            final_url[..Position::AfterQuery] == incomplete.load_data.url[..Position::AfterQuery]
         {
             window.History(cx).restore_state(cx, state_id);
         }

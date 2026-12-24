@@ -468,7 +468,9 @@ fn handle(
         // or sent to another address, as the query says (issue #832).
         "/history-once" => {
             let again = {
-                let mut answered = ANSWERED_ONCE.lock().unwrap_or_else(|lock| lock.into_inner());
+                let mut answered = ANSWERED_ONCE
+                    .lock()
+                    .unwrap_or_else(|lock| lock.into_inner());
                 let again = answered.iter().any(|address| *address == target);
                 answered.push(target.to_string());
                 again
