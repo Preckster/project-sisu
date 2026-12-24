@@ -33,6 +33,7 @@ impl App {
                 ),
             can_go_forward: tab.page.can_go_forward,
             can_reload: self.engine.is_some() && tab.content == Content::Web,
+            stop: self.can_stop(),
             address: tab.address.clone(),
             caret: self.access.caret,
             site: self.site.button(&self.page_address()),

@@ -63,7 +63,7 @@ impl App {
     /// Presses the button of a command, if it can be pressed now.
     pub(super) fn press(&mut self, command: Command) -> Task<Message> {
         if self.access_state().enabled(command) {
-            self.run(command)
+            self.press_button(command)
         } else {
             Task::none()
         }

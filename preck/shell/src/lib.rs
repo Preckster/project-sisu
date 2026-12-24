@@ -95,6 +95,7 @@ pub mod broken;
 pub mod check;
 pub mod check_downloads;
 pub mod check_place;
+pub mod check_stop;
 pub mod check_tabs;
 pub mod check_typing;
 pub mod cli;

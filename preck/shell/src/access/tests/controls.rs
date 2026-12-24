@@ -345,3 +345,20 @@ fn no_node_of_the_new_parts_collides_with_another() {
     assert_eq!(ours_button_of(NodeId(LINE_BUTTON)), None);
     assert_eq!(ours_button_of(NodeId(OURS_TEXT)), None);
 }
+
+/// NG1: while a page loads, the reload button's node is a button named "Stop".
+#[test]
+fn the_reload_button_is_named_stop_while_a_page_loads() {
+    for (stop, name) in [(true, "Stop"), (false, "Reload")] {
+        let state = State { stop, ..state() };
+        let update = build(&state, &Layout::default());
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == RELOAD)
+            .expect("the button");
+        assert_eq!(node.label(), Some(name));
+        assert_eq!(node.role(), Role::Button);
+        assert!(node.supports_action(Action::Click));
+    }
+}

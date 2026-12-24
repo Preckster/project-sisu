@@ -508,6 +508,10 @@ enum Message {
     Scale(f32),
     /// The window was given this width, in logical pixels.
     Width(f32, f32),
+    /// Whether the window is minimised (issue #990).
+    Minimised(bool),
+    /// The window has lost the keyboard: it may have been minimised.
+    WindowUnfocused,
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -629,6 +633,8 @@ struct Parked {
     notice: PageNotice,
     notice_shown: Option<(String, u64)>,
     load: Load,
+    /// The count of finished loads of the page when the load began.
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     panel_closed_by_page: bool,
     held: Held,
@@ -680,6 +686,7 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
+    load_began_at: u64,
     load_phase: f32,
     loaded_at: Option<Instant>,
     less_motion: bool,
@@ -886,6 +893,14 @@ impl App {
         }
     }
 
+    /// Hides the page while the window is minimised, and shows it when it comes back.
+    fn set_minimised(&self, minimised: bool) -> Task<Message> {
+        if let Some(engine) = &self.engine {
+            engine.set_minimised(minimised);
+        }
+        Task::none()
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         follow_pointer(&mut self.tabs_pointer, &message);
         let task = self.handle(message);
@@ -987,7 +1002,7 @@ impl App {
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
-                if self.load == Load::Loaded &&
+                if matches!(self.load, Load::Loaded | Load::Stopped) &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
@@ -1063,7 +1078,7 @@ impl App {
                 self.site.close_panel();
                 self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
-                Task::batch([moved, self.run(command)])
+                Task::batch([moved, self.press_button(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),
@@ -1267,7 +1282,24 @@ impl App {
                 }
                 Task::none()
             },
+            // Windows reports a minimised window as one of no size (issue #990). The size from
+            // before stays, for the window and for the page.
+            Message::Width(width, height) if width <= 0.0 || height <= 0.0 => {
+                self.set_minimised(true)
+            },
+            Message::Minimised(minimised) => self.set_minimised(minimised),
+            // Linux says nothing of the size: the window is asked when it loses the keyboard.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
+            Message::WindowUnfocused => self.window_task(|id| {
+                window::is_minimized(id).then(|minimised| match minimised {
+                    Some(minimised) => Task::done(Message::Minimised(minimised)),
+                    None => Task::none(),
+                })
+            }),
             Message::Width(width, height) => {
+                let _ = self.set_minimised(false);
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 self.window_height = height;

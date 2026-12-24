@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame of another site goes to other pages by itself</title>
+<!-- The smoke test's check that a frame can reload itself and go to other pages (issue #843).
+     `?chain=` names the sites of the frames from the outside in: `a` is this page's, `b` is this
+     server by another name, `localhost`, another site. The last one is the frame that navigates:
+     this page tells it what to do, one thing after the other, and it does it itself. Each step
+     says which page then answers, how the server was asked for it, the length of the history
+     and the `load` events of its `<iframe>` so far. The test reads the text. -->
+<pre id="state">frame: waiting</pre>
+<script>
+  const chain = new URLSearchParams(location.search).get("chain").split(",");
+  const origin = site => site === "a" ? location.origin : "http://localhost:" + location.port;
+  const inner = origin(chain[chain.length - 1]) + "/self-frame.html?p=first";
+  const frame = document.createElement("iframe");
+  let events = 0;
+  let heard = [];
+  frame.addEventListener("load", () => {
+    if (chain.length === 1) {
+      events++;
+    }
+  });
+  addEventListener("message", event => {
+    if (event.data.kind === "event") {
+      events++;
+    } else {
+      heard.push(event.data);
+    }
+  });
+  const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  async function until(done) {
+    for (let i = 0; i < 100 && !done(); i++) {
+      await sleep(50);
+    }
+    return done();
+  }
+
+  (async () => {
+    const said = [];
+    const step = async (name, kind, wanted) => {
+      const ok = await until(() => heard.some(one => one.kind === kind) && events >= wanted);
+      // A moment longer, so that a second `load` event would be counted too.
+      await sleep(300);
+      const one = heard.find(one => one.kind === kind);
+      said.push(name + ": " + (ok ? one.p + " " + one.how + " length " + one.length +
+        " events " + events : "nothing, events " + events));
+      return ok;
+    };
+    frame.src = chain.length === 1 ? inner :
+      origin(chain[0]) + "/self-middle.html?child=" + encodeURIComponent(inner);
+    document.body.append(frame);
+    let ok = await step("first", "loaded", 1);
+    const acts = ["reload", "link", "get", "post", "location", "away"];
+    for (let i = 0; ok && i < acts.length; i++) {
+      heard = [];
+      frame.contentWindow.postMessage({ act: acts[i] }, "*");
+      ok = await step(acts[i], "loaded", i + 2);
+    }
+    if (ok) {
+      // Back shows the page before, which was kept: it answers, and nothing loads.
+      heard = [];
+      history.back();
+      for (let i = 0; i < 50 && !heard.some(one => one.p === "loc"); i++) {
+        await sleep(100);
+        heard = heard.filter(one => one.p === "loc");
+        frame.contentWindow.postMessage({ act: "ping" }, "*");
+      }
+      ok = await step("back", "here", acts.length + 1);
+    }
+    if (ok && chain.join() === "b") {
+      // The frame asks twice while this page, which holds its `<iframe>`, is busy: in several
+      // processes both questions wait, and only the second is to load.
+      heard = [];
+      frame.contentWindow.postMessage({ act: "twice" }, "*");
+      for (const end = Date.now() + 1000; Date.now() < end;) {}
+      ok = await step("twice", "loaded", acts.length + 2);
+    }
+    if (ok && chain.join() === "b") {
+      // The frame asks while this page is busy, and this page then goes Back in the frame: in
+      // several processes the answer comes after that, and the load is not to happen.
+      heard = [];
+      frame.contentWindow.postMessage({ act: "left" }, "*");
+      for (const end = Date.now() + 500; Date.now() < end;) {}
+      history.back();
+      // Longer than the server takes to answer with `one`.
+      await sleep(2000);
+      const loaded = heard.filter(one => one.kind === "loaded").map(one => " " + one.p).join("");
+      heard = [];
+      frame.contentWindow.postMessage({ act: "ping" }, "*");
+      await step("left" + (loaded && ", loaded" + loaded), "here", acts.length + 2);
+      // The `<iframe>` still works.
+      heard = [];
+      frame.contentWindow.postMessage({ act: "link" }, "*");
+      await step("link", "loaded", acts.length + 3);
+    }
+    document.getElementById("state").textContent =
+      "frame " + chain.join(" in ") + ": " + said.join("; ") + ".";
+  })();
+</script>
