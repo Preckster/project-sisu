@@ -7,6 +7,7 @@
 //! How the window starts: its fields, the page it opens with, and the tree of the start page.
 
 use super::*;
+use crate::data_folder;
 
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
@@ -35,7 +36,19 @@ impl App {
         );
         limit::step("starting the engine");
         let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, less_motion) {
+        let storage = app
+            .options
+            .profile
+            .as_ref()
+            .map(|folder| folder.join(data_folder::WEBSITES));
+        // "Delete cookies and site data on close": also here, before the first page, for what a
+        // window that was killed has left.
+        if let Some(folder) = &storage &&
+            app.deletes_site_data_on_close()
+        {
+            forget_websites(folder);
+        }
+        match Engine::with_storage(wake, size, 1.0, start, hook, less_motion, storage) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);
@@ -43,6 +56,11 @@ impl App {
                 app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
+                if app.options.takes_second_starts &&
+                    let Some(folder) = app.options.profile.clone()
+                {
+                    watch_for_second_starts(folder);
+                }
             },
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -93,6 +111,7 @@ impl App {
         let history_store = options.profile.as_deref().map(HistoryStore::new);
         let mut history = history::open(history_store.as_ref());
         history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
@@ -123,6 +142,7 @@ impl App {
             notice_shown: None,
             report_text: text_editor::Content::new(),
             load: Load::default(),
+            load_began_at: 0,
             load_phase: 0.0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
@@ -171,6 +191,7 @@ impl App {
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
             downloads: Downloads::new(
                 options.profile.as_deref(),
                 downloads_folder,
@@ -181,6 +202,10 @@ impl App {
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,
+            kept_said: options
+                .keeps_nothing
+                .as_ref()
+                .and_then(data_folder::Nothing::said),
             options,
         };
         app.show_rings();
@@ -226,6 +251,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(

@@ -65,6 +65,11 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame navigates itself (issue #843): the page, a frame around the
+/// frame, and the frame, whose text holds how it was asked for.
+const SELF_NAVIGATION_PAGE: &str = include_str!("../tests/broker/self-navigation.html");
+const SELF_MIDDLE_PAGE: &str = include_str!("../tests/broker/self-middle.html");
+const SELF_FRAME_PAGE: &str = include_str!("../tests/broker/self-frame.html");
 /// The pages of the check that a frame of another site hears that it came into view (issue #711).
 const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
 const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
@@ -84,6 +89,34 @@ const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the checks of the requests and the tasks of documents that go (issue #795).
+const GONE_PAGES: [(&str, &str); 7] = [
+    (
+        "/unending.html",
+        include_str!("../tests/broker/unending.html"),
+    ),
+    (
+        "/unending-tab.html",
+        include_str!("../tests/broker/unending-tab.html"),
+    ),
+    (
+        "/unending-video.html",
+        include_str!("../tests/broker/unending-video.html"),
+    ),
+    (
+        "/unending-keepalive.html",
+        include_str!("../tests/broker/unending-keepalive.html"),
+    ),
+    ("/flood.html", include_str!("../tests/broker/flood.html")),
+    (
+        "/flood-helper.html",
+        include_str!("../tests/broker/flood-helper.html"),
+    ),
+    (
+        "/flood-away.html",
+        include_str!("../tests/broker/flood-away.html"),
+    ),
+];
 /// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
 const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
 const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
@@ -433,6 +466,29 @@ fn serve(
             &body,
         );
     }
+    // It answers a `GET` and a `POST`, and says which it got, and the body.
+    if path == "/self-frame.html" {
+        let sent = if body.is_empty() {
+            "-".to_owned()
+        } else {
+            // A form of letters only: nothing in it can end the script's string.
+            String::from_utf8_lossy(&body)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '=')
+                .collect()
+        };
+        let page = SELF_FRAME_PAGE
+            .replace("{{METHOD}}", if method == "POST" { "POST" } else { "GET" })
+            .replace("{{BODY}}", &sent);
+        thread::sleep(pause);
+        return respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            page.as_bytes(),
+        );
+    }
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
@@ -585,6 +641,20 @@ fn serve(
                 )
                 .as_bytes(),
         ),
+        "/self-navigation.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_NAVIGATION_PAGE.as_bytes(),
+        ),
+        "/self-middle.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_MIDDLE_PAGE.as_bytes(),
+        ),
         "/unasked-frame.html" => respond(
             &mut stream,
             200,
@@ -626,6 +696,19 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             BACK_FRAME.as_bytes(),
+        ),
+        _ if path.starts_with("/unending/") => {
+            crate::unending::answer(&mut stream, target, CROSS_SITE_PIXEL)
+        },
+        _ if GONE_PAGES.iter().any(|(page, _)| *page == path) => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GONE_PAGES
+                .iter()
+                .find(|(page, _)| *page == path)
+                .map_or(&[], |(_, text)| text.as_bytes()),
         ),
         "/left-away.html" => respond(
             &mut stream,

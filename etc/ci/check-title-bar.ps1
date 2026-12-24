@@ -42,6 +42,8 @@ public static class Title
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int most);
 
     // Whether a menu is open: a window of the class of menus is shown.
     public static bool MenuOpen()
@@ -154,7 +156,7 @@ function Empty($lines) {
 }
 
 $script:errors = [System.IO.Path]::GetTempFileName()
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
 try {
     & $Uia --pid $script:process.Id --wait 120 `
         expect Button Minimize expect Button Maximize expect Button Close `
@@ -257,6 +259,59 @@ try {
     $close = Place (Read-Tree) 'Button' 'Close'
     Click $close.X $close.Y
     Check (Until { $script:process.HasExited }) 'the close button closes the window and the program ends'
+} finally {
+    if (-not $script:process.HasExited) {
+        & taskkill.exe /PID $script:process.Id /T /F 2>&1 | Out-Null
+    }
+    Get-Content $script:errors -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "preck-shell: $_" }
+    $global:LASTEXITCODE = 0
+}
+
+# A page in a minimised window (issue #990): it is hidden, it is shown again when the window
+# comes back, and it gets no resize. The page writes what it is told into its title, which is in
+# the window's title.
+$page = Join-Path ([System.IO.Path]::GetTempPath()) 'preck-minimised.html'
+Set-Content -Path $page -Encoding ascii -Value @'
+<!doctype html><title>loading</title><script>
+var told = [];
+function say() { document.title = 'P:' + document.visibilityState + ':' + told.join() + ':'; }
+document.addEventListener('visibilitychange', () => { told.push(document.visibilityState); say(); });
+addEventListener('resize', () => { told.push('resize'); say(); });
+addEventListener('load', say);
+</script>
+'@
+
+# The title of the window with this handle. The process's MainWindowTitle will not do once the
+# window is minimised: it can then be the title of the console that the program was given.
+function Title-Of {
+    $text = [System.Text.StringBuilder]::new(1024)
+    [void][Title]::GetWindowText($script:hwnd, $text, $text.Capacity)
+    return $text.ToString()
+}
+
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
+try {
+    # A debug build takes a while to open its window.
+    & $Uia --pid $script:process.Id --wait 120 expect Button Minimize
+    Check ($LASTEXITCODE -eq 0) 'the window on the page is open'
+    Check (Until { $script:process.Refresh(); $script:process.MainWindowTitle -like '*P:visible:*' }) "the window's title has what the page is told"
+    $script:hwnd = $script:process.MainWindowHandle
+    Check ((Title-Of) -like '*P:visible:*') "the page is visible as the window opens: $(Title-Of)"
+    [void][Title]::SetForegroundWindow($script:hwnd)
+    # What the page is told while the window opens does not count.
+    Start-Sleep -Seconds 3
+    $before = [regex]::Match((Title-Of), 'P:visible:([^:]*):').Groups[1].Value
+    $hidden = (@($before -split ',' | Where-Object { $_ }) + 'hidden') -join ','
+
+    [void][Title]::ShowWindow($script:hwnd, 6)
+    Check (Until { [Title]::IsIconic($script:hwnd) }) 'the window is minimised'
+    Check (Until { (Title-Of).Contains("P:hidden:${hidden}:") }) "minimised, the page is hidden and not resized: $(Title-Of)"
+    Start-Sleep -Seconds 2
+    [void][Title]::ShowWindow($script:hwnd, 9)
+    [void][Title]::SetForegroundWindow($script:hwnd)
+    Check (Until { (Title-Of).Contains("P:visible:${hidden},visible:") }) "restored, the page is visible: $(Title-Of)"
+    Start-Sleep -Seconds 2
+    Check ((Title-Of).Contains("P:visible:${hidden},visible:")) "and was told no more, no resize: $(Title-Of)"
 } finally {
     if (-not $script:process.HasExited) {
         & taskkill.exe /PID $script:process.Id /T /F 2>&1 | Out-Null

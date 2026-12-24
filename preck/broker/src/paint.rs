@@ -19,6 +19,8 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -26,17 +28,22 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
+use paint_api::display_list::PaintDisplayListInfo;
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, UNUSED_KEY_NUMBER,
-    check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableDisplayListPayload,
+    SerializableImageData, UNUSED_KEY_NUMBER, check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey};
+use webrender_api::{
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListBuilder,
+    DisplayListPayload, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey,
+    PipelineId,
+};
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord, Shown};
+use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -45,12 +52,18 @@ pub const CHANNEL: &str = "paint";
 /// instances that it has added to painting under them (#968). A key is forgotten when the process
 /// deletes its font or instance, so each set holds at most as many as the process was given
 /// (`MOST_FONT_KEYS`).
+///
+/// `drawable` is what the text of the process's display lists may name (#1238): every instance
+/// that the font service gave the process, of its web fonts and of system fonts. A deleted one
+/// stays in it, because a page can still draw text that it laid out before (painting leaves that
+/// text out), so it holds at most `MOST_FONT_KEYS` and `MOST_FONT_INSTANCES` together.
 #[derive(Default)]
 pub(crate) struct Fonts {
     pub(crate) given_fonts: HashSet<FontKey>,
     pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
+    pub(crate) drawable: HashSet<FontInstanceKey>,
 }
 
 /// That a key is one of the window that the message is for.
@@ -69,7 +82,9 @@ fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
     if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
-    Err(Refused::new(
+    // Not one that ends the process: the font service answers with this key when a page has all
+    // the keys that it may have, and the engine adds under it all the same (check 50).
+    Err(Refused::asked_by_a_page(
         message,
         "it named the key of no font".to_string(),
     ))
@@ -294,6 +309,9 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::ScreenshotReadinessReponse(..) => {
             first_process_only("ScreenshotReadinessReponse")
         },
+        // The font service's, which is in the first process: it asks for keys in batches and
+        // gives them to the processes through its own gate (check 32).
+        PaintMessage::GenerateFontKeys(..) => first_process_only("GenerateFontKeys"),
 
         // A pipeline of a web view.
         PaintMessage::PipelineExited(view, named, _) => {
@@ -344,9 +362,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             updates.iter().try_for_each(image_update)?;
             record.may_update_images(*named, updates)
         },
-        PaintMessage::GenerateFontKeys(_, _, _, named) => {
-            painter(record, "GenerateFontKeys", *named)
-        },
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
@@ -366,15 +381,17 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
+                    // A font under the key of none was refused, as above.
                     return Err(Refused::new(
                         "AddFontInstance",
                         format!("it named {font:?}, a font that it has not added or has deleted"),
-                    ));
+                    )
+                    .asked_by_a_page_if(font.1 == UNUSED_KEY_NUMBER));
                 }
                 given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "AddFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -400,24 +417,22 @@ const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
 /// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
-/// keys (one each). A waiting list holds two descriptors of the first process, and a waiting
-/// request for keys three, because its sender is already replaced (check 39 for font keys,
-/// `interpose` for image keys). The message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
+/// image keys (one each). A waiting list holds two descriptors of the first process, and a
+/// waiting request for a key three, because its sender is already replaced (`interpose`). The
+/// message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
 /// or, unfinished, as long as the process lives.
 ///
 /// The bound is far above what a process that keeps to the rules has waiting: it sends a list for
 /// each of its documents that changed, one after the other, and may be well ahead of the thread.
 /// A list that is refused is lost, and its page shows the old one until it changes again. One
-/// process can make the first process hold about 2,850 of its 8,192 descriptors here
+/// process can make the first process hold about 2,100 of its 8,192 descriptors here
 /// (`docs/design/process-broker.md`, 5.7a).
 pub const MOST_WAITING_WITH_CHANNELS: usize = 1024;
 
 fn carries_channels(message: &PaintMessage) -> bool {
     matches!(
         message,
-        PaintMessage::SendDisplayList { .. } |
-            PaintMessage::GenerateImageKey(..) |
-            PaintMessage::GenerateFontKeys(..)
+        PaintMessage::SendDisplayList { .. } | PaintMessage::GenerateImageKey(..)
     )
 }
 
@@ -448,7 +463,7 @@ pub(crate) fn gate(
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
                 // Dropping the message closes its channels.
-                record.refuse(
+                record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
@@ -480,11 +495,13 @@ fn serve(
     painting: &Sender<Result<PaintMessage, SendError>>,
     waker: &dyn EventLoopWaker,
 ) {
+    // Whether the process has sent a display list that cannot be read.
+    let mut unreadable = false;
     // The loop ends when the router has dropped the rule, which it does when every copy of the
     // process's sender is gone, and the queue is empty. The rule queues no errors.
     for message in queued.into_iter().flatten() {
         let counted = carries_channels(&message);
-        let message = with_its_data(record, message);
+        let message = with_its_data(record, message, &mut unreadable);
         if counted {
             waiting.fetch_sub(1, Ordering::Relaxed);
         }
@@ -500,8 +517,13 @@ fn serve(
 }
 
 /// The same message with what it announces read, if it announces anything. `None`, with a
-/// refusal, if that does not arrive, or if it is for a page that is not the process's.
-fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintMessage> {
+/// refusal, if that does not arrive, or if it is for a page that is not the process's or embeds one
+/// that it may not. `None` with no refusal if the page that it is for is gone.
+fn with_its_data(
+    record: &ProcessRecord,
+    message: PaintMessage,
+    unreadable: &mut bool,
+) -> Option<PaintMessage> {
     let PaintMessage::SendDisplayList {
         webview_id,
         display_list_descriptor,
@@ -520,7 +542,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
                 format!("the {part} of its display list could not be read: {error:?}")
             },
         };
-        record.refuse(CHANNEL, "SendDisplayList", reason);
+        record.refuse_asked(CHANNEL, "SendDisplayList", reason);
     };
     let display_list_info = display_list_info_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
@@ -530,13 +552,42 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
     let named = display_list_info.pipeline_id;
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let display_list_data = display_list_data_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
+    let checked = read_list(
+        record,
+        display_list_data,
+        display_list_descriptor,
+        unreadable,
+    )
+    .and_then(|list| {
+        may_embed(record, &display_list_info, &list.embedded).map(|may| may.then_some(list))
+    });
+    let list = match checked {
+        Ok(list) => list?,
+        Err(reason) => {
+            record.refuse(CHANNEL, "SendDisplayList", reason);
+            return None;
+        },
+    };
+    // The list goes on without them: one refusal for the list, however many there are.
+    if list.texts_left_out > 0 {
+        record.refuse(
+            CHANNEL,
+            "SendDisplayList",
+            format!(
+                "its display list draws {} pieces of text with a font instance that it was not \
+                 given; they are left out",
+                list.texts_left_out
+            ),
+        );
+    }
+    let display_list_data = list.data;
     // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
@@ -553,6 +604,182 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         display_list_info: Box::new(display_list_info),
         display_list_data,
     })
+}
+
+/// What [`read_list`] found in a display list.
+struct ReadList {
+    /// The pages that the items embed, by WebRender's two numbers. WebRender takes them from the
+    /// items and from nowhere else.
+    embedded: Vec<(u32, u32)>,
+    /// The data to pass on.
+    data: SerializableDisplayListPayload,
+    /// How many text items were taken out of it.
+    texts_left_out: usize,
+}
+
+/// Read the items of a display list: the pages that they embed, and **check 18, the text**: an
+/// item that draws text with a font instance that the process was not given is taken out of the
+/// data (#1238). The key of no font, which a refused request is answered with, may stay: it
+/// draws nothing. A list that asks for something that layout never makes is refused.
+///
+/// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
+/// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
+fn read_list(
+    record: &ProcessRecord,
+    data: SerializableDisplayListPayload,
+    descriptor: BuiltDisplayListDescriptor,
+    unreadable: &mut bool,
+) -> Result<ReadList, String> {
+    if *unreadable {
+        return Err("it has sent a display list before that cannot be read".to_owned());
+    }
+    let list = BuiltDisplayList::from_data(
+        DisplayListPayload {
+            items_data: data.items_data,
+            spatial_tree: data.spatial_tree,
+        },
+        descriptor,
+    );
+    let (embedded, has_snapshot, left_out, items_read) = catch_unwind(AssertUnwindSafe(|| {
+        let mut embedded = Vec::new();
+        let mut items_read = 0;
+        let mut has_snapshot = false;
+        // Where in the data the text items are that are to be taken out, in their order.
+        let mut left_out = Vec::new();
+        let start_of_data = list.items_data().as_ptr() as usize;
+        let mut items = list.iter();
+        while let Some(item) = items.next_raw() {
+            items_read += 1;
+            match item.item() {
+                DisplayItem::Iframe(frame) => {
+                    embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
+                },
+                DisplayItem::PushStackingContext(context) => {
+                    has_snapshot |= context.snapshot.is_some();
+                },
+                DisplayItem::Text(text)
+                    if text.font_key.1 != UNUSED_KEY_NUMBER &&
+                        !record.may_draw_with(&text.font_key) =>
+                {
+                    // In the data: the item, the length of its glyphs in bytes, the glyphs.
+                    let glyphs = item.glyphs();
+                    let glyphs = glyphs.bytes();
+                    let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
+                    let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
+                    left_out.push(start..start_of_glyphs + glyphs.len());
+                },
+                _ => {},
+            }
+        }
+        (embedded, has_snapshot, left_out, items_read)
+    }))
+    .map_err(|_| {
+        *unreadable = true;
+        "its display list cannot be read".to_owned()
+    })?;
+    if has_snapshot {
+        return Err("its display list asks for something that layout never makes".to_owned());
+    }
+    let (mut payload, _) = list.into_data();
+    if !left_out.is_empty() {
+        payload.items_data = without(&payload.items_data, &left_out);
+        // The gate reads the list again as painting will read it.
+        let cut = BuiltDisplayList::from_data(payload, descriptor);
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let mut items = cut.iter();
+            let mut count = 0;
+            while items.next_raw().is_some() {
+                count += 1;
+            }
+            count
+        }));
+        if read.ok() != Some(items_read - left_out.len()) {
+            *unreadable = true;
+            return Err("its display list cannot be read".to_owned());
+        }
+        payload = cut.into_data().0;
+    }
+    Ok(ReadList {
+        embedded,
+        data: SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        },
+        texts_left_out: left_out.len(),
+    })
+}
+
+/// How many bytes `item` takes in the data of a display list: WebRender does not say where an
+/// item starts, so it is written once more and measured. Only for an item that is taken out.
+fn written_length(item: &DisplayItem) -> usize {
+    let length = |item: Option<&DisplayItem>| {
+        let mut builder = DisplayListBuilder::new(PipelineId::dummy());
+        builder.begin();
+        if let Some(item) = item {
+            builder.push_item(item);
+        }
+        builder.end().1.items_data().len()
+    };
+    length(Some(item)) - length(None)
+}
+
+/// `data` without the parts `left_out`, which are in their order and do not overlap.
+fn without(data: &[u8], left_out: &[Range<usize>]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(data.len());
+    let mut from = 0;
+    for part in left_out {
+        kept.extend_from_slice(&data[from..part.start]);
+        from = part.end;
+    }
+    kept.extend_from_slice(&data[from..]);
+    kept
+}
+
+/// **Check 18, the embedded pages.** Whether a display list may embed the pages that its items
+/// embed: each once, each named in the information too (painting reads them there), and each in a
+/// frame of the page that the list is for. `Ok(false)` if the list came too late to matter.
+fn may_embed(
+    record: &ProcessRecord,
+    info: &PaintDisplayListInfo,
+    embedded: &[(u32, u32)],
+) -> Result<bool, String> {
+    let page = (info.pipeline_id.0, info.pipeline_id.1);
+    let mut once = HashSet::new();
+    for named in embedded {
+        let (namespace, index) = *named;
+        if *named == page {
+            return Err(format!(
+                "the display list of the page {namespace}:{index} embeds itself"
+            ));
+        }
+        if !once.insert(*named) {
+            return Err(format!(
+                "its display list embeds the page {namespace}:{index} twice"
+            ));
+        }
+    }
+    if info.iframes.len() != once.len() ||
+        !info
+            .iframes
+            .keys()
+            .all(|named| once.contains(&(named.0, named.1)))
+    {
+        return Err(
+            "the information of its display list names other embedded pages than the list"
+                .to_owned(),
+        );
+    }
+    if embedded.is_empty() {
+        return Ok(true);
+    }
+    match record.may_embed(page, embedded, DISPLAY_LIST_WAIT) {
+        Embedding::Allowed => Ok(true),
+        Embedding::Late => Ok(false),
+        Embedding::Refused(namespace, index) => Err(format!(
+            "the display list of the page {}:{} embeds {namespace}:{index}, which is in no frame of that page",
+            page.0, page.1
+        )),
+    }
 }
 
 /// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
@@ -573,7 +800,7 @@ pub fn rule(
     mut message: PaintMessage,
 ) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let is_shown = match &mut message {
@@ -599,28 +826,7 @@ pub fn rule(
             ) {
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
-                    None
-                },
-            }
-        },
-        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
-            // The message was read by the router, not inside the scope: the answer is written
-            // by painting, a thread that serves every page, so it goes through the first
-            // process's own sender (F31).
-            let scope = record.answers().scope_of(CHANNEL);
-            match reply.proxied(&scope) {
-                Ok(reply) => {
-                    record.note_passed(CHANNEL);
-                    Some(PaintMessage::GenerateFontKeys(
-                        first, second, reply, painter,
-                    ))
-                },
-                // Late: the message passed the check, and its sender cannot be answered into
-                // because the process has ended.
-                Err(_) if record.is_closed() => None,
-                Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                    record.turn_away(CHANNEL, &refused);
                     None
                 },
             }
@@ -671,7 +877,9 @@ pub fn rule(
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {
-                record.refuse(
+                // Not one that ends the process: the engine also names the keys of instances that
+                // were refused for a limit (check 50).
+                record.refuse_asked(
                     CHANNEL,
                     "RemoveFonts",
                     format!("it named {others} fonts or instances that it has not added"),

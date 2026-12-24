@@ -29,8 +29,9 @@ use net::test_util::{Server, make_body, make_server, replace_host_table};
 use servo::JSValue::Boolean;
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
-    CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputMethodType, JSValue,
-    LoadStatus, MouseButton, MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, PrefValue,
+    CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputEventResult,
+    InputMethodType, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PrefValue,
     RenderingContext, Scroll, SimpleDialog, Theme, TraversalId, WebView, WebViewBuilder,
     WebViewDelegate, WebViewPoint, WebViewVector,
 };
@@ -546,6 +547,117 @@ fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
     // Ensure that the popup WebView is released before the end of the test.
     *delegate.popup.borrow_mut() = None;
     let _ = server.close();
+}
+
+/// Whether the page `/inner`, below the sandboxed frame of `/top`, is "sandboxed" or "free":
+/// in a frame inside that frame, or in a window that the frame's page opens (`middle`). No
+/// sandbox lets a page set `document.domain`. The page puts the answer in its title, which the
+/// embedder reads from a window, and a frame also tells the top page. `sandbox` has to allow
+/// the same origin: without that, a page cannot reach the empty page of a frame or window that
+/// it made, and `document.domain` throws for the opaque origin alone.
+fn limits_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -> String {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => format!(
+                    "<script>onmessage = (event) => document.title = event.data</script>\
+                     <iframe sandbox='{sandbox}' src='/middle'></iframe>"
+                ),
+                "/middle" => middle.to_owned(),
+                _ => "<script>let limits = 'free';\
+                      try { document.domain = document.domain } catch { limits = 'sandboxed' }\
+                      document.title = limits;\
+                      if (top !== window) top.postMessage(limits, '*')</script>"
+                    .to_owned(),
+            };
+            response
+                .headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+
+    struct PopupDelegate {
+        rendering_context: Rc<dyn RenderingContext>,
+        popups: RefCell<Vec<WebView>>,
+    }
+
+    impl WebViewDelegate for PopupDelegate {
+        fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+            let webview = request
+                .builder(self.rendering_context.clone())
+                .delegate(parent_webview.delegate())
+                .build();
+            self.popups.borrow_mut().push(webview);
+        }
+    }
+
+    let delegate = Rc::new(PopupDelegate {
+        rendering_context: servo_test.rendering_context.clone(),
+        popups: Default::default(),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().join("/top").unwrap())
+        .build();
+
+    let title = |webview: &WebView| webview.page_title().filter(|title| !title.is_empty());
+    let (top, waiting) = (webview.clone(), delegate.clone());
+    let answer = move || title(&top).or_else(|| waiting.popups.borrow().iter().find_map(title));
+    let waiting = answer.clone();
+    servo_test.spin(move || waiting().is_none());
+    let limits = answer().unwrap();
+
+    // Ensure that the popup WebViews are released before the end of the test.
+    delegate.popups.borrow_mut().clear();
+    let _ = server.close();
+    limits
+}
+
+/// A frame inside a sandboxed frame is sandboxed too.
+#[test]
+fn test_a_frame_inside_a_sandboxed_frame_is_sandboxed() {
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin",
+        "<iframe src='/inner'></iframe>",
+    );
+    assert_eq!(limits, "sandboxed");
+}
+
+/// A window that is opened from the empty page of a frame inside a sandboxed frame is sandboxed.
+#[test]
+fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups",
+        "<body><script>\
+            const frame = document.body.appendChild(document.createElement('iframe'));\
+            frame.contentWindow.open('/inner');\
+        </script>",
+    );
+    assert_eq!(limits, "sandboxed");
+}
+
+/// A window that is opened from the empty page of a window that a sandboxed frame opened is
+/// sandboxed too.
+#[test]
+fn test_a_window_of_a_window_of_a_sandboxed_frame_is_sandboxed() {
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups",
+        "<script>window.open('').open('/inner')</script>",
+    );
+    assert_eq!(limits, "sandboxed");
+}
+
+/// `allow-popups-to-escape-sandbox` still lets the windows of a sandboxed frame go free.
+#[test]
+fn test_a_window_that_escapes_the_sandbox_is_not_sandboxed() {
+    let limits = limits_below_a_sandboxed_frame(
+        "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox",
+        "<script>window.open('/inner')</script>",
+    );
+    assert_eq!(limits, "free");
 }
 
 /// A test that ensure that negative resize requests do not get passed to the embedder.
@@ -1806,6 +1918,33 @@ impl HeldServer {
         spin_for(servo_test, path, || self.requests_for(path) >= count);
     }
 
+    /// Send only the headers of an answer of `length` bytes to the requests for `path` that are
+    /// open, and keep them open for the body.
+    fn answer_headers(&self, path: &str, length: usize) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(stream) = stream
+            {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     Connection: close\r\nContent-Length: {length}\r\n\r\n"
+                );
+            }
+        }
+    }
+
+    /// The body that [`Self::answer_headers`] announced.
+    fn send_body(&self, path: &str, body: &str) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(mut stream) = stream.take()
+            {
+                let _ = write!(stream, "{body}");
+            }
+        }
+    }
+
     /// Answer the requests for `path` that are still open.
     fn answer(&self, path: &str, body: &str) {
         for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
@@ -1975,6 +2114,304 @@ impl WebViewDelegate for NavigationAsked {
         self.0.borrow_mut().push(request.url.path().to_owned());
         request.allow();
     }
+}
+
+fn web_view_loading(servo_test: &ServoTest, url: Url) -> WebView {
+    WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(url)
+        .build()
+}
+
+#[test]
+fn test_stop_ends_a_pending_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    spin_for(&servo_test, "the pending address", || {
+        webview.pending_load_url() == Some(slow.url("/b"))
+    });
+    // The page shown is complete for as long as the other has not come.
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+
+    webview.stop();
+    assert_eq!(webview.pending_load_url(), None);
+    spin_a_while(&servo_test);
+    slow.answer("/b", "<!DOCTYPE html><img src='/from-b'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-b"), 0);
+    assert_eq!(webview.pending_load_url(), None);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/a".into(), 1.0)
+    );
+
+    // The tab is usable, by the person and by the page.
+    run_script(&servo_test, &webview, "location.href = '/c'");
+    wait_for_page(&servo_test, &webview, &url.join("/c").unwrap());
+    assert!(requests.lock().unwrap().iter().any(|path| path == "/c"));
+    server.close();
+}
+
+#[test]
+fn test_stop_gives_a_tab_without_a_page_the_empty_one() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    spin_for(&servo_test, "the pending address", || {
+        webview.pending_load_url() == Some(slow.url("/a"))
+    });
+
+    webview.stop();
+    wait_for_page(&servo_test, &webview, &Url::parse("about:blank").unwrap());
+    assert_eq!(webview.pending_load_url(), None);
+    slow.answer("/a", "<!DOCTYPE html><img src='/from-a'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-a"), 0);
+
+    let next = url.join("/c").unwrap();
+    webview.load(next.clone());
+    wait_for_page(&servo_test, &webview, &next);
+    server.close();
+}
+
+/// A page that is there and still waits for a picture, or for a frame.
+#[test]
+fn test_stop_ends_the_load_of_the_page_shown() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer(
+        "/a",
+        "<!DOCTYPE html><body><script>onload = () => window.loadFired = true</script>\
+         <img src='/picture'><iframe src='/frame'></iframe>",
+    );
+    slow.wait_for_requests(&servo_test, "/picture", 1);
+    slow.wait_for_requests(&servo_test, "/frame", 1);
+    spin_for(&servo_test, "the head", || {
+        webview.load_status() == LoadStatus::HeadParsed
+    });
+
+    webview.stop();
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    spin_a_while(&servo_test);
+    slow.answer("/frame", "<!DOCTYPE html><img src='/from-frame'>");
+    slow.answer("/picture", "not a picture");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-frame"), 0);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    let state = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.readyState + ' ' + window.loadFired",
+    );
+    assert_eq!(state, Ok(JSValue::String("complete undefined".into())));
+}
+
+#[test]
+fn test_stop_ends_a_reload() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+
+    // Stopped before the page has asked for itself again.
+    webview.reload();
+    webview.stop();
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/a"), 1);
+    assert_eq!(webview.pending_load_url(), None);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+
+    // A later one is not held back, and is stopped while the server is silent.
+    webview.reload();
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    webview.stop();
+    spin_a_while(&servo_test);
+    slow.answer("/a", "<!DOCTYPE html><img src='/from-the-reload'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-the-reload"), 0);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+}
+
+/// Holds each navigation for the test to answer.
+#[derive(Default)]
+struct NavigationHeld(RefCell<Vec<NavigationRequest>>);
+
+impl WebViewDelegate for NavigationHeld {
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        self.0.borrow_mut().push(request);
+    }
+}
+
+#[test]
+fn test_stop_drops_a_navigation_that_waits_for_its_answer() {
+    let servo_test = ServoTest::new();
+    let (server, url, requests) = page_server();
+    let first = url.join("/a").unwrap();
+    let delegate = Rc::new(NavigationHeld::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+    run_script(&servo_test, &webview, "location.href = '/d'");
+    spin_for(&servo_test, "the navigation", || {
+        !delegate.0.borrow().is_empty()
+    });
+
+    webview.stop();
+    spin_a_while(&servo_test);
+    for request in delegate.0.take() {
+        request.allow();
+    }
+    spin_a_while(&servo_test);
+    assert!(!requests.lock().unwrap().iter().any(|path| path == "/d"));
+    server.close();
+}
+
+/// Back that has to load its document again: the history returns to the page that is shown.
+#[test]
+fn test_stop_ends_a_pending_traversal() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    // The history has moved to the first entry, while the second page is still shown.
+    spin_for(&servo_test, "the history to move back", || {
+        !webview.can_go_back()
+    });
+    webview.stop();
+    spin_for(&servo_test, "the history to return", || {
+        webview.can_go_back()
+    });
+    assert_eq!(webview.url(), Some(second.clone()));
+    assert!(!webview.can_go_forward());
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/c".into(), 2.0)
+    );
+    server.close();
+}
+
+/// A frame of another origin is out of the page's reach, and stops as well.
+#[test]
+fn test_stop_ends_the_load_of_a_frame_of_another_origin() {
+    let servo_test = ServoTest::new();
+    let page = HeldServer::new();
+    let other = HeldServer::new();
+    let webview = web_view_loading(&servo_test, page.url("/a"));
+    page.wait_for_requests(&servo_test, "/a", 1);
+    page.answer(
+        "/a",
+        &format!(
+            "<!DOCTYPE html><iframe src='{}'></iframe>",
+            other.url("/frame")
+        ),
+    );
+    other.wait_for_requests(&servo_test, "/frame", 1);
+    other.answer(
+        "/frame",
+        "<!DOCTYPE html><body><script>onload = () => fetch('/loaded')</script>\
+         <img src='/picture'>",
+    );
+    other.wait_for_requests(&servo_test, "/picture", 1);
+
+    webview.stop();
+    spin_a_while(&servo_test);
+    other.answer("/picture", "not a picture");
+    spin_a_while(&servo_test);
+    assert_eq!(other.requests_for("/loaded"), 0);
+}
+
+/// Presses Escape and answers what the page did with it, after `events_before` other events.
+fn press_escape(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    delegate: &Rc<WebViewDelegateImpl>,
+    events_before: usize,
+) -> InputEventResult {
+    webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+        KeyState::Down,
+        Key::Named(NamedKey::Escape),
+    )));
+    spin_for(servo_test, "the answer to Escape", || {
+        delegate.input_events_handled.get() > events_before
+    });
+    delegate
+        .input_event_result
+        .borrow()
+        .expect("An event was handled")
+}
+
+/// An Escape that closes a dialog is used, so the window does not stop the load with it.
+#[test]
+fn test_escape_is_consumed_when_it_closes_a_dialog() {
+    let servo_test = ServoTest::new();
+    for (script, used) in [
+        ("document.querySelector('dialog').showModal()", true),
+        ("", false),
+    ] {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .url(Url::parse("data:text/html,<dialog>a dialog</dialog>").unwrap())
+            .build();
+        show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+        run_script(&servo_test, &webview, script);
+
+        let result = press_escape(&servo_test, &webview, &delegate, 0);
+        assert_eq!(
+            result.contains(InputEventResult::Consumed),
+            used,
+            "{script:?}"
+        );
+        assert!(!result.contains(InputEventResult::DefaultPrevented));
+    }
+}
+
+#[test]
+fn test_escape_is_consumed_when_it_leaves_fullscreen() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse("data:text/html,<button onclick='this.requestFullscreen()'>click</button>")
+                .unwrap(),
+        )
+        .build();
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    click_at_point(&webview, Point2D::new(10., 10.), MouseButton::Primary);
+    // The click is three events: all are answered before Escape is pressed.
+    spin_for(&servo_test, "fullscreen", || {
+        delegate.fullscreen.get() && delegate.input_events_handled.get() == 3
+    });
+
+    let result = press_escape(&servo_test, &webview, &delegate, 3);
+    assert!(result.contains(InputEventResult::Consumed));
+    spin_for(&servo_test, "the end of fullscreen", || {
+        !delegate.fullscreen.get()
+    });
 }
 
 #[test]
@@ -2988,9 +3425,9 @@ fn test_a_new_frame_address_does_not_end_a_traversal_of_the_tab() {
 }
 
 /// The new page of a frame comes while the tab's page from history does not: the page that the
-/// frame showed until then is in the past of the history, and stays.
+/// frame showed until then is in the past of the history, and its entry stays.
 #[test]
-fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
+fn test_a_frame_address_that_comes_before_the_tab_keeps_the_entry_it_replaces() {
     let servo_test = servo_test_keeping_one_document();
     let slow = HeldServer::new();
     let webview = page_with_a_frame_after_another_page(&servo_test, &slow);
@@ -3002,9 +3439,13 @@ fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
     slow.wait_for_requests(&servo_test, "/a1", 2);
     navigate_frame(&servo_test, &webview, &slow, 0, "/c");
 
+    // A typed address ends the way back, so that Back leads from the page that is shown.
+    webview.load(slow.url("/typed"));
+    slow.wait_for_requests(&servo_test, "/typed", 1);
     webview.go_back(1);
-    // Kept alive, so it is shown without being asked for again.
-    wait_for_frame(&servo_test, &webview, 0, "/a3");
+    // Only the documents next to the history position are kept, and that was before this one,
+    // so it is loaded again.
+    frame_comes_to(&servo_test, &webview, &slow, "/a3");
 }
 
 /// The page removes a frame whose entry lies on the way back: that way is one entry shorter,
@@ -3061,6 +3502,387 @@ fn test_a_new_frame_address_keeps_an_entry_pushed_while_forward_is_pending() {
         shown_and_history_length(&servo_test, &webview),
         ("/pushed".into(), 4.0)
     );
+}
+
+/// The path and fragment of the address shown.
+fn address_shown(webview: &WebView) -> String {
+    webview
+        .url()
+        .map_or_else(String::new, |url| url[url::Position::BeforePath..].into())
+}
+
+/// Go one entry back or forward, and answer the server until `address` is shown.
+fn traverse_to(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    slow: &HeldServer,
+    forward: bool,
+    address: &str,
+) {
+    if forward {
+        webview.go_forward(1);
+    } else {
+        webview.go_back(1);
+    }
+    let path = address.split('#').next().unwrap();
+    spin_for(servo_test, address, || {
+        slow.answer(path, "<!DOCTYPE html><title>page</title>");
+        address_shown(webview) == address && webview.load_status() == LoadStatus::Complete
+    });
+}
+
+/// A tab on `/c`, after `/a` and `/m`, where Back over two entries waits for `/a`, and the page
+/// that is shown has run `scripts` meanwhile, each of which adds an entry.
+fn entries_added_while_back_is_pending(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    scripts: [&str; 2],
+) -> WebView {
+    let first = slow.url("/a");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(first.clone())
+        .build();
+    answer_page(servo_test, slow, "/a", 1);
+    wait_for_page(servo_test, &webview, &first);
+    for path in ["/m", "/c"] {
+        webview.load(slow.url(path));
+        answer_page(servo_test, slow, path, 1);
+        wait_for_page(servo_test, &webview, &slow.url(path));
+    }
+
+    webview.go_back(2);
+    slow.wait_for_requests(servo_test, "/a", 2);
+    for script in scripts {
+        run_script(servo_test, &webview, script);
+        spin_a_while(servo_test);
+    }
+    webview
+}
+
+/// Entries that the shown page adds while Back waits for an earlier page follow that page's own,
+/// and the person still arrives where Back goes.
+fn back_arrives_after_entries_were_added(scripts: [&str; 2], added: [&str; 2]) {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = entries_added_while_back_is_pending(&servo_test, &slow, scripts);
+
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/a".into(), 5.0)
+    );
+    assert!(!webview.can_go_back());
+
+    for address in ["/m", "/c", added[0], added[1]] {
+        traverse_to(&servo_test, &webview, &slow, true, address);
+    }
+    assert!(!webview.can_go_forward());
+    for address in [added[0], "/c", "/m"] {
+        traverse_to(&servo_test, &webview, &slow, false, address);
+    }
+}
+
+#[test]
+fn test_states_pushed_while_back_is_pending_keep_the_entries_ahead() {
+    back_arrives_after_entries_were_added(
+        [
+            "history.pushState(1, '', '/pushed')",
+            "history.pushState(2, '', '/again')",
+        ],
+        ["/pushed", "/again"],
+    );
+}
+
+#[test]
+fn test_fragments_followed_while_back_is_pending_keep_the_entries_ahead() {
+    back_arrives_after_entries_were_added(
+        ["location.hash = 'one'", "location.hash = 'two'"],
+        ["/c#one", "/c#two"],
+    );
+}
+
+/// A Reload ends the way back: the history is then on the last entry that the page added.
+#[test]
+fn test_reload_after_states_pushed_while_back_is_pending() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = entries_added_while_back_is_pending(
+        &servo_test,
+        &slow,
+        [
+            "history.pushState(1, '', '/pushed')",
+            "history.pushState(2, '', '/again')",
+        ],
+    );
+
+    webview.reload();
+    spin_for(&servo_test, "the reload", || {
+        slow.answer("/again", "<!DOCTYPE html><title>again</title>");
+        webview.page_title().as_deref() == Some("again") &&
+            webview.load_status() == LoadStatus::Complete
+    });
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/again".into(), 5.0)
+    );
+    assert!(!webview.can_go_forward());
+}
+
+/// A page that adds an entry whenever it hears of the history is not put back, and so not
+/// heard again, while Back waits.
+fn entries_do_not_multiply_while_back_is_pending(scripts: [&str; 2], length: f64) {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = entries_added_while_back_is_pending(&servo_test, &slow, scripts);
+
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "history.length"),
+        Ok(JSValue::Number(length))
+    );
+}
+
+#[test]
+fn test_a_page_that_pushes_on_popstate_adds_one_entry_while_back_is_pending() {
+    entries_do_not_multiply_while_back_is_pending(
+        [
+            "onpopstate = () => history.pushState(2, '', '/trap')",
+            "history.pushState(1, '', '/pushed')",
+        ],
+        4.0,
+    );
+}
+
+#[test]
+fn test_a_page_that_pushes_on_hashchange_adds_one_entry_while_back_is_pending() {
+    entries_do_not_multiply_while_back_is_pending(
+        [
+            "onhashchange = () => history.pushState(1, '', '#trap')",
+            "location.hash = 'one'",
+        ],
+        5.0,
+    );
+}
+
+/// A page that added an entry while Back waited, and is still kept when Forward comes to it
+/// again, is put at the state of that entry then. Documents are dropped when another one is
+/// shown, so the tab goes a page further and comes back, to have only the one Back goes to gone.
+#[test]
+fn test_a_kept_page_is_put_back_when_forward_comes_to_it_again() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let first = slow.url("/a");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(first.clone())
+        .build();
+    answer_page(&servo_test, &slow, "/a", 1);
+    wait_for_page(&servo_test, &webview, &first);
+    webview.load(slow.url("/c"));
+    answer_page(&servo_test, &slow, "/c", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    webview.load(slow.url("/d"));
+    answer_page(&servo_test, &slow, "/d", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/d"));
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    run_script(&servo_test, &webview, "history.pushState(1, '', '/one')");
+    spin_a_while(&servo_test);
+
+    webview.go_back(2);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    run_script(&servo_test, &webview, "history.pushState(2, '', '/pushed')");
+    spin_a_while(&servo_test);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &first);
+
+    webview.go_forward(1);
+    spin_for(&servo_test, "/c", || address_shown(&webview) == "/c");
+    spin_a_while(&servo_test);
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "`${location.pathname} ${history.state}`"
+        ),
+        Ok(JSValue::String("/c null".into()))
+    );
+    assert_eq!(slow.requests_for("/c"), 1);
+}
+
+/// A tab on `/top` whose frame went through `frames`, with no document kept.
+fn page_whose_frame_went_through(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    frames: [&str; 2],
+) -> WebView {
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src=/a1></iframe>");
+    answer_page(servo_test, slow, "/a1", 1);
+    wait_for_page(servo_test, &webview, &top);
+    for path in frames {
+        navigate_frame(servo_test, &webview, slow, 0, path);
+    }
+    webview
+}
+
+/// The page that ends the loading of a frame by adding an entry keeps the state it has just
+/// set, although the history passes one of its own earlier entries on the way.
+#[test]
+fn test_a_page_keeps_the_state_that_ends_the_loading_of_a_frame() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = page_whose_frame_went_through(&servo_test, &slow, ["/a2", "/a3"]);
+    run_script(&servo_test, &webview, "history.pushState('x', '', '/x')");
+    spin_a_while(&servo_test);
+
+    webview.go_back(2);
+    slow.wait_for_requests(&servo_test, "/a2", 2);
+    run_script(&servo_test, &webview, "history.pushState('y', '', '/y')");
+    spin_a_while(&servo_test);
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "`${location.pathname} ${history.state}`"
+        ),
+        Ok(JSValue::String("/y y".into()))
+    );
+}
+
+/// A second Back that waits behind the one a new entry ends is applied from that entry.
+#[test]
+fn test_a_back_that_waits_is_applied_after_a_state_ends_the_loading_of_a_frame() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = page_whose_frame_went_through(&servo_test, &slow, ["/a2", "/a3"]);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a2", 2);
+    webview.go_back(1);
+    spin_a_while(&servo_test);
+    run_script(&servo_test, &webview, "history.pushState(1, '', '/pushed')");
+    spin_for(&servo_test, "the Back that waited", || {
+        address_shown(&webview) == "/top" && webview.can_go_forward()
+    });
+    wait_for_frame(&servo_test, &webview, 0, "/a3");
+}
+
+/// Answer the server until the frame shows `path`.
+fn frame_comes_to(servo_test: &ServoTest, webview: &WebView, slow: &HeldServer, path: &str) {
+    let script = frame_state(0);
+    let wanted = Ok(JSValue::String(format!("{path} complete")));
+    let start = Instant::now();
+    while evaluate_javascript(servo_test, webview.clone(), script.as_str()) != wanted {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "gave up waiting for the frame to show {path}"
+        );
+        slow.answer(path, "<!DOCTYPE html><title>frame</title>");
+    }
+    // The constellation hears a moment later that the load is complete.
+    spin_a_while(servo_test);
+}
+
+/// Back over the whole tab is loading, and a new address in a frame of the shown page arrives
+/// first: the page that is being loaded stays in the history, and so does what the frame showed.
+#[test]
+fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_being_loaded() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = page_with_a_frame_after_another_page(&servo_test, &slow);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a2");
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a3");
+
+    webview.go_back(3);
+    slow.wait_for_requests(&servo_test, "/p", 2);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/c");
+
+    slow.answer("/p", "<!DOCTYPE html><title>p</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/p"));
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/p".into(), 5.0)
+    );
+    assert!(!webview.can_go_back());
+
+    webview.go_forward(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/top"));
+    frame_comes_to(&servo_test, &webview, &slow, "/a1");
+    for path in ["/a2", "/a3", "/c"] {
+        webview.go_forward(1);
+        frame_comes_to(&servo_test, &webview, &slow, path);
+    }
+    assert!(!webview.can_go_forward());
+}
+
+/// An entry that the page adds while history loads only a frame again ends that load, as a new
+/// address for the frame does: the entry follows what is shown.
+#[test]
+fn test_a_state_pushed_while_back_loads_a_frame_keeps_what_the_frame_showed() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src=/a1></iframe>");
+    answer_page(&servo_test, &slow, "/a1", 1);
+    wait_for_page(&servo_test, &webview, &top);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a2");
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    run_script(&servo_test, &webview, "history.pushState(1, '', '/pushed')");
+    spin_a_while(&servo_test);
+    slow.answer("/a1", "<!DOCTYPE html><img src='/from-history'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-history"), 0);
+    wait_for_frame(&servo_test, &webview, 0, "/a2");
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/pushed".into(), 3.0)
+    );
+
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &top);
+    wait_for_frame(&servo_test, &webview, 0, "/a2");
+    webview.go_back(1);
+    frame_comes_to(&servo_test, &webview, &slow, "/a1");
+    assert!(!webview.can_go_back());
+}
+
+/// The address of a new page is reported when its headers have come. The load status must
+/// not then still be the "complete" of the page before (issue #1112).
+#[test]
+fn test_a_new_address_is_not_reported_as_completely_loaded() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    let next = slow.url("/b");
+    let body = "<!DOCTYPE html><title>b</title>";
+
+    webview.load(next.clone());
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the new address", || {
+        webview.url().as_ref() == Some(&next)
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    slow.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &next);
+    server.close();
 }
 
 /// A page that asks for loads in a loop neither cancels what the person types nor what the
@@ -3493,6 +4315,221 @@ fn test_push_after_a_typed_load_replaced_a_pending_forward() {
     typed_load_after_a_push_while_forward_is_pending(true);
 }
 
+/// A page asks to navigate, and the person asks for a Reload before the embedder has answered.
+/// The answer to the first request is not one to the Reload.
+fn late_answer_to_a_replaced_navigation_request(allow_the_first: bool) {
+    let servo_test = ServoTest::new();
+    let (server, url, requests) = page_server();
+    let first = url.join("/a").unwrap();
+    let (webview, delegate) = web_view_with_held_navigations(&servo_test, &first, "/a");
+    let loads = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == "/a")
+            .count()
+    };
+
+    run_script(&servo_test, &webview, "location.href = '/a?page'");
+    spin_for(&servo_test, "the page's navigation", || {
+        delegate.held.borrow().len() == 1
+    });
+    webview.reload();
+    spin_for(&servo_test, "the reload", || {
+        delegate.held.borrow().len() == 2
+    });
+
+    let pages = delegate.held.borrow_mut().remove(0);
+    if allow_the_first {
+        pages.allow();
+    } else {
+        pages.deny();
+    }
+    spin_a_while(&servo_test);
+    assert_eq!(loads(), 1);
+
+    delegate.held.borrow_mut().remove(0).allow();
+    spin_for(&servo_test, "the reload's request", || loads() == 2);
+    wait_for_page(&servo_test, &webview, &first);
+    server.close();
+}
+
+#[test]
+fn test_a_late_allow_of_a_replaced_navigation_does_not_start_the_reload() {
+    late_answer_to_a_replaced_navigation_request(true);
+}
+
+#[test]
+fn test_a_late_deny_of_a_replaced_navigation_does_not_refuse_the_reload() {
+    late_answer_to_a_replaced_navigation_request(false);
+}
+
+/// The page that is shown while the person's Back waits does not take it back.
+#[test]
+fn test_history_forward_of_the_page_does_not_undo_a_pending_back() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(slow.url("/a"))
+        .build();
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    run_script(&servo_test, &webview, "history.forward()");
+    spin_a_while(&servo_test);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    assert!(webview.can_go_forward());
+    server.close();
+}
+
+/// The same for Forward.
+#[test]
+fn test_history_back_of_the_page_does_not_undo_a_pending_forward() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_with_a_pending_forward(&servo_test, &slow, &first);
+
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    slow.answer("/c", "<!DOCTYPE html><title>c</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    assert!(!webview.can_go_forward());
+    server.close();
+}
+
+/// A tab on `/c`, after `/a` and `/b`, with a frame that has been to two addresses. The page has
+/// called `history.back()`, and the server of the frame's first address does not answer: the
+/// traversal of the frame waits, while the page of the tab stays.
+fn web_view_with_a_pending_frame_traversal(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    url: &Url,
+    requests: &Arc<Mutex<Vec<String>>>,
+) -> WebView {
+    let webview = web_view_showing(servo_test, &url.join("/a").unwrap());
+    for path in ["/b", "/c"] {
+        let next = url.join(path).unwrap();
+        webview.load(next.clone());
+        wait_for_page(servo_test, &webview, &next);
+    }
+    run_script(
+        servo_test,
+        &webview,
+        &format!(
+            "const frame = document.createElement('iframe'); frame.src = '{}'; \
+             document.body.append(frame)",
+            slow.url("/f1")
+        ),
+    );
+    slow.wait_for_requests(servo_test, "/f1", 1);
+    // The frame is of another origin than the tab's page, so it goes on by itself. After its
+    // load, or the second page would replace the first in the history.
+    slow.answer(
+        "/f1",
+        &format!(
+            "<!DOCTYPE html><title>f1</title>\
+             <script>onload = () => setTimeout(() => location.href = '{}', 200)</script>",
+            url.join("/f2").unwrap()
+        ),
+    );
+    spin_for(servo_test, "the frame's second page", || {
+        requests.lock().unwrap().iter().any(|path| path == "/f2")
+    });
+    spin_a_while(servo_test);
+    run_script(servo_test, &webview, "history.back()");
+    slow.wait_for_requests(servo_test, "/f1", 2);
+    webview
+}
+
+/// The person's Back waits behind the traversal of a frame. A call of the page, made before or
+/// after it, is not carried out as well.
+fn back_of_the_person_behind_a_frame_traversal(page_asks_first: bool) {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+
+    if page_asks_first {
+        run_script(&servo_test, &webview, "history.back()");
+        spin_a_while(&servo_test);
+    }
+    webview.go_back(1);
+    spin_a_while(&servo_test);
+    if !page_asks_first {
+        run_script(&servo_test, &webview, "history.back()");
+        spin_a_while(&servo_test);
+    }
+    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &url.join("/b").unwrap());
+    server.close();
+}
+
+#[test]
+fn test_back_of_the_person_drops_a_waiting_call_of_the_page() {
+    back_of_the_person_behind_a_frame_traversal(true);
+}
+
+#[test]
+fn test_call_of_the_page_is_dropped_while_the_back_of_the_person_is_queued() {
+    back_of_the_person_behind_a_frame_traversal(false);
+}
+
+/// A second `history.back()` of a page waits behind the traversal of a frame. The person types an
+/// address: the waiting call goes with the page that made it, and is not carried out on the typed
+/// page once that has arrived.
+#[test]
+fn test_typed_load_drops_a_waiting_call_of_the_page() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let typed = url.join("/d").unwrap();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    webview.load(typed.clone());
+    wait_for_page(&servo_test, &webview, &typed);
+    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &typed);
+    server.close();
+}
+
+/// A typed address waits for its server while a traversal of a frame waits too. A call of the
+/// page that is left is not carried out after the typed page has arrived.
+#[test]
+fn test_call_of_the_page_is_dropped_while_a_typed_load_is_pending() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+    let typed = slow.url("/typed");
+
+    webview.load(typed.clone());
+    slow.wait_for_requests(&servo_test, "/typed", 1);
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    slow.answer("/typed", "<!DOCTYPE html><title>typed</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &typed);
+    server.close();
+}
+
 /// A server that takes one request, sends `answer` and then nothing. It tells of the request,
 /// and of the end of its connection.
 fn server_that_stops_after(answer: String) -> (String, Receiver<()>, Receiver<()>) {
@@ -3730,4 +4767,68 @@ fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
         path.borrow().is_some()
     });
     assert_eq!(path.into_inner().as_deref(), Some("/loaded"));
+}
+
+/// The web fonts of a shared worker, and of its workers, belong to no page. Their loads end
+/// with the shared worker, which gives their connections back (#1141).
+#[test]
+fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
+    let (own_font, own_asked, own_ended) = server_that_stops_after(String::new());
+    let (its_workers_font, its_workers_asked, its_workers_ended) =
+        server_that_stops_after(String::new());
+
+    // Built before the server, which would otherwise start the network runtime first and leave
+    // none for Servo to start.
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_fontface_enabled = true;
+        builder.preferences(preferences)
+    });
+    let (_server, url) = make_server(move |request, response| {
+        let (content_type, body) = match request.uri().path() {
+            "/shared.js" => (
+                "text/javascript",
+                format!(
+                    "new Worker('/dedicated.js'); new FontFace('x', 'url({own_font})').load();"
+                ),
+            ),
+            "/dedicated.js" => (
+                "text/javascript",
+                format!("new FontFace('y', 'url({its_workers_font})').load();"),
+            ),
+            _ => (
+                "text/html",
+                "<!DOCTYPE html><script>new SharedWorker('/shared.js')</script>".to_owned(),
+            ),
+        };
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type),
+        );
+        *response.body_mut() = make_body(body.into_bytes());
+    });
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(url.url().into_url())
+        .build();
+    wait_for_signal(&servo_test, &own_asked, "the shared worker's font request");
+    wait_for_signal(
+        &servo_test,
+        &its_workers_asked,
+        "the font request of the shared worker's worker",
+    );
+    // The shared worker ends a few seconds after its last page.
+    drop(webview);
+    wait_for_signal(
+        &servo_test,
+        &own_ended,
+        "the end of the shared worker's font load",
+    );
+    wait_for_signal(
+        &servo_test,
+        &its_workers_ended,
+        "the end of the font load of the shared worker's worker",
+    );
 }

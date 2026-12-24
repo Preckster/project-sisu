@@ -207,9 +207,26 @@ pub struct CancellationListener {
     notify: Arc<Notify>,
     /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
     kept_for_download: AtomicBool,
+    /// Where a test holds a cancelled load, right after its body was thrown away: the load
+    /// sends on the first and waits for the second.
+    #[cfg(feature = "test-util")]
+    pub hold:
+        std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl CancellationListener {
+    #[cfg(feature = "test-util")]
+    pub(crate) fn hold_after_dropping_the_body(&self) {
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((reached, go_on)) = hold {
+            tokio::task::block_in_place(|| {
+                let _ = reached.send(());
+                // Bounded, so that a test that fails does not hang.
+                let _ = go_on.recv_timeout(std::time::Duration::from_secs(30));
+            });
+        }
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }

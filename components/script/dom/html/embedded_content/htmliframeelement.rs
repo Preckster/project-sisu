@@ -213,6 +213,7 @@ impl HTMLIFrameElement {
         history_handling: NavigationHistoryBehavior,
         mode: ProcessingMode,
         target_snapshot_params: TargetSnapshotParams,
+        frame_request: Option<u64>,
     ) {
         // <https://html.spec.whatwg.org/multipage/#navigate>
         // Step 11. If container is an iframe element and will lazy load element steps
@@ -234,6 +235,7 @@ impl HTMLIFrameElement {
             history_handling,
             mode,
             target_snapshot_params,
+            frame_request,
         );
     }
 
@@ -244,6 +246,7 @@ impl HTMLIFrameElement {
         history_handling: NavigationHistoryBehavior,
         mode: ProcessingMode,
         target_snapshot_params: TargetSnapshotParams,
+        frame_request: Option<u64>,
     ) {
         let document = self.owner_document();
 
@@ -260,7 +263,13 @@ impl HTMLIFrameElement {
         }
 
         if load_data.url.scheme() != "javascript" {
-            self.continue_navigation(cx, load_data, history_handling, target_snapshot_params);
+            self.continue_navigation(
+                cx,
+                load_data,
+                history_handling,
+                target_snapshot_params,
+                frame_request,
+            );
             return;
         }
 
@@ -292,7 +301,13 @@ impl HTMLIFrameElement {
                     }
                     load_data.about_base_url = doc.root().about_base_url();
                 }
-                this.continue_navigation(cx, load_data, history_handling, target_snapshot_params);
+                this.continue_navigation(
+                    cx,
+                    load_data,
+                    history_handling,
+                    target_snapshot_params,
+                    frame_request,
+                );
             }));
     }
 
@@ -311,6 +326,7 @@ impl HTMLIFrameElement {
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
+        frame_request: Option<u64>,
     ) {
         let browsing_context_id = match self.browsing_context_id() {
             None => return warn!("Attempted to start a new pipeline on an unattached iframe."),
@@ -323,7 +339,6 @@ impl HTMLIFrameElement {
         };
 
         let window = self.owner_window();
-        let old_pipeline_id = self.pipeline_id();
         let new_pipeline_id = PipelineId::new();
         self.pending_pipeline_id.set(Some(new_pipeline_id));
         // The end of a load that history started is no longer waited for.
@@ -338,6 +353,7 @@ impl HTMLIFrameElement {
             history_handling,
             target_snapshot_params,
             name: self.frame_name(),
+            frame_request,
         };
 
         let viewport_details = window
@@ -350,7 +366,6 @@ impl HTMLIFrameElement {
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id,
             viewport_details,
         };
         window
@@ -403,6 +418,7 @@ impl HTMLIFrameElement {
             history_handling,
             mode,
             target_snapshot_params,
+            None,
         );
     }
 
@@ -619,6 +635,7 @@ impl HTMLIFrameElement {
             history_handling,
             mode,
             target_snapshot_params,
+            None,
         );
     }
 
@@ -696,12 +713,12 @@ impl HTMLIFrameElement {
                 .map(TracedDOMString::str)
                 .as_deref()
                 .map(ToString::to_string),
+            frame_request: None,
         };
 
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id: None,
             viewport_details,
         };
         window
@@ -988,6 +1005,7 @@ impl HTMLIFrameElement {
         cx: &mut JSContext,
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
+        frame_request: Option<u64>,
     ) {
         let target_snapshot_params = snapshot_self(self);
         load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
@@ -997,6 +1015,7 @@ impl HTMLIFrameElement {
             history_handling,
             ProcessingMode::NotFirstTime,
             target_snapshot_params,
+            frame_request,
         );
     }
 
@@ -1046,7 +1065,7 @@ impl HTMLIFrameElement {
             .script_to_constellation_chan()
             .send(msg)
             .unwrap();
-        let _exited_pipeline_ids = receiver.recv().unwrap();
+        receiver.recv().unwrap();
         let Some(pipeline_id) = pipeline_id else {
             return;
         };

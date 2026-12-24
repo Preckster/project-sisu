@@ -66,6 +66,7 @@ icons! {
     Back => "arrow-left",
     Forward => "arrow-right",
     Reload => "rotate-cw",
+    Stop => "x",
     Bookmarks => "bookmark",
     Settings => "settings",
     History => "rotate-ccw-clock",
@@ -91,6 +92,9 @@ icons! {
     Folder => "folder",
     NewFolder => "folder-plus",
     Upload => "upload",
+    PreviousMatch => "chevron-up",
+    NextMatch => "chevron-down",
+    CloseFind => "x",
 }
 
 impl From<Shape> for Icon {
@@ -148,10 +152,10 @@ mod widget {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    use iced::advanced::image::{Handle, Image};
+    use iced::advanced::image::{self, Handle, Image};
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Widget, layout, mouse, renderer};
-    use iced::{Element, Length, Rectangle, Renderer, Size, Theme};
+    use iced::{Element, Length, Rectangle, Size, Theme};
 
     use super::{Icon, rgba};
 
@@ -174,6 +178,8 @@ mod widget {
         side: u32,
         /// The same in logical pixels, so that each pixel of the picture is one of the screen's.
         logical: f32,
+        /// The physical pixels to one logical pixel.
+        scale: f32,
     }
 
     impl Picture {
@@ -187,6 +193,7 @@ mod widget {
                 filled: false,
                 side,
                 logical: side as f32 / scale,
+                scale,
             }
         }
 
@@ -195,7 +202,23 @@ mod widget {
         }
     }
 
-    impl<M> Widget<M, Theme, Renderer> for Picture {
+    /// `bounds` with its corner moved to a whole physical pixel, its size as it is. An icon is
+    /// often centred on half a pixel, where the GPU renderer would filter it into a blur.
+    fn on_pixels(bounds: Rectangle, scale: f32) -> Rectangle {
+        // Down, as the software renderer cuts it. A hundredth of a pixel to spare, both ways:
+        // a corner worked out in f32 can fall a hair short of its pixel.
+        let whole = |edge: f32| ((edge * scale + 0.01).floor() + 0.01) / scale;
+        Rectangle {
+            x: whole(bounds.x),
+            y: whole(bounds.y),
+            ..bounds
+        }
+    }
+
+    impl<M, R> Widget<M, Theme, R> for Picture
+    where
+        R: image::Renderer<Handle = Handle>,
+    {
         fn size(&self) -> Size<Length> {
             Size::new(Length::Fixed(self.logical), Length::Fixed(self.logical))
         }
@@ -203,7 +226,7 @@ mod widget {
         fn layout(
             &mut self,
             _tree: &mut Tree,
-            _renderer: &Renderer,
+            _renderer: &R,
             limits: &layout::Limits,
         ) -> layout::Node {
             layout::atomic(limits, self.logical, self.logical)
@@ -212,14 +235,14 @@ mod widget {
         fn draw(
             &self,
             _tree: &Tree,
-            renderer: &mut Renderer,
+            renderer: &mut R,
             _theme: &Theme,
             style: &renderer::Style,
             layout: Layout<'_>,
             _cursor: mouse::Cursor,
             viewport: &Rectangle,
         ) {
-            let bounds = layout.bounds();
+            let bounds = on_pixels(layout.bounds(), self.scale);
             let Some(clip) = bounds.intersection(viewport) else {
                 return;
             };
@@ -238,13 +261,104 @@ mod widget {
                     })
                     .clone()
             });
-            iced::advanced::image::Renderer::draw_image(renderer, Image::new(handle), bounds, clip);
+            renderer.draw_image(Image::new(handle).snap(true), bounds, clip);
         }
     }
 
     impl<'a, M: 'a> From<Picture> for Element<'a, M> {
         fn from(picture: Picture) -> Element<'a, M> {
             Element::new(picture)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use iced::{Background, Point, Transformation};
+
+        use super::*;
+
+        /// Remembers how each picture was drawn: the picture, its place and its clip.
+        #[derive(Default)]
+        struct Drawn(Vec<(Image<Handle>, Rectangle, Rectangle)>);
+
+        impl renderer::Renderer for Drawn {
+            fn start_layer(&mut self, _bounds: Rectangle) {}
+            fn end_layer(&mut self) {}
+            fn start_transformation(&mut self, _transformation: Transformation) {}
+            fn end_transformation(&mut self) {}
+            fn fill_quad(&mut self, _quad: renderer::Quad, _background: impl Into<Background>) {}
+            fn reset(&mut self, _new_bounds: Rectangle) {}
+            fn allocate_image(
+                &mut self,
+                _handle: &Handle,
+                _callback: impl FnOnce(Result<image::Allocation, image::Error>) + Send + 'static,
+            ) {
+            }
+        }
+
+        impl image::Renderer for Drawn {
+            type Handle = Handle;
+
+            fn load_image(&self, _handle: &Handle) -> Result<image::Allocation, image::Error> {
+                Err(image::Error::Unsupported)
+            }
+            fn measure_image(&self, _handle: &Handle) -> Option<Size<u32>> {
+                None
+            }
+            fn draw_image(&mut self, image: Image<Handle>, bounds: Rectangle, clip: Rectangle) {
+                self.0.push((image, bounds, clip));
+            }
+        }
+
+        /// An icon that is laid out between two pixels is drawn on whole ones, each pixel of
+        /// its picture on one of the screen's: else the GPU renderer blurs it (issue #1221).
+        #[test]
+        fn an_icon_at_half_a_pixel_is_drawn_on_whole_pixels() {
+            for scale in [1.0_f32, 1.5, 2.0] {
+                for side in [24_u32, 27] {
+                    for pixel in 0..200_u32 {
+                        let case = format!("{scale} {side} {pixel}");
+                        let picture = Picture::new(Icon::Back, side as f32 / scale, scale);
+                        let corner = (pixel as f32 + 0.5) / scale;
+                        let size = Size::new(picture.logical, picture.logical);
+                        let node = layout::Node::new(size).move_to(Point::new(corner, corner));
+                        let mut drawn = Drawn::default();
+                        Widget::<(), Theme, Drawn>::draw(
+                            &picture,
+                            &Tree::empty(),
+                            &mut drawn,
+                            &Theme::Light,
+                            &renderer::Style::default(),
+                            Layout::new(&node),
+                            mouse::Cursor::Unavailable,
+                            &Rectangle::with_size(Size::new(1000.0, 1000.0)),
+                        );
+
+                        let [(image, bounds, clip)] = &drawn.0[..] else {
+                            panic!("{case}");
+                        };
+                        assert!(image.snap, "{case}");
+                        for (one, other) in [
+                            (clip.x, bounds.x),
+                            (clip.y, bounds.y),
+                            (clip.width, bounds.width),
+                            (clip.height, bounds.height),
+                        ] {
+                            assert!((one - other).abs() < 0.001, "{case} {one} {other}");
+                        }
+                        for edge in [bounds.x, bounds.y] {
+                            let off = edge * scale - pixel as f32;
+                            assert!(off.abs() < 0.02, "{case} {off}");
+                            // As the software renderer works out the pixel.
+                            let cut = (edge / (bounds.width / side as f32)) as u32;
+                            assert_eq!(cut, pixel, "{case}");
+                        }
+                        for length in [bounds.width, bounds.height] {
+                            assert!((length * scale - side as f32).abs() < 0.001, "{case}");
+                        }
+                    }
+                }
+            }
         }
     }
 }
