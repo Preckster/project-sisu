@@ -50,8 +50,8 @@ def main() -> None:
     out, position, rounds = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     url = measure.target_sites()[position]
-    hangs = {"one": 0, "split": 0, "lockdown": 0}
-    visits = {"one": 0, "split": 0, "lockdown": 0}
+    hangs = {"one": 0}
+    visits = {"one": 0}
     with open(out / "hang.jsonl", "w", encoding="utf-8") as results:
         for number in range(rounds):
             for mode in hangs:
@@ -74,6 +74,8 @@ def main() -> None:
                         line["script"] = str(error)[:80]
                     line["processes"] = len(measure.linux_children(browser.process.pid))
                     visits[mode] += 1
+                    asked = re.findall(r"probe1268 (\d+) ([\d.]+)", printed(browser))
+                    line["asked"] = asked[-1] if asked else None
                     if "load" in line or "script" in line:
                         hangs[mode] += 1
                         if hangs[mode] <= 3:

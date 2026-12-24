@@ -127,12 +127,19 @@ impl HeadlessEventLoop {
     fn run_app(&self, app: &mut App) {
         app.init(None);
 
+        // Probe for #1268: part 2 clears the flag before the work, so that no wake is lost.
+        let before = std::env::var("JOB_PART").is_ok_and(|part| part == "2");
         loop {
             self.sleep();
+            if before {
+                *self.guard.lock().unwrap() = false;
+            }
             if !app.pump_servo_event_loop(None) {
                 break;
             }
-            *self.guard.lock().unwrap() = false;
+            if !before {
+                *self.guard.lock().unwrap() = false;
+            }
         }
     }
 

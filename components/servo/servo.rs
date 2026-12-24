@@ -663,6 +663,20 @@ impl ServoInner {
     }
 
     fn handle_embedder_message(&self, message: EmbedderMsg) {
+        // Probe for #1268, not for merging: how often a page asks for the window or the screen.
+        if matches!(
+            message,
+            EmbedderMsg::GetWindowRect(..) | EmbedderMsg::GetScreenMetrics(..)
+        ) {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static ASKED: AtomicUsize = AtomicUsize::new(0);
+            static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let first = FIRST.get_or_init(std::time::Instant::now);
+            let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+            if asked.is_power_of_two() || asked % 250 == 0 {
+                eprintln!("probe1268 {asked} {:.1}", first.elapsed().as_secs_f32());
+            }
+        }
         match message {
             EmbedderMsg::Status(webview_id, status_text) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
