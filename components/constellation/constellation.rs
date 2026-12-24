@@ -8262,6 +8262,12 @@ where
                 .event_loop
                 .top_level_activated(new_pipeline_id, new_epoch);
         }
+        // The page says how far its load is, now that the first process takes it from it.
+        self.send_message_to_pipeline(
+            new_pipeline_id,
+            ScriptThreadMessage::ReportLoadStatus(new_pipeline_id),
+            "Report load status after closure",
+        );
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
         // This ensures that the document stops sending tree updates, since they will be
         // discarded in libservo anyway, and also ensures that when accessibility is

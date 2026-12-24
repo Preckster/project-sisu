@@ -2368,6 +2368,11 @@ impl ScriptThread {
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
+                    document.report_load_status_again();
+                }
+            },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
@@ -4314,10 +4319,7 @@ impl ScriptThread {
         // "complete" for the page before. The document is only initialized once enough of the
         // body has come, so say here already that a load is under way (issue #1112).
         if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders

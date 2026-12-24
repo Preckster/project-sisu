@@ -917,7 +917,7 @@ pub enum MediaSessionActionType {
 
 /// The status of the load in this `WebView`.
 #[repr(i32)]
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
 pub enum LoadStatus {
     /// The load has started, but the headers have not yet been parsed.
     Started,

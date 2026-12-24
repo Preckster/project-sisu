@@ -1028,10 +1028,7 @@ impl Window {
         document.notify_constellation_that_load_finished(true /* aborted */);
 
         if self.is_top_level() && was_loading {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Stopped,
-            ));
+            document.report_load_status(LoadStatus::Stopped);
         }
     }
 
