@@ -158,7 +158,7 @@ fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
     })
 }
 
-/// **Check 51, what a load of a content process holds.** The constellation hands the headers and
+/// **Check 52, what a load of a content process holds.** The constellation hands the headers and
 /// the crash report of a load to the process of the new page, which sends the headers to the
 /// server and shows the report in place of the page. The engine's script writes the type of a
 /// form's body, or of what a `javascript:` address gave, and nothing else; only the constellation
@@ -242,8 +242,8 @@ fn load_data(
 
 /// An iframe that a page makes or loads into. The pipeline of the parent is the sender's own, the
 /// web view that the iframe is in is the sender's, and the pipeline of the new page is a number
-/// that the process made (the namespace is the process's own). A new iframe's browsing context is
-/// made by the process as well; an old one's belongs to the constellation's check.
+/// that the process made (the namespace is the process's own) and has not used before. The same
+/// holds for a new iframe's browsing context; an old one's belongs to the constellation's check.
 fn iframe(
     record: &ProcessRecord,
     message: &'static str,
@@ -270,11 +270,29 @@ fn iframe(
             ),
         ));
     }
+    if !record.is_new_frame_page(load.info.new_pipeline_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made the new page {:?}, a number that it has used before",
+                load.info.new_pipeline_id
+            ),
+        ));
+    }
     if new_browsing_context && !record.made_browsing_context(load.info.browsing_context_id) {
         return Err(Refused::new(
             message,
             format!(
                 "it made the new iframe {:?}, which is not a number of its own",
+                load.info.browsing_context_id
+            ),
+        ));
+    }
+    if new_browsing_context && !record.is_new_frame(load.info.browsing_context_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made the new iframe {:?}, a number that it has used before",
                 load.info.browsing_context_id
             ),
         ));
@@ -1077,6 +1095,16 @@ fn rule_as(
                 &message
             {
                 record.note_history_address(*pipeline, url);
+            }
+            match &message.2 {
+                M::ScriptNewIFrame(load) => record.note_frame_page(
+                    load.info.new_pipeline_id,
+                    Some(load.info.browsing_context_id),
+                ),
+                M::ScriptLoadedURLInIFrame(load) => {
+                    record.note_frame_page(load.info.new_pipeline_id, None)
+                },
+                _ => {},
             }
             // A question is answered once.
             if let M::ScriptLoadedURLInIFrame(load) = &message.2 &&

@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What a request is judged by is the first process's to say (issue #1035, checks 45, 46 and 51 of
+//! What a request is judged by is the first process's to say (issue #1035, checks 45, 46 and 52 of
 //! `docs/design/process-broker.md`): the headers and the crash report of a load, the address of
 //! the tab's page, and whether the person's act led to a navigation.
 
@@ -122,12 +122,9 @@ fn iframe(world: &World, load: LoadData, new: bool) -> constellation::Message {
     let info = IFrameLoadInfoWithData {
         info: IFrameLoadInfo {
             parent_pipeline_id: world.page,
-            browsing_context_id: BrowsingContextId {
-                namespace_id: PipelineNamespaceId(OWN_NAMESPACE),
-                index: Index::new(2).expect("an index"),
-            },
+            browsing_context_id: BrowsingContextId::new(),
             webview_id: world.webview,
-            new_pipeline_id: pipeline(OWN_NAMESPACE, 3),
+            new_pipeline_id: PipelineId::new(),
             inherited_secure_context: None,
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),
@@ -170,7 +167,7 @@ fn loads(world: &World, load: &LoadData) -> Vec<(&'static str, constellation::Me
 }
 
 #[test]
-fn check_51_a_load_of_a_process_has_only_the_headers_of_a_form() {
+fn check_52_a_load_of_a_process_has_only_the_headers_of_a_form() {
     let world = world();
     for honest in [
         &[][..],
@@ -216,7 +213,7 @@ fn check_51_a_load_of_a_process_has_only_the_headers_of_a_form() {
 /// `window.open("javascript:'text'")`: the engine loads the text as the page, and says of it that
 /// it is HTML.
 #[test]
-fn check_51_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
+fn check_52_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
     let world = world();
     let html = mime::TEXT_HTML_UTF_8.as_ref();
     let mut of_the_address = load(&[("content-type", html)]);
@@ -240,7 +237,7 @@ fn check_51_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
 
 /// The text is the page, at the load's address and in the process of its site.
 #[test]
-fn check_51_what_a_javascript_address_gave_is_the_page_of_a_held_site_only() {
+fn check_52_what_a_javascript_address_gave_is_the_page_of_a_held_site_only() {
     let world = world();
     let html = mime::TEXT_HTML_UTF_8.as_ref();
     for with in [&[][..], &[("content-type", html)][..]] {
@@ -275,7 +272,7 @@ fn check_51_what_a_javascript_address_gave_is_the_page_of_a_held_site_only() {
 /// A `file:` address has no site, but the process of the new page holds a `file:` page from then
 /// on: the text there is the sender's own only if it holds one already.
 #[test]
-fn check_51_what_a_javascript_address_gave_is_a_file_page_of_a_process_with_one_only() {
+fn check_52_what_a_javascript_address_gave_is_a_file_page_of_a_process_with_one_only() {
     let world = world();
     let html = mime::TEXT_HTML_UTF_8.as_ref();
     let file = url("file:///home/person/secret.html");
@@ -313,7 +310,7 @@ fn check_51_what_a_javascript_address_gave_is_a_file_page_of_a_process_with_one_
 }
 
 #[test]
-fn check_51_and_46_only_the_newest_load_of_the_page_itself_counts() {
+fn check_52_and_46_only_the_newest_load_of_the_page_itself_counts() {
     let world = world();
     let window = headers(&[("x-window", "1")]);
     world.record.note_load(world.page, &window, true);
@@ -328,7 +325,7 @@ fn check_51_and_46_only_the_newest_load_of_the_page_itself_counts() {
 }
 
 #[test]
-fn check_51_a_load_of_a_process_has_no_crash_report() {
+fn check_52_a_load_of_a_process_has_no_crash_report() {
     let world = world();
     let mut crashed = load(&[]);
     crashed.crash = Some("Call 555 to repair your computer".to_owned());
@@ -437,7 +434,7 @@ fn navigate(with: &[(&str, &str)], load_has: &[(&str, &str)]) -> [Result<(), Str
 }
 
 #[test]
-fn check_51_a_navigation_has_the_headers_of_its_load() {
+fn check_52_a_navigation_has_the_headers_of_its_load() {
     let form = ("content-type", "text/plain");
     let window = ("referer", "https://window.example/");
     for (with, load_has) in [
@@ -488,7 +485,7 @@ fn check_51_a_navigation_has_the_headers_of_its_load() {
 }
 
 #[test]
-fn check_51_the_headers_of_one_load_are_not_another_pages() {
+fn check_52_the_headers_of_one_load_are_not_another_pages() {
     let world = world();
     world
         .record

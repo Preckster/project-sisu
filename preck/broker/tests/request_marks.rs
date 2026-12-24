@@ -309,7 +309,7 @@ fn check_43_a_header_that_a_page_may_write_goes_on() {
 }
 
 /// The window may give a load any header (`UrlRequest::headers`), and the page's process sends it
-/// with the navigation. The constellation says which ones the load has (check 51).
+/// with the navigation. The constellation says which ones the load has (check 52).
 #[test]
 fn check_43_a_navigation_keeps_the_headers_that_the_window_gave_it() {
     for header in ["Accept-Encoding", "Referer", "Sec-Fetch-Site"] {

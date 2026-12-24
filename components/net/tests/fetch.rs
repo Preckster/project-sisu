@@ -1971,9 +1971,9 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
 
 /// Keeps the body of a fetch, which a blob hands over only in pieces.
 #[derive(Default)]
-struct BodyCollector {
-    body: Vec<u8>,
-    done: Option<Sender<(Response, Vec<u8>)>>,
+pub(crate) struct BodyCollector {
+    pub(crate) body: Vec<u8>,
+    pub(crate) done: Option<Sender<(Response, Vec<u8>)>>,
 }
 
 impl FetchTaskTarget for BodyCollector {

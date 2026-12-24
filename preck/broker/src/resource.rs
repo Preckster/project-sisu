@@ -320,7 +320,7 @@ fn navigation_to_a_named_address(
     .asked_by_a_page_if(record.has_forgotten_names()))
 }
 
-/// **Check 51, the headers of a navigation.** A navigation has the headers of its load and the
+/// **Check 52, the headers of a navigation.** A navigation has the headers of its load and the
 /// two that the engine adds (`Accept`, `Accept-Language`, `components/script/navigation.rs`). The
 /// load is the constellation's to say ([`ProcessRecord::note_load`]): its headers are those of a
 /// form, or those that the window gave it. A header of another name, or another value of one of
@@ -786,7 +786,7 @@ fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
 ///   the process wrote would go out: another origin than the one that check 7 looked at, or a
 ///   cookie of its choice. A **navigation** may have them: the window can give a load any header
 ///   (`UrlRequest::headers`), and it is the page's process that sends it. Which headers a
-///   navigation has is check 51's ([`a_navigation_has_the_headers_of_its_load`]).
+///   navigation has is check 52's ([`a_navigation_has_the_headers_of_its_load`]).
 /// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
 ///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
 ///   method. A navigation may have neither: it is a `GET` or a `POST`.
@@ -869,7 +869,7 @@ fn nothing_that_the_first_process_says(
 ///   its body is `application/csp-report`. Any page can have the browser send one to any address.
 ///
 /// A navigation is never asked about, so its method is `GET`, `HEAD` or `POST`; its headers are
-/// check 51's. A request in mode `same-origin` does not leave its origin, and one in mode
+/// check 52's. A request in mode `same-origin` does not leave its origin, and one in mode
 /// `websocket` is a WebSocket's handshake (check 12), which needs no rule here: the network
 /// writes all of its headers itself (`create_handshake_request`) and never uses the method of
 /// the process.

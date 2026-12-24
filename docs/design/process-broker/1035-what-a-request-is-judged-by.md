@@ -4,13 +4,13 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Checks 45 to 47 and 51: what a request is judged by (#1035)
+# Checks 45 to 47 and 52: what a request is judged by (#1035)
 
 The table of checks and row F49 are in [the design](../process-broker.md).
 
 **What it was.** Check 43 left four things of a request to the content process's word (F49 (a) to (d)): the headers and the crash report of a load, the address of the page by which the content blocker judges a request, whether the person's act led to a navigation, and whether a preflight is made.
 
-**Refused, or written over.** A load or a navigation with what the engine does not write is refused (check 51), as in check 43. The engine writes the type of a form, and `text/html; charset=utf-8` on the load of what a `javascript:` address gave; the second passes only on a load that carries that text. Such a load is not fetched: the text is the page, at the load's address and in the process of that address's site. So a load with the text, with or without the header, is refused unless the address is of a site that the process holds (the engine writes the address of the document that the text replaces). A `file:` address has no site, and the process of such a page holds a `file:` page from then on (check 4): the load is refused unless the sender holds one already. The page's address and the person's act are written over (checks 45 and 46) and nothing is refused for them: an honest page does not always know the first (a frame whose page is in another process does not), and may be a moment late with the second.
+**Refused, or written over.** A load or a navigation with what the engine does not write is refused (check 52), as in check 43. The engine writes the type of a form, and `text/html; charset=utf-8` on the load of what a `javascript:` address gave; the second passes only on a load that carries that text. Such a load is not fetched: the text is the page, at the load's address and in the process of that address's site. So a load with the text, with or without the header, is refused unless the address is of a site that the process holds (the engine writes the address of the document that the text replaces). A `file:` address has no site, and the process of such a page holds a `file:` page from then on (check 4): the load is refused unless the sender holds one already. The page's address and the person's act are written over (checks 45 and 46) and nothing is refused for them: an honest page does not always know the first (a frame whose page is in another process does not), and may be a moment late with the second.
 
 **The page of a request.** It is the page of the tab that the request's page is in. A request whose page the constellation does not know yet (an iframe that the process has only just made a number for) has the page that the named tab shows. A request for which the first process knows no page (a service worker's) has none, and the window then goes by the tab's address, as before. A frame whose page is in another process had no page address before and now has one. A request keeps the address that was written into it: one that is still on its way when its tab is closed and the history is cleared is judged by that page, also a frame's, which one process then judges as of no known page (`preck/shell/tests/blocker_no_tab.rs`).
 
@@ -29,5 +29,5 @@ The table of checks and row F49 are in [the design](../process-broker.md).
 
 | Piece changed | Caught by |
 | --- | --- |
-| 51 mutants of checks 45 to 47 and 51 in the first process: each rule or condition of them taken out or loosened | the tests named `check_43_`, `check_45_` to `check_47_` and `check_51_` in `preck/broker`; all 51 are caught |
+| 51 mutants of checks 45 to 47 and 52 in the first process: each rule or condition of them taken out or loosened | the tests named `check_43_`, `check_45_` to `check_47_` and `check_52_` in `preck/broker`; all 51 are caught |
 | The constellation does not say the page of a pipeline | **nothing**: no test runs this wiring of the engine, and the window then goes by the tab's address, as before |

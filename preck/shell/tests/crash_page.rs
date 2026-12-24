@@ -45,7 +45,12 @@ fn answer(mut stream: TcpStream) {
             break;
         }
     }
-    let body = format!("<!doctype html><title>{title}</title><p>page {title}</p>");
+    // The script in the head shows that scripts run: after a reload of the crash page too
+    // (issue #1030).
+    let body = format!(
+        "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
+         <p>page {title}</p>"
+    );
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
@@ -101,14 +106,29 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Ends the content process `pid`. It may have ended by itself since it was listed: a process
+/// with no page left does so.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn end(pid: u32) {
-    let pid = pid.to_string();
+    let number = pid.to_string();
     let status = if cfg!(target_os = "windows") {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill")
+            .args(["/F", "/PID", &number])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid]).status()
+        Command::new("kill").args(["-KILL", &number]).status()
     };
-    assert!(status.expect("a program that ends a process").success());
+    if status.expect("a program that ends a process").success() {
+        return;
+    }
+    let started = Instant::now();
+    while content_processes(std::process::id()).contains(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the content process {pid} could not be ended"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn until(engine: &Engine, what: &str, done: impl Fn(&Engine) -> bool) {
@@ -212,6 +232,17 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "another page after a crash", |engine| {
         loaded(engine, 0, "fourth")
     });
+
+    // An empty page is not fetched, but the page for its crash is.
+    engine.load(Url::parse("about:blank").unwrap());
+    until(&engine, "an empty page", |engine| text(engine).is_empty());
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "the tab is told of the third crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for a crashed empty page", shown);
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program
