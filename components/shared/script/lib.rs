@@ -161,6 +161,8 @@ pub enum UpdatePipelineIdReason {
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum ScriptThreadMessage {
+    /// Whether no proxy is set, said again when that changes (XP12).
+    SetConnectionIsDirect(bool),
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.

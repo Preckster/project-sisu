@@ -6,8 +6,9 @@
 
 """A part's own store of compiled crates, kept as an artifact (issue #592, docs/checks.md, "The build cache").
 
-Usage: python3 etc/ci/build_store.py fetch linux-boa
+Usage: python3 etc/ci/build_store.py fetch linux-boa|linux-build|windows-boa
        python3 etc/ci/build_store.py prune linux|windows
+       python3 etc/ci/build_store.py handed-on linux|windows
        python3 etc/ci/build_store.py --self-test
 
 A push to `dev` uploads the folder of sccache as `store.tar` in the artifact `sccache-store-<store>`. `fetch`
@@ -17,7 +18,11 @@ artifact is never looked up by its name alone: only the runs that `trusted` acce
 
 `prune` deletes every store of a system that is older than the newest trusted one. It needs `actions: write`.
 
-Both need `gh`, `GH_TOKEN` and the `GITHUB_*` variables of the run.
+`handed-on` deletes what the jobs of this run handed to later jobs of it, once they have taken it: what each part
+added to the build cache, and on Windows, when PUBLISHED is `true`, the folder that the download was made from.
+It needs `actions: write` too.
+
+All need `gh`, `GH_TOKEN` and the `GITHUB_*` variables of the run.
 """
 
 import json
@@ -27,7 +32,7 @@ import subprocess
 import sys
 
 DEV = "dev"
-STORES = {"linux-boa": "build-linux.yml"}
+STORES = {"linux-boa": "build-linux.yml", "linux-build": "build-linux.yml", "windows-boa": "build-windows.yml"}
 # Seconds that one call of `gh` may take. It does not give up a stalled download by itself.
 GH_TIMEOUT = 300
 
@@ -95,7 +100,8 @@ def fetch(store: str, environment: dict[str, str], api=gh) -> bool:
         if code != 0:
             raise OSError(error.strip())
         os.makedirs(folder, exist_ok=True)
-        subprocess.run(["tar", "-xf", os.path.join(download, "store.tar"), "-C", folder], check=True)
+        # A relative name: GNU tar, which a Windows runner has, takes `D:` in an archive's name for a host.
+        subprocess.run(["tar", "-xf", "store.tar", "-C", os.path.abspath(folder)], cwd=download, check=True)
         return True
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"::warning::The store could not be had, so the part builds without it: {error}")
@@ -105,6 +111,37 @@ def fetch(store: str, environment: dict[str, str], api=gh) -> bool:
         return False
     finally:
         shutil.rmtree(download, ignore_errors=True)
+
+
+def delete(label: str, artifact: dict, repository: str, api) -> int:
+    """Delete one artifact. One that is gone already is no failure."""
+    code, _, error = api(["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"])
+    if code == 0:
+        print(f"{label}: deleted {artifact['id']} ({artifact['size_in_bytes']} bytes)")
+    elif "HTTP 404" not in error:
+        print(f"{label}: not deleted: {artifact['id']}: {error.strip()}")
+        return 1
+    return 0
+
+
+def handed_on(system: str, environment: dict[str, str], api=gh) -> int:
+    if environment.get("GITHUB_EVENT_NAME") != "push" or environment.get("GITHUB_REF") != f"refs/heads/{DEV}":
+        print("Not a push to dev: nothing is deleted.")
+        return 1
+    repository = environment["GITHUB_REPOSITORY"]
+    url = f"repos/{repository}/actions/runs/{environment['GITHUB_RUN_ID']}/artifacts?per_page=100"
+    try:
+        artifacts = ask(api, url)["artifacts"]
+    except (OSError, ValueError, KeyError) as error:
+        print(f"The artifacts of this run could not be listed, so nothing is deleted: {error}")
+        return 1
+    failed = 0
+    for artifact in artifacts:
+        name = artifact["name"]
+        staged = name == "windows-programs-staged" and system == "windows" and environment.get("PUBLISHED") == "true"
+        if name.startswith(f"sccache-added-{system}-") or staged:
+            failed |= delete(name, artifact, repository, api)
+    return failed
 
 
 def prune(system: str, environment: dict[str, str], api=gh) -> int:
@@ -129,14 +166,7 @@ def prune(system: str, environment: dict[str, str], api=gh) -> int:
             continue
         print(f"{store}: kept {kept['id']} ({kept['size_in_bytes']} bytes)")
         for artifact in older:
-            code, _, error = api(
-                ["api", "--method", "DELETE", f"repos/{repository}/actions/artifacts/{artifact['id']}"]
-            )
-            if code == 0:
-                print(f"{store}: deleted {artifact['id']} ({artifact['size_in_bytes']} bytes)")
-            elif "HTTP 404" not in error:
-                print(f"{store}: not deleted: {artifact['id']}: {error.strip()}")
-                failed = 1
+            failed |= delete(store, artifact, repository, api)
     return failed
 
 
@@ -157,14 +187,14 @@ def self_test() -> int:
         }
         return {**made, **changes}
 
-    def artifact(number: int, expired: bool = False) -> dict:
-        return {"id": number, "name": "sccache-store-linux-boa", "size_in_bytes": 1, "expired": expired}
+    def artifact(number: int, expired: bool = False, store: str = "linux-boa") -> dict:
+        return {"id": number, "name": artifact_name(store), "size_in_bytes": 1, "expired": expired}
 
     def api_of(runs, artifacts, calls, download_code=0, list_code=0, cut_off=False):
         def api(arguments):
             calls.append(arguments)
             if arguments[0] == "run":
-                folder = arguments[arguments.index("--dir") + 1]
+                folder = os.path.abspath(arguments[arguments.index("--dir") + 1])
                 os.makedirs(folder)
                 source = os.path.join(os.path.dirname(folder), "entry")
                 with open(source, "w") as file:
@@ -195,7 +225,9 @@ def self_test() -> int:
             if "/runs/" in url:
                 number = int(url.split("/runs/")[1].split("/")[0])
                 return 0, json.dumps({"artifacts": artifacts.get(number, [])}), ""
-            return 0, json.dumps({"artifacts": [a for found in artifacts.values() for a in found]}), ""
+            named = url.split("name=")[1].split("&")[0]
+            every = [a for found in artifacts.values() for a in found]
+            return 0, json.dumps({"artifacts": [a for a in every if a["name"] == named]}), ""
 
         return api
 
@@ -239,6 +271,24 @@ def self_test() -> int:
 
     expect("a cut-off store", fetched([run(1)], one, cut_off=True), (False, [], ["1"]))
 
+    # A Windows runner's temporary folder begins with `D:`, which GNU tar reads as a host.
+    with tempfile.TemporaryDirectory() as temporary:
+        before = os.getcwd()
+        os.chdir(temporary)
+        try:
+            os.mkdir("D:t")
+            environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": "D:t/sccache", "RUNNER_TEMP": "D:t"}
+            expect("a folder with a drive letter", fetch("linux-boa", environment, api_of([run(1)], one, [])), True)
+        finally:
+            os.chdir(before)
+
+    windows = {1: [artifact(10, store="windows-boa")]}
+    of_windows = run(1, path=".github/workflows/build-windows.yml")
+    with tempfile.TemporaryDirectory() as temporary:
+        environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": f"{temporary}/s", "RUNNER_TEMP": temporary}
+        found = fetch("windows-boa", environment, api_of([of_windows], windows, []))
+        expect("the Windows store", found, True)
+
     calls = []
     found = newest("linux-boa", repository, api_of([run(2, conclusion="cancelled"), run(1)], both, calls))
     asked = [c[-1].split("/runs/")[1].split("/")[0] for c in calls if "/runs/" in c[-1]]
@@ -267,17 +317,63 @@ def self_test() -> int:
         finally:
             os.environ["PATH"], GH_TIMEOUT = path, limit
 
-    def pruned(runs, artifacts, event="push", ref="refs/heads/dev"):
+    def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux"):
         environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
         calls = []
-        code = prune("linux", environment, api_of(runs, artifacts, calls))
+        code = prune(system, environment, api_of(runs, artifacts, calls))
         return code, [int(c[-1].rsplit("/", 1)[1]) for c in calls if "--method" in c]
 
     three = {1: [artifact(10)], 2: [artifact(20)], 3: [artifact(30)]}
     expect("the older stores go", pruned([run(2), run(1)], three), (0, [10]))
+    of_build = {
+        1: [artifact(10), artifact(11, store="linux-build")],
+        2: [artifact(20), artifact(21, store="linux-build")],
+    }
+    expect("the older stores of both Linux parts go", pruned([run(2), run(1)], of_build), (0, [10, 11]))
+    with tempfile.TemporaryDirectory() as temporary:
+        environment = {"GITHUB_REPOSITORY": repository, "SCCACHE_DIR": f"{temporary}/s", "RUNNER_TEMP": temporary}
+        calls = []
+        found = fetch("linux-build", environment, api_of([run(2)], of_build, calls))
+        asked = [c[c.index("--name") + 1] for c in calls if c[0] == "run"]
+        expect("the build part's store", (found, asked), (True, ["sccache-store-linux-build"]))
+    both_systems = {1: [artifact(10), artifact(11, store="windows-boa")], 2: [artifact(21, store="windows-boa")]}
+    of_windows = [run(number, path=".github/workflows/build-windows.yml") for number in (2, 1)]
+    expect("the older Windows stores go", pruned(of_windows, both_systems, system="windows"), (0, [11]))
+    calls = []
+    environment = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/dev", "GITHUB_REPOSITORY": repository}
+    prune("windows", environment, api_of(of_windows, both_systems, calls))
+    asked = {c[-1].split("/workflows/")[1].split("/")[0] for c in calls if "/workflows/" in c[-1]}
+    expect("a system's stores only", asked, {"build-windows.yml"})
     expect("no trusted store", pruned([run(2, event="pull_request")], three), (0, []))
     expect("prune for a pull request", pruned([run(2)], three, "pull_request"), (1, []))
     expect("prune for a push to main", pruned([run(2)], three, ref="refs/heads/main"), (1, []))
+
+    def cleared(system, published="true", event="push", ref="refs/heads/dev", list_code=0):
+        names = [
+            "sccache-added-linux-unit",
+            "sccache-added-windows-unit",
+            "windows-programs-staged",
+            "sccache-store-linux-boa",
+            "windows-test-build-0",
+        ]
+        of_run = {7: [{"id": n, "name": name, "size_in_bytes": 1} for n, name in enumerate(names)], 8: [artifact(80)]}
+        environment = {
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_REF": ref,
+            "GITHUB_REPOSITORY": repository,
+            "GITHUB_RUN_ID": "7",
+            "PUBLISHED": published,
+        }
+        calls = []
+        code = handed_on(system, environment, api_of([], of_run, calls, list_code=list_code))
+        return code, [names[int(c[-1].rsplit("/", 1)[1])] for c in calls if "--method" in c]
+
+    expect("handed on, Linux", cleared("linux"), (0, ["sccache-added-linux-unit"]))
+    expect("handed on, Windows", cleared("windows"), (0, ["sccache-added-windows-unit", "windows-programs-staged"]))
+    expect("no download was made", cleared("windows", "false"), (0, ["sccache-added-windows-unit"]))
+    expect("handed on for a pull request", cleared("linux", event="pull_request"), (1, []))
+    expect("handed on for a push to main", cleared("linux", ref="refs/heads/main"), (1, []))
+    expect("the run's list fails", cleared("linux", list_code=1), (1, []))
     return failed
 
 
@@ -290,8 +386,9 @@ def main() -> int:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"found={'true' if found else 'false'}\n")
         return 0
-    if len(arguments) == 2 and arguments[0] == "prune" and arguments[1] in ("linux", "windows"):
-        return prune(arguments[1], dict(os.environ))
+    if len(arguments) == 2 and arguments[0] in ("prune", "handed-on") and arguments[1] in ("linux", "windows"):
+        command = prune if arguments[0] == "prune" else handed_on
+        return command(arguments[1], dict(os.environ))
     print(__doc__)
     return 2
 
