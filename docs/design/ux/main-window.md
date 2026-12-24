@@ -76,7 +76,7 @@ The label "Use your location?" in the field; the question with an icon of its ki
 
 ![Sketch 5. A new tab: the address field has the keyboard, and the page has Your sites, a dashed tile with a plus sign, and the line that counts what was blocked.](main-window/05-new-tab.png)
 
-The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests on 37 sites." and "Counted on this computer. Never sent anywhere." Built by #552.
+The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests." and "Counted on this computer. Never sent anywhere." Built by #552. The picture also says "on 37 sites", which is left out: counting each site once over several days would need its name to be kept. The tile waits for pinning.
 
 ### 6. The menu
 

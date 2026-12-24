@@ -2259,6 +2259,7 @@ impl ScriptThread {
                 self.handle_css_error_reporting(pipeline_id, filename, line, column, msg)
             },
             ScriptThreadMessage::Reload(pipeline_id) => self.handle_reload(cx, pipeline_id),
+            ScriptThreadMessage::Stop(pipeline_id) => self.handle_stop(cx, pipeline_id),
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
@@ -5070,6 +5071,26 @@ impl ScriptThread {
                 ))
                 .unwrap();
         }
+    }
+
+    /// The person asked to stop the page: what `window.stop()` does.
+    /// <https://html.spec.whatwg.org/multipage/#nav-stop>
+    fn handle_stop(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+            return;
+        };
+        window.stop_loading(cx);
+        let webview_id = window.webview_id();
+        // A reload that was stopped before its document arrived leaves a page that was loaded
+        // long ago, so `stop_loading` says nothing. The embedder ignores this for a page that
+        // it already takes to be complete. A frame says nothing of the page's load.
+        if window.is_top_level() {
+            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                webview_id,
+                LoadStatus::Stopped,
+            ));
+        }
+        window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
