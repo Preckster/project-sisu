@@ -174,3 +174,24 @@ impl<M> Widget<M, Theme, Renderer> for Probed<'_, M> {
             .overlay(tree, layout, renderer, viewport, translation)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_changed_window_is_a_picture_and_one_in_four_is_timed() {
+        let mut drawn = Drawn::default();
+        let mut timed = Vec::new();
+        for picture in 0..9 {
+            drawn.changes += 1;
+            drawn.draw(Instant::now());
+            timed.extend(drawn.timed.take().map(|_| picture));
+            // Drawn again as it was.
+            drawn.draw(Instant::now());
+        }
+        assert_eq!(drawn.pictures.len(), 9);
+        assert_eq!(timed, [0, 4, 8]);
+        assert!(drawn.timed.is_none());
+    }
+}
