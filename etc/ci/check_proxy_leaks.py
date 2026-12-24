@@ -53,6 +53,9 @@ class Row:
 
 PRECONNECT_WHY = "the engine does nothing for it (M11 of the design)"
 ONION_WHY = "an .onion name is never given to the system's resolver (XP8)"
+# Both are a TODO in the engine. When it comes to fetch them, the test fails here and the row is to be turned on.
+SVG_IMAGE_WHY = "the engine does not fetch the image of an SVG <image>"
+OBJECT_WHY = "the engine does not fetch the data of an <object>"
 ROWS = [
     Row("page.invalid", looked_up=False, why="the control maps the page's name to the local server (HOST_FILE)"),
     # Elements.
@@ -64,8 +67,8 @@ ROWS = [
     Row("background.invalid"),
     Row("font.invalid"),
     Row("image.invalid"),
-    Row("svg-image.invalid"),
-    Row("object.invalid"),
+    Row("svg-image.invalid", looked_up=False, asked=False, why=SVG_IMAGE_WHY),
+    Row("object.invalid", looked_up=False, asked=False, why=OBJECT_WHY),
     Row("video.invalid"),
     Row("audio.invalid"),
     Row("poster.invalid"),
@@ -140,11 +143,21 @@ p { font-family: far; }
 <video muted autoplay src="http://video.invalid/a.webm"></video>
 <audio muted autoplay src="http://audio.invalid/a.ogg"></audio>
 <video poster="http://poster.invalid/a.png"></video>
-<video muted autoplay><track default src="http://track.invalid/a.vtt"></video>
 <video id=hls muted autoplay></video>
 <iframe name=target></iframe>
 <form id=form method=post action="http://form.invalid/a" target=target><input name=a value=b></form>
 <script>
+// A track is fetched only when its mode is on and it has a media element as its parent, and from another origin
+// only when that element has `crossorigin`.
+step('track', () => {
+  const video = document.createElement('video');
+  video.crossOrigin = 'anonymous';
+  const track = document.createElement('track');
+  track.src = 'http://track.invalid/a.vtt';
+  video.append(track);
+  document.body.append(video);
+  track.track.mode = 'hidden';
+});
 step('form', () => document.getElementById('form').submit());
 step('fetch', () => fetch('http://fetch.invalid/a', {mode: 'no-cors'}));
 step('secure', () => fetch('https://secure.invalid/a', {mode: 'no-cors'}));
