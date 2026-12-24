@@ -90,8 +90,8 @@ impl<Tab: PartialEq> ClosedTabs<Tab> {
         self.closed.retain(|closed| !gone(&closed.page));
     }
 
-    /// The addresses that are remembered, the oldest first.
-    #[cfg(test)]
+    /// The addresses that are remembered, the oldest first. Only the window's tests ask.
+    #[cfg(all(test, feature = "window"))]
     pub(crate) fn pages(&self) -> Vec<&str> {
         self.closed
             .iter()
