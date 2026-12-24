@@ -60,23 +60,26 @@ ours() {
     done
 }
 
-# The peaks of the content processes, five times a second.
+# The peaks of the content processes, five times a second. The samples go to a file that peaks()
+# reads: an awk at the end of a pipe may hold its input until the stream ends (mawk does), and
+# would have written nothing when it is ended.
+: > "${work}/samples"
 (
     while true; do
         for pid in $(ours '[-]-content-process'); do
-            awk '/^(VmPeak|VmHWM):/ { print $1, $2 } /^Threads:/ { print $1, $2 }' \
-                "/proc/${pid}/status" 2> /dev/null || true
+            awk '/^(VmPeak|VmHWM|Threads):/ { print $1, $2 }' "/proc/${pid}/status" \
+                >> "${work}/samples" 2> /dev/null || true
         done
         sleep 0.2
     done
-) | awk -v out="${results}/peaks.txt" '
-    $2 + 0 > most[$1] + 0 {
-        most[$1] = $2
-        printf "" > out
-        for (name in most) print name, most[name] > out
-        close(out)
-    }' &
+) &
 sampler=$!
+
+# peaks: the highest value of each of the three so far.
+peaks() {
+    awk '$2 + 0 > most[$1] + 0 { most[$1] = $2 } END { for (name in most) print name, most[name] }' \
+        "${work}/samples" > "${results}/peaks.txt"
+}
 
 # calls LOG...: for each kind of process and call, the number of processes that made it.
 calls() {
@@ -93,6 +96,7 @@ for mode in unlisted all; do
     calls "${work}/smoke-${mode}.log" > "${results}/smoke-${mode}.tsv"
     echo "- smoke test, \`${mode}\`: exit status ${status}" >> "${results}/summary.md"
     grep -aE '^(ok|FAIL) ' "${work}/smoke-${mode}.log" | sed 's/^/    /' >> "${results}/summary.md" || true
+    peaks
 done
 
 # The directories that reach furthest into the engine come first: a run that is out of time leaves
@@ -128,9 +132,11 @@ for directory in "${directories[@]}"; do
     # Kept as they come, for a run that is ended from outside.
     cat "${work}"/*.wpt-log > "${work}/wpt.all"
     calls "${work}/wpt.all" > "${results}/wpt-unlisted.tsv"
+    peaks
 done
 
 kill "${sampler}" 2> /dev/null || true
+peaks
 
 { grep -ahoE 'preck-lockdown: [a-z]+ process [0-9]+: [a-z0-9_]+[( ][^"\\]*' "${work}"/*.log "${work}"/*.wpt-log || true; } |
     { grep -v 'open, socket and exec' || true; } |
