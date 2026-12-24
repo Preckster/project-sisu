@@ -2681,7 +2681,9 @@ fn test_a_new_address_is_not_reported_as_completely_loaded() {
     webview.load(next.clone());
     slow.wait_for_requests(&servo_test, "/b", 1);
     slow.answer_headers("/b", body.len());
-    spin_for(&servo_test, "the new address", || webview.url().as_ref() == Some(&next));
+    spin_for(&servo_test, "the new address", || {
+        webview.url().as_ref() == Some(&next)
+    });
     assert_eq!(webview.load_status(), LoadStatus::Started);
 
     slow.send_body("/b", body);
