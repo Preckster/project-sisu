@@ -22,7 +22,7 @@ use js::jsapi::{
     JSScript, ModuleType, SetFunctionNativeReserved,
 };
 #[cfg(feature = "spidermonkey")]
-use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
+use js::jsval::{JSVal, PrivateValue, UndefinedValue};
 use js::realm::CurrentRealm;
 use js::rust::Handle;
 #[cfg(feature = "spidermonkey")]
@@ -40,6 +40,8 @@ use net_traits::request::{Destination, RequestClient};
 use script_bindings::cell::DomRefCell;
 #[cfg(feature = "spidermonkey")]
 use script_bindings::inheritance::Castable;
+#[cfg(feature = "spidermonkey")]
+use script_bindings::js::{check_finished_module_load, settle_with_module_namespace};
 #[cfg(feature = "spidermonkey")]
 use script_bindings::settings_stack::run_a_callback;
 
@@ -300,6 +302,20 @@ pub(crate) fn load_requested_modules(
     }
 }
 
+/// `FinishLoadingImportedModule` with a throw completion: `error`.
+#[cfg(feature = "spidermonkey")]
+fn fail_with_error(cx: &mut JSContext, payload: Handle<JSVal>, error: Handle<JSVal>) {
+    let finished = unsafe { FinishLoadingImportedModuleFailed(cx, payload, error) };
+    check_finished_module_load(cx, finished);
+}
+
+/// `FinishLoadingImportedModule` with a throw completion: the pending exception.
+#[cfg(feature = "spidermonkey")]
+fn fail_with_pending_exception(cx: &mut JSContext, payload: Handle<JSVal>) {
+    let finished = unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+    check_finished_module_load(cx, finished);
+}
+
 /// <https://tc39.es/ecma262/#sec-FinishLoadingImportedModule>
 #[cfg(feature = "spidermonkey")]
 fn finish_loading_imported_module(
@@ -313,10 +329,17 @@ fn finish_loading_imported_module(
     let is_promise = unsafe { IsPromiseObject(object.handle()) };
 
     if is_promise {
-        unsafe {
+        let finished = unsafe {
             FinishLoadingDynamicImportedModule(cx, referrer, module_request, payload, module_record)
         };
+        if !finished {
+            return check_finished_module_load(cx, finished);
+        }
         let promise = Promise::new_with_js_promise(cx, object.handle());
+        // The engine can have rejected the promise itself and still answer true.
+        if !promise.is_pending() {
+            return;
+        }
         return continue_dynamic_import(cx, promise, ModuleObject::new(module_record));
     }
 
@@ -341,14 +364,15 @@ fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, mod
     rooted!(&in(*realm) let mut promise_obj = ptr::null_mut::<JSObject>());
 
     // Step 3. Let loadPromise be module.LoadRequestedModules().
-    unsafe {
+    // False only when out of memory, with no promise to go on with.
+    assert!(unsafe {
         LoadRequestedModules1(
             realm,
             module.handle(),
             host_defined.handle(),
             promise_obj.handle_mut(),
         )
-    };
+    });
 
     let load_promise = Promise::new_with_js_promise(realm, promise_obj.handle());
 
@@ -402,11 +426,11 @@ fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, mod
                 task!(on_fulfilled: |cx, fulfilled_promise: RootedPromise, module: ModuleObject| {
 
                     // i. Let namespace be GetModuleNamespace(module).
-                    rooted!(&in(cx) let rval = unsafe { GetModuleNamespace(cx, module.handle()) });
-                    rooted!(&in(cx) let namespace = ObjectValue(rval.get()));
+                    let namespace = unsafe { GetModuleNamespace(cx, module.handle()) };
 
                     // ii. Perform ! Call(promiseCapability.[[Resolve]], undefined, « namespace »).
-                    fulfilled_promise.resolve(cx, namespace.handle());
+                    // The engine can answer with no namespace: then the promise is rejected.
+                    settle_with_module_namespace(cx, namespace, fulfilled_promise.promise_obj());
 
                     // iii. Return NormalCompletion(undefined).
             })));
@@ -464,7 +488,7 @@ pub(crate) fn host_load_imported_module(
     {
         // Step 2.1. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, ThrowCompletion(a new TypeError)).
         throw_type_error(cx, c"Dynamic import is not supported in this scope");
-        unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+        fail_with_pending_exception(cx, payload);
 
         // Step 2.2. Return.
         return;
@@ -521,7 +545,7 @@ pub(crate) fn host_load_imported_module(
         // Note: ErrorToRethrow is retrieved inside the rejection handler of loadingPromise.
 
         // Step 7.1.5.3. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, ThrowCompletion(error)).
-        unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+        fail_with_pending_exception(cx, payload);
 
         // Step 7.1.5.4. Return.
         return;
@@ -541,7 +565,7 @@ pub(crate) fn host_load_imported_module(
         // Note: ErrorToRethrow is retrieved inside the rejection handler of loadingPromise.
 
         // Step 9.2. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, ThrowCompletion(resolutionError)).
-        unsafe { FinishLoadingImportedModuleFailedWithPendingException(cx, payload) };
+        fail_with_pending_exception(cx, payload);
 
         // Step 9.3. Return.
         return;
@@ -586,24 +610,13 @@ pub(crate) fn host_load_imported_module(
                 None => {
                     if is_dynamic_import {
                         throw_type_error(cx, c"Module fetching failed");
-                        unsafe {
-                            FinishLoadingImportedModuleFailedWithPendingException(
-                                cx,
-                                request.payload.handle(),
-                            )
-                        };
+                        fail_with_pending_exception(cx, request.payload.handle());
                     } else {
                         // A null moduleScript means that a network error was encountered, and
                         // state.[[ErrorToRethrow]] isn't set, so pass an undefined value.
                         // See rejection handler of loadingPromise.
                         rooted!(&in(cx) let error = UndefinedValue());
-                        unsafe {
-                            FinishLoadingImportedModuleFailed(
-                                cx,
-                                request.payload.handle(),
-                                error.handle(),
-                            )
-                        };
+                        fail_with_error(cx, request.payload.handle(), error.handle());
                     }
                 },
                 Some(module_tree) => {
@@ -616,13 +629,7 @@ pub(crate) fn host_load_imported_module(
 
                         // Step 3.2. Set completion to ThrowCompletion(parseError).
                         // Step 5. Perform FinishLoadingImportedModule(referrer, moduleRequest, payload, completion).
-                        unsafe {
-                            FinishLoadingImportedModuleFailed(
-                                cx,
-                                request.payload.handle(),
-                                parse_error.handle(),
-                            )
-                        };
+                        fail_with_error(cx, request.payload.handle(), parse_error.handle());
                     } else {
                         // Step 4. Otherwise, set completion to NormalCompletion(moduleScript's record).
                         let completion = module_tree.record().unwrap();
