@@ -130,7 +130,9 @@ fn test_an_honest_page_keeps_its_text_in_several_processes() {
     assert_text_is_drawn(&servo_test, &first, 4_000, "the first tab");
     let second = open();
     assert_text_is_drawn(&servo_test, &second, 4_000, "a second tab of the site");
+    // Loaded again after the zoom: without that the picture stays at the old size in this mode.
     second.set_page_zoom(2.0);
+    second.reload();
     assert_text_is_drawn(&servo_test, &second, 16_000, "zoomed");
 
     assert_eq!(trail::refusals(), Vec::<String>::new());

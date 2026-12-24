@@ -14,4 +14,15 @@ A text item of a display list names a font instance, by a key. The keys of a win
 
 **What the gate does.** `Gate:paint` reads the items of every list for the embedded pages already ([#958](958-embedded-pages.md)); in the same pass it takes out each text item whose instance is not in the set, with its glyphs, and passes the rest of the list on. The process is counted one refusal for the list, however many items it lost. The key of no font, which a refused request is answered with, is let through: it draws nothing.
 
+**Cost.** The window's thread does nothing new. From the sender to the window's thread, median of 300 lists, one release run of the `figures` test (`preck/broker/tests/display_list.rs`) before and after, on a shared machine (lists without text moved by -11% to +20% between the two runs, so small differences are noise). Each piece of text has 40 glyphs.
+
+| Pieces of text | Before | After |
+|---|---|---|
+| 100 | 0.07 ms | 0.06 ms |
+| 1,000 | 0.38 ms | 0.35 ms |
+| 10,000 | 3.94 ms | 4.23 ms |
+| 1,000, all with an instance not given (taken out; before, passed on) | 0.38 ms | 0.95 ms |
+
+Taking text out costs about half a microsecond a piece, and only a list that no honest page sends pays it.
+
 Tests: `check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process` and `check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_asked_for` (`preck/broker/tests/display_list.rs`); honest pages (a web font, a font in a worker, one site in two tabs, zoom) in `components/servo/tests/multiprocess/text_of_its_own.rs`.
