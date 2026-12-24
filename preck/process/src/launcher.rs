@@ -135,7 +135,7 @@ impl Launcher {
         payload: P,
     ) -> Result<ChildProcess, StartError> {
         // The media process has a lockdown on Linux only, and is not started anywhere else
-        // (`docs/design/process-broker.md`, section 8.3).
+        // (`docs/design/process-broker/454-media-process.md`, section 8.3).
         let has_media = cfg!(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")

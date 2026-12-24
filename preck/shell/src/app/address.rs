@@ -67,6 +67,14 @@ impl App {
         }
     }
 
+    /// The address of what is loading: the page that is waited for, or the page on screen.
+    fn loading_address(&self) -> String {
+        self.engine
+            .as_ref()
+            .and_then(Engine::pending_url)
+            .unwrap_or_else(|| self.page_address())
+    }
+
     /// What the panel over the page says, if it is shown.
     pub(super) fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
@@ -87,8 +95,9 @@ impl App {
             Some(notice.clone())
         } else if let Some(said) = &self.downloads_said {
             Some(said.clone())
-        } else if tab.content == Content::Web &&
-            let Some(said) = self.load.said(&self.page_address())
+        } else if (tab.content == Content::Web ||
+            (self.load == Load::Stopped && matches!(tab.content, Content::Start(_)))) &&
+            let Some(said) = self.load.said(&self.loading_address())
         {
             // NG3: "Loading example.org" when a load starts and "Page loaded" when it ends.
             Some(said)

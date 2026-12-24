@@ -4,8 +4,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011 and #1012). The Boa
-build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011, #1012 and #1040). The
+Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
@@ -21,7 +21,12 @@ import threading
 from pathlib import Path
 
 # The page, the tag of its lines and how many of them say PASS.
-PAGES = [("index.html", "W625", 81), ("named.html", "W632", 39), ("prototypes.html", "W1011", 18)]
+PAGES = [
+    ("index.html", "W625", 81),
+    ("named.html", "W632", 39),
+    ("prototypes.html", "W1011", 18),
+    ("caches.html", "W1040", 7),
+]
 TIMEOUT = 240
 
 

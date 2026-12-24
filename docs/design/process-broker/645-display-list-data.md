@@ -18,9 +18,8 @@ The tests of `preck/broker/tests/display_list.rs`. The content process in them i
 | the data is waited for with no limit | `a_display_list_without_its_data_does_not_stop_the_window` |
 | a content process may send `DisplayListReceived` | `a_content_process_may_not_send_what_the_first_process_makes` |
 | a list that does not arrive is not counted as a refusal | the two tests of the first row that name the missing part |
-| no bound on what waits with channels | `only_so_many_display_lists_of_a_process_wait`, `requests_for_font_keys_that_wait_count_with_the_display_lists`, `requests_for_image_keys_that_wait_count_with_the_display_lists` |
+| no bound on what waits with channels | `only_so_many_display_lists_of_a_process_wait`, `requests_for_image_keys_that_wait_count_with_the_display_lists` |
 | what the thread has read is not uncounted | `a_thousand_display_lists_in_a_row_are_all_painted` |
-| requests for font keys are not counted | `requests_for_font_keys_that_wait_count_with_the_display_lists` |
 | requests for image keys are not counted | `requests_for_image_keys_that_wait_count_with_the_display_lists` |
 | the pipeline that the information names is not checked | `a_display_list_for_another_processes_page_is_refused` |
 | `rule` runs behind the queue of the process's thread | `a_refused_message_does_not_wait_behind_a_silent_display_list` |

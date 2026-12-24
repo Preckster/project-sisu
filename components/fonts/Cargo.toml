@@ -80,6 +80,8 @@ dwrote = { workspace = true }
 winapi = { workspace = true }
 
 [dev-dependencies]
+# `font_file_gone.rs` runs the font service as with several processes.
+servo-base = { workspace = true, features = ["multiprocess"] }
 servo-fonts = { path = "." }
 
 [lints]
