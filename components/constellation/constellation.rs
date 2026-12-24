@@ -4347,7 +4347,8 @@ where
     }
 
     /// Ends the script threads that only hold pages of a web view that the embedder closes, also one that
-    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. A
+    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. The
+    /// hang monitor waits a few seconds first, so that the last handlers of a healthy page run. A
     /// thread that also holds a page of another web view goes on. A page that closes itself with
     /// `window.close()` does not come here, because its script is to run on to its end.
     fn stop_event_loops_of_closing_webview(&mut self, webview_id: WebViewId) {

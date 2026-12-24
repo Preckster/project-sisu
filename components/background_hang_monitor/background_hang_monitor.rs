@@ -10,13 +10,17 @@ use background_hang_monitor_api::{
     BackgroundHangMonitorExitSignal, BackgroundHangMonitorRegister, HangAlert, HangAnnotation,
     MonitoredComponentId,
 };
-use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
+use crossbeam_channel::{Receiver, Sender, after, at, never, select, unbounded};
 use log::{error, warn};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use servo_base::generic_channel::{GenericReceiver, GenericSender, RoutedReceiver};
 
 use crate::SamplerImpl;
 use crate::sampler::Sampler;
+
+/// How long a component that was told to exit with `ExitComponent` has to end by itself, before it is
+/// signalled. A page whose tab is closed runs its last handlers (`pagehide`, `unload`) in this time.
+pub const EXIT_COMPONENT_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct HangMonitorRegister {
@@ -178,8 +182,8 @@ struct BackgroundHangMonitorWorker {
     control_port: Option<RoutedReceiver<BackgroundHangMonitorControlMsg>>,
     monitoring_enabled: bool,
     shutting_down: bool,
-    /// Components that were told to exit before they registered.
-    exiting_components: FxHashSet<MonitoredComponentId>,
+    /// Components that were told to exit, and when each is signalled if it is still there.
+    exiting_components: FxHashMap<MonitoredComponentId, Instant>,
 }
 
 type MonitoredComponentSender = Sender<(MonitoredComponentId, MonitoredComponentMsg)>;
@@ -212,6 +216,15 @@ impl BackgroundHangMonitorWorker {
             never()
         };
 
+        // Wakes us for the first component that is due. One that has not registered yet is looked at when it does.
+        let exit_due = self
+            .exiting_components
+            .iter()
+            .filter(|(id, _)| self.monitored_components.contains_key(id))
+            .map(|(_, due)| *due)
+            .min()
+            .map_or_else(never, at);
+
         // Helper enum to collect messages from different ports depending
         // on the BHM state.
         enum BhmMessage {
@@ -243,6 +256,7 @@ impl BackgroundHangMonitorWorker {
                     }
                 }
                 recv(tick) -> _ => BhmMessage::Tick,
+                recv(exit_due) -> _ => BhmMessage::Tick,
             }
         } else {
             // control_port is already disconnected, just wait on port and tick
@@ -254,6 +268,7 @@ impl BackgroundHangMonitorWorker {
                     }
                 },
                 recv(tick) -> _ => BhmMessage::Tick,
+                recv(exit_due) -> _ => BhmMessage::Tick,
             }
         };
 
@@ -275,13 +290,9 @@ impl BackgroundHangMonitorWorker {
                 self.shutting_down = true;
             },
             BhmMessage::ExitComponent(component_id) => {
-                match self.monitored_components.get(&component_id) {
-                    Some(component) => component.exit_signal.signal_to_exit(),
-                    // Its thread has not registered it yet.
-                    None => {
-                        self.exiting_components.insert(component_id);
-                    },
-                }
+                self.exiting_components
+                    .entry(component_id)
+                    .or_insert_with(|| Instant::now() + EXIT_COMPONENT_WAIT);
             },
             BhmMessage::ControlError(e) => {
                 warn!("BackgroundHangMonitorWorker control message deserialization error: {e}");
@@ -313,9 +324,26 @@ impl BackgroundHangMonitorWorker {
             },
         }
 
+        self.signal_due_components();
         self.perform_a_hang_monitor_checkpoint();
 
         true
+    }
+
+    /// Signals the components that were told to exit, have had their time and are still registered.
+    fn signal_due_components(&mut self) {
+        let now = Instant::now();
+        let components = &self.monitored_components;
+        self.exiting_components.retain(|id, due| {
+            let Some(component) = components.get(id) else {
+                return true;
+            };
+            if *due > now {
+                return true;
+            }
+            component.exit_signal.signal_to_exit();
+            false
+        });
     }
 
     fn handle_msg(&mut self, msg: (MonitoredComponentId, MonitoredComponentMsg)) {
@@ -334,7 +362,7 @@ impl BackgroundHangMonitorWorker {
                 // propagate it to the component,
                 // and register it(the component will unregister itself
                 // as part of handling the exit).
-                if self.exiting_components.remove(&component_id) || self.shutting_down {
+                if self.shutting_down {
                     exit_signal.signal_to_exit();
                 }
 
@@ -363,6 +391,8 @@ impl BackgroundHangMonitorWorker {
                 self.monitored_components
                     .remove_entry(&component_id)
                     .expect("Received Unregister for an unknown component");
+                // It ended by itself.
+                self.exiting_components.remove(&component_id);
             },
             (component_id, MonitoredComponentMsg::NotifyActivity(annotation)) => {
                 let component = self

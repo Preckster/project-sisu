@@ -13,9 +13,9 @@ use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorExitSignal, HangAlert, HangAnnotation,
     MonitoredComponentId, MonitoredComponentType, ScriptHangAnnotation,
 };
-use servo_background_hang_monitor::HangMonitorRegister;
+use servo_background_hang_monitor::{EXIT_COMPONENT_WAIT, HangMonitorRegister};
 use servo_base::generic_channel;
-use servo_base::id::TEST_SCRIPT_EVENT_LOOP_ID;
+use servo_base::id::{ScriptEventLoopId, TEST_SCRIPT_EVENT_LOOP_ID};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -189,7 +189,7 @@ fn test_hang_monitoring_unregister() {
 // <https://github.com/servo/servo/issues/27191>.
 #[test]
 fn test_hang_monitoring_exit_signal1() {
-    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
+    test_hang_monitoring_exit_signal_inner(|e1, e2| {
         e1();
         thread::sleep(Duration::from_millis(100));
         e2();
@@ -198,7 +198,7 @@ fn test_hang_monitoring_exit_signal1() {
 
 #[test]
 fn test_hang_monitoring_exit_signal2() {
-    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
+    test_hang_monitoring_exit_signal_inner(|e1, e2| {
         e1();
         e2();
     });
@@ -206,7 +206,7 @@ fn test_hang_monitoring_exit_signal2() {
 
 #[test]
 fn test_hang_monitoring_exit_signal3() {
-    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
+    test_hang_monitoring_exit_signal_inner(|e1, e2| {
         e2();
         e1();
     });
@@ -214,17 +214,14 @@ fn test_hang_monitoring_exit_signal3() {
 
 #[test]
 fn test_hang_monitoring_exit_signal4() {
-    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
+    test_hang_monitoring_exit_signal_inner(|e1, e2| {
         e2();
         thread::sleep(Duration::from_millis(100));
         e1();
     });
 }
 
-fn test_hang_monitoring_exit_signal_inner(
-    message: BackgroundHangMonitorControlMsg,
-    op_order: fn(&mut dyn FnMut(), &mut dyn FnMut()),
-) {
+fn test_hang_monitoring_exit_signal_inner(op_order: fn(&mut dyn FnMut(), &mut dyn FnMut())) {
     let _lock = SERIAL.lock().unwrap();
 
     let (background_hang_monitor_ipc_sender, _background_hang_monitor_receiver) =
@@ -267,7 +264,9 @@ fn test_hang_monitoring_exit_signal_inner(
         },
         &mut || {
             // Send the exit message.
-            control_sender.send(message.clone()).unwrap();
+            control_sender
+                .send(BackgroundHangMonitorControlMsg::Exit)
+                .unwrap();
         },
     );
 
@@ -284,24 +283,73 @@ fn test_hang_monitoring_exit_signal_inner(
         .expect("Failed to join on the BHM worker thread");
 }
 
-/// One component is told to exit, after it registered and before it did (issue #855).
+/// One component is told to exit (issue #855): it is signalled after a wait, also if it registers only after
+/// the message, and not at all if it ends by itself in that time.
 #[test]
 fn test_hang_monitoring_exit_component() {
-    let id = || MonitoredComponentId(TEST_SCRIPT_EVENT_LOOP_ID, MonitoredComponentType::Script);
-    test_hang_monitoring_exit_signal_inner(
-        BackgroundHangMonitorControlMsg::ExitComponent(id()),
-        |register, send| {
-            register();
-            thread::sleep(Duration::from_millis(100));
-            send();
-        },
+    let _lock = SERIAL.lock().unwrap();
+
+    struct BHMExitSignal(Arc<AtomicBool>);
+
+    impl BackgroundHangMonitorExitSignal for BHMExitSignal {
+        fn signal_to_exit(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let (alert_sender, _alert_receiver) = generic_channel::channel().expect("ipc channel failure");
+    let (control_sender, control_receiver) =
+        generic_channel::channel().expect("ipc channel failure");
+    // Without active monitoring, so that only the wait itself wakes the monitor.
+    let (register, join_handle) = HangMonitorRegister::init(alert_sender, control_receiver, false);
+
+    let id = || MonitoredComponentId(ScriptEventLoopId::new(), MonitoredComponentType::Script);
+    let component = |id: &MonitoredComponentId| {
+        let signalled = Arc::new(AtomicBool::new(false));
+        let component = register.register_component(
+            id.clone(),
+            Duration::from_millis(10),
+            Duration::from_millis(1000),
+            Box::new(BHMExitSignal(signalled.clone())),
+        );
+        (component, signalled)
+    };
+    let exit = |id: &MonitoredComponentId| {
+        control_sender
+            .send(BackgroundHangMonitorControlMsg::ExitComponent(id.clone()))
+            .unwrap();
+    };
+
+    let (hanging_id, ending_id, late_id) = (id(), id(), id());
+    let (hanging, hanging_signalled) = component(&hanging_id);
+    let (ending, ending_signalled) = component(&ending_id);
+    exit(&hanging_id);
+    exit(&ending_id);
+    exit(&late_id);
+    // A fixed time, so that a wait that is too short shows here.
+    thread::sleep(Duration::from_secs(1));
+    let (late, late_signalled) = component(&late_id);
+    assert!(
+        !hanging_signalled.load(Ordering::SeqCst),
+        "signalled without a wait"
     );
-    test_hang_monitoring_exit_signal_inner(
-        BackgroundHangMonitorControlMsg::ExitComponent(id()),
-        |register, send| {
-            send();
-            thread::sleep(Duration::from_millis(100));
-            register();
-        },
-    );
+
+    // One ends by itself. A new one of the same name shows that nothing is left of the message.
+    ending.unregister();
+    let (again, again_signalled) = component(&ending_id);
+
+    thread::sleep(EXIT_COMPONENT_WAIT);
+    assert!(hanging_signalled.load(Ordering::SeqCst));
+    assert!(late_signalled.load(Ordering::SeqCst));
+    assert!(!ending_signalled.load(Ordering::SeqCst));
+    assert!(!again_signalled.load(Ordering::SeqCst));
+
+    for component in [hanging, late, again] {
+        component.unregister();
+    }
+    drop(ending);
+    drop(register);
+    join_handle
+        .join()
+        .expect("Failed to join on the BHM worker thread");
 }

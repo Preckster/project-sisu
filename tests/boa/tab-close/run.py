@@ -9,9 +9,12 @@
     python3 tests/boa/tab-close/run.py target/debug/servoshell
     python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
 
-The script is in a tab of its own, on an origin of its own, and is driven through WebDriver. That it runs, and that
-it has ended, is read from the processor time of the program: the script ends without running its `finally`, so it
-cannot say so itself.
+First a tab with an idle page is closed, and the page's `pagehide` handler must still run: it sends a beacon to the
+test's server.
+
+The endless script is in a tab of its own, on an origin of its own, and is driven through WebDriver. That it runs,
+and that it has ended, is read from the processor time of the program: the script ends without running its
+`finally`, so it cannot say so itself.
 
 Then a tab opens a second one on its own thread with `window.open`, the second is closed, and the first must still run
 script. `--one-tab` leaves this out, for the Boa build, which has no `window.open` yet.
@@ -54,6 +57,17 @@ setTimeout(() => {
 
 IDLE = b"<!doctype html><title>A page that waits</title>"
 
+# Says that it is closed.
+LEAVING = b"""<!doctype html>
+<title>A page that says goodbye</title>
+<script>
+addEventListener("pagehide", () => navigator.sendBeacon("/gone"));
+</script>
+"""
+
+# Set when the beacon of the page above arrives.
+GONE = threading.Event()
+
 # Opens a tab of its own origin, which runs on the same thread, and counts in its title while its script runs.
 OPENER = b"""<!doctype html>
 <title>0</title>
@@ -69,12 +83,18 @@ window.open("/idle");
 
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = {"/idle": IDLE, "/opener": OPENER}.get(self.path, PAGE)
+        body = {"/idle": IDLE, "/leaving": LEAVING, "/opener": OPENER}.get(self.path, PAGE)
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self) -> None:
+        if self.path == "/gone":
+            GONE.set()
+        self.send_response(204)
+        self.end_headers()
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -138,9 +158,18 @@ def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
             time.sleep(0.2)
     base = f"{driver}/session/{session}"
     first = call(f"{base}/window", "GET")
-    tab = call(f"{base}/window/new", "POST", {"type": "tab"})["handle"]
-    call(f"{base}/window", "POST", {"handle": tab})
-    call(f"{base}/url", "POST", {"url": page})
+
+    def open_tab(url: str) -> None:
+        tab = call(f"{base}/window/new", "POST", {"type": "tab"})["handle"]
+        call(f"{base}/window", "POST", {"handle": tab})
+        call(f"{base}/url", "POST", {"url": url})
+
+    open_tab(f"{page}leaving")
+    call(f"{base}/window", "DELETE")
+    if not GONE.wait(TIMEOUT):
+        return "the pagehide handler of a closed tab did not run"
+    call(f"{base}/window", "POST", {"handle": first})
+    open_tab(page)
 
     busy, share = wait_for_share(pid, lambda share: share >= BUSY)
     if not busy:
