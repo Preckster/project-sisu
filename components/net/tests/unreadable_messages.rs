@@ -586,7 +586,7 @@ mod unfinished {
     }
 
     #[test]
-    fn a_process_cannot_push_out_another_processs_unfinished_message() {
+    fn a_process_with_too_many_unfinished_messages_holds_up_only_itself() {
         let _ = network();
         let other = OtherRoute::new();
         let (_server, url) = make_server(move |_, _| {});
@@ -600,13 +600,16 @@ mod unfinished {
             .collect();
         stall(many, &other);
 
-        refused_as_unreadable(&hostile.record);
-        assert_eq!(hostile.unread(), 1, "{:?}", hostile.record.refusals());
+        assert_eq!(hostile.unread(), 0, "{:?}", hostile.record.refusals());
         assert_eq!(honest.unread(), 0, "{:?}", honest.record.refusals());
+
+        // Another channel of the honest process is still read.
+        write_unreadable(honest.body_stream(url.url()));
+        refused_as_unreadable(&honest.record);
     }
 
-    /// The process has as many unfinished messages in body streams as it may; one more in the
-    /// channel that `last` gives must count with them.
+    /// The process has as many unfinished messages in body streams as it may; the channel that
+    /// `last` gives must count with them, and so is not read.
     fn counts_with_the_bodies(last: impl FnOnce(&Process) -> IpcSender<Vec<u8>>) {
         let _ = network();
         let other = OtherRoute::new();
@@ -619,10 +622,13 @@ mod unfinished {
         stall(bodies, &other);
         assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
 
-        stall(vec![last(&process)], &other);
+        // A message that is read is counted against the process, as it cannot be read.
+        write_unreadable(last(&process));
+        // Twice: what was ready is read before the second.
+        other.gets_its_messages(2);
+        other.gets_its_messages(3);
 
-        refused_as_unreadable(&process.record);
-        assert_eq!(process.unread(), 1, "{:?}", process.record.refusals());
+        assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
     }
 
     #[test]

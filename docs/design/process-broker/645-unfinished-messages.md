@@ -37,4 +37,4 @@ Every other route shares the default group. That includes the developer tools' c
 - A receiver that is read by itself (the gates, `Gate:paint`'s two receivers of a display list) still waits for the whole message once it has begun. That holds only the thread of one process.
 - A process's own router (`answers.rs`) is read by nobody but that process and the first one.
 
-**Tests** (Linux): the fork's (`src/platform/unix/partial_tests.rs`), and in `components/net/tests/unreadable_messages.rs`, module `unfinished`: half a message in a body stream holds up no other process (#771, criterion 3); one process cannot push out another's; its WebSocket actions and its paint messages count with its bodies.
+**Tests** (Linux): the fork's (`src/platform/unix/partial_tests.rs`), and in `components/net/tests/unreadable_messages.rs`, module `unfinished`: half a message in a body stream holds up no other process (#771, criterion 3); a process with too many unfinished messages holds up only itself; its WebSocket actions and its paint messages count with its bodies.
