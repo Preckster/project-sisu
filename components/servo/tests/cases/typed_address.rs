@@ -20,12 +20,24 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
-    CreateNewWebViewRequest, JSValue, RenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+    CreateNewWebViewRequest, JSValue, Preferences, RenderingContext, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
+
+/// A frame that answers its parent about the frames next to it, or focuses the parent.
+const ASKS: &[u8] = b"<!DOCTYPE html><body><script>
+onmessage = e => {
+    if (e.data === 'ask') {
+        parent.postMessage(String([parent.length, parent[1] === window]), '*');
+    } else {
+        parent.focus();
+    }
+};
+</script></body>";
 
 /// Keeps the tabs that pages open, which may open tabs of their own.
 struct Tabs {
@@ -72,11 +84,16 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    fn new(multiprocess: bool) -> Self {
+    /// `history` is how many pages a tab keeps alive for going back.
+    fn new(multiprocess: bool, history: Option<i64>) -> Self {
         let servo_test = ServoTest::new_with_builder(|builder| {
             let mut opts = opts::Opts::default();
             opts.multiprocess = multiprocess;
-            builder.opts(opts)
+            let mut preferences = Preferences::default();
+            if let Some(history) = history {
+                preferences.session_history_max_length = history;
+            }
+            builder.opts(opts).preferences(preferences)
         });
         servo_test.set_deadline(Duration::from_secs(150));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -91,7 +108,12 @@ impl Browser {
                 if path == "/slow" {
                     std::thread::sleep(Duration::from_secs(3));
                 }
-                *response.body_mut() = make_body(b"<!DOCTYPE html><body>page</body>".to_vec());
+                let body: &[u8] = if path == "/asks" {
+                    ASKS
+                } else {
+                    b"<!DOCTYPE html><body>page</body>"
+                };
+                *response.body_mut() = make_body(body.to_vec());
             },
         );
         let one = url.url().into_url();
@@ -276,11 +298,16 @@ pub(crate) enum Part {
     LeftFrame,
     /// Saved openers, and the pages kept for going back.
     SavedOpenersAndHistory,
+    /// What a page sees of the frames of a page in another event loop.
+    FramesAcrossSites,
+    /// Pages that were discarded before the cut.
+    DiscardedBeforeTheCut,
 }
 
 /// Run `part`. `content_processes` counts the content processes started so far.
 pub(crate) fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
-    let browser = Browser::new(multiprocess);
+    let history = matches!(part, Part::DiscardedBeforeTheCut).then_some(1);
+    let browser = Browser::new(multiprocess, history);
     match part {
         Part::KeepsAndCuts => keeps_and_cuts(&browser),
         Part::OpenersAndEmptyPages => {
@@ -290,7 +317,93 @@ pub(crate) fn test(part: Part, multiprocess: bool, content_processes: impl Fn() 
         Part::LeftPage => left_page_opens_no_tab(&browser, "open('', 'afterwards')"),
         Part::LeftFrame => left_page_opens_no_tab(&browser, "frames[0].open('', 'afterwards')"),
         Part::SavedOpenersAndHistory => saved_openers_and_history(&browser),
+        Part::FramesAcrossSites => frames_across_sites(&browser),
+        Part::DiscardedBeforeTheCut => {
+            discarded_before_the_cut(&browser, multiprocess, content_processes)
+        },
     }
+}
+
+/// The messages about another event loop's frames are judged by the tab of the page that asks.
+fn frames_across_sites(browser: &Browser) {
+    let page = browser.tab(browser.one("/page"));
+    let asks = browser.other("/asks");
+    browser.run(
+        &page,
+        &format!(
+            "window.loaded = 0; onmessage = e => window.heard = e.data; \
+             for (let i = 0; i < 2; i++) {{ const f = document.createElement('iframe'); \
+             f.onload = () => loaded++; f.src = '{asks}'; document.body.append(f) }}"
+        ),
+    );
+    browser.until(&page, "loaded", "2");
+    browser.run(&page, "frames[1].postMessage('ask', '*')");
+    browser.until(&page, "window.heard", "2,true");
+    // Focus moves from the first frame to the page when the second one asks for it.
+    browser.run(&page, "document.querySelector('iframe').focus()");
+    browser.until(&page, "document.activeElement.localName", "iframe");
+    browser.run(&page, "frames[1].postMessage('focus', '*')");
+    browser.until(&page, "document.activeElement.localName", "body");
+
+    // A pop-up of another site.
+    let popup = browser.popup(&page, &browser.other("/popup"), "popup");
+    browser.run(
+        &popup,
+        "document.body.append(document.createElement('iframe'))",
+    );
+    browser.until(&page, "popup.length", "1");
+}
+
+/// The cut reaches the pages that the tab had discarded before it, too.
+fn discarded_before_the_cut(
+    browser: &Browser,
+    multiprocess: bool,
+    content_processes: impl Fn() -> usize,
+) {
+    let opener = browser.tab(browser.one("/opener"));
+    browser.run(&opener, "window.name = 'o'");
+    // Go on to two more pages, so that the page before them is discarded.
+    let two_more = |webview: &WebView| {
+        for path in ["/next", "/last"] {
+            let url = browser.one(path);
+            browser.run(webview, &format!("location.href = '{url}'"));
+            browser.shows(webview, &url);
+        }
+    };
+
+    // An empty page that the opener asked for would be made in the opener's event loop.
+    let popup = browser.popup(&opener, &browser.one("/popup"), "p");
+    let blank = Url::parse("about:blank").unwrap();
+    browser.run(&opener, "p.location = 'about:blank'");
+    browser.shows(&popup, &blank);
+    two_more(&popup);
+    browser.types(&popup, &browser.other("/typed"));
+    let before = content_processes();
+    popup.go_back(3);
+    browser.shows(&popup, &blank);
+    if multiprocess {
+        assert_eq!(content_processes(), before + 1);
+    }
+    // The name finds nothing, so that a new tab is opened.
+    browser.opens(&popup, "open('', 'o')");
+
+    // What a form sent is not sent again.
+    let form = browser.opens(&opener, "window.form = open('', 'form')");
+    let answer = browser.one("/answer");
+    browser.run(
+        &opener,
+        &format!(
+            "const f = document.createElement('form'); f.action = '{answer}'; \
+             f.method = 'post'; f.target = 'form'; document.body.append(f); f.submit()"
+        ),
+    );
+    browser.shows(&form, &answer);
+    two_more(&form);
+    browser.types(&form, &browser.other("/typed"));
+    form.go_back(3);
+    browser.shows(&form, &answer);
+    assert_eq!(browser.requests("POST /answer"), 1);
+    assert_eq!(browser.requests("GET /answer"), 1);
 }
 
 fn keeps_and_cuts(browser: &Browser) {

@@ -163,7 +163,12 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
         // Fall back to using messaging to get the count from another event loop.
         let parent_browsing_context_id = self.window_proxy.browsing_context_id();
         let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-        let _ = self.globalscope.script_to_constellation_chan().send(
+        // Sent as the page that asks, whose tab the constellation judges. This window's own
+        // global belongs to no tab.
+        let Some(incumbent) = GlobalScope::incumbent() else {
+            return 0;
+        };
+        let _ = incumbent.script_to_constellation_chan().send(
             ScriptToConstellationMessage::GetChildBrowsingContextCount(
                 parent_browsing_context_id,
                 result_sender,
@@ -237,7 +242,11 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
         }
         let browsing_context_id = self.window_proxy.browsing_context_id();
         debug!("Initiating a focus operation for {browsing_context_id:?}");
-        let _ = self.globalscope.script_to_constellation_chan().send(
+        // Sent as the page that asks, as in `Length`.
+        let Some(incumbent) = GlobalScope::incumbent() else {
+            return;
+        };
+        let _ = incumbent.script_to_constellation_chan().send(
             ScriptToConstellationMessage::FocusRemoteBrowsingContext(
                 browsing_context_id,
                 RemoteFocusOperation::Viewport,

@@ -104,6 +104,20 @@ const TESTS: &[(&str, fn())] = &[
         "test_typed_address_saved_openers_in_several_processes",
         || typed_address_in_several_processes(typed_address::Part::SavedOpenersAndHistory),
     ),
+    ("test_typed_address_frames_across_sites_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::FramesAcrossSites)
+    }),
+    (
+        "test_typed_address_frames_across_sites_in_several_processes",
+        || typed_address_in_several_processes(typed_address::Part::FramesAcrossSites),
+    ),
+    ("test_typed_address_discarded_pages_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::DiscardedBeforeTheCut)
+    }),
+    (
+        "test_typed_address_discarded_pages_in_several_processes",
+        || typed_address_in_several_processes(typed_address::Part::DiscardedBeforeTheCut),
+    ),
     (
         "test_fonts_of_pages_that_go_in_one_process",
         test_fonts_of_pages_that_go_in_one_process,

@@ -2288,7 +2288,9 @@ impl WindowOrDissimilarOriginWindow {
         } else {
             let parent_browsing_context_id = window_proxy.browsing_context_id();
             let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-            let _ = self.global_scope().script_to_constellation_chan().send(
+            // Sent as the page that asks, as in `DissimilarOriginWindow::Length`.
+            let incumbent = GlobalScope::incumbent()?;
+            let _ = incumbent.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::GetChildBrowsingContextId(
                     parent_browsing_context_id,
                     index as usize,

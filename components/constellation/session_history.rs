@@ -53,6 +53,29 @@ impl JointSessionHistory {
         }
     }
 
+    /// Change what the discarded pages of `browsing_context_id` are loaded again from.
+    pub(crate) fn change_discarded_load_data(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        change: impl Fn(&mut LoadData),
+    ) {
+        for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
+            if let SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: changed,
+                old_reloader,
+                new_reloader,
+            } = diff &&
+                *changed == browsing_context_id
+            {
+                for reloader in [old_reloader, new_reloader] {
+                    if let NeedsToReload::Yes(_, load_data) = reloader {
+                        change(load_data);
+                    }
+                }
+            }
+        }
+    }
+
     /// Whether an entry holds the document of this pipeline, alive.
     pub fn holds(&self, pipeline_id: PipelineId) -> bool {
         self.past.iter().chain(&self.future).any(|diff| match diff {

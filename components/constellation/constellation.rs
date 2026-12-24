@@ -291,9 +291,16 @@ pub(crate) struct BrowsingContextGroup {
 }
 
 impl BrowsingContextGroup {
-    /// Make `event_loop` the one of the group for the site of `url`.
-    fn add_event_loop(&mut self, event_loop: &Rc<EventLoop>, url: &ServoUrl) {
-        if let Some(host) = registered_domain_name(url) {
+    /// Make `event_loop` the one of the group for the site of the page that `load_data` loads.
+    fn add_event_loop(&mut self, event_loop: &Rc<EventLoop>, load_data: &LoadData) {
+        // A sandboxed page is of no site, and shares its event loop with none.
+        if load_data
+            .creation_sandboxing_flag_set
+            .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
+        {
+            return;
+        }
+        if let Some(host) = registered_domain_name(&load_data.url) {
             self.event_loops.insert(host, Rc::downgrade(event_loop));
         }
     }
@@ -1199,9 +1206,7 @@ where
 
         let event_loop = match other_group {
             Some(group) => EventLoop::spawn(self, is_private).inspect(|event_loop| {
-                group
-                    .borrow_mut()
-                    .add_event_loop(event_loop, &load_data.url);
+                group.borrow_mut().add_event_loop(event_loop, &load_data);
             }),
             None => self.get_or_create_event_loop_for_new_pipeline(
                 webview_id,
@@ -5751,9 +5756,7 @@ where
         if let Some(group) = self.browsing_context_group_for_webview_id(&webview_id) &&
             let Some(pipeline) = self.pipelines.get(&new_pipeline_id)
         {
-            group
-                .borrow_mut()
-                .add_event_loop(&pipeline.event_loop, &pipeline.load_data.url);
+            group.borrow_mut().add_event_loop(&pipeline.event_loop, &pipeline.load_data);
         }
     }
 
@@ -5784,16 +5787,9 @@ where
             })
             .unwrap_or_default();
         for pipeline_id in left_pages {
-            let Some(mut load_data) = self.refresh_load_data(pipeline_id) else {
+            let Some(load_data) = self.refresh_load_data(pipeline_id) else {
                 continue;
             };
-            // An empty page would be made in the event loop of the page that made it.
-            load_data.creator_pipeline_id = None;
-            // Nothing is sent a second time without the person.
-            if !load_data.method.is_safe() {
-                load_data.method = Default::default();
-                load_data.data = None;
-            }
             if let Some(webview) = self.webviews.get_mut(&webview_id) {
                 webview.session_history.replace_reloader(
                     NeedsToReload::No(pipeline_id),
@@ -5801,6 +5797,20 @@ where
                 );
             }
             self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+        }
+        // Those pages, and the ones that were discarded before.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview
+                .session_history
+                .change_discarded_load_data(top_level, |load_data| {
+                    // An empty page would be made in the event loop of the page that made it.
+                    load_data.creator_pipeline_id = None;
+                    // Nothing is sent a second time without the person.
+                    if !load_data.method.is_safe() {
+                        load_data.method = Default::default();
+                        load_data.data = None;
+                    }
+                });
         }
 
         // Tell every other event loop of the old group that its handles to the tab are no use.
