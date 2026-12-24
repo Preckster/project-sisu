@@ -1134,4 +1134,37 @@ mod tests {
             std::io::ErrorKind::ConnectionAborted
         );
     }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_gives_back_the_places_and_empties_the_queue() {
+        // A proxy that takes the connection and never answers.
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("socks5://{}", proxy.local_addr().unwrap());
+        let config = ProxyConfig::new("manual", &address, "", |_| None)
+            .with_handshake_limit(Duration::from_secs(600));
+        let gate = Gate::default();
+        let limits = ConnectionLimits::new(1, 1);
+        let mut door = Door::with_limits(Arc::new(config), gate.clone(), limits.clone());
+        let tunnels = ["http://one.invalid:80/", "http://two.invalid:80/"]
+            .map(|site| tokio::spawn(door.tunnel(site.parse().unwrap())));
+        let until = async |held: (usize, usize)| {
+            tokio::time::timeout(WAIT, async {
+                while (limits.open(), limits.waiting()) != held {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        until((1, 1)).await;
+        gate.close();
+        for tunnel in tunnels {
+            let result = tokio::time::timeout(WAIT, tunnel).await.unwrap().unwrap();
+            let Err(ConnectionError::ProxyError(error)) = result else {
+                panic!("the tunnel did not end with the refusal of a proxy");
+            };
+            assert_eq!(error.downcast_ref::<Refusal>(), Some(&Refusal::Changed));
+        }
+        until((0, 0)).await;
+    }
 }

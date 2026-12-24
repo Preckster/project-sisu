@@ -55,22 +55,27 @@ fn client_through(
 fn get(client: &Arc<Road>, url: String) -> JoinHandle<String> {
     let client = client.clone();
     std::thread::spawn(move || {
-        let mut context = new_fetch_context(None, None, None);
-        Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
-        let request = RequestBuilder::new(
-            None,
-            UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(&url).unwrap()),
-            Referrer::NoReferrer,
-        )
-        .origin(mock_origin())
-        .policy_container(Default::default())
-        .build();
-        let response: Response = fetch_with_context(request, &mut context);
+        let response = fetch_now(client, &url);
         match &*response.actual_response().body.lock() {
             ResponseBody::Done(body) => String::from_utf8_lossy(body).into_owned(),
             other => panic!("{url}: {other:?}"),
         }
     })
+}
+
+/// Fetch `url` with `client` on this thread.
+fn fetch_now(client: Arc<Road>, url: &str) -> Response {
+    let mut context = new_fetch_context(None, None, None);
+    Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(url).unwrap()),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    fetch_with_context(request, &mut context)
 }
 
 fn answer(body: &str) -> String {
@@ -335,9 +340,8 @@ fn test_the_wait_for_a_place_is_not_the_proxys_time_to_answer() {
             if number == 0 {
                 released.recv().unwrap();
             }
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-            );
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
     let config = ProxyConfig::new("manual", &format!("socks5://{address}"), "", |_| None)
@@ -351,6 +355,55 @@ fn test_the_wait_for_a_place_is_not_the_proxys_time_to_answer() {
     release.send(()).unwrap();
     assert_eq!(first.join().unwrap(), "ok");
     assert_eq!(second.join().unwrap(), "ok");
+}
+
+/// A SOCKS5 proxy whose first handshake goes wrong: it answers the greeting with `refusal`, or
+/// not at all. The later ones work, and the site behind them answers `ok`.
+fn proxy_that_fails_once(refusal: Option<&'static [u8]>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for (number, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 1024];
+            let _ = stream.read(&mut buffer);
+            if number == 0 {
+                if let Some(refusal) = refusal {
+                    let _ = stream.write_all(refusal);
+                }
+                held.push(stream);
+                continue;
+            }
+            stream.write_all(&[5, 0]).unwrap();
+            let _ = stream.read(&mut buffer).unwrap();
+            stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            let _ = stream.read(&mut buffer).unwrap();
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    format!("socks5://{address}")
+}
+
+#[test]
+fn test_a_failed_proxy_handshake_gives_its_place_back() {
+    // A proxy that accepts no login method, and one that says nothing until the time is up.
+    for refusal in [Some(&[5, 0xFF][..]), None] {
+        let proxy = proxy_that_fails_once(refusal);
+        let config = ProxyConfig::new("manual", &proxy, "", |_| None)
+            .with_handshake_limit(Duration::from_secs(2));
+        let (client, limits) = client_through(config, 1, 1);
+        let response = fetch_now(client.clone(), "http://one.invalid/");
+        assert!(response.is_network_error(), "{refusal:?}");
+        assert_nothing_is_held(&limits);
+        assert_eq!(
+            get(&client, "http://two.invalid/".to_owned())
+                .join()
+                .unwrap(),
+            "ok"
+        );
+    }
 }
 
 /// A fetch of `url` on a thread of its own, which can be cancelled.
