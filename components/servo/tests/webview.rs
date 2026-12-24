@@ -4059,3 +4059,67 @@ fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
     });
     assert_eq!(path.into_inner().as_deref(), Some("/loaded"));
 }
+
+/// The web fonts of a shared worker, and of its workers, belong to no page. Their loads end
+/// with the shared worker, which gives their connections back (#1141).
+#[test]
+fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
+    let (own_font, own_asked, own_ended) = server_that_stops_after(String::new());
+    let (its_workers_font, its_workers_asked, its_workers_ended) =
+        server_that_stops_after(String::new());
+
+    // Built before the server, which would otherwise start the network runtime first and leave
+    // none for Servo to start.
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_fontface_enabled = true;
+        builder.preferences(preferences)
+    });
+    let (_server, url) = make_server(move |request, response| {
+        let (content_type, body) = match request.uri().path() {
+            "/shared.js" => (
+                "text/javascript",
+                format!(
+                    "new Worker('/dedicated.js'); new FontFace('x', 'url({own_font})').load();"
+                ),
+            ),
+            "/dedicated.js" => (
+                "text/javascript",
+                format!("new FontFace('y', 'url({its_workers_font})').load();"),
+            ),
+            _ => (
+                "text/html",
+                "<!DOCTYPE html><script>new SharedWorker('/shared.js')</script>".to_owned(),
+            ),
+        };
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type),
+        );
+        *response.body_mut() = make_body(body.into_bytes());
+    });
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(url.url().into_url())
+        .build();
+    wait_for_signal(&servo_test, &own_asked, "the shared worker's font request");
+    wait_for_signal(
+        &servo_test,
+        &its_workers_asked,
+        "the font request of the shared worker's worker",
+    );
+    // The shared worker ends a few seconds after its last page.
+    drop(webview);
+    wait_for_signal(
+        &servo_test,
+        &own_ended,
+        "the end of the shared worker's font load",
+    );
+    wait_for_signal(
+        &servo_test,
+        &its_workers_ended,
+        "the end of the font load of the shared worker's worker",
+    );
+}

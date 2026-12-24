@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use content_security_policy::CspList;
 use crossbeam_channel::Sender;
 #[cfg(feature = "devtools")]
@@ -377,7 +377,13 @@ impl GlobalScope {
         }
 
         // Dedicated and shared workers have their own font context (service workers share one),
-        // so free the WebRender font resources it created.
+        // so end its web font loads: the network ends those of a page only, not those of a
+        // worker that no page owns.
+        if self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>() {
+            self.font_context().end_web_font_loads();
+        }
+
+        // Free the WebRender font resources that the font context created, too.
         if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>()) &&
             let Some(webview_id) = self.webview_id()
         {
@@ -1589,17 +1595,15 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#serialization-steps>
     /// defined at <https://w3c.github.io/FileAPI/#blob-section>.
     /// Get the snapshot state and underlying bytes of the blob.
-    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> BlobImpl {
+    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> Result<BlobImpl, ()> {
         // Note: we combine the snapshot state and underlying bytes into one call,
         // which seems spec compliant.
         // See https://w3c.github.io/FileAPI/#snapshot-state
-        let bytes = self
-            .get_blob_bytes(blob_id)
-            .expect("Could not read bytes from blob as part of serialization steps.");
+        let bytes = self.get_blob_bytes(blob_id)?;
         let type_string = self.get_blob_type_string(blob_id);
 
         // Note: the new BlobImpl is a clone, but with it's own BlobId.
-        BlobImpl::new_from_bytes(bytes, type_string)
+        Ok(BlobImpl::new_from_bytes(bytes, type_string))
     }
 
     fn track_blob_info(&self, blob_info: BlobInfo, blob_id: BlobId) {
@@ -1862,13 +1866,13 @@ impl GlobalScope {
         rel_pos: &RelativePos,
         parent_len: u64,
     ) -> Uuid {
-        let origin = self.origin().immutable().clone();
-
-        let (tx, rx) = profile_generic_channel::channel(self.time_profiler_chan().clone()).unwrap();
-        let msg = FileManagerThreadMsg::AddSlicedURLEntry(*parent_file_id, *rel_pos, tx, origin);
-        self.send_to_file_manager(msg);
-        match rx.recv().expect("File manager thread is down.") {
-            Ok(new_id) => {
+        match self.resource_threads().add_sliced_blob_url_entry(
+            *parent_file_id,
+            *rel_pos,
+            self.origin().immutable().clone(),
+            self.time_profiler_chan().clone(),
+        ) {
+            Some(new_id) => {
                 *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
                     new_id,
                     None,
@@ -1879,7 +1883,7 @@ impl GlobalScope {
                 // Return the indirect id reference
                 new_id
             },
-            Err(_) => {
+            None => {
                 // Return dummy id
                 Uuid::new_v4()
             },
@@ -1928,19 +1932,17 @@ impl GlobalScope {
                         return self.promote_memory_entry(blob_info, cached_bytes, true);
                     }
 
-                    let origin = self.origin().immutable().clone();
-                    let (tx, rx) =
-                        profile_generic_channel::channel(self.time_profiler_chan().clone())
-                            .unwrap();
-
-                    let msg = FileManagerThreadMsg::ActivateBlobURL(f.get_id(), tx, origin);
-                    self.send_to_file_manager(msg);
-
-                    match rx.recv().unwrap() {
-                        Ok(_) => return f.get_id(),
-                        // Return a dummy id on error
-                        Err(_) => return Uuid::new_v4(),
-                    }
+                    let activated = self.resource_threads().activate_blob_url(
+                        f.get_id(),
+                        self.origin().immutable().clone(),
+                        self.time_profiler_chan().clone(),
+                    );
+                    // Return a dummy id on error
+                    return if activated {
+                        f.get_id()
+                    } else {
+                        Uuid::new_v4()
+                    };
                 } else {
                     // no need to activate
                     return f.get_id();
@@ -1964,14 +1966,11 @@ impl GlobalScope {
     }
 
     fn read_file(&self, id: Uuid) -> Result<Vec<u8>, ()> {
-        let (chan, recv) = profile_generic_callback::GenericCallback::new_blocking(
+        self.resource_threads().read_blob_file(
+            id,
+            self.origin().immutable().clone(),
             self.time_profiler_chan().clone(),
         )
-        .expect("Couldn't create read_file callback");
-
-        self.send_msg(id, chan);
-
-        GlobalScope::read_msg(recv)
     }
 
     /// <https://w3c.github.io/FileAPI/#blob-get-stream>
@@ -2044,27 +2043,6 @@ impl GlobalScope {
         let origin = self.origin().immutable().clone();
         let msg = FileManagerThreadMsg::ReadFile(chan, id, origin);
         let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
-    }
-
-    fn read_msg(
-        receiver: profile_generic_channel::GenericReceiver<FileManagerResult<ReadFileProgress>>,
-    ) -> Result<Vec<u8>, ()> {
-        let mut bytes = BytesMut::new();
-
-        loop {
-            match receiver.recv().unwrap() {
-                Ok(ReadFileProgress::Meta(blob_buf)) => {
-                    bytes.put(blob_buf.bytes);
-                },
-                Ok(ReadFileProgress::Partial(bytes_in)) => {
-                    bytes.extend_from_slice(&bytes_in);
-                },
-                Ok(ReadFileProgress::EOF) => {
-                    return Ok(bytes.into());
-                },
-                Err(_) => return Err(()),
-            }
-        }
     }
 
     pub(crate) fn permission_state_invocation_results(
