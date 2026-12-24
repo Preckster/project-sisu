@@ -246,6 +246,9 @@ impl Player for DummyPlayer {
     fn render_use_gl(&self) -> bool {
         false
     }
+    fn has_room(&self) -> bool {
+        true
+    }
     fn set_audio_track(&self, _: i32, _: bool) -> Result<(), PlayerError> {
         Ok(())
     }

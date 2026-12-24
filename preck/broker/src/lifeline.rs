@@ -129,6 +129,10 @@ pub fn watch_reading<L, R, F>(
                 return;
             };
             end_with_lifeline(process, read, record.as_deref(), times, release);
+            // Before `ended`, which tells the constellation.
+            if let Some(record) = &record {
+                record.process_ended();
+            }
             ended();
         });
     match spawned {

@@ -524,3 +524,70 @@ fn a_seek_that_the_player_does_not_finish_does_not_hold_the_bytes_for_ever() {
     handle.seek_breaks.store(true, Ordering::SeqCst);
     push_right_after_a_seek(&handle, &element);
 }
+
+/// The files of the mappings of this process: where each begins and ends, and its number.
+#[cfg(target_os = "linux")]
+fn mappings() -> Vec<(usize, usize, u64, String)> {
+    std::fs::read_to_string("/proc/self/maps")
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let (start, end) = words.next().unwrap().split_once('-').unwrap();
+            let number = words.nth(3).unwrap().parse().unwrap();
+            (
+                usize::from_str_radix(start, 16).unwrap(),
+                usize::from_str_radix(end, 16).unwrap(),
+                number,
+                words.collect(),
+            )
+        })
+        .collect()
+}
+
+/// Looks, while the frame is being drawn, where its pixels lie.
+#[cfg(target_os = "linux")]
+#[derive(MallocSizeOf)]
+struct WhereItLies(#[ignore_malloc_size_of = "a test"] mpsc::Sender<(u64, Vec<u64>)>);
+
+#[cfg(target_os = "linux")]
+impl VideoFrameRenderer for WhereItLies {
+    fn render(&mut self, frame: VideoFrame) {
+        let data = frame.get_data();
+        let address = data.as_ptr() as usize;
+        let mappings = mappings();
+        let own = mappings
+            .iter()
+            .find(|(start, end, ..)| (*start..*end).contains(&address))
+            .unwrap();
+        let blocks = mappings
+            .iter()
+            .filter(|(.., name)| name.contains("memfd:"))
+            .map(|(_, _, number, _)| *number)
+            .collect();
+        self.0.send((own.2, blocks)).unwrap();
+    }
+}
+
+/// Section 8.7 (B): the frame stays in the content process. What the element is given to draw, and
+/// puts into its `ImageUpdate`, is not the file (`st_ino`) that the frame came in.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_frame_that_is_drawn_is_not_in_the_media_process_s_file() {
+    let (to_media, from_media, world, _refusals, _server) = server();
+    let backend = remote(to_media, from_media, patient());
+    let (sender, drawn) = mpsc::channel();
+    let callback = GenericCallback::new(|_| {}).unwrap();
+    let _player = backend.create_player(
+        &ClientContextId::build(1, 1),
+        StreamType::Seekable,
+        callback,
+        Some(Arc::new(Mutex::new(WhereItLies(sender)))),
+        None,
+        Box::new(NoGl),
+    );
+    world.player(0).draw(frame(64, 64, 9));
+    let (own, blocks) = drawn.recv_timeout(PATIENCE).unwrap();
+    assert!(!blocks.is_empty(), "the frame's block should be mapped");
+    assert!(!blocks.contains(&own), "file {own} of {blocks:?}");
+}

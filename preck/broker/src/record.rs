@@ -586,6 +586,8 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// Whether the process has ended ([`ProcessRecord::process_ended`]).
+    process_ended: bool,
     /// The process's media process (check 19).
     media: Media,
     /// How many media processes the process has been given, and when the last of them were,
@@ -2029,6 +2031,25 @@ impl ProcessRecord {
             Media::Ended => Ok(None),
             Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
         }
+    }
+
+    /// The process has ended. Said before the constellation hears of it, so that a request of
+    /// its that is read afterwards starts nothing.
+    pub fn process_ended(&self) {
+        self.held().process_ended = true;
+    }
+
+    /// Whether the media process that passed the gate as `number` is still to be started. Not
+    /// for a process that has ended or been let go meanwhile: nothing would end its media
+    /// process (check 19). The number is then recorded as ended.
+    pub fn media_start_wanted(&self, number: u64) -> bool {
+        let held = self.held();
+        let wanted = !held.closed && !held.process_ended;
+        drop(held);
+        if !wanted {
+            self.media_ended(number);
+        }
+        wanted
     }
 
     /// The media process `number` of this process has ended, or could not be started, and the

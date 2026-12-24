@@ -528,6 +528,10 @@ impl Player for OhosAvPlayer {
         false
     }
 
+    fn has_room(&self) -> bool {
+        true
+    }
+
     fn set_audio_track(
         &self,
         _stream_index: i32,

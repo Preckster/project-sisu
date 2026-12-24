@@ -111,6 +111,8 @@ pub struct Handle {
     /// What it says is buffered and seekable, if not the usual.
     pub ranges: Mutex<Option<Vec<Range<f64>>>>,
     pub pushes: AtomicUsize,
+    /// The pieces that `push_data` was given, taken or not.
+    pub offers: AtomicUsize,
     pub unlocked: Mutex<Option<bool>>,
 }
 
@@ -259,6 +261,7 @@ impl Player for PretendPlayer {
     }
     fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError> {
         let handle = &self.0;
+        handle.offers.fetch_add(1, Ordering::SeqCst);
         if handle.full.load(Ordering::SeqCst) {
             return Err(PlayerError::EnoughData);
         }
@@ -310,6 +313,9 @@ impl Player for PretendPlayer {
     }
     fn render_use_gl(&self) -> bool {
         false
+    }
+    fn has_room(&self) -> bool {
+        !self.0.full.load(Ordering::SeqCst)
     }
     fn set_audio_track(&self, index: i32, enabled: bool) -> Result<(), PlayerError> {
         self.0.note(format!("audio track {index} {enabled}"));
@@ -365,6 +371,7 @@ impl Backend for PretendBackend {
             seek_breaks: Default::default(),
             ranges: Default::default(),
             pushes: Default::default(),
+            offers: Default::default(),
             unlocked: Default::default(),
         });
         self.0.0.lock().unwrap().push(handle.clone());

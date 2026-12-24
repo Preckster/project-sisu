@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A short clip plays to its end</title>
+<!-- The smoke test's check of issue #460 (section 8.7 of docs/design/process-broker.md): a clip
+     plays to its end and its last frame, all green, stays on the screen. Under the lockdown it
+     plays in a media process; the page says and shows the same as without it. -->
+<video id="video" style="position: absolute; left: 0; top: 0; width: 200px; height: 200px"></video>
+<pre id="state" style="position: absolute; left: 0; top: 220px">waiting</pre>
+<script>
+  var video = document.getElementById("video");
+  var events = [];
+  ["loadedmetadata", "canplay", "playing", "ended", "error"].forEach(function (name) {
+    video.addEventListener(name, function () {
+      if (events.indexOf(name) < 0) {
+        events.push(name);
+      }
+      if (name === "ended" || name === "error") {
+        document.getElementById("state").textContent = "video: " + events.join(" ") +
+          "; size " + video.videoWidth + "x" + video.videoHeight +
+          "; ended " + video.ended +
+          "; at its duration " + (video.currentTime === video.duration);
+      }
+    });
+  });
+  video.src = "/video-plays.webm";
+  video.play();
+</script>

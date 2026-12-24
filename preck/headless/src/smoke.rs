@@ -93,6 +93,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // Only on Linux is the engine built with a media library.
+    #[cfg(target_os = "linux")]
+    report(check_video_plays(&server, &options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
     report(check_frame_of_another_site_hears_unasked(
@@ -887,6 +890,57 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A short clip plays to its end, its events and its position are what they should be and its
+/// frame reaches the screenshot (issue #460). Under `--sandbox` it plays in a media process: the
+/// rules are the same as without the lockdown.
+#[cfg(target_os = "linux")]
+fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clip plays to its end and its frame is shown".to_owned(),
+        problems: Vec::new(),
+    };
+    let expectation = Expectation {
+        contains: vec![
+            "video: loadedmetadata canplay playing ended; size 2x2; ended true; at its duration \
+             true"
+                .to_owned(),
+        ],
+        pixels: vec![(100, 100, [0x00, 0x80, 0x00])],
+        ..Expectation::default()
+    };
+    let mut options = options.clone();
+    if options.shell.sandbox {
+        options
+            .shell
+            .preferences
+            .push("media_process_enabled=true".to_owned());
+    }
+    let url = server.url("/video-plays.html");
+    let loaded = Run::start(&options).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        run.finish();
+        page
+    });
+    match loaded {
+        Ok(page) => {
+            result.problems = expectation.check(&page.text, &page.screenshot_png);
+            if !result.problems.is_empty() {
+                result
+                    .problems
+                    .push(format!("the page text was {:?}", shortened(&page.text)));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

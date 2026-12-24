@@ -98,7 +98,9 @@ impl Content {
 /// A message, without the bytes that it carries.
 fn describe(message: &ToMedia) -> String {
     match message {
-        ToMedia::PushData { player, data } => format!("PushData {player}, {} bytes", data.len()),
+        ToMedia::PushData { player, data, .. } => {
+            format!("PushData {player}, {} bytes", data.len())
+        },
         other => format!("{other:?}"),
     }
 }
@@ -141,6 +143,7 @@ fn every_message_of_a_player(player: u32) -> Vec<ToMedia> {
         ToMedia::PushData {
             player,
             data: bytes(1),
+            more: false,
         },
         ToMedia::EndOfStream { player },
         ToMedia::SeekAck { player, ok: true },
@@ -204,11 +207,13 @@ fn a_push_larger_than_the_limit() {
     content.accepted(ToMedia::PushData {
         player: 1,
         data: bytes(MAX_PUSH),
+        more: false,
     });
     content.refused(
         ToMedia::PushData {
             player: 1,
             data: bytes(MAX_PUSH + 1),
+            more: false,
         },
         1,
     );
@@ -228,6 +233,7 @@ fn more_pushes_than_are_answered() {
     let push = || ToMedia::PushData {
         player: 1,
         data: bytes(1),
+        more: false,
     };
     for _ in 0..MAX_PUSHES_IN_FLIGHT {
         content.accepted(push());
@@ -251,6 +257,7 @@ fn the_end_of_the_stream_comes_after_the_bytes_that_wait() {
     content.accepted(ToMedia::PushData {
         player: 1,
         data: bytes(3),
+        more: false,
     });
     content.accepted(ToMedia::EndOfStream { player: 1 });
     assert!(!handle.ended.load(Ordering::SeqCst));
@@ -325,6 +332,7 @@ fn a_seek_answered_when_none_waits() {
     let heard = content.accepted(ToMedia::PushData {
         player: 1,
         data: bytes(4),
+        more: false,
     });
     let taken = || {
         heard
@@ -474,6 +482,7 @@ fn a_stop_drops_the_end_that_waits() {
     content.accepted(ToMedia::PushData {
         player: 1,
         data: bytes(3),
+        more: false,
     });
     content.accepted(ToMedia::EndOfStream { player: 1 });
     content.accepted(ToMedia::Stop { player: 1 });
@@ -540,6 +549,7 @@ fn what_is_too_long_or_not_finite_is_cut_before_it_is_sent() {
     content.send(ToMedia::PushData {
         player: 1,
         data: bytes(1),
+        more: false,
     });
     loop {
         if let FromMedia::Buffered {
@@ -565,4 +575,77 @@ fn a_frame_whose_data_is_not_its_size_is_not_sent() {
     }
     let heard = content.heard();
     assert!(heard.is_empty(), "{heard:?}");
+}
+
+/// Whether the server passes on that the player asks for data.
+fn need_data_passes(content: &Content, handle: &Handle) -> bool {
+    handle.tell(PlayerEvent::NeedData);
+    content.heard().iter().any(|message| {
+        matches!(
+            message,
+            FromMedia::Event {
+                event: Event::NeedData,
+                ..
+            }
+        )
+    })
+}
+
+/// The element answers `NeedData` with a seek and a new fetch, which would throw away what waits.
+#[test]
+fn need_data_is_held_back_while_bytes_wait() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    let push = |more| {
+        content.accepted(ToMedia::PushData {
+            player: 1,
+            data: bytes(3),
+            more,
+        })
+    };
+    assert!(need_data_passes(&content, &handle));
+
+    // Bytes that wait here.
+    handle.full.store(true, Ordering::SeqCst);
+    push(false);
+    assert!(!need_data_passes(&content, &handle));
+    handle.full.store(false, Ordering::SeqCst);
+    until("the bytes", || handle.received.lock().unwrap().len() == 3);
+    assert!(need_data_passes(&content, &handle));
+
+    // Bytes that wait in the content process.
+    push(true);
+    assert!(!need_data_passes(&content, &handle));
+    push(false);
+    assert!(need_data_passes(&content, &handle));
+
+    // Bytes that are dropped do not wait.
+    handle.full.store(true, Ordering::SeqCst);
+    push(true);
+    content.accepted(ToMedia::Stop { player: 1 });
+    assert!(need_data_passes(&content, &handle));
+}
+
+/// A piece is offered to a player only when it has room, so that it is moved into the player and
+/// never copied for an offer that is refused.
+#[test]
+fn a_full_player_is_not_offered_the_bytes() {
+    let content = Content::new();
+    content.create(1);
+    content.heard();
+    let handle = content.world.player(0);
+    handle.full.store(true, Ordering::SeqCst);
+    content.accepted(ToMedia::PushData {
+        player: 1,
+        data: bytes(3),
+        more: false,
+    });
+    content.accepted(ToMedia::Play { player: 1 });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(handle.offers.load(Ordering::SeqCst), 0);
+    handle.full.store(false, Ordering::SeqCst);
+    until("the bytes", || handle.received.lock().unwrap().len() == 3);
+    assert_eq!(handle.offers.load(Ordering::SeqCst), 1);
 }
