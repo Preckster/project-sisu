@@ -1694,7 +1694,6 @@ impl Lockdown for LoadThenLock {
 #[cfg(feature = "multiprocess")]
 fn run_media_process(content: MediaProcessContent) {
     let _ = env_logger::try_init();
-    let _lifeline = content.lifeline;
     match media_platform::media_process_backend() {
         Some(backend) => preck_media::serve(
             &*backend,

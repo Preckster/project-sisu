@@ -122,7 +122,7 @@ pub use crate::lockdown_log::LogCalls;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
-pub use crate::process::ChildProcess;
+pub use crate::process::{ChildProcess, EndWatch};
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]

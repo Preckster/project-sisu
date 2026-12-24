@@ -70,6 +70,11 @@ const TESTS: &[(&str, fn())] = &[
         "test_media_process_of_the_other_page",
         test_media_process_of_the_other_page,
     ),
+    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+    (
+        "test_media_process_that_ends_by_itself",
+        test_media_process_that_ends_by_itself,
+    ),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -344,8 +349,8 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test after 20,
-/// without its message.)
+/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
+/// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
 #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
     let start = Instant::now();
@@ -490,6 +495,7 @@ fn test_media_process() {
     // The table it is answered from was made without loading a plug-in.
     assert_eq!(mapped_plugins(), Vec::<String>::new());
     let before = content_processes(&list);
+    let held: Vec<_> = before.iter().map(|process| sockets(*process)).collect();
 
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
     assert!(
@@ -542,6 +548,19 @@ fn test_media_process() {
         "The first process holds {:?} of the media process",
         mine.intersection(&theirs).collect::<Vec<_>>()
     );
+    // The other ends of the channel are the page's content process's: the two ends of a pair
+    // of sockets are two sockets, so the media process has neither.
+    let gained: std::collections::BTreeSet<PathBuf> = before
+        .iter()
+        .zip(&held)
+        .flat_map(|(process, held)| &sockets(*process) - held)
+        .collect();
+    assert!(!gained.is_empty());
+    assert!(
+        mine.is_disjoint(&gained),
+        "The first process holds {:?} of what the content process was given",
+        mine.intersection(&gained).collect::<Vec<_>>()
+    );
 
     kill(media);
     assert!(
@@ -588,6 +607,46 @@ fn test_media_process_that_does_not_answer() {
         goes_away(&servo_test, media),
         "The first process should end a media process that is reported lost"
     );
+    server.close();
+}
+
+/// Issue #460: the first process ends and collects a media process that has ended, also when no
+/// report of it can come: the page's content process is stopped.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn test_media_process_that_ends_by_itself() {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate: _delegate,
+        server,
+        list,
+        ..
+    } = media_page();
+    let before = content_processes(&list);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0.5"));
+    let media = *content_processes(&list)
+        .iter()
+        .find(|process| !before.contains(process))
+        .expect("A media process should have been started");
+
+    for process in &before {
+        signal(*process, "-STOP");
+    }
+    kill(media);
+    let collected = goes_away(&servo_test, media);
+    let there = before
+        .iter()
+        .all(|process| PathBuf::from(format!("/proc/{process}")).exists());
+    for process in &before {
+        signal(*process, "-CONT");
+    }
+    assert!(
+        collected,
+        "The first process should collect a media process that ended"
+    );
+    assert!(there, "The content process should still be there");
     server.close();
 }
 
