@@ -23,6 +23,10 @@
 # --sandbox and once without it (a check that fails in both is not the lockdown's), and the web
 # platform tests run with no logging mode. refused.tsv is then what counts; the tables of the
 # logging modes stay empty or are not written.
+# Enforced, an empty refused.tsv says something only for a run whose content processes were locked
+# down, so summary.md gives their number for each smoke run and each directory. For each directory
+# it also counts and names the tests that ended with CRASH: a refused call of a thread that blocks
+# SIGSYS ends the process without a line in the log.
 # LOCKDOWN_CALLS_DIRECTORIES (names under tests/wpt/tests, with spaces between) takes the place of
 # the list of directories, and LOCKDOWN_CALLS_DIRECTORY_SECONDS (default 1500) is the most one
 # directory may take.
@@ -99,14 +103,32 @@ calls() {
         sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#'
 }
 
+# locked LOG: says how many content processes logged in LOG that they were locked down.
+locked() {
+    local count
+    count=$({ grep -ahoE 'preck-lockdown: content process [0-9]+: open, socket and exec are refused' "$1" || true; } |
+        sort -u | wc -l)
+    if ((count == 0)); then
+        echo "NO content process was locked down, so this shows nothing"
+    else
+        echo "content processes locked down: $((count))"
+    fi
+}
+
 # smoke NAME MODE [FLAG...]: one run of the smoke test, MODE being the logging mode or nothing.
 smoke() {
-    local name=$1 mode=$2 status=0
+    local name=$1 mode=$2 status=0 note=
     shift 2
     env -u PRECK_LOCKDOWN_LOG ${mode:+PRECK_LOCKDOWN_LOG=${mode}} \
         timeout 1800 target/debug/preck-headless smoke "$@" --timeout 240 \
         > "${work}/${name}.log" 2>&1 || status=$?
-    echo "- ${name}: exit status ${status}" >> "${results}/summary.md"
+    if [[ ${enforced} ]]; then
+        note=", $(locked "${work}/${name}.log")"
+        if [[ " $* " != *" --sandbox "* && ${note} == *"NO content"* ]]; then
+            note=", no content process was locked down, as expected without --sandbox"
+        fi
+    fi
+    echo "- ${name}: exit status ${status}${note}" >> "${results}/summary.md"
     grep -aE '^(ok|FAIL) ' "${work}/${name}.log" | sed 's/^/    /' >> "${results}/summary.md" || true
     peaks
 }
@@ -156,7 +178,18 @@ for directory in "${directories[@]}"; do
     touch "${work}/${name}.raw"
     grep -ahE 'preck-lockdown(-log)?: ' "${work}/${name}.raw" > "${work}/${name}.wpt-log" || true
     echo "- ${directory}: exit status ${status} after $(($(date +%s) - began)) s," \
-        "$(grep -ac '"action": *"test_end"' "${work}/${name}.raw" || true) tests ended" >> "${results}/summary.md"
+        "$(grep -ac '"action": *"test_end"' "${work}/${name}.raw" || true) tests ended" > "${work}/line"
+    crashed=
+    if [[ ${enforced} ]]; then
+        crashed=$(jq -Rr 'fromjson? | select(.action == "test_end" and .status == "CRASH") | .test' \
+            "${work}/${name}.raw")
+        echo "$(cat "${work}/line"), $(grep -c . <<< "${crashed}" || true) with CRASH," \
+            "$(locked "${work}/${name}.wpt-log")" > "${work}/line"
+    fi
+    cat "${work}/line" >> "${results}/summary.md"
+    if [[ ${crashed} ]]; then
+        sed 's/^/    CRASH /' <<< "${crashed}" >> "${results}/summary.md"
+    fi
     tail -n 15 "${work}/${name}.out"
     rm -f "${work}/${name}.raw"
     # Kept as they come, for a run that is ended from outside.
@@ -169,7 +202,7 @@ kill "${sampler}" 2> /dev/null || true
 peaks
 
 { grep -ahoE 'preck-lockdown: [a-z]+ process [0-9]+: [a-z0-9_]+[( ][^"\\]*' "${work}"/*.log "${work}"/*.wpt-log || true; } |
-    { grep -v 'open, socket and exec' || true; } |
+    { grep -vE 'open, socket and exec|: that is enough' || true; } |
     sed -E 's#^preck-lockdown: ([a-z]+) process ([0-9]+): ([a-z0-9_]+).*$#\1\t\3\t\2#' |
     sort -u | cut -f1,2 | uniq -c | sed -E 's#^ *([0-9]+) (.*)$#\2\t\1#' > "${results}/refused.tsv"
 
