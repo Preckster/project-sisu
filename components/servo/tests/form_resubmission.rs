@@ -143,7 +143,7 @@ fn spin_a_while(servo_test: &ServoTest) {
 }
 
 struct Tab {
-    servo_test: ServoTest,
+    servo_test: Rc<ServoTest>,
     webview: WebView,
     url: Url,
     requests: Requests,
@@ -151,7 +151,11 @@ struct Tab {
 
 impl Tab {
     fn showing(path: &str, kept: i64) -> Self {
-        let servo_test = servo_test(kept);
+        Self::showing_in(Rc::new(servo_test(kept)), path)
+    }
+
+    /// A process can start Servo once: a test with more than one tab gives it to each.
+    fn showing_in(servo_test: Rc<ServoTest>, path: &str) -> Self {
         let (url, requests) = form_server();
         let delegate = Rc::new(WebViewDelegateImpl::default());
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -283,8 +287,9 @@ fn test_no_way_through_the_history_sends_a_form_again() {
 
 #[test]
 fn test_reload_of_an_answer_does_not_send_the_form_again() {
+    let servo_test = Rc::new(servo_test(20));
     for way in ["", "location.reload()", "history.go(0)"] {
-        let tab = Tab::showing("/form?answer", 20);
+        let tab = Tab::showing_in(servo_test.clone(), "/form?answer");
         tab.run("document.forms[0].submit()");
         tab.wait_for("answer");
         if way.is_empty() {
@@ -302,8 +307,9 @@ fn test_reload_of_an_answer_does_not_send_the_form_again() {
 
 #[test]
 fn test_a_page_after_a_redirect_is_loaded_again_without_the_form() {
+    let servo_test = Rc::new(servo_test(0));
     for action in ["moved", "found", "redirect", "chain"] {
-        let tab = Tab::showing(&format!("/form?{action}"), 0);
+        let tab = Tab::showing_in(servo_test.clone(), &format!("/form?{action}"));
         tab.run("document.forms[0].submit()");
         tab.wait_for("page");
         // The second redirect of the chain keeps the method: after the first it is GET.
@@ -367,6 +373,12 @@ fn test_reload_of_an_answer_in_a_frame_does_not_send_the_form_again() {
     });
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
+
+    tab.press_the_button();
+    spin_for(&tab.servo_test, "the answer in the frame again", || {
+        tab.run(in_frame) == Some(JSValue::String("answer".into()))
+    });
+    assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
 #[test]
