@@ -47,8 +47,8 @@ pub(super) fn under_the_button(window_width: f32, width: f32) -> f32 {
     let edge = PAGE_INSET + look::GAP;
     look::ADDRESS_FIELD_LEFT
         .min(window_width - edge - width)
-        .max(edge)
-        - PAGE_INSET
+        .max(edge) -
+        PAGE_INSET
 }
 
 /// What hangs over the page (a panel, a card, a message), in from the edges by `inset`.
