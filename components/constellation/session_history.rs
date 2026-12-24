@@ -63,23 +63,23 @@ impl JointSessionHistory {
         mut new_id: impl FnMut() -> PipelineId,
     ) -> NeedsToReload {
         let lost = NeedsToReload::No(pipeline_id);
-        let first_url = self
-            .past
-            .iter()
-            .chain(self.future.iter().rev())
-            .find_map(|diff| match diff {
-                SessionHistoryDiff::Pipeline {
-                    pipeline_reloader,
-                    old_url,
-                    ..
-                } |
-                SessionHistoryDiff::Hash {
-                    pipeline_reloader,
-                    old_url,
-                    ..
-                } if *pipeline_reloader == lost => Some(old_url.clone()),
-                _ => None,
-            });
+        let first_url =
+            self.past
+                .iter()
+                .chain(self.future.iter().rev())
+                .find_map(|diff| match diff {
+                    SessionHistoryDiff::Pipeline {
+                        pipeline_reloader,
+                        old_url,
+                        ..
+                    } |
+                    SessionHistoryDiff::Hash {
+                        pipeline_reloader,
+                        old_url,
+                        ..
+                    } if *pipeline_reloader == lost => Some(old_url.clone()),
+                    _ => None,
+                });
         let load = |url: Option<&ServoUrl>| {
             let mut load_data = load_data.clone();
             if let Some(url) = url {

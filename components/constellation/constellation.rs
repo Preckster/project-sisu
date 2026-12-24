@@ -4140,7 +4140,7 @@ where
         &mut self,
         webview_id: WebViewId,
         lost: &FxHashSet<PipelineId>,
-        reason: &String,
+        reason: &str,
         backtrace: &Option<String>,
     ) {
         let top_level = BrowsingContextId::from(webview_id);
@@ -4195,18 +4195,19 @@ where
         context_id: BrowsingContextId,
         lost: &FxHashSet<PipelineId>,
     ) -> bool {
-        let parent_of = |context_id: BrowsingContextId| match self.browsing_contexts.get(&context_id) {
-            Some(context) => context.parent_pipeline_id,
-            // A frame whose first document has not come.
-            None => self.webviews.get(&webview_id).and_then(|webview| {
-                webview
-                    .pending_changes
-                    .iter()
-                    .filter(|change| change.browsing_context_id == context_id)
-                    .find_map(|change| change.new_browsing_context_info.as_ref())
-                    .and_then(|info| info.parent_pipeline_id)
-            }),
-        };
+        let parent_of =
+            |context_id: BrowsingContextId| match self.browsing_contexts.get(&context_id) {
+                Some(context) => context.parent_pipeline_id,
+                // A frame whose first document has not come.
+                None => self.webviews.get(&webview_id).and_then(|webview| {
+                    webview
+                        .pending_changes
+                        .iter()
+                        .filter(|change| change.browsing_context_id == context_id)
+                        .find_map(|change| change.new_browsing_context_info.as_ref())
+                        .and_then(|info| info.parent_pipeline_id)
+                }),
+            };
         let mut parent = parent_of(context_id);
         while let Some(pipeline_id) = parent {
             if lost.contains(&pipeline_id) {
@@ -4382,13 +4383,13 @@ where
     fn handle_panic_in_webview(
         &mut self,
         webview_id: WebViewId,
-        reason: &String,
+        reason: &str,
         backtrace: &Option<String>,
     ) {
         self.constellation_to_embedder_proxy
             .send(ConstellationToEmbedderMsg::Panic(
                 webview_id,
-                reason.clone(),
+                reason.to_owned(),
                 backtrace.clone(),
             ));
 

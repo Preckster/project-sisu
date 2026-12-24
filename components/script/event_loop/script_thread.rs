@@ -4680,7 +4680,8 @@ impl ScriptThread {
         }
 
         // The error page for a top-level `about:srcdoc` is nobody's: not the asking page's.
-        let source_origin = origin_from_snapshot().filter(|_| is_frame || url_str != "about:srcdoc");
+        let source_origin =
+            origin_from_snapshot().filter(|_| is_frame || url_str != "about:srcdoc");
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,

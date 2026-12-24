@@ -105,12 +105,11 @@ impl Tab {
         let delegate = Rc::new(Delegate::default());
         let user_content_manager = Rc::new(UserContentManager::new(servo_test.servo()));
         user_content_manager.add_script(Rc::new(TELL.into()));
-        let webview =
-            WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-                .user_content_manager(user_content_manager)
-                .delegate(delegate.clone())
-                .url(on("localhost", port, "/first"))
-                .build();
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .user_content_manager(user_content_manager)
+            .delegate(delegate.clone())
+            .url(on("localhost", port, "/first"))
+            .build();
         let tab = Tab {
             servo_test,
             webview,
@@ -288,7 +287,9 @@ fn test_back_and_forward_load_the_pushed_entries_of_a_lost_page_again() {
     let started = content_processes(&tab.list);
     tab.run("history.pushState(null, '', '/pushed'); history.pushState(null, '', '/last'); null");
     let last = tab.url("localhost", "/last");
-    tab.until("the pushed entries", || tab.webview.url().as_ref() == Some(&last));
+    tab.until("the pushed entries", || {
+        tab.webview.url().as_ref() == Some(&last)
+    });
 
     tab.lose(&started);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
