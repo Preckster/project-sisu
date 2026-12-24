@@ -14,15 +14,14 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use embedder_traits::{EventLoopWaker, GenericEmbedderProxy};
-use net::async_runtime::{init_async_runtime, spawn_task};
-use net::connector::CACertificates;
+use net::async_runtime::spawn_task;
 use net::protocols::ProtocolRegistry;
-use net::resource_thread::new_core_resource_thread;
+use net::resource_thread::new_resource_threads;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{
-    CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, NetworkError,
-    WebSocketDomAction, WebSocketNetworkEvent,
+    CookieSource, CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg,
+    MessageData, NetworkError, WebSocketDomAction, WebSocketNetworkEvent,
 };
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
@@ -200,7 +199,7 @@ fn end(response: &Receiver<FetchResponseMsg>) -> Result<(), NetworkError> {
 struct Socket {
     events: Receiver<WebSocketNetworkEvent>,
     // Without it the page would seem to have closed the socket.
-    _actions: LazyCallback<WebSocketDomAction>,
+    actions: LazyCallback<WebSocketDomAction>,
 }
 
 fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {
@@ -232,10 +231,7 @@ fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {
         ),
         "{established:?}"
     );
-    Socket {
-        events,
-        _actions: actions,
-    }
+    Socket { events, actions }
 }
 
 impl Socket {
@@ -268,14 +264,13 @@ impl EventLoopWaker for NoWaker {
 #[test]
 fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let _runtime = init_async_runtime();
     set_proxy("none", "", "");
 
     let (profiler, _profiler) = generic_channel::channel().unwrap();
     let (memory, _memory) = generic_channel::channel().unwrap();
     let (embedder, _) = crossbeam_channel::unbounded();
     let directory = TempDir::new().unwrap();
-    let (thread, private_thread) = new_core_resource_thread(
+    let (threads, private_threads, mut factory, _runtime) = new_resource_threads(
         None,
         ProfilerChan(Some(profiler)),
         MemProfilerChan(memory),
@@ -285,10 +280,11 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
         },
         directory.path().to_owned(),
         directory.path().to_owned(),
-        CACertificates::Default,
+        None,  /* certificate_path */
         false, /* ignore_certificate_errors */
         Arc::new(ProtocolRegistry::default()),
     );
+    let (thread, private_thread) = (threads.core_thread, private_threads.core_thread);
 
     // From no proxy: a WebSocket that goes directly is closed too.
     let (direct_address, direct) = server();
@@ -397,4 +393,98 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     let refused = fetch(&thread, "http://refused.invalid/");
     assert!(end(&refused).is_err());
     nothing_happens(&new);
+
+    // A private session that starts later goes by the configuration of its own start.
+    let (later_address, later) = server();
+    set_proxy("manual", &format!("http://{later_address}"), "");
+    let session = factory.spawn().core_thread;
+    let idle = fetch(&session, "http://session.invalid/idle");
+    assert_eq!(end(&idle), Ok(()));
+    assert!(request_of(&later).starts_with("GET http://session.invalid/idle "));
+    nothing_happens(&new);
+
+    // And a change closes its connections too.
+    set_proxy("refuse", "", "");
+    assert_eq!(closed(&later, 1), ["GET http://session.invalid/idle"]);
+
+    // An open WebSocket of a private session that has ended is closed by a change as well, also
+    // before its task has seen that it was cancelled.
+    let (last_address, last) = server();
+    set_proxy("manual", &format!("http://{last_address}"), "");
+    let socket = open_websocket(&private_thread, "ws://ended.invalid/socket");
+    assert!(request_of(&last).starts_with("CONNECT ended.invalid:80 "));
+    assert!(request_of(&last).starts_with("GET /socket "));
+    let hold = held.write().unwrap();
+    for _ in 0..1000 {
+        let held = held.clone();
+        spawn_task(async move {
+            drop(held.read());
+        });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    private_thread
+        .send(CoreResourceMsg::EndPrivateSession)
+        .unwrap();
+    // Answered after the end of the session, since the thread takes its messages in order.
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    private_thread
+        .send(CoreResourceMsg::GetCookiesForUrl(
+            ServoUrl::parse("http://ended.invalid/").unwrap(),
+            sender,
+            CookieSource::HTTP,
+        ))
+        .unwrap();
+    receiver.recv().unwrap();
+    nothing_happens(&last);
+    set_proxy("refuse", "", "");
+    assert_eq!(closed(&last, 1), ["GET /socket"]);
+    socket
+        .actions
+        .send(WebSocketDomAction::SendMessage(MessageData::Text(
+            "too late".into(),
+        )))
+        .unwrap();
+    drop(hold);
+    socket.failed();
+    nothing_happens(&last);
+
+    // A page that has much to send still hears its server, which reads nothing here.
+    set_proxy("none", "", "");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (say, told) = channel::<()>();
+    std::thread::spawn(move || {
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        told.recv().unwrap();
+        socket.send(tungstenite::Message::text("hello")).unwrap();
+        // Open until the test ends.
+        let _ = told.recv();
+    });
+    let socket = open_websocket(&thread, &format!("ws://{address}/"));
+    // Held, so that the greeting has arrived and all the messages wait when the loop runs again.
+    let hold = held.write().unwrap();
+    for _ in 0..1000 {
+        let held = held.clone();
+        spawn_task(async move {
+            drop(held.read());
+        });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    say.send(()).unwrap();
+    // Together more than the buffers of the connection hold, so that sending has to wait.
+    for _ in 0..32768 {
+        socket
+            .actions
+            .send(WebSocketDomAction::SendMessage(MessageData::Text(
+                "x".repeat(1024),
+            )))
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    drop(hold);
+    let event = socket.events.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(event, WebSocketNetworkEvent::MessageReceived(_)),
+        "{event:?}"
+    );
 }
