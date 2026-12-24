@@ -240,6 +240,7 @@ impl Launcher {
             )
         })?;
         lifetime::after_spawn(&process);
+        process.set_thread_limit(lockdown.and_then(|lockdown| lockdown.thread_limit(kind)));
         match pipes.forward(kind, process.pid()) {
             Ok(output) => process.set_output(output),
             Err(error) => {

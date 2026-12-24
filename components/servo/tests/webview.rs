@@ -1934,6 +1934,17 @@ impl HeldServer {
         }
     }
 
+    /// A part of the body that [`Self::answer_headers`] announced; the connection stays open.
+    fn send_part(&self, path: &str, part: &str) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(stream) = stream
+            {
+                let _ = write!(stream, "{part}");
+            }
+        }
+    }
+
     /// The body that [`Self::answer_headers`] announced.
     fn send_body(&self, path: &str, body: &str) {
         for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
@@ -2278,6 +2289,49 @@ fn test_stop_drops_a_navigation_that_waits_for_its_answer() {
     spin_a_while(&servo_test);
     assert!(!requests.lock().unwrap().iter().any(|path| path == "/d"));
     server.close();
+}
+
+/// Stop, while the answer for the next page already waits for a busy script thread. That page
+/// may then say that it loads before it is told to exit, and the page shown has to say again
+/// that it has loaded (issue #1245). Which of the two the thread takes first is random, so
+/// this is tried several times.
+#[test]
+fn test_stop_as_the_answer_arrives_leaves_the_page_shown_complete() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let first = slow.url("/a");
+    let webview = web_view_loading(&servo_test, first.clone());
+    answer_page(&servo_test, &slow, "/a", 1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    let spin_for_time = |time: Duration| {
+        let start = Instant::now();
+        servo_test.spin(move || start.elapsed() < time);
+    };
+    for round in 0..6 {
+        let path = format!("/b{round}");
+        webview.load(slow.url(&path));
+        slow.wait_for_requests(&servo_test, &path, 1);
+        // Whether the script has ended, and if so whether it ran without an error.
+        let done = Rc::new(Cell::new(None));
+        let set_done = done.clone();
+        // In a block: the window is the same in every round, and a `const` would be global.
+        webview.evaluate_javascript(
+            "{ const end = Date.now() + 1000; while (Date.now() < end) {} }",
+            move |result| set_done.set(Some(result.is_ok())),
+        );
+        spin_for_time(Duration::from_millis(300));
+        slow.answer(&path, "<!DOCTYPE html><title>b</title>");
+        spin_for_time(Duration::from_millis(300));
+        assert_eq!(done.get(), None, "the page was to be busy still");
+        webview.stop();
+
+        spin_for(&servo_test, "the busy script", || done.get().is_some());
+        assert_eq!(done.get(), Some(true), "round {round}");
+        spin_for_time(Duration::from_millis(500));
+        assert_eq!(webview.load_status(), LoadStatus::Complete, "round {round}");
+        assert_eq!(webview.url(), Some(first.clone()), "round {round}");
+    }
 }
 
 /// Back that has to load its document again: the history returns to the page that is shown.
@@ -3882,6 +3936,257 @@ fn test_a_new_address_is_not_reported_as_completely_loaded() {
 
     slow.send_body("/b", body);
     wait_for_page(&servo_test, &webview, &next);
+    server.close();
+}
+
+/// The first part of a page, long enough for the engine to make its document and its body.
+fn first_part() -> String {
+    format!(
+        "<!DOCTYPE html><title>b</title><body><p>{}</p>",
+        "part ".repeat(1000)
+    )
+}
+
+/// What is sent of the body of the page after [`first_part`].
+const LAST_PART: &str = "<p>the end</p>";
+
+/// A tab that shows the loaded page `/a` and then `/b` of `slow`, of whose body only the first
+/// part has come.
+fn web_view_with_a_body_held_back(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    first: &Url,
+) -> WebView {
+    let webview = web_view_showing(servo_test, first);
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(servo_test, "/b", 1);
+    slow.answer_headers("/b", first_part().len() + LAST_PART.len());
+    slow.send_part("/b", &first_part());
+    spin_for(servo_test, "the head of the held page", || {
+        webview.url() == Some(slow.url("/b")) && webview.load_status() == LoadStatus::HeadParsed
+    });
+    webview
+}
+
+/// Back, and at once the tab says what is true of the page that it shows again.
+fn go_back_to(servo_test: &ServoTest, webview: &WebView, url: &Url) {
+    webview.go_back(1);
+    spin_for(servo_test, "the page before, loaded", || {
+        webview.url().as_ref() == Some(url) && webview.load_status() == LoadStatus::Complete
+    });
+}
+
+/// Back while the body of the next page is held back, and Forward to that page, which is
+/// still loading (issue #1245).
+#[test]
+fn test_a_kept_page_says_its_own_load_status_when_it_is_shown_again() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_with_a_body_held_back(&servo_test, &slow, &first);
+
+    go_back_to(&servo_test, &webview, &first);
+
+    webview.go_forward(1);
+    spin_for(&servo_test, "the page that still loads", || {
+        webview.url() == Some(slow.url("/b")) && webview.load_status() == LoadStatus::HeadParsed
+    });
+    go_back_to(&servo_test, &webview, &first);
+
+    // What comes for the page that was left does not change what the tab says.
+    slow.send_body("/b", LAST_PART);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+
+    webview.go_forward(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    server.close();
+}
+
+/// A reload right after Forward: what the kept page repeats of its load may arrive after the
+/// reload was asked for, and must not end it (issue #1245).
+#[test]
+fn test_a_reload_right_after_forward_is_not_ended_by_the_kept_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    webview.load(slow.url("/b"));
+    answer_page(&servo_test, &slow, "/b", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    webview.go_forward(1);
+    spin_for(&servo_test, "the address of the kept page", || {
+        webview.url() == Some(slow.url("/b"))
+    });
+    webview.reload();
+    slow.wait_for_requests(&servo_test, "/b", 2);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+    server.close();
+}
+
+/// Forward, to a page that had loaded, while the page that is shown still loads.
+#[test]
+fn test_forward_from_a_page_that_loads_says_complete() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &url.join("/a").unwrap());
+
+    // An address that takes the place of the page before, so that Forward stays.
+    run_script(
+        &servo_test,
+        &webview,
+        &format!("location.replace('{}')", slow.url("/b")),
+    );
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", first_part().len() + LAST_PART.len());
+    slow.send_part("/b", &first_part());
+    spin_for(&servo_test, "the head of the held page", || {
+        webview.url() == Some(slow.url("/b")) && webview.load_status() == LoadStatus::HeadParsed
+    });
+    assert!(webview.can_go_forward());
+
+    webview.go_forward(1);
+    wait_for_page(&servo_test, &webview, &second);
+    server.close();
+}
+
+/// A tab that shows the loaded page `/a` and then `/top` of `slow`, which has been parsed and
+/// waits for its frame, whose server does not answer. Ending this load cancels no fetch of the
+/// page and no parser, so the page is kept in the history. A page whose body is still coming
+/// is not: it is discarded when its load is ended, and Back loads it anew.
+fn web_view_with_a_frame_held_back(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    first: &Url,
+) -> WebView {
+    let webview = web_view_showing(servo_test, first);
+    webview.load(slow.url("/top"));
+    slow.wait_for_requests(servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src='/f'></iframe>");
+    slow.wait_for_requests(servo_test, "/f", 1);
+    spin_for(servo_test, "the page that waits for its frame", || {
+        webview.url() == Some(slow.url("/top")) && webview.load_status() == LoadStatus::HeadParsed
+    });
+    webview
+}
+
+/// [`run_script`] waits for the load to end first, which it does not for a held page.
+fn run_script_while_loading(webview: &WebView, script: &str) {
+    webview.evaluate_javascript(script, |_| {});
+}
+
+#[test]
+fn test_a_stopped_page_does_not_say_that_it_loads_when_it_is_shown_again() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_with_a_frame_held_back(&servo_test, &slow, &first);
+
+    run_script_while_loading(&webview, "window.stop()");
+    spin_for(&servo_test, "the stopped load", || {
+        webview.load_status() == LoadStatus::Stopped
+    });
+    go_back_to(&servo_test, &webview, &first);
+    webview.go_forward(1);
+    spin_for(&servo_test, "the stopped page", || {
+        webview.url() == Some(slow.url("/top")) && webview.load_status() == LoadStatus::Stopped
+    });
+    // It is the page that was kept: it has not been asked for again.
+    assert_eq!(slow.requests_for("/top"), 1);
+    server.close();
+}
+
+/// A link that is followed while the page loads ends its load.
+#[test]
+fn test_back_to_a_page_left_by_a_link_before_it_had_loaded() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let next = url.join("/c").unwrap();
+    let webview = web_view_with_a_frame_held_back(&servo_test, &slow, &first);
+
+    // A link, not `location`, which would take the place of a page that has not loaded.
+    run_script_while_loading(
+        &webview,
+        &format!(
+            "const a = document.createElement('a'); a.href = '{next}'; \
+             document.body.appendChild(a); a.click()"
+        ),
+    );
+    wait_for_page(&servo_test, &webview, &next);
+    webview.go_back(1);
+    spin_for(&servo_test, "the page that was left", || {
+        webview.url() == Some(slow.url("/top")) && webview.load_status() == LoadStatus::Stopped
+    });
+    assert_eq!(slow.requests_for("/top"), 1);
+    server.close();
+}
+
+/// Back in a frame, while the body of the frame's next page is held back.
+#[test]
+fn test_back_over_a_frame_that_loads_keeps_the_tab_complete() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src='/f1'></iframe>");
+    answer_page(&servo_test, &slow, "/f1", 1);
+    wait_for_page(&servo_test, &webview, &top);
+
+    run_script(
+        &servo_test,
+        &webview,
+        "document.querySelector('iframe').src = '/f2'",
+    );
+    slow.wait_for_requests(&servo_test, "/f2", 1);
+    slow.answer_headers("/f2", first_part().len() + LAST_PART.len());
+    slow.send_part("/f2", &first_part());
+    spin_for(&servo_test, "the frame's next page", || {
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.querySelector('iframe').contentWindow.location.pathname",
+        ) == Ok(JSValue::String("/f2".into()))
+    });
+    webview.go_back(1);
+    wait_for_frame(&servo_test, &webview, 0, "/f1");
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+
+    slow.send_body("/f2", LAST_PART);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+}
+
+#[test]
+fn test_a_body_put_in_after_the_load_does_not_start_a_load() {
+    let servo_test = ServoTest::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    run_script(
+        &servo_test,
+        &webview,
+        "document.body = document.createElement('body')",
+    );
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
     server.close();
 }
 

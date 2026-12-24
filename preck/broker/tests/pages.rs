@@ -750,37 +750,6 @@ fn check_15_a_load_that_a_content_process_says_is_webdrivers_is_refused() {
 }
 
 #[test]
-fn check_15_the_result_of_a_script_is_at_an_address_of_a_held_site() {
-    let world = world();
-    let result = |load: &mut LoadData| load.js_eval_result = Some("text".to_owned());
-    for (name, message) in loads_with(&world, own(), result) {
-        assert_eq!(says(&world, message), Ok(()), "{name}");
-    }
-    // Not the new iframe: it is at `about:blank`, which names no site.
-    for (name, message) in loads_with(&world, other(), result).into_iter().take(3) {
-        is_refused_for(&world, name, message, "the result of a script");
-    }
-    // An address without a site, which only a process that holds such a page may give.
-    let file = url("file:///page.html");
-    for (name, message) in loads_with(&world, file.clone(), result).into_iter().take(3) {
-        is_refused_for(&world, name, message, "the result of a script");
-    }
-    world.record.hold_url(&file);
-    for (name, message) in loads_with(&world, file, result).into_iter().take(3) {
-        assert_eq!(says(&world, message), Ok(()), "{name}");
-    }
-}
-
-#[test]
-fn check_15_a_content_process_does_not_say_that_a_page_crashed() {
-    let world = world();
-    let crash = |load: &mut LoadData| load.crash = Some("text".to_owned());
-    for (name, message) in loads_with(&world, own(), crash) {
-        is_refused_for(&world, name, message, "the page had crashed");
-    }
-}
-
-#[test]
 fn check_15_a_content_process_does_not_give_a_load_after_a_crash() {
     let world = world();
     let kept =

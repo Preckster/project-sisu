@@ -697,20 +697,24 @@ fn end_process(pid: u32) {
 fn end_process(_pid: u32) {}
 
 /// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
-/// environment names nothing else (issue #270, `docs/design/process-lockdown-windows.md`).
+/// environment names nothing else (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
-/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke test
-/// is no part of the engine, and says for itself what it expects to find on a content process; a
-/// piece that is turned on or off in the engine is changed here in the same pull request, or
-/// `smoke --sandbox` fails on Windows.
-pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke
+/// test is no part of the engine, and says for itself what it expects to find on a content
+/// process; a piece that is turned on or off in the engine is changed here in the same pull
+/// request, or `smoke --sandbox` fails on Windows. To test a build whose engine makes no machine
+/// code (Boa), this program is built with the feature `engine-makes-no-machine-code`, and the
+/// copy then has `no-new-code`.
+pub const WINDOWS_PIECES_TURNED_ON: &str = if cfg!(feature = "engine-makes-no-machine-code") {
+    "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,\
+     strict-handles,desktop"
+} else {
+    "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
+};
 
-/// The first shape of the lockdown that is proposed (`docs/design/process-lockdown-windows.md`,
-/// section 5.3), with the policy of the system's fonts, which `--sandbox` already turns on. It is
-/// not turned on: the smoke test names it to see that pages of text are drawn under it.
-pub const WINDOWS_FIRST_SHAPE: &str =
-    "lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
+/// The pieces under which a content process can do the most: what a page drawn under the
+/// lockdown is compared with.
+pub const WINDOWS_PLAINEST_PIECES: &str = "low";
 
 /// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
 /// inherits it from this program, so what the smoke test expects follows it.
@@ -894,6 +898,63 @@ pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
         }
     }
     Ok(on)
+}
+
+/// The file names of the libraries that a running process has loaded, in lower case.
+///
+/// The smoke test asks for them from outside, to see that a content process has not loaded the
+/// window system.
+#[cfg(windows)]
+pub fn loaded_libraries(pid: u32) -> Result<Vec<String>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+    };
+
+    // SAFETY: the handle is checked before it is used and owned as soon as it exists. `entry` is
+    // a structure of the size that it says, and is read only after a call that filled it.
+    unsafe {
+        let snapshot = loop {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+            if snapshot != INVALID_HANDLE_VALUE {
+                break OwnedHandle::from_raw_handle(snapshot);
+            }
+            // What Windows says while the process is loading a library: ask again.
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_BAD_LENGTH as i32) {
+                return Err(Error::new(format!(
+                    "cannot list the libraries of process {pid}: {error}"
+                )));
+            }
+        };
+        let mut entry: MODULEENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+        let mut names = Vec::new();
+        let mut more = Module32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            let length = entry
+                .szModule
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(entry.szModule.len());
+            names.push(String::from_utf16_lossy(&entry.szModule[..length]).to_lowercase());
+            more = Module32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        if names.is_empty() {
+            return Err(Error::new(format!("process {pid} has no libraries")));
+        }
+        Ok(names)
+    }
+}
+
+/// What is wrong if `libraries`, those of content process `pid`, hold the window system.
+pub fn window_system_in(pid: u32, libraries: &[String]) -> Option<String> {
+    libraries
+        .iter()
+        .any(|name| name == "user32.dll")
+        .then(|| format!("content process {pid} has loaded the window system (user32.dll)"))
 }
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
@@ -1144,11 +1205,22 @@ mod tests {
         assert!(running_content_processes(&[]).expect("no error").is_empty());
     }
 
+    #[test]
+    fn a_content_process_with_the_window_system_is_named() {
+        let without = ["kernel32.dll".to_owned(), "gdi32.dll".to_owned()];
+        assert_eq!(window_system_in(7, &without), None);
+        let with = ["kernel32.dll".to_owned(), "user32.dll".to_owned()];
+        assert!(window_system_in(7, &with).is_some_and(|said| said.contains("process 7")));
+    }
+
     /// What `smoke --sandbox` expects Windows to report for a content process follows the
     /// pieces: those that are turned on, or the ones that the environment names.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
-        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
+        assert_eq!(
+            windows_level_under(WINDOWS_PIECES_TURNED_ON),
+            UNTRUSTED_INTEGRITY
+        );
         assert_eq!(
             windows_policies_under(WINDOWS_PIECES_TURNED_ON),
             [
@@ -1156,6 +1228,7 @@ mod tests {
                 "no extension points",
                 "no images from other machines",
                 "no images with a low label",
+                "no Win32k calls",
                 "system fonts only",
                 "no child processes",
                 "strict handle checks",
