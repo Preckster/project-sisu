@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625 and #632).
+"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625, #632 and #854).
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
@@ -19,8 +19,12 @@ import sys
 import threading
 from pathlib import Path
 
-# The page, the tag of its lines and how many of them say PASS.
-PAGES = [("index.html", "W625", 48), ("named.html", "W632", 26)]
+# The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
+PAGES = [
+    ("index.html", "W625", 48, []),
+    ("named.html", "W632", 26, []),
+    ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+]
 TIMEOUT = 120
 
 
@@ -37,9 +41,9 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
-def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
+def load(servoshell: str, address: str, tag: str, expected: int, options: list[str]) -> bool:
     program = subprocess.Popen(
-        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", *options, address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -68,7 +72,9 @@ def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
 
 def main() -> int:
     here, other = serve(), serve()
-    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in PAGES]
+    results = [
+        load(sys.argv[1], f"{here}{page}?{other}", tag, passes, options) for page, tag, passes, options in PAGES
+    ]
     return 0 if all(results) else 1
 
 
