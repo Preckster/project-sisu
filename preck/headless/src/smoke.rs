@@ -1094,7 +1094,8 @@ fn check_requests_end_with_their_documents(server: &Server, options: &LoadOption
         "network: a request ends when its document can no longer be shown",
         "/unending.html",
         "unending: refused true; media document true; stopped true; late true; removed true; \
-         quiet true; video true; tab true; picture 1; keepalive true.",
+         quiet true; video true; tab true; picture 1; keepalive true; \
+         shared 4000.",
     )
 }
 
