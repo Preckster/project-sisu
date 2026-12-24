@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
+use paint_api::{ImageUpdate, PaintMessage};
 use pixels::PixelFormat;
 use preck_broker::webgl::check;
 use preck_broker::{
@@ -477,6 +478,41 @@ fn check_34_an_image_key_is_one_that_the_first_process_gave_the_process() {
     );
     assert_eq!(gl.count(their_id.0, "SetImageKey"), 1);
     assert_eq!(gl.bogus(), 0);
+}
+
+/// Issue #953: the thread adds, changes and deletes the image of a context's key, so nothing else
+/// may use that key.
+#[test]
+fn check_34_an_image_key_is_for_one_context_and_for_nothing_else() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    mine.record.hold_image_keys([first, second]);
+
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, first)]);
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+    for context in [id, marker] {
+        mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(context, first)]);
+    }
+    let delete = PaintMessage::UpdateImages(
+        PainterId::from(first.0),
+        vec![ImageUpdate::DeleteImage(first)].into(),
+    );
+    assert!(preck_broker::paint::rule(&mine.record, delete).is_none());
+    assert_eq!(mine.record.refused(), 3);
+    assert_eq!(gl.count(id.0, "SetImageKey"), 1);
+    assert_eq!(gl.count(marker.0, "SetImageKey"), 0);
+
+    // The thread deletes the image when the context gets another key, and when it is removed.
+    assert!(mine.record.holds_image_key(first));
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, second)]);
+    assert!(!mine.record.holds_image_key(first));
+    assert!(mine.record.holds_image_key(second));
+    mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
+    assert!(!mine.record.holds_image_key(second));
+    assert_eq!(mine.record.refused(), 3, "{:?}", mine.record.refusals());
 }
 
 /// Issue #780: the WebGL thread's `SetImageKey`, read after the process was collected.

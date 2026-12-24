@@ -48,6 +48,7 @@ use embedder_traits::{
     ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
+use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
 use http::header::REFRESH;
@@ -123,6 +124,7 @@ use style::media_queries::MediaList;
 use style::shared_lock::SharedRwLock;
 use style::stylesheets::{AllowImportRules, DocumentStyleSheet, Origin, Stylesheet};
 use style::thread_state::{self, ThreadState};
+use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use timers::{TimerEventRequest, TimerId, TimerScheduler};
 use url::Position;
@@ -147,7 +149,9 @@ use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
 };
 use crate::dom::document::focus::FocusableArea;
-use crate::dom::document::{AbortReason, Document, HasBrowsingContext, IsHTMLDocument};
+use crate::dom::document::{
+    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason,
+};
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
@@ -1385,6 +1389,9 @@ impl ScriptThread {
             // > doc's relevant global object as the timestamp. [INTERSECTIONOBSERVER]
             // TODO(stevennovaryo): The time attribute should be relative to the time origin of the global object
             document.update_intersection_observer_steps(cx, CrossProcessInstant::now());
+            // Unspecified: the observers of a frame that runs apart from this document cannot
+            // see past their own viewport, so this document tells them what of it is visible.
+            document.tell_remote_iframes_their_visible_part(cx);
 
             // See <https://github.com/whatwg/html/issues/12704>.
             // Unspecified, but necessary: Any of the previous callbacks may have put the
@@ -2073,6 +2080,9 @@ impl ScriptThread {
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
+            },
+            ScriptThreadMessage::SetVisiblePart(id, visible_part) => {
+                self.handle_set_visible_part(id, visible_part)
             },
             ScriptThreadMessage::ResizeInactive(id, new_size) => {
                 self.handle_resize_inactive_msg(id, new_size)
@@ -3506,6 +3516,24 @@ impl ScriptThread {
             return warn!("update history state after pipeline {pipeline_id} closed.",);
         };
         window.History(cx).remove_states(history_states);
+    }
+
+    /// The page that embeds `id`, which runs in another script thread, says what part of it
+    /// can be seen.
+    fn handle_set_visible_part(&self, id: PipelineId, visible_part: Option<Rect<f32, CSSPixel>>) {
+        let documents = self.documents.borrow();
+        let Some(window) = documents.find_window(id) else {
+            return;
+        };
+        if !window.set_visible_part(visible_part) {
+            return;
+        }
+        // The frames below this one are seen through it, whether they run here or elsewhere.
+        for (_, document) in documents.iter() {
+            if document.webview_id() == window.webview_id() {
+                document.add_rendering_update_reason(RenderingUpdateReason::VisiblePartChanged);
+            }
+        }
     }
 
     /// Window was resized, but this script was not active, so don't reflow yet
