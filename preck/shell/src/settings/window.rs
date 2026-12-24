@@ -248,7 +248,7 @@ impl Loaded {
             notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
         }
         Facts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::version::version().to_owned(),
             folder: String::new(),
             default_browser: None,
             lists_date: None,
@@ -383,6 +383,13 @@ mod tests {
 
     use super::*;
     use crate::settings::tree::thing;
+
+    /// Issue #963: About says what `--version` says.
+    #[test]
+    fn about_is_given_the_version_of_this_build() {
+        let loaded = load(None, None, &BTreeSet::new());
+        assert_eq!(loaded.facts().version, crate::version::version());
+    }
 
     #[test]
     fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {

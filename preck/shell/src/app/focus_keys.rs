@@ -35,7 +35,7 @@ impl App {
             self.close_panel_of_field();
         }
         if focus != Focus::Page {
-            self.leave_history_menu();
+            self.leave_row_menus();
         }
         let moved = self
             .report_focus_task(focus)
