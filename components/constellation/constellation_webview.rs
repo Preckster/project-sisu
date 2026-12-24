@@ -690,6 +690,7 @@ mod tests {
                 LoadData::new_for_new_unrelated_webview(url),
                 false,
                 true,
+                None,
             );
             (id, pipeline)
         };

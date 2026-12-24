@@ -518,7 +518,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // the load status of the tab (check 26).
         EmbedderMsg::ChangePageTitle(webview, _) |
         EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+        EmbedderMsg::NotifyLoadStatusChanged(webview, ..) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
         },

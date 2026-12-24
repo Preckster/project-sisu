@@ -6,7 +6,7 @@
 
 # One budget of descriptors for all content processes (#532)
 
-Check 52 of [the first process checks what a content process asks for](../process-broker.md). Section numbers and the numbers F.. are of that document.
+Check 54 of [the first process checks what a content process asks for](../process-broker.md). Section numbers and the numbers F.. are of that document.
 
 **The finding.** Check 39 bounds what each process may make the first process hold, but three processes at their bounds had more than the first process's 8,192 descriptors, and four frames of another site with 768 fetches each did the same without being taken over. The message that the first process could not take the descriptors of then **panicked the thread that read it** (`ipc-channel` indexed past the channels that had arrived). On `dev` before this check an ordinary page with 1,500 new images ended the whole browser.
 
