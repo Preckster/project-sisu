@@ -580,6 +580,7 @@ impl Request {
                     source: BodySource::Null,
                     total_bytes,
                     content_type: None,
+                    blob: None,
                 }
                 .into_net_request_body(cx);
                 request.request.borrow_mut().body = Some(net_body);

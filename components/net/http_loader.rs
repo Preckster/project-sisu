@@ -2839,6 +2839,8 @@ async fn handle_response_stream(
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
     let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
+    // Its length, its chunks or its HTTP/2 stream say where it ends.
+    let says_its_end = unclosed.is_none();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
@@ -2997,7 +2999,14 @@ async fn handle_response_stream(
         };
         *body = ResponseBody::Done(completed_body);
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
+        // `Other` is an error of the connection or the stream: a cancelled load gives
+        // `Interrupted`, a body that cannot be decompressed `InvalidData`. A body that only
+        // the end of the connection ends is taken as far as it came.
+        let _ = done_sender.send(if says_its_end && error.kind() == std::io::ErrorKind::Other {
+            Data::Error(NetworkError::BrokenOff)
+        } else {
+            Data::Done
+        });
         match error.kind() {
             std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
             // Cut off or cancelled: who waits in the cache for this body asks the server again.

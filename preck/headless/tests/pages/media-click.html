@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A click on a video when every player is taken</title>
+<h1>A click on a video</h1>
+<p><button id="play">Play</button></p>
+<p id="out">loading</p>
+<script>
+  // Issue #797: eight videos play, so no player can be taken back. What a person clicks still
+  // plays, also when its first <source> cannot be played. The smoke test clicks the button; the
+  // page alone only gets ready.
+  var out = document.getElementById("out");
+  var broken = URL.createObjectURL(new Blob(["{}"], { type: "application/json" }));
+
+  async function ready() {
+    var blob = await (await fetch("media-red.webm")).blob();
+    var source = URL.createObjectURL(blob);
+    for (var i = 0; i < 8; i++) {
+      var held = document.createElement("video");
+      held.muted = held.loop = true;
+      held.src = source;
+      document.body.appendChild(held);
+      await held.play();
+    }
+    document.getElementById("play").onclick = function () {
+      var video = document.createElement("video");
+      video.muted = true;
+      [broken, source].forEach(function (address) {
+        var child = document.createElement("source");
+        child.src = address;
+        video.appendChild(child);
+      });
+      document.body.appendChild(video);
+      video.play().then(
+        function () { out.textContent = "media click: all right"; },
+        function (error) { out.textContent = "media click: FAIL " + error.name; }
+      );
+      setTimeout(function () {
+        if (out.textContent == "ready") out.textContent = "media click: FAIL timed out";
+      }, 10000);
+    };
+    out.textContent = "ready";
+  }
+
+  if (document.createElement("video").canPlayType("video/webm") === "") {
+    out.textContent = "nothing is decoded here";
+  } else {
+    ready().catch(function (error) { out.textContent = "media click: FAIL " + error.message; });
+  }
+</script>
