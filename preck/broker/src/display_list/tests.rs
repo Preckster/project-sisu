@@ -594,7 +594,9 @@ fn check_18_clips_are_in_the_reference_frame_of_what_they_clip() {
         }),
         ("a stacking context", |builder, common| {
             push_context(builder, common.spatial_id, Some(common.clip_chain_id), &[]);
-            builder.push_rect(common, bounds(), ColorF::BLACK);
+            // Without the clips, so that only the context can be refused for them.
+            let inside = CommonItemProperties::new(bounds(), in_space(common.spatial_id));
+            builder.push_rect(&inside, bounds(), ColorF::BLACK);
             builder.pop_stacking_context()
         }),
         ("a shadow", |builder, common| {
@@ -867,9 +869,9 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
             clip_chain_id: ClipChainId::INVALID,
         };
         push_styled(builder, None, Flat, Normal);
-        builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
         push_styled(builder, None, Flat, Normal);
         builder.pop_stacking_context();
+        builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
         builder.pop_stacking_context();
     });
     assert_eq!(places, (nested(2, 4), vec![(OTHER_PAGE, nested(1, 3))]));
