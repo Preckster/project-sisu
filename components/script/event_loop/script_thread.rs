@@ -3762,7 +3762,11 @@ impl ScriptThread {
         // to prevent any further incoming networking messages from being handled.
         // The document stays in the list while its last handlers run: a task of a page that is
         // not in it is dropped, and a synchronous request would never be answered.
-        let document = self.documents.borrow().find_document(pipeline_id);
+        // A removed frame's document is destroyed already, and has to leave the list too.
+        let document = self
+            .documents
+            .borrow()
+            .find_document_even_if_detached(pipeline_id);
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
