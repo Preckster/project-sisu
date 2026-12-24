@@ -9,7 +9,7 @@ use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
-use std::{fmt, io};
+use std::{fmt, io, iter};
 
 use futures::Future;
 use futures::task::{Context, Poll};
@@ -642,12 +642,77 @@ pub fn trusted_roots(
     root_store
 }
 
+/// Why [`roots_verifier`] refuses a certificate on account of the system's distrust. No
+/// exception of the person lets such a certificate through, and the error page offers none. The
+/// text is what that page says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Distrust {
+    /// The certificate, or one that it is under, is distrusted.
+    Listed,
+    /// What is distrusted cannot be read, so nothing is accepted.
+    Unreadable,
+}
+
+impl fmt::Display for Distrust {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Listed => "Windows distrusts this certificate, so the page was not loaded.",
+            Self::Unreadable => {
+                "Windows' list of distrusted certificates could not be used, so nothing is \
+                 accepted while a proxy is set, and the page was not loaded."
+            },
+        })
+    }
+}
+
+impl Error for Distrust {}
+
+impl From<Distrust> for rustls::Error {
+    fn from(why: Distrust) -> Self {
+        rustls::CertificateError::Other(rustls::OtherError(Arc::new(why))).into()
+    }
+}
+
+impl Distrust {
+    /// The reason in `error`, if the system's distrust is why the certificate was refused.
+    fn of_tls_error(error: &rustls::Error) -> Option<Self> {
+        match error {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+                other.0.downcast_ref().copied()
+            },
+            _ => None,
+        }
+    }
+
+    /// The same for a `cause` of a failed request. The TLS error is inside I/O errors, whose
+    /// `source()` skips it.
+    pub(crate) fn of_cause(mut cause: &(dyn Error + 'static)) -> Option<Self> {
+        while let Some(error) = cause.downcast_ref::<io::Error>() {
+            cause = error.get_ref()?;
+        }
+        cause.downcast_ref().and_then(Self::of_tls_error)
+    }
+}
+
 /// The engine's own verifier. A chain that holds a distrusted certificate is not accepted.
 #[derive(Debug)]
 struct RootsVerifier {
     webpki: Arc<rustls::client::WebPkiServerVerifier>,
     /// `None` if it could not be read.
     distrusted: Option<Distrusted>,
+    /// The names of the roots that are left out because they are distrusted.
+    removed_roots: Vec<Vec<u8>>,
+}
+
+impl RootsVerifier {
+    /// Whether `certificate` says that one of the roots that were left out issued it.
+    fn is_under_a_removed_root(&self, certificate: &CertificateDer<'_>) -> bool {
+        webpki::EndEntityCert::try_from(certificate).is_ok_and(|parsed| {
+            self.removed_roots
+                .iter()
+                .any(|name| name == parsed.issuer())
+        })
+    }
 }
 
 impl ServerCertVerifier for RootsVerifier {
@@ -683,18 +748,16 @@ impl ServerCertVerifier for RootsVerifier {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         // What cannot be read is refused (XP3).
         let Some(distrusted) = &self.distrusted else {
-            return Err(rustls::Error::General(
-                "The system's distrusted certificates could not be read".into(),
-            ));
+            return Err(Distrust::Unreadable.into());
         };
         let listed = &distrusted.keys;
         if is_distrusted(end_entity, distrusted) || has_listed_key(end_entity, listed) {
-            return Err(rustls::CertificateError::Revoked.into());
+            return Err(Distrust::Listed.into());
         }
         // Without the distrusted ones, no path that is found can hold one. A distrusted key
         // that another authority has certified as well is left out too.
         let keys = distrusted_keys(&distrusted.certificates);
-        let intermediates: Vec<_> = intermediates
+        let kept: Vec<_> = intermediates
             .iter()
             .filter(|certificate| {
                 !is_distrusted(certificate, distrusted) &&
@@ -705,7 +768,19 @@ impl ServerCertVerifier for RootsVerifier {
             .cloned()
             .collect();
         self.webpki
-            .verify_server_cert(end_entity, &intermediates, server_name, ocsp_response, now)
+            .verify_server_cert(end_entity, &kept, server_name, ocsp_response, now)
+            .map_err(|error| {
+                // Without what was left out it might have passed: then that is why it fails.
+                if kept.len() < intermediates.len() ||
+                    iter::once(end_entity)
+                        .chain(intermediates)
+                        .any(|certificate| self.is_under_a_removed_root(certificate))
+                {
+                    Distrust::Listed.into()
+                } else {
+                    error
+                }
+            })
     }
 }
 
@@ -718,13 +793,30 @@ pub fn roots_verifier(
     distrusted: Option<Distrusted>,
 ) -> Arc<dyn ServerCertVerifier> {
     let nothing = Distrusted::default();
+    let all = trusted_roots(local.clone(), added.clone(), &nothing);
+    let roots = trusted_roots(local, added, distrusted.as_ref().unwrap_or(&nothing));
+    let removed_roots = all
+        .roots
+        .iter()
+        .filter(|root| {
+            !roots.roots.iter().any(|other| {
+                other.subject == root.subject &&
+                    other.subject_public_key_info == root.subject_public_key_info
+            })
+        })
+        .map(|root| root.subject.to_vec())
+        .collect();
     let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        trusted_roots(local, added, distrusted.as_ref().unwrap_or(&nothing)).into(),
+        roots.into(),
         CRYPTO_PROVIDER_CACHE.clone(),
     )
     .build()
     .expect("Could not initialize the certificate verifier.");
-    Arc::new(RootsVerifier { webpki, distrusted })
+    Arc::new(RootsVerifier {
+        webpki,
+        distrusted,
+        removed_roots,
+    })
 }
 
 /// Reading the system's stores is not free, and a configuration is made for every WebSocket.
@@ -799,17 +891,40 @@ pub(crate) fn tls_config_with(
     ignore_certificate_errors: bool,
     override_manager: CertificateErrorOverrideManager,
 ) -> TlsConfig {
-    let verifier = CertificateVerificationOverrideVerifier::new(
-        choice,
-        ca_certificates,
+    // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
+    // > Some manual setup is required, outside of cargo, to use this crate on
+    // > Android. In order to use Android's certificate verifier, the crate needs to
+    // > call into the JVM. A small Kotlin component must be included in your app's
+    // > build to support rustls-platform-verifier.
+    //
+    // Since we cannot count on embedders to do this setup, just stick with webpki roots
+    // on Android.
+    tls_config_checked_by(with_exceptions(
+        verifier_of(choice, ca_certificates),
         ignore_certificate_errors,
         override_manager,
-    );
+    ))
+}
+
+/// `main_verifier` with the exceptions that the person has made, which `override_manager` holds.
+pub fn with_exceptions(
+    main_verifier: Arc<dyn ServerCertVerifier>,
+    ignore_certificate_errors: bool,
+    override_manager: CertificateErrorOverrideManager,
+) -> Arc<dyn ServerCertVerifier> {
+    Arc::new(CertificateVerificationOverrideVerifier {
+        main_verifier,
+        ignore_certificate_errors,
+        override_manager,
+    })
+}
+
+fn tls_config_checked_by(verifier: Arc<dyn ServerCertVerifier>) -> TlsConfig {
     // TODO: After <https://github.com/rustls/rustls-platform-verifier/pull/204> is merged,
     // `dangerous` can be removed.
     rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth()
 }
 
@@ -893,29 +1008,6 @@ struct CertificateVerificationOverrideVerifier {
     override_manager: CertificateErrorOverrideManager,
 }
 
-impl CertificateVerificationOverrideVerifier {
-    fn new(
-        choice: VerifierChoice,
-        ca_certficates: CACertificates<'static>,
-        ignore_certificate_errors: bool,
-        override_manager: CertificateErrorOverrideManager,
-    ) -> Self {
-        // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
-        // > Some manual setup is required, outside of cargo, to use this crate on
-        // > Android. In order to use Android's certificate verifier, the crate needs to
-        // > call into the JVM. A small Kotlin component must be included in your app's
-        // > build to support rustls-platform-verifier.
-        //
-        // Since we cannot count on embedders to do this setup, just stick with webpki roots
-        // on Android.
-        Self {
-            main_verifier: verifier_of(choice, ca_certficates),
-            ignore_certificate_errors,
-            override_manager,
-        }
-    }
-}
-
 impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverrideVerifier {
     fn verify_tls12_signature(
         &self,
@@ -963,6 +1055,11 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
         if self.ignore_certificate_errors {
             warn!("Ignoring certficate error: {error:?}");
             return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        }
+
+        // What the system distrusts is not let through, and not offered for an exception.
+        if Distrust::of_tls_error(&error).is_some() {
+            return Err(error);
         }
 
         // If there's an override for this certificate, just accept it.
@@ -1027,13 +1124,33 @@ impl Road {
         ignore_certificate_errors: bool,
         override_manager: CertificateErrorOverrideManager,
     ) -> Self {
-        let gate = Gate::default();
         let tls_config = tls_config_with(
             verifier,
             ca_certificates,
             ignore_certificate_errors,
             override_manager,
         );
+        Self::with_tls_config(proxy, verifier, tls_config)
+    }
+
+    /// A road whose client checks certificates with `main_verifier`, for tests that need one that
+    /// this system would not give.
+    pub fn checked_by(
+        proxy: Arc<ProxyConfig>,
+        main_verifier: Arc<dyn ServerCertVerifier>,
+        override_manager: CertificateErrorOverrideManager,
+    ) -> Self {
+        let verifier = verifier_for(&proxy);
+        let checked = with_exceptions(main_verifier, false, override_manager);
+        Self::with_tls_config(proxy, verifier, tls_config_checked_by(checked))
+    }
+
+    fn with_tls_config(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        tls_config: TlsConfig,
+    ) -> Self {
+        let gate = Gate::default();
         Self {
             client: create_http_client(tls_config, proxy.clone(), gate.clone()),
             proxy,

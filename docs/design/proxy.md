@@ -113,9 +113,13 @@ The same holds for the window's own settings file. **A file that is there and ca
 | --- | --- |
 | Missing (a new installation that was never online, or the download switched off) | Nothing is distrusted by it; the `Disallowed` store still holds. Refusing everything would stop such a computer for good |
 | Old | Used, however old. What was distrusted stays distrusted, and the browser does not fetch a newer one |
-| There and broken: cannot be read, not such a list, a bad signature, a signer that is not trusted, a way of naming certificates that is not known, an entry of another length | Every certificate is refused while the connection is not direct (XP3), and the log says why. Without a proxy the system's own check is used, as before |
+| There and broken: cannot be read, not such a list, a bad signature, a signer that is not trusted, a way of naming certificates that is not known | Every certificate is refused while the connection is not direct (XP3), and the log says why. Without a proxy the system's own check is used, as before |
 
-The list is read once in a run, like the system's roots.
+An entry of a length that is none of the above is a kind that this browser does not know. It cannot be matched, so it is skipped and written to the log, and the other entries count: a new kind of entry in a list that Microsoft has signed must not lock everybody out.
+
+The list is read once in a run, like the system's roots. If Windows writes a longer one while it is read, it is read again.
+
+**What the person is told.** A certificate that is refused because it is distrusted, by this list or by the `Disallowed` store, or because either cannot be used, is never offered for an exception ("Allow certificate temporarily"), and an exception made earlier does not let it through. The page says in words which of the two it is: that Windows distrusts this certificate, or that Windows' list of distrusted certificates could not be used and nothing is accepted while a proxy is set.
 
 ## 4. Every way out
 

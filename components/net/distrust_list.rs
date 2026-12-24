@@ -19,7 +19,9 @@ use std::collections::HashSet;
 use std::ffi::{CStr, c_void};
 use std::{io, ptr, slice};
 
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use log::warn;
+
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Cryptography::{
     CALG_MD5, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, CERT_CHAIN_CONTEXT, CERT_CHAIN_DISABLE_AIA,
     CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE, CERT_CHAIN_PARA, CERT_CHAIN_POLICY_MICROSOFT_ROOT,
@@ -79,34 +81,50 @@ fn wide(text: &str) -> Vec<u16> {
 
 /// The binary value `value` of `key`; `None` if there is none.
 pub fn read_value(hive: HKEY, key: &str, value: &str) -> io::Result<Option<Vec<u8>>> {
-    let (key, value) = (wide(key), wide(value));
-    let read = |data: *mut c_void, size: &mut u32| {
-        // SAFETY: the names end in zero, and `data` is null or holds `size` bytes.
-        unsafe {
-            RegGetValueW(
-                hive,
-                key.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_BINARY,
-                ptr::null_mut(),
-                data,
-                size,
-            )
-        }
-    };
     let mut size = 0;
-    match read(ptr::null_mut(), &mut size) {
-        ERROR_SUCCESS => {},
-        ERROR_FILE_NOT_FOUND => return Ok(None),
-        error => return Err(io::Error::from_raw_os_error(error as i32)),
-    }
-    let mut data = vec![0; size as usize];
-    match read(data.as_mut_ptr().cast(), &mut size) {
-        ERROR_SUCCESS => {
-            data.truncate(size as usize);
-            Ok(Some(data))
-        },
+    match get_value(hive, key, value, ptr::null_mut(), &mut size) {
+        ERROR_SUCCESS => read_value_of_size(hive, key, value, size),
+        ERROR_FILE_NOT_FOUND => Ok(None),
         error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+/// [`read_value`] for a value that was `size` bytes long a moment ago. Windows may have written a
+/// longer one since: then it is read again with the length that it has now.
+pub fn read_value_of_size(
+    hive: HKEY,
+    key: &str,
+    value: &str,
+    mut size: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut tries = 0;
+    loop {
+        let mut data = vec![0; size as usize];
+        match get_value(hive, key, value, data.as_mut_ptr().cast(), &mut size) {
+            ERROR_SUCCESS => {
+                data.truncate(size as usize);
+                return Ok(Some(data));
+            },
+            ERROR_MORE_DATA if tries < 4 => tries += 1,
+            error => return Err(io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+}
+
+/// `RegGetValueW` for a binary value. `data` is null or holds `size` bytes.
+fn get_value(hive: HKEY, key: &str, value: &str, data: *mut c_void, size: &mut u32) -> u32 {
+    let (key, value) = (wide(key), wide(value));
+    // SAFETY: the names end in zero, and `data` is as the callers above give it.
+    unsafe {
+        RegGetValueW(
+            hive,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_BINARY,
+            ptr::null_mut(),
+            data,
+            size,
+        )
     }
 }
 
@@ -182,7 +200,11 @@ pub fn listed_hashes(list: &[u8], signer: Signer) -> Result<Listed, &'static str
                 20 | 32 | 48 | 64 => {
                     listed.signed_parts.insert(hash.to_vec());
                 },
-                _ => return Err("it holds an entry that is not a hash of a known length"),
+                // A kind of entry that Microsoft may add: it cannot be matched, and the
+                // others count.
+                length => warn!(
+                    "Skipped an entry of {length} bytes in the list of distrusted certificates"
+                ),
             }
         }
         Ok(listed)

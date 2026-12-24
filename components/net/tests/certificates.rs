@@ -16,13 +16,19 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use net::connector::{
-    CACertificates, CertificateErrorOverrideManager, Distrusted, VerifierChoice, choose_verifier,
-    create_tls_config, roots_verifier, trusted_roots, verifier_for, verifier_of,
+    CACertificates, CertificateErrorOverrideManager, Distrust, Distrusted, Road, VerifierChoice,
+    choose_verifier, create_tls_config, roots_verifier, trusted_roots, verifier_for, verifier_of,
+    with_exceptions,
 };
 use net::door::ProxyConfig;
+use net::fetch::methods::FetchContext;
+use net_traits::NetworkError;
 use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::response::Response;
+use parking_lot::RwLock;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use servo_url::ServoUrl;
@@ -372,6 +378,81 @@ fn test_nothing_is_accepted_without_the_distrusted_list() {
     assert!(!accepts(verifier(None)));
 }
 
+/// Why `verifier` refuses `leaf` with `intermediates` at `now`: `None` if it accepts it, and
+/// `Some(None)` if the reason is not the system's distrust.
+fn refusal(
+    verifier: &dyn rustls::client::danger::ServerCertVerifier,
+    leaf: &[u8],
+    intermediates: &[&[u8]],
+    now: UnixTime,
+) -> Option<Option<Distrust>> {
+    let intermediates: Vec<_> = intermediates.iter().map(|pem| certificate(pem)).collect();
+    let error = verifier
+        .verify_server_cert(
+            &certificate(leaf),
+            &intermediates,
+            &ServerName::try_from("localhost").unwrap(),
+            &[],
+            now,
+        )
+        .err()?;
+    Some(match error {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+            other.0.downcast_ref().copied()
+        },
+        _ => None,
+    })
+}
+
+/// The verifier of a connection, with an exception that the person has made for `leaf`.
+fn excepted(
+    local: &[&[u8]],
+    distrusted: Option<Distrusted>,
+    leaf: &[u8],
+) -> Arc<dyn rustls::client::danger::ServerCertVerifier> {
+    let exceptions = CertificateErrorOverrideManager::new();
+    exceptions.add_override(&certificate(leaf));
+    let local = local.iter().map(|pem| certificate(pem)).collect();
+    with_exceptions(
+        roots_verifier(local, Vec::new(), distrusted),
+        false,
+        exceptions,
+    )
+}
+
+#[test]
+fn test_no_exception_lets_a_distrusted_certificate_through() {
+    // Installs the crypto provider of the tests.
+    let _context = new_fetch_context(None, None, None);
+    let with = |pem: &[u8]| Some(distrust(vec![certificate(pem)]));
+    let listed = Some(Some(Distrust::Listed));
+    // Also when the certificate would be refused for its date as well.
+    for now in [
+        UnixTime::now(),
+        UnixTime::since_unix_epoch(Duration::from_secs(1)),
+    ] {
+        for distrusted in [D_LEAF, D_INTERMEDIATE, D_ROOT] {
+            let verifier = excepted(&[D_ROOT], with(distrusted), D_LEAF);
+            assert_eq!(refusal(&*verifier, D_LEAF, &[D_INTERMEDIATE], now), listed);
+        }
+        // The server's certificate names the distrusted root as its issuer.
+        let verifier = excepted(&[ROOT], with(ROOT), LEAF);
+        assert_eq!(refusal(&*verifier, LEAF, &[], now), listed);
+
+        let verifier = excepted(&[D_ROOT], None, D_LEAF);
+        assert_eq!(
+            refusal(&*verifier, D_LEAF, &[D_INTERMEDIATE], now),
+            Some(Some(Distrust::Unreadable))
+        );
+
+        // With nothing distrusted that the chain is under, the exception holds.
+        for distrusted in [Distrusted::default(), distrust(vec![certificate(ROOT)])] {
+            let verifier = excepted(&[ROOT], Some(distrusted), D_LEAF);
+            assert_eq!(refusal(&*verifier, D_LEAF, &[D_INTERMEDIATE], now), None);
+        }
+    }
+}
+
 #[test]
 fn test_distrusted_built_in_root_is_removed() {
     let count = |local: &[&[u8]], distrusted: &[&[u8]]| {
@@ -425,7 +506,9 @@ mod downloaded_list {
     use std::collections::HashSet;
 
     use net::connector::{downloaded_hashes, local_distrusted};
-    use net::distrust_list::{Listed, Signer, downloaded_list, listed_hashes, read_value};
+    use net::distrust_list::{
+        Listed, Signer, downloaded_list, listed_hashes, read_value, read_value_of_size,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_BINARY, RegDeleteTreeW, RegSetKeyValueW,
     };
@@ -466,6 +549,15 @@ mod downloaded_list {
             assert!(!with(&[D_INTERMEDIATE_KEY]));
             assert!(!with(&[D_ROOT_KEY]));
         }
+    }
+
+    #[test]
+    fn test_page_says_that_the_key_is_listed() {
+        const LEAF_KEY: u128 = 0x0cfd0f7165b933d10e2a8802b3650879;
+        assert_eq!(
+            page_error(&[ROOT], Some(listed(&[LEAF_KEY]))),
+            Some(NetworkError::HttpError(DISTRUSTED_PAGE.into()))
+        );
     }
 
     /// Unlike a distrusted certificate that another root issued, a listed key has no way round.
@@ -557,9 +649,18 @@ mod downloaded_list {
             ),
             "it names certificates in a way that is not known"
         );
+    }
+
+    /// An entry of a length that is not known is left out, and the others count.
+    #[test]
+    fn test_entry_of_an_unknown_length_is_skipped() {
+        let root = certificate(LIST_ROOT);
         assert_eq!(
-            problem(include_bytes!("certificates/list_long_entry.stl"), signer),
-            "it holds an entry that is not a hash of a known length"
+            listed_hashes(
+                include_bytes!("certificates/list_long_entry.stl"),
+                Signer::Root(&root)
+            ),
+            Ok(expected())
         );
     }
 
@@ -619,9 +720,14 @@ mod downloaded_list {
         assert_eq!(written, 0);
         let read = read_value(HKEY_CURRENT_USER, KEY, "List");
         let missing = read_value(HKEY_CURRENT_USER, KEY, "Another");
+        // As if the value had been shorter when its length was asked for.
+        let grown = [0, 1].map(|size| read_value_of_size(HKEY_CURRENT_USER, KEY, "List", size));
         // SAFETY: the name ends in zero.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
         assert_eq!(missing.unwrap(), None);
+        for value in grown {
+            assert_eq!(value.unwrap().as_deref(), Some(LIST));
+        }
 
         let root = certificate(LIST_ROOT);
         let keys = downloaded_hashes(read, Signer::Root(&root)).unwrap().keys;
@@ -779,7 +885,15 @@ fn loads(ca_certificates: CACertificates<'static>) -> bool {
     let mut context = new_fetch_context(None, None, None);
     let state = Arc::get_mut(&mut context.state).unwrap();
     set_proxy(state, config, ca_certificates);
+    fetch_from_server(&mut context)
+        .actual_response()
+        .status
+        .try_code() ==
+        Some(http::StatusCode::OK)
+}
 
+/// A page from [`server`].
+fn fetch_from_server(context: &mut FetchContext) -> Response {
     let url = ServoUrl::parse(&format!("https://127.0.0.1:{}/", server())).unwrap();
     assert!(matches!(url.host(), Some(Host::Ipv4(_))));
     let request = RequestBuilder::new(
@@ -792,8 +906,48 @@ fn loads(ca_certificates: CACertificates<'static>) -> bool {
     .build();
     // The response to another origin is opaque, so its status is in the response inside. A
     // refused certificate is a network error, which has no status.
-    let response = fetch_with_context(request, &mut context);
-    response.actual_response().status.try_code() == Some(http::StatusCode::OK)
+    fetch_with_context(request, context)
+}
+
+/// What a page from [`server`] fails with under a proxy, with `added` as the person's roots.
+fn page_error(added: &[&[u8]], distrusted: Option<Distrusted>) -> Option<NetworkError> {
+    let mut context = new_fetch_context(None, None, None);
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    let added = added.iter().map(|pem| certificate(pem)).collect();
+    state.road = RwLock::new(Arc::new(Road::checked_by(
+        Arc::new(manual("127.0.0.1")),
+        roots_verifier(Vec::new(), added, distrusted),
+        state.override_manager.clone(),
+    )));
+    fetch_from_server(&mut context)
+        .actual_response()
+        .get_network_error()
+        .cloned()
+}
+
+const DISTRUSTED_PAGE: &str = "Windows distrusts this certificate, so the page was not loaded.";
+
+/// The page says why in words, and it is not the page that offers an exception.
+#[test]
+fn test_page_says_that_the_certificate_is_distrusted() {
+    assert_eq!(page_error(&[ROOT], Some(Distrusted::default())), None);
+    assert_eq!(
+        page_error(&[ROOT], Some(distrust(vec![certificate(ROOT)]))),
+        Some(NetworkError::HttpError(DISTRUSTED_PAGE.into()))
+    );
+    assert_eq!(
+        page_error(&[ROOT], None),
+        Some(NetworkError::HttpError(
+            "Windows' list of distrusted certificates could not be used, so nothing is accepted \
+             while a proxy is set, and the page was not loaded."
+                .into()
+        ))
+    );
+    // Any other bad certificate can still be excepted.
+    assert!(matches!(
+        page_error(&[], Some(Distrusted::default())),
+        Some(NetworkError::SslValidation(..))
+    ));
 }
 
 #[test]
