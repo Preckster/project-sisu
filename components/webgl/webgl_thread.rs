@@ -141,6 +141,9 @@ pub struct GLState {
     syncs: Syncs,
     /// What a draw reads, to check it before GL sees it.
     draws: DrawState,
+    /// For the tests: the first error that `WebGLImpl::apply` read, and so cleared, at its end.
+    #[cfg(test)]
+    first_error: Option<u32>,
 }
 
 impl GLState {
@@ -252,6 +255,8 @@ impl Default for GLState {
             syncs: Syncs::default(),
             draws: DrawState::default(),
             drawing_to_default_framebuffer: true,
+            #[cfg(test)]
+            first_error: None,
         }
     }
 }
@@ -2760,6 +2765,8 @@ impl WebGLImpl {
         {
             let error = unsafe { gl.get_error() };
             if error != gl::NO_ERROR {
+                #[cfg(test)]
+                state.first_error.get_or_insert(error);
                 error!("Last GL operation failed: {:?}", command);
                 if error == gl::INVALID_FRAMEBUFFER_OPERATION {
                     let framebuffer_bindings =
@@ -4770,8 +4777,13 @@ mod tests {
                 receiver.recv().expect("the pixels").0.len()
             }
 
-            fn error(&self) -> u32 {
-                unsafe { self.gl.get_error() }
+            /// The first error that the driver reported since this was last asked. In a debug
+            /// build `WebGLImpl::apply` reads GL's error at its end, which clears it, so that one
+            /// comes from the state. GL still has the error of a command that returned early, or
+            /// of a call that a test made itself.
+            fn error(&mut self) -> u32 {
+                let pending = unsafe { self.gl.get_error() };
+                self.state.first_error.take().unwrap_or(pending)
             }
 
             /// A program that draws every fragment red from the vertices of attribute 0 (two
@@ -4889,6 +4901,19 @@ mod tests {
             fn drop(&mut self) {
                 let _ = self.device.destroy_context(&mut self.context);
             }
+        }
+
+        /// The other tests here ask for the error once, after many commands: an error of any of
+        /// them must still be there, also when commands without one came after it.
+        #[test]
+        fn an_error_that_the_driver_reports_is_seen_by_the_tests() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            assert_eq!(context.error(), gl::NO_ERROR, "the control");
+            // No capability has this number.
+            context.apply(WebGLCommand::Enable(0x1234));
+            context.apply(WebGLCommand::Enable(gl::BLEND));
+            assert_eq!(context.error(), gl::INVALID_ENUM);
+            assert_eq!(context.error(), gl::NO_ERROR, "it is told once");
         }
 
         /// The read into memory is sized `width * height * bytes per pixel`, whatever pack state
@@ -5779,8 +5804,11 @@ mod tests {
                 first: 0,
                 count: 3,
             };
-            let block =
-                i64::from(unsafe { context.gl.get_parameter_i32(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT) });
+            let block = i64::from(unsafe {
+                context
+                    .gl
+                    .get_parameter_i32(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT)
+            });
             assert!(!draws(&mut context, draw()), "no buffer");
 
             // Both blocks read binding 0.
