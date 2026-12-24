@@ -47,7 +47,7 @@ use js::rust::{
 };
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, FragmentType, HitTestFlags, LCPCandidate, Layout,
+    ContainerTimingRecord, ContentBoxMapping, FragmentType, HitTestFlags, LCPCandidate, Layout,
     LayoutImageDestination, PendingImage, PendingImageState, PendingRasterizationImage,
     PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowStatistics, RestyleReason,
@@ -3323,6 +3323,19 @@ impl Window {
     ) -> Option<Rect<Au, CSSPixel>> {
         self.layout_reflow(cx, QueryMsg::BoxArea);
         self.box_area_query_without_reflow(node, area, exclude_transform_and_inline)
+    }
+
+    pub(crate) fn content_box_mapping_query(
+        &self,
+        cx: &mut JSContext,
+        node: &Node,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>> {
+        self.layout_reflow(cx, QueryMsg::BoxArea);
+        let layout = self.layout.borrow();
+        layout.ensure_stacking_context_tree(self.viewport_details.get());
+        layout.query_content_box_mapping(node.to_trusted_node_address(), rect, direction)
     }
 
     pub(crate) fn box_areas_query(

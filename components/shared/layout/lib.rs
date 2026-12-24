@@ -411,6 +411,15 @@ pub trait Layout {
         exclude_transform_and_inline: bool,
     ) -> Option<Rect<Au, CSSPixel>>;
     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
+    /// Map `rect` between the coordinate space of `node`'s content box, where the page of
+    /// an `iframe` element is drawn, and that of the Document, with all transforms.
+    /// `None` if `node` has no box or the transform cannot be applied in that direction.
+    fn query_content_box_mapping(
+        &self,
+        node: TrustedNodeAddress,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>>;
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
     fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
     fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
@@ -539,6 +548,13 @@ pub enum BoxAreaType {
     Content,
     Padding,
     Border,
+}
+
+/// The direction of [`Layout::query_content_box_mapping`].
+#[derive(Clone, Copy)]
+pub enum ContentBoxMapping {
+    ToDocument,
+    FromDocument,
 }
 
 pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;

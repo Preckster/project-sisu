@@ -300,11 +300,14 @@ fn test_transformed_frame_is_placed_by_its_content_box() {
          await seen(await frame(document, size + \
            'left:-100px;padding-right:40px;transform:rotate(180deg)')); \
          await seen(await frame(document, size + \
-           'left:0;padding:20px;transform:scaleX(0)'));"
+           'left:0;padding:20px;transform:scaleX(0)')); \
+         await seen(await frame(document, size + \
+           'left:200px;top:200px;padding:20px;transform:rotate(45deg)'));"
     ));
     // Scaled: the content box begins at (-40, 60) and is twice as large, so the left 20
     // pixels of the frame's page are cut off. Turned half round: the left edge of the
     // frame's page is at 40 of the window and its right edge at -60. Scaled to no width:
-    // nothing of the page can be seen.
-    assert_eq!(told, "true:20,0,80,100 true:0,0,40,100 false:0,0,0,0");
+    // nothing of the page can be seen. Turned an eighth and wholly in view: all of the
+    // target, and no more than it, although its bounding box in the window is larger.
+    assert_eq!(told, "true:20,0,80,100 true:0,0,40,100 false:0,0,0,0 true:0,0,100,100");
 }

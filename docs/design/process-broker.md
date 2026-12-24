@@ -1333,7 +1333,7 @@ What a content process can send to the first process is what it holds the sendin
 What "yes" means for the rows that say "window only": the process may set what the page may set by the standard (a title, the cursor, the status line, a dialog, a window's size and place) for a window that it holds a page of, and for no other. It does not mean that a page is unable to annoy the person: that is what the window does with the message, and what a content process may do to *its own* window is as much as a page may do in one process. Follow-up F29 lists what is left.
 
 
-### 5.7 The constellation: `ScriptToConstellationMessage` (69) — **all of them go through the process's gate (checks 13 to 17)**
+### 5.7 The constellation: `ScriptToConstellationMessage` (70) — **all of them go through the process's gate (checks 13 to 17)**
 
 A content process's channel to the constellation is a gate of its own since #396 (`admit_script_to_constellation`). Every message passes `constellation::check` on the gate's thread (check 13, for the page that it is sent for, then the arm of the message) and `constellation::named` on the constellation's (check 17, for the pages of other processes that it names). Neither `match` has a wildcard arm: a new message does not compile until it is in this table. What a message names and which check looks at it:
 
