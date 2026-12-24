@@ -1066,7 +1066,25 @@ Anything else is refused and counted: a key that the process was not given, one 
 
 **A context that got a second key** (`WebGLThread::handle_set_image_key`) had its first image deleted and no second one added, and the next swap of buffers updated the second. Now each key gets its image. A page's script gives a context one key.
 
-The mutants of these rules have not been run yet; which test catches which one is to be added here.
+Each piece was changed alone (37 changes, all caught):
+
+| Piece changed | Caught by |
+| --- | --- |
+| An image that was not added may be changed; a key is used for two images | `check_18_only_an_image_that_the_process_added_is_changed_or_deleted` |
+| A late message is passed on, or refused; the rule passes a late update; a deletion is not recorded | `check_18_a_message_about_an_image_that_was_just_deleted_is_not_a_fault` |
+| Only the first image of a bundle is recorded | `check_18_each_image_of_a_bundle_is_added` |
+| The window of a key is not compared, in an update or in a wait | `check_18_an_image_is_sent_to_its_own_window` |
+| The gate does not check an update, or a wait | `check_18_two_processes_of_one_window_do_not_touch_each_others_images`, and others |
+| Painting waits for a deleted image, or does not wait for an unused key | `check_18_painting_waits_only_for_images_that_the_process_has` |
+| A key given twice is a key as any other | `check_18_a_page_whose_window_is_gone_is_not_at_fault` |
+| The keys have no bound; a deleted image makes no room, or is never forgotten | `deleted_images_make_room_and_the_oldest_is_forgotten` |
+| A message changes the image of a canvas; one key twice in a message; the key of a canvas is not marked; another key, or the end of the canvas, leaves its image | `check_33_an_image_key_is_for_one_canvas_and_for_nothing_else` |
+| The rule does not look again after the check; a key that was taken since then is given to a canvas | `check_33_two_gates_do_not_use_one_image_key` |
+| A process that has ended may use a key, for a canvas or for a context; a late key is given to a context | `check_33_a_late_image_key_is_dropped_and_not_counted`, `check_34_a_late_image_key_is_dropped_and_not_counted` |
+| The key of a context is not marked; another key, or the end of the context, leaves its image | `check_34_an_image_key_is_for_one_context_and_for_nothing_else` |
+| The wait has no end, or lasts a minute; a new frame puts its end off | `a_frame_waits_for_a_canvas_image_for_a_second_and_not_longer` |
+| A late picture is not drawn; a deleted image is still late; an older picture ends the lateness | `a_canvas_image_that_comes_late_is_drawn` |
+| The second key of a context gets no image | `each_image_key_of_a_context_gets_an_image` |
 
 **Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default), and the images that a display list names.
 
