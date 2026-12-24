@@ -10,7 +10,7 @@ use log::warn;
 use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
 use rustc_hash::FxHashSet;
 use servo_base::id::PainterId;
-use webrender::{AddFont, RenderApi, ResourceUpdate, Transaction};
+use webrender::{AddFont, ResourceUpdate, Transaction};
 use webrender_api::{
     FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
     IdNamespace,

@@ -305,6 +305,10 @@ fn stand_in_service() -> (
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(name_of(&message));
+            let message = match message {
+                SystemFontServiceMessage::ForProcess(_, message) => *message,
+                message => message,
+            };
             match message {
                 SystemFontServiceMessage::GetFontKey(_, reply) => {
                     let _ = reply.send(FontKey::new(IdNamespace(77), 1));
@@ -324,7 +328,9 @@ fn stand_in_service() -> (
                 },
                 SystemFontServiceMessage::PrefetchFontKeys(_) |
                 SystemFontServiceMessage::CollectMemoryReport(_) |
-                SystemFontServiceMessage::Ping => {},
+                SystemFontServiceMessage::Ping |
+                SystemFontServiceMessage::ForProcess(..) |
+                SystemFontServiceMessage::ProcessEnded(_) => {},
             }
         }
     });
@@ -654,7 +660,7 @@ fn check_32_what_the_service_answers_by_the_process_is_sent_on_with_the_number_o
             }
             (process, name)
         },
-        other => panic!("not a message of a process: {other:?}"),
+        _ => panic!("not a message of a process"),
     };
     let ask = |gate: &GenericSender<SystemFontServiceMessage>| {
         let (templates, _) = channel().expect("a channel");
@@ -708,6 +714,6 @@ fn check_32_what_the_service_answers_by_the_process_is_sent_on_with_the_number_o
     drop(first);
     match port.try_recv_timeout(Duration::from_secs(10)) {
         Ok(SystemFontServiceMessage::ProcessEnded(ended)) => assert_eq!(ended, one),
-        other => panic!("not the end of the first process: {other:?}"),
+        _ => panic!("not the end of the first process"),
     }
 }
