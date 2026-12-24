@@ -143,9 +143,26 @@ fn every_control_of_the_find_bar_is_in_the_window_and_whole() {
         } else {
             1.0
         };
-        let most = look::BAR_TOP + look::BAR_BOTTOM + rows * 48.0;
+        let most = 2.0 * look::BAR_BLOCK + rows * 48.0;
         assert!(height <= most, "the bar at {width} is {height} high");
+        if rows == 1.0 {
+            for command in commands {
+                let place = places.of(Id::new(command.name()));
+                seven_above_and_below(places.of(Id::new(BAR_ID)), place, width);
+            }
+        }
     }
+}
+
+/// Sketch 9's room round the controls of the line, which the find bar has as well: the same
+/// above as below.
+fn seven_above_and_below(row: Rectangle, control: Rectangle, width: f32) {
+    let above = control.y - row.y;
+    let below = row.y + row.height - control.y - control.height;
+    assert!(
+        (above - 7.0).abs() < 0.5 && (below - 7.0).abs() < 0.5,
+        "at {width}: {above} above and {below} below"
+    );
 }
 
 #[test]
@@ -172,7 +189,7 @@ fn the_line_under_the_toolbar_is_in_the_window() {
         let stacked = crate::toolbar::rows_are_stacked(width);
         let places = laid_out(
             width,
-            notice_view::line(paint(), &shown, None, |_| Message::CloseMenu, stacked),
+            notice_view::line(paint(), &shown, None, |_| Message::CloseMenu, stacked, 1.0),
         );
         for index in 0..2 {
             let place = places.of(Id::from(format!("line-button-{index}")));
@@ -187,6 +204,13 @@ fn the_line_under_the_toolbar_is_in_the_window() {
         // In the narrowest windows the buttons are under each other, below the sentence.
         let most = if width < 360.0 { 320.0 } else { 180.0 };
         assert!(height < most, "the line at {width} is {height} high");
+        // Where the sentence is on one row, the room is that of the sketch.
+        if width >= 1000.0 {
+            for index in 0..2 {
+                let place = places.of(Id::from(format!("line-button-{index}")));
+                seven_above_and_below(places.of(Id::new("line")), place, width);
+            }
+        }
     }
 }
 

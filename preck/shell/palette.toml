@@ -153,10 +153,10 @@ panel_width = 380.0
 question_width = 540.0
 find_field_width = 220.0
 find_count_width = 96.0
-# The line under the toolbar and the find bar (sketch 12): the space above and below what they
-# hold, at the left of both and at the right of the line, less the 4 of each control's ring.
-bar_top = 5.0
-bar_bottom = 12.0
+# The line under the toolbar and the find bar (sketches 9 and 12): the space above and below what
+# they hold (one figure for both), at the left of both and at the right of the line, less the 4 of
+# each control's ring. Sketch 12 draws more room below only for its numbered badges.
+bar_block = 3.0
 bar_left = 14.0
 bar_right = 6.0
 # The space between their parts, which with the two rings makes the 10 of the sketch.
@@ -172,6 +172,8 @@ icon_minimise = 14.0
 icon_maximise = 12.0
 icon_close_window = 15.0
 icon_site = 15.0
+# The information mark of the line under the toolbar.
+icon_line = 16.0
 # The sides of the icons in the field and on the rows and lists of Settings.
 icon_field = 15.0
 # The tick in a check box (`src/check_box.rs`).

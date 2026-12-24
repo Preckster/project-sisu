@@ -636,6 +636,7 @@ impl App {
                     },
                     Message::LinePressed,
                     crate::toolbar::rows_are_stacked(self.window_width),
+                    self.pixel_scale(),
                 ),
                 close_menu.clone(),
             );

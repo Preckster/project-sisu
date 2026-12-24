@@ -270,9 +270,9 @@ fn find_bar<'a>(
     };
     container(items.spacing(look::GAP))
         .padding(iced::Padding {
-            top: look::BAR_TOP,
+            top: look::BAR_BLOCK,
             right: look::BAR_LEFT,
-            bottom: look::BAR_BOTTOM,
+            bottom: look::BAR_BLOCK,
             left: look::BAR_LEFT,
         })
         .width(Fill)

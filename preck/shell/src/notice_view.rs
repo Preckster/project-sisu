@@ -11,14 +11,16 @@
 //! Nothing here fetches anything: a page of ours has text and buttons, no picture and no font but
 //! the one the window has. Iced's buttons cannot take the keyboard (`docs/shell.md`), so the
 //! window keeps it itself (`app.rs`), and these functions only draw a ring round the button that
-//! has it, as `start_view.rs` does. The line has no icon, no colour that carries meaning and no
-//! animation: it appears and goes in one step (NM3).
+//! has it, as `start_view.rs` does. The line begins with an information mark, which carries no
+//! meaning; it has no colour that carries meaning and no animation: it appears and goes in one
+//! step (NM3).
 
 use iced::advanced::widget;
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
+use crate::icons::{Icon, Picture};
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
 use crate::{fonts, loading, look};
@@ -158,8 +160,19 @@ pub fn line<M: Clone + 'static>(
     focus: Option<usize>,
     press: fn(usize) -> M,
     stacked: bool,
+    scale: f32,
 ) -> Element<'static, M> {
-    let sentence = text(shown.sentence.clone()).size(look::TEXT).width(Fill);
+    // The information mark stands where the controls' faces begin, and says nothing of its own.
+    let mark = container(Picture::new(Icon::About, look::ICON_LINE, scale))
+        .padding(Padding::ZERO.left(look::RING_WIDTH + look::RING_GAP))
+        .style(paint.quiet(true));
+    let sentence = row![
+        mark,
+        text(shown.sentence.clone()).size(look::TEXT).width(Fill)
+    ]
+    .spacing(look::GAP + look::RING_WIDTH + look::RING_GAP)
+    .align_y(iced::Center)
+    .width(Fill);
     let mut items = row![].spacing(look::BAR_GAP).align_y(iced::Center);
     if let Some(copied) = shown.status() {
         items = items.push(text(copied).size(look::TEXT));
@@ -189,9 +202,9 @@ pub fn line<M: Clone + 'static>(
     };
     container(items)
         .padding(Padding {
-            top: look::BAR_TOP,
+            top: look::BAR_BLOCK,
             right: look::BAR_RIGHT,
-            bottom: look::BAR_BOTTOM,
+            bottom: look::BAR_BLOCK,
             left: look::BAR_LEFT,
         })
         .width(Fill)

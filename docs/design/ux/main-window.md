@@ -122,7 +122,7 @@ At 600 pixels: tabs at their least width that scroll, the folded group "Shop 2" 
 
 ![Sketch 12. The window with every control, numbered 1 to 18 in the order of the Tab key, with a zoom button, a line under the toolbar and the find bar.](main-window/12-keyboard-order.png)
 
-The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line run from edge to edge under the toolbar, each with a thin line below it; the line is on the surface, the bar on the background, and their buttons have an edge. In a narrow window the buttons of the bar go to a second row.
+The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line run from edge to edge under the toolbar, each with a thin line below it; the line is on the surface, the bar on the background, and their buttons have an edge. In a window narrower than 640 logical pixels the buttons of the bar become signs, and they go to a second row only below 360 ([rule FP3](find-and-zoom.md)).
 
 ### 13 and 14. Set aside
 
