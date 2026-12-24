@@ -122,7 +122,7 @@ def parse_list(text):
         status, _, rest = line.partition(" ")
         test, quote, name = rest.partition(' "')
         if not test.startswith("/") or not status.isupper():
-            raise ValueError(f"line {number} of the list is not `STATUS /test` or `STATUS /test \"subtest\"`")
+            raise ValueError(f'line {number} of the list is not `STATUS /test` or `STATUS /test "subtest"`')
         key = (test, json.loads('"' + name) if quote else None)
         if key in lines:
             raise ValueError(f"line {number} of the list names a test or subtest a second time")
@@ -193,7 +193,7 @@ def new_list(logs, old):
         if key[0] in flaky_tests or key in lines:
             continue
         statuses = [table.get(key) for table in tables]
-        lines[key] = FLAKY if None in statuses else statuses[0]
+        lines[key] = FLAKY if None in statuses else tables[0][key]
     return {k: v for k, v in lines.items() if k[1] is None or k[0] not in flaky_tests}
 
 
