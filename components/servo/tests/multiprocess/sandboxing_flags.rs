@@ -164,8 +164,11 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
                      </script>"
                 ),
                 "/escaping" => "<script>window.open('/escaped')</script>".to_owned(),
+                // Said once the page has loaded completely: a frame's next load replaces a page
+                // that has not, and then there is nothing to go back to.
                 "/first" | "/second" => "<script>\
-                     top.postMessage(location.pathname + ' ' + (origin == 'null'), '*')\
+                     onload = () => setTimeout(() => \
+                     top.postMessage(location.pathname + ' ' + (origin == 'null'), '*'))\
                      </script>"
                     .to_owned(),
                 "/inner" => "<script>\
