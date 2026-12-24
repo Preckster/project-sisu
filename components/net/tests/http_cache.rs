@@ -2,7 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, EXPIRES, HeaderValue, RANGE};
+use http::header::{
+    ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, EXPIRES,
+    HeaderValue, RANGE, VARY,
+};
 use http::{HeaderMap, StatusCode};
 use net::http_cache::{CacheKey, HttpCache, HttpCacheAssignment, ValidationStatus, refresh};
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -838,4 +841,143 @@ async fn an_answer_that_a_range_could_not_be_satisfied_is_not_used_again() {
             .await
             .is_none()
     );
+}
+
+/// As [`stored_response`], but stale from the start, and with a validator and a type of its own.
+fn stale_response(
+    status: StatusCode,
+    content_range: Option<&str>,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> Response {
+    let mut response = stored_response(status, content_range, body);
+    response.headers.remove(CACHE_CONTROL);
+    response.headers.insert(
+        EXPIRES,
+        HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
+    );
+    response
+        .headers
+        .insert(ETAG, HeaderValue::from_static("\"a\""));
+    response
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+/// The server answers the request with `range` with a 304; the answer that the cache gives then.
+async fn answer_after_a_304(cache: &HttpCache, range: &str) -> Response {
+    let request = range_request(Some(range));
+    let mut not_modified = stored_response(StatusCode::NOT_MODIFIED, None, vec![]);
+    not_modified.headers.remove(CONTENT_LENGTH);
+    let mut resources = cache.get_or_guard(CacheKey::new(&request)).await;
+    refresh(
+        &request,
+        not_modified,
+        &mut None,
+        resources.try_as_mut().unwrap(),
+    )
+    .expect("a stored response is refreshed")
+}
+
+async fn freshness(cache: &HttpCache, range: &str) -> ValidationStatus {
+    cache
+        .construct_response_freshness(&range_request(Some(range)), &mut None)
+        .await
+        .expect("the cache has the part")
+}
+
+#[tokio::test]
+async fn a_304_renews_the_whole_answer_that_the_part_is_cut_from() {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let stored = stale_response(StatusCode::OK, None, "video/webm", whole_body());
+    cache.store(&range_request(None), &stored).await;
+    let mut unsatisfied = stored_response(
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        Some("bytes */100"),
+        vec![],
+    );
+    unsatisfied
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+    cache
+        .store(&range_request(Some("bytes=200-")), &unsatisfied)
+        .await;
+
+    let answer = answer_after_a_304(&cache, "bytes=10-19").await;
+
+    assert_part(&answer, 10, 19);
+    assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), "video/webm");
+    assert_eq!(
+        freshness(&cache, "bytes=10-19").await,
+        ValidationStatus::Valid
+    );
+}
+
+#[tokio::test]
+async fn a_304_renews_a_whole_answer_that_was_stored_after_a_part() {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let part = stale_response(
+        StatusCode::PARTIAL_CONTENT,
+        Some("bytes 0-49/100"),
+        "text/plain",
+        whole_body()[..50].to_vec(),
+    );
+    cache.store(&range_request(Some("bytes=0-49")), &part).await;
+    let whole = stale_response(StatusCode::OK, None, "video/webm", whole_body());
+    cache.store(&range_request(None), &whole).await;
+
+    let answer = answer_after_a_304(&cache, "bytes=10-19").await;
+
+    assert_part(&answer, 10, 19);
+    assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), "video/webm");
+    assert_eq!(
+        freshness(&cache, "bytes=10-19").await,
+        ValidationStatus::Valid
+    );
+}
+
+#[tokio::test]
+async fn a_304_renews_the_stored_part_that_the_answer_is_cut_from() {
+    for (range, first, content_type, other) in [
+        ("bytes=0-9", 0, "video/webm", "bytes=50-59"),
+        ("bytes=50-59", 50, "video/mp4", "bytes=0-9"),
+    ] {
+        let cache = HttpCache::new(HttpCacheAssignment::Private);
+        // An answer for another language, which these requests cannot be given.
+        let mut in_german = range_request(None);
+        in_german
+            .headers
+            .insert(ACCEPT_LANGUAGE, HeaderValue::from_static("de"));
+        let mut german = stored_response(StatusCode::OK, None, whole_body());
+        german
+            .headers
+            .insert(VARY, HeaderValue::from_static("accept-language"));
+        cache.store(&in_german, &german).await;
+        for (content_range, content_type, body) in [
+            ("bytes 0-49/100", "video/webm", &whole_body()[..50]),
+            ("bytes 50-99/100", "video/mp4", &whole_body()[50..]),
+        ] {
+            let part = stale_response(
+                StatusCode::PARTIAL_CONTENT,
+                Some(content_range),
+                content_type,
+                body.to_vec(),
+            );
+            cache.store(&range_request(Some("bytes=0-")), &part).await;
+        }
+
+        let answer = answer_after_a_304(&cache, range).await;
+
+        assert_part(&answer, first, first + 9);
+        assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), content_type);
+        assert_eq!(freshness(&cache, range).await, ValidationStatus::Valid);
+        // The other part was not asked about, and is as stale as it was.
+        assert_eq!(
+            freshness(&cache, other).await,
+            ValidationStatus::Stale {
+                revalidate_in_background: false
+            }
+        );
+    }
 }

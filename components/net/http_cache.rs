@@ -844,18 +844,21 @@ fn byte_position(digits: &str) -> Option<u64> {
 
 /// Support for range requests <https://httpwg.org/specs/rfc9110.html#range.requests>.
 ///
+/// The answer comes with the index in `candidates` of the stored response that it is cut from.
+///
 /// `None` means that the server is asked: for what [`ByteRange::requested`] leaves to it, for
 /// a range that cannot be satisfied, and for one that the stored bytes do not hold.
 fn handle_range_request(
     request: &Request,
     candidates: &[&CachedResource],
     done_chan: &mut DoneChannel,
-) -> Option<CachedResponse> {
+) -> Option<(usize, CachedResponse)> {
     let range = ByteRange::requested(&request.headers)?;
 
-    if let Some(complete_resource) = candidates
+    if let Some((index, complete_resource)) = candidates
         .iter()
-        .find(|resource| resource.status == StatusCode::OK)
+        .enumerate()
+        .find(|(_, resource)| resource.status == StatusCode::OK)
     {
         // TODO: add support for complete and partial resources,
         // whose body is in the ResponseBody::Receiving state.
@@ -866,7 +869,8 @@ fn handle_range_request(
         let total = body.len() as u64;
         let (first, last) = range.within(total)?;
         let bytes = body.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
-        return create_cached_part(request, bytes, complete_resource, first, total, done_chan);
+        let part = create_cached_part(request, bytes, complete_resource, first, total, done_chan)?;
+        return Some((index, part));
     }
 
     // When there isn't a complete resource available, we loop over cached partials,
@@ -875,8 +879,9 @@ fn handle_range_request(
     // see <https://httpwg.org/specs/rfc9110.html#combining.byte.ranges>.
     candidates
         .iter()
-        .filter(|resource| resource.status == StatusCode::PARTIAL_CONTENT)
-        .find_map(|partial_resource| {
+        .enumerate()
+        .filter(|(_, resource)| resource.status == StatusCode::PARTIAL_CONTENT)
+        .find_map(|(index, partial_resource)| {
             let content_range = partial_resource
                 .metadata
                 .headers
@@ -895,7 +900,9 @@ fn handle_range_request(
             let from = usize::try_from(first - stored_first).ok()?;
             let to = usize::try_from(last - stored_first).ok()?;
             let bytes = body.get(from..=to)?;
-            create_cached_part(request, bytes, partial_resource, first, total, done_chan)
+            let part =
+                create_cached_part(request, bytes, partial_resource, first, total, done_chan)?;
+            Some((index, part))
         })
 }
 
@@ -925,7 +932,8 @@ pub(crate) fn construct_response(
 
     // Support for range requests
     if request.headers.contains_key(header::RANGE) {
-        return handle_range_request(request, candidates.as_slice(), done_chan);
+        return handle_range_request(request, candidates.as_slice(), done_chan)
+            .map(|(_, cached_response)| cached_response);
     }
 
     while let Some(cached_resource) = candidates.pop() {
@@ -954,21 +962,24 @@ pub fn refresh(
 ) -> Option<Response> {
     assert_eq!(response.status, StatusCode::NOT_MODIFIED);
 
-    // Refresh the last cached resource that can be used to answer the request.
+    // For a request with a range, refresh the cached resource that its part is cut from, and
+    // otherwise the last one that can be used to answer the request.
     // TODO: This should follow the rules specified in
     // <https://httpwg.org/specs/rfc9111.html#freshening.responses> more closely.
-    let cached_resource_index = cached_resources
-        .iter()
-        .rposition(|resource| resource.can_be_used_to_answer(request))?;
-
-    let mut constructed_response = if request.headers.contains_key(header::RANGE) {
-        let cached_resources: Vec<_> = cached_resources
+    let has_range = request.headers.contains_key(header::RANGE);
+    let (cached_resource_index, mut constructed_response) = if has_range {
+        let (indices, candidates): (Vec<_>, Vec<_>) = cached_resources
             .iter()
-            .filter(|resource| resource.can_be_used_to_answer(request))
-            .collect();
-        handle_range_request(request, &cached_resources, done_chan)
-            .map(|cached_response| cached_response.response)
+            .enumerate()
+            .filter(|(_, resource)| resource.can_be_used_to_answer(request))
+            .unzip();
+        let (used, cached_response) = handle_range_request(request, &candidates, done_chan)?;
+        (indices[used], cached_response.response)
     } else {
+        let cached_resource_index = cached_resources
+            .iter()
+            .rposition(|resource| resource.can_be_used_to_answer(request))?;
+
         // done_chan will have been set to Some(..) by http_network_fetch.
         // If the body is not receiving data, set the done_chan back to None.
         // Otherwise, create a new dedicated channel to update the consumer.
@@ -1005,35 +1016,33 @@ pub fn refresh(
         constructed_response
             .url_list
             .clone_from(&cached_resource.url_list);
-        Some(constructed_response)
+        (cached_resource_index, constructed_response)
     };
 
     // Update cached Resource with response and constructed response.
-    if let Some(constructed_response) = constructed_response.as_mut() {
-        let cached_resource = &mut cached_resources[cached_resource_index];
+    let cached_resource = &mut cached_resources[cached_resource_index];
 
-        // Bracket is to minimize lock duration.
-        {
-            let mut stored_headers = cached_resource.metadata.headers.write();
-            stored_headers.extend(response.headers);
-            let mut headers = stored_headers.clone().into_inner();
-            // What was cut out of a stored response keeps the headers that say what it holds.
-            if request.headers.contains_key(header::RANGE) {
-                for name in [header::CONTENT_RANGE, header::CONTENT_LENGTH] {
-                    if let Some(value) = constructed_response.headers.get(&name) {
-                        headers.insert(name, value.clone());
-                    }
+    // Bracket is to minimize lock duration.
+    {
+        let mut stored_headers = cached_resource.metadata.headers.write();
+        stored_headers.extend(response.headers);
+        let mut headers = stored_headers.clone().into_inner();
+        // What was cut out of a stored response keeps the headers that say what it holds.
+        if request.headers.contains_key(header::RANGE) {
+            for name in [header::CONTENT_RANGE, header::CONTENT_LENGTH] {
+                if let Some(value) = constructed_response.headers.get(&name) {
+                    headers.insert(name, value.clone());
                 }
             }
-            constructed_response.headers = headers;
         }
-        cached_resource.expires = get_response_expiry(constructed_response);
-        cached_resource.stale_while_revalidate =
-            get_stale_while_revalidate(&constructed_response.headers);
-        cached_resource.last_validated = SystemTime::now();
+        constructed_response.headers = headers;
     }
+    cached_resource.expires = get_response_expiry(&constructed_response);
+    cached_resource.stale_while_revalidate =
+        get_stale_while_revalidate(&constructed_response.headers);
+    cached_resource.last_validated = SystemTime::now();
 
-    constructed_response
+    Some(constructed_response)
 }
 
 pub(crate) fn invalidate_cached_resources(cached_resources: &mut [CachedResource]) {
