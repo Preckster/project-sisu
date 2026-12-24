@@ -231,14 +231,12 @@ pub fn card<'a, M: Clone + 'a>(
         // The accessibility tree is told where the answers are now.
         .on_scroll(move |_| scrolled.clone());
     // A click or the wheel inside the question is the question's: it reaches nothing under it.
-    opaque(
-        container(body)
-            .id(Id::new(QUESTION_ID))
-            .padding(look::EDGE_WIDTH)
-            // Narrower than usual in a window that has no room for it.
-            .width(Fill)
-            .max_width(WIDTH)
-            .style(paint.panel()),
-    )
-    .into()
+    let frame = container(body)
+        .id(Id::new(QUESTION_ID))
+        .padding(look::EDGE_WIDTH)
+        // Narrower than usual in a window that has no room for it.
+        .width(Fill)
+        .max_width(WIDTH)
+        .style(paint.panel());
+    opaque(frame)
 }
