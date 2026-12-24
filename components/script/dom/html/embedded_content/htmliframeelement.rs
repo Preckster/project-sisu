@@ -10,6 +10,7 @@ use content_security_policy::sandboxing_directive::{
 };
 use dom_struct::dom_struct;
 use embedder_traits::ViewportDetails;
+use euclid::Rect;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
@@ -26,6 +27,7 @@ use servo_constellation_traits::{
 };
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 
 use crate::browsing_context::{
@@ -83,6 +85,9 @@ enum LazyLoadResumptionSteps {
     },
 }
 
+/// A page, and what part of its frame it was told can be seen.
+type ToldVisiblePart = (PipelineId, Option<Rect<f32, CSSPixel>>);
+
 #[dom_struct]
 pub(crate) struct HTMLIFrameElement {
     htmlelement: HTMLElement,
@@ -94,6 +99,11 @@ pub(crate) struct HTMLIFrameElement {
     pipeline_id: Cell<Option<PipelineId>>,
     #[no_trace]
     pending_pipeline_id: Cell<Option<PipelineId>>,
+    /// The page of another script thread that was last told what part of this frame can be
+    /// seen, and what it was told.
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    told_visible_part: Cell<Option<ToldVisiblePart>>,
     #[no_trace]
     reloaded_pipeline_id: Cell<Option<PipelineId>>,
     #[no_trace]
@@ -792,6 +802,7 @@ impl HTMLIFrameElement {
             webview_id: Cell::new(None),
             pipeline_id: Cell::new(None),
             pending_pipeline_id: Cell::new(None),
+            told_visible_part: Cell::new(None),
             reloaded_pipeline_id: Cell::new(None),
             about_blank_pipeline_id: Cell::new(None),
             sandbox: Default::default(),
@@ -826,6 +837,17 @@ impl HTMLIFrameElement {
     #[inline]
     pub(crate) fn pipeline_id(&self) -> Option<PipelineId> {
         self.pipeline_id.get()
+    }
+
+    /// Note that the page `pipeline_id` in this frame is being told `visible_part`. Returns
+    /// false if it was told that already.
+    pub(crate) fn note_told_visible_part(
+        &self,
+        pipeline_id: PipelineId,
+        visible_part: Option<Rect<f32, CSSPixel>>,
+    ) -> bool {
+        let told = Some((pipeline_id, visible_part));
+        self.told_visible_part.replace(told) != told
     }
 
     #[inline]
@@ -942,6 +964,40 @@ impl HTMLIFrameElement {
                     parse_a_sandboxing_directive(&tokens)
                 });
         self.sandboxing_flag_set.set(sandbox_value);
+    }
+
+    /// Tells the constellation what a load into the frame now takes from this element: it
+    /// starts loads from the session history without asking this page.
+    fn send_target_snapshot_params(&self) {
+        let Some(browsing_context_id) = self.browsing_context_id() else {
+            return;
+        };
+        self.owner_window().send_to_constellation(
+            ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
+                browsing_context_id,
+                snapshot_self(self),
+            ),
+        );
+    }
+
+    /// Loads what the constellation asks to have loaded into the frame: a navigation that its
+    /// page, or another, asked for. The flags and the referrer policy are those of this
+    /// element, whatever the page that asked could see of it.
+    pub(crate) fn navigate_child_browsing_context_for_constellation(
+        &self,
+        cx: &mut JSContext,
+        mut load_data: LoadData,
+        history_handling: NavigationHistoryBehavior,
+    ) {
+        let target_snapshot_params = snapshot_self(self);
+        load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        self.navigate_or_reload_child_browsing_context(
+            cx,
+            load_data,
+            history_handling,
+            ProcessingMode::NotFirstTime,
+            target_snapshot_params,
+        );
     }
 
     /// Step 4.2. of <https://html.spec.whatwg.org/multipage/#destroy-a-document-and-its-descendants>
@@ -1222,6 +1278,10 @@ impl VirtualMethods for HTMLIFrameElement {
             // > element's iframe sandboxing flag set.
             local_name!("sandbox") if self.browsing_context_id.get().is_some() => {
                 self.parse_sandbox_attribute();
+                self.send_target_snapshot_params();
+            },
+            local_name!("referrerpolicy") if self.browsing_context_id.get().is_some() => {
+                self.send_target_snapshot_params();
             },
             local_name!("srcdoc") => {
                 // https://html.spec.whatwg.org/multipage/#the-iframe-element:the-iframe-element-9

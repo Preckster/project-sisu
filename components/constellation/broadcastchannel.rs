@@ -37,6 +37,11 @@ impl BroadcastChannels {
         }
     }
 
+    /// Forget the channel names of private pages.
+    pub fn forget_private(&mut self) {
+        self.channels.retain(|(_, is_private), _| !is_private);
+    }
+
     /// Remove a broadcast router.
     #[servo_tracing::instrument(skip_all)]
     pub fn remove_broadcast_channel_router(&mut self, router_id: BroadcastChannelRouterId) {

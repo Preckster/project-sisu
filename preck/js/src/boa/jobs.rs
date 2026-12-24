@@ -287,15 +287,18 @@ struct Incumbent(JsObject);
 
 /// Runs a promise job as the host prepares it, if its realm is that of a DOM object's global.
 fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
-    let global = settings_of(context)
-        .zip(job.realm().cloned())
-        .and_then(|(settings, realm)| {
-            // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
-            let left = context.enter_realm(realm);
-            let global = context.global_object();
-            context.enter_realm(left);
-            super::dom::wrapper_world(&global).map(|_| (settings, global))
-        });
+    // A job that names no realm runs in the current one.
+    let realm = job
+        .realm()
+        .cloned()
+        .unwrap_or_else(|| context.realm().clone());
+    let global = settings_of(context).and_then(|settings| {
+        // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+        let left = context.enter_realm(realm);
+        let global = context.global_object();
+        context.enter_realm(left);
+        super::dom::wrapper_world(&global).map(|_| (settings, global))
+    });
     let Some((settings, global)) = global else {
         return job.call(context).map(drop);
     };

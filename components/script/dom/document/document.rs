@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    IFrameVisiblePart, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -191,10 +191,11 @@ use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
+use crate::dom::html::htmlobjectelement::HTMLObjectElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, visible_part_of_iframe};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -219,8 +220,8 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::inline_svg_pictures::InlineSvgPictures;
 use crate::dom::svg::svg_file::SvgFileEntry;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -228,6 +229,7 @@ use crate::dom::touchlist::TouchList;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::types::{HTMLCanvasElement, VisibilityStateEntry};
 use crate::dom::uievent::UIEvent;
+use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
 use crate::dom::window::{PerformReflow, Window};
 use crate::dom::windowproxy::WindowProxy;
@@ -424,6 +426,9 @@ bitflags! {
         const FontReadyPromiseFulfilled = 1 << 2;
         /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
         const IntersectionObserverDelayEnded = 1 << 3;
+        /// The page that embeds this one, or one above it, said that another part of it can be
+        /// seen, which changes what `IntersectionObserver`s report here and in frames below.
+        const VisiblePartChanged = 1 << 4;
     }
 }
 
@@ -633,9 +638,7 @@ pub(crate) struct Document {
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
     /// The `<svg>` elements in this document that are drawn from a picture of their own.
-    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
-    /// The version of this document when `inline_svg_pictures` were last looked through.
-    inline_svg_pictures_version: Cell<u64>,
+    inline_svg_pictures: InlineSvgPictures,
     /// The other files that `<use>` elements in this document refer to, by address.
     #[no_trace]
     svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
@@ -672,6 +675,9 @@ pub(crate) struct Document {
     /// - <https://bugzilla.mozilla.org/show_bug.cgi?id=1596992>
     /// - <https://github.com/w3c/csswg-drafts/issues/4518>
     resize_observers: DomRefCell<Vec<Dom<ResizeObserver>>>,
+    /// The screen wake locks that are not released yet, oldest first.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-activelocks>
+    wake_locks: DomRefCell<Vec<Dom<WakeLockSentinel>>>,
     /// The set of all fonts loaded by this document.
     /// <https://drafts.csswg.org/css-font-loading/#font-face-source>
     fonts: MutNullableDom<FontFaceSet>,
@@ -1232,6 +1238,9 @@ impl Document {
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
 
         if activity != DocumentActivity::FullyActive {
+            // A frame of a page that is left is not unloaded, so it learns it only here.
+            self.release_all_wake_locks(cx);
+
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
@@ -1254,6 +1263,11 @@ impl Document {
             media.resume(&client_context_id);
         }
 
+        // Step 4.6.3 of "reactivate a document": update the visibility state to the system
+        // visibility state. This comes before the checks below: a frame is not told that
+        // its page is left, so it is still "showing", and it may not have finished loading.
+        self.system_visibility_state_changed(cx);
+
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
         }
@@ -1274,8 +1288,6 @@ impl Document {
                 }
                 // Step 4.6.2 Set document's page showing flag to true.
                 document.page_showing.set(true);
-                // Step 4.6.3 Update the visibility state of document to "visible".
-                document.update_visibility_state(cx, DocumentVisibilityState::Visible);
                 // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                 // global object with true.
                 let event = PageTransitionEvent::new(
@@ -3121,6 +3133,7 @@ impl Document {
         // Step 6. Run any unloading document cleanup steps for document that
         // are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
+        self.release_wake_locks_of_destroyed_document();
 
         // Step 7. Remove any tasks whose document is document from any task queue
         // (without running those tasks).
@@ -3643,6 +3656,68 @@ impl Document {
         &self.id_map
     }
 
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    pub(crate) fn add_wake_lock(&self, lock: &WakeLockSentinel) {
+        let mut locks = self.wake_locks.borrow_mut();
+        // The constellation counts pages that hold a lock, not locks.
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::AcquireWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        locks.push(Dom::from_ref(lock));
+    }
+
+    /// Releases the oldest wake lock, without telling the page.
+    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+        let mut locks = self.wake_locks.borrow_mut();
+        if locks.is_empty() {
+            return None;
+        }
+        let lock = DomRoot::from_ref(&*locks[0]);
+        locks.remove(0);
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        lock.set_released();
+        Some(lock)
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
+        while let Some(lock) = self.take_wake_lock() {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Like [`Self::release_all_wake_locks`], for a frame that is being destroyed. No script
+    /// may run while its element is taken out of the tree, and the frame runs no task any more,
+    /// so the page around it, which may hold the lock object, fires the events.
+    fn release_wake_locks_of_destroyed_document(&self) {
+        let parent = self
+            .window
+            .undiscarded_window_proxy()
+            .and_then(|proxy| proxy.parent()?.document());
+        while let Some(lock) = self.take_wake_lock() {
+            let Some(parent) = parent.as_ref() else {
+                continue;
+            };
+            let lock = Trusted::new(&*lock);
+            parent
+                .window()
+                .as_global_scope()
+                .task_manager()
+                .dom_manipulation_task_source()
+                .queue(task!(fire_wake_lock_release_event: move |cx| {
+                    lock.root().fire_release_event(cx);
+                }));
+        }
+    }
+
     /// <https://drafts.csswg.org/resize-observer/#lifetime>
     pub(crate) fn add_resize_observer(&self, no_gc: &NoGC, resize_observer: &ResizeObserver) {
         let mut resize_observers = self.resize_observers.safe_borrow_mut(no_gc);
@@ -3927,6 +4002,49 @@ impl Document {
     pub(crate) fn intersection_observer_delay_ended(&self) {
         self.intersection_observer_delay_timer.set(None);
         self.add_rendering_update_reason(RenderingUpdateReason::IntersectionObserverDelayEnded);
+    }
+
+    /// Tell the page in each `<iframe>` of this document that runs in another script thread
+    /// what part of it can be seen, if that is not what it was told last.
+    pub(crate) fn tell_remote_iframes_their_visible_part(&self, cx: &mut JSContext) {
+        let remote_iframes: Vec<_> = self
+            .iframes()
+            .iter()
+            .filter(|iframe| {
+                iframe
+                    .pipeline_id()
+                    .is_some_and(|id| ScriptThread::find_document(id).is_none())
+            })
+            .collect();
+        if remote_iframes.is_empty() {
+            return;
+        }
+        self.window()
+            .reflow_for_non_flushing_update_the_rendering_queries(cx);
+
+        let mut parts = Vec::new();
+        for iframe in remote_iframes {
+            let (Some(pipeline_id), Some(browsing_context_id)) =
+                (iframe.pipeline_id(), iframe.browsing_context_id())
+            else {
+                continue;
+            };
+            // The size is unknown until layout has said it once.
+            let Some(size) = self.iframes().viewport_details(browsing_context_id) else {
+                continue;
+            };
+            let visible_part = visible_part_of_iframe(cx, iframe.upcast(), size.size);
+            if iframe.note_told_visible_part(pipeline_id, visible_part) {
+                parts.push(IFrameVisiblePart {
+                    browsing_context_id,
+                    visible_part,
+                });
+            }
+        }
+        if !parts.is_empty() {
+            self.window()
+                .send_to_constellation(ScriptToConstellationMessage::IFrameVisibleParts(parts));
+        }
     }
 
     /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
@@ -4615,7 +4733,6 @@ impl Document {
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
             inline_svg_pictures: Default::default(),
-            inline_svg_pictures_version: Default::default(),
             svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
@@ -4627,6 +4744,7 @@ impl Document {
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
+            wake_locks: Default::default(),
             fonts: Default::default(),
             // TODO: This is intended to workaround the issue where `visibilityState`
             // is always hidden. This should really be hooked with system visibility
@@ -5268,48 +5386,12 @@ impl Document {
         shadow_roots.remove(&Dom::from_ref(shadow_root));
     }
 
-    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .insert(Dom::from_ref(svg));
-    }
-
-    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .remove(&Dom::from_ref(svg));
+    pub(crate) fn inline_svg_pictures(&self) -> &InlineSvgPictures {
+        &self.inline_svg_pictures
     }
 
     pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
         &self.svg_files
-    }
-
-    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
-    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
-        for svg in self.inline_svg_pictures.borrow().iter() {
-            if svg.has_picture_with_file(url) {
-                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
-            }
-        }
-    }
-
-    /// The `<svg>` elements whose picture was made from something that has changed since. The
-    /// inline SVGs that the last reflow has styled anew are in `restyled`.
-    pub(crate) fn take_outdated_inline_svg_pictures(
-        &self,
-        no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
-    ) -> Vec<DomRoot<SVGSVGElement>> {
-        let version = self.upcast::<Node>().inclusive_descendants_version();
-        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
-            return Vec::new();
-        }
-        self.inline_svg_pictures
-            .borrow()
-            .iter()
-            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
-            .map(|svg| DomRoot::from_ref(&**svg))
-            .collect()
     }
 
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
@@ -5700,6 +5782,29 @@ impl Document {
         *self.declarative_refresh.borrow_mut() = Some(refresh);
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn system_visibility_state(&self) -> DocumentVisibilityState {
+        if self.window.webview_hidden() {
+            DocumentVisibilityState::Hidden
+        } else {
+            DocumentVisibilityState::Visible
+        }
+    }
+
+    /// Takes over the system visibility state in a document that no script has seen yet, so
+    /// there is nobody to tell.
+    pub(crate) fn set_initial_visibility_state(&self) {
+        self.visibility_state.set(self.system_visibility_state());
+    }
+
+    /// Updates a fully active document after its `WebView` was hidden or shown. One that is in
+    /// the history stays as it is until it is reactivated.
+    pub(crate) fn system_visibility_state_changed(&self, cx: &mut JSContext) {
+        if self.is_fully_active() {
+            self.update_visibility_state(cx, self.system_visibility_state());
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#visibility-state>
     fn update_visibility_state(
         &self,
@@ -5732,6 +5837,11 @@ impl Document {
 
         // Step 6 Run any page visibility change steps which may be defined in other specifications, with visibility
         // state and document. Any other specs' visibility steps will go here.
+
+        // <https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility>
+        if visibility_state == DocumentVisibilityState::Hidden {
+            self.release_all_wake_locks(cx);
+        }
 
         // <https://www.w3.org/TR/geolocation/#dfn-request-a-position>
         // Position requests made while the document was hidden resume once it becomes visible.
@@ -7318,23 +7428,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         }
         impl CollectionFilter for DocumentNamedGetter {
             fn filter(&self, elem: &Element, _root: &Node) -> bool {
-                let type_ = match elem.upcast::<Node>().type_id() {
-                    NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
-                    _ => return false,
-                };
-                match type_ {
-                    HTMLElementTypeId::HTMLFormElement | HTMLElementTypeId::HTMLIFrameElement => {
-                        elem.get_name().as_ref() == Some(&self.name)
-                    },
-                    HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
-                    }),
-                    // TODO handle <embed> and <object>; these depend on whether the element is
-                    // “exposed”, a concept that doesn’t fully make sense until embed/object
-                    // behaviour is actually implemented
-                    _ => false,
-                }
+                (is_named_element_with_name_attribute(elem) &&
+                    elem.get_name().as_ref() == Some(&self.name)) ||
+                    (is_named_element_with_id_attribute(elem) &&
+                        elem.get_id().as_ref() == Some(&self.name))
             }
         }
         let collection = HTMLCollection::create(
@@ -8026,22 +8123,20 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
         _ => return false,
     };
-    match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
-        // TODO handle <embed> and <object>; these depend on whether the element is
-        // “exposed”, a concept that doesn’t fully make sense until embed/object
-        // behaviour is actually implemented
-        _ => false,
-    }
+    matches!(
+        type_,
+        HTMLElementTypeId::HTMLEmbedElement |
+            HTMLElementTypeId::HTMLFormElement |
+            HTMLElementTypeId::HTMLIFrameElement |
+            HTMLElementTypeId::HTMLImageElement |
+            HTMLElementTypeId::HTMLObjectElement
+    )
 }
 
+/// An `object` is named by its `id` too, and so is an `img` that also has a `name`.
 fn is_named_element_with_id_attribute(elem: &Element) -> bool {
-    // TODO handle <embed> and <object>; these depend on whether the element is
-    // “exposed”, a concept that doesn’t fully make sense until embed/object
-    // behaviour is actually implemented
-    elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
+    elem.is::<HTMLObjectElement>() ||
+        elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
 }
 
 impl DocumentHelpers for Document {

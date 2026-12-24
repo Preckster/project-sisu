@@ -18,12 +18,12 @@ use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
 use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
-use servo_constellation_traits::ScriptToConstellationSender;
+use servo_constellation_traits::{ScriptToConstellationMessage, ScriptToConstellationSender};
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_answering_late, gate_late};
+use crate::gate::{gate, gate_answering_late, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -157,12 +157,18 @@ pub fn admit_script_to_constellation(
     record: &Arc<ProcessRecord>,
     target: ScriptToConstellationSender,
 ) -> ScriptToConstellationSender {
-    gate_late(
+    gate_late_with_claims(
         record,
         constellation::CHANNEL,
         target,
         constellation::rule,
         constellation::late,
+        |(_, _, message)| match message {
+            ScriptToConstellationMessage::ConnectSharedWorker(request) => {
+                Some(request.creation.url.transfer_guard())
+            },
+            _ => None,
+        },
     )
 }
 
@@ -248,11 +254,14 @@ pub fn admit_font_service(
     record: &Arc<ProcessRecord>,
     target: &SystemFontServiceProxySender,
 ) -> SystemFontServiceProxySender {
+    let service = target.0.clone();
     SystemFontServiceProxySender(gate_late(
         record,
         fonts::CHANNEL,
         target.0.clone(),
-        fonts::rule,
+        move |record, message| {
+            fonts::note_given_key(record, &service, fonts::rule(record, message)?)
+        },
         |record, message| fonts::check(record, message).is_ok(),
     ))
 }

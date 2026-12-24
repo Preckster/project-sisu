@@ -15,7 +15,8 @@
 //!
 //! It listens on `127.0.0.1` and, where the machine has IPv6, on `::1` at the same port, because
 //! the engine tries the addresses of `localhost` one after the other. With nothing at `::1`,
-//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried.
+//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried. It
+//! also listens on [`THIRD_SITE`] at that port, for the pages of a third site.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -64,6 +65,9 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame of another site hears that it came into view (issue #711).
+const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
+const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
 /// The pages of the check of a page that is left while its frames load (issue #659).
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
@@ -76,9 +80,16 @@ const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
+const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
+const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
+const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
+/// The pages of the check of frames of other sites on several levels (issue #737).
+const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
+const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -128,12 +139,21 @@ pub struct Hit {
     /// The number set with [`Server::set_run`] when the request arrived.
     pub run: usize,
     pub path: String,
+    /// What stood after the `?` of the address, or nothing.
+    pub query: String,
+    /// Whether the server has written its whole answer. It is `false` while the answer is
+    /// still being held back or written, and for good if writing it failed.
+    pub answered: bool,
     /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
     /// `If-Modified-Since`). That means the client kept a copy from before.
     pub conditional: bool,
     /// Where the part that was asked for begins, for a request with `Range: bytes=START-`.
     pub part_from: Option<usize>,
 }
+
+/// A second address of this machine, for a page of a third site (`127.0.0.1` and `localhost` are
+/// the first two).
+pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
 pub struct Server {
     port: u16,
@@ -144,17 +164,59 @@ pub struct Server {
     threads: Vec<(SocketAddr, JoinHandle<()>)>,
 }
 
-/// Listens on a free port of `127.0.0.1` and on the same port of `::1`. A machine without IPv6
-/// has the first only.
+/// How many connections may wait until the server accepts them. The standard library asks for
+/// 128, and `gallery.html` opens 400 at once. Where the queue is full, Linux drops what a client
+/// sends, and the client sends it again only after 1 s, then 2 s, 4 s and so on: the answer to
+/// one of those fetches can then come later than the smoke test waits (issue #1067).
+#[cfg(unix)]
+const WAITING_CONNECTIONS: libc::c_int = 1024;
+
+/// Makes the queue of a listening socket [`WAITING_CONNECTIONS`] long. The system may cap it
+/// (`net.core.somaxconn` on Linux, 4096 unless it was changed).
+#[cfg(unix)]
+fn lengthen_queue(listener: &TcpListener) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: `listen` on a socket that is already listening only changes the length of its
+    // queue. The descriptor is open while `listener` is borrowed, and no memory is passed.
+    if unsafe { libc::listen(listener.as_raw_fd(), WAITING_CONNECTIONS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lengthen_queue(_: &TcpListener) -> io::Result<()> {
+    Ok(())
+}
+
+/// Listens on a free port of `127.0.0.1` and on the same port of [`THIRD_SITE`] and of `::1`,
+/// each with a queue for many connections at once. A machine without IPv6 has the first two only.
 fn listen() -> io::Result<Vec<TcpListener>> {
+    let listeners = bind()?;
+    for listener in &listeners {
+        lengthen_queue(listener)?;
+    }
+    Ok(listeners)
+}
+
+fn bind() -> io::Result<Vec<TcpListener>> {
     let mut taken = None;
-    // The port that is free for one address may be taken for the other: try other ports.
+    // The port that is free for one address may be taken for another: try other ports.
     for _ in 0..16 {
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())) {
-            Ok(v6) => return Ok(vec![v4, v6]),
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = first.local_addr()?.port();
+        let third = match TcpListener::bind((THIRD_SITE, port)) {
+            Ok(third) => third,
+            Err(error) => {
+                taken = Some(error);
+                continue;
+            },
+        };
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(v6) => return Ok(vec![first, third, v6]),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => taken = Some(error),
-            Err(_) => return Ok(vec![v4]),
+            Err(_) => return Ok(vec![first, third]),
         }
     }
     Err(taken.unwrap_or_else(|| io::ErrorKind::AddrInUse.into()))
@@ -235,10 +297,36 @@ impl Drop for Server {
 }
 
 fn handle(
+    stream: TcpStream,
+    root: &Path,
+    hits: &Mutex<Vec<Hit>>,
+    run: &AtomicUsize,
+) -> std::io::Result<()> {
+    let mut logged = None;
+    let result = serve(stream, root, hits, run, &mut logged);
+    mark_answered(hits, logged, &result);
+    result
+}
+
+/// Notes in the log of requests that the answer to the request at `logged` was written.
+fn mark_answered(hits: &Mutex<Vec<Hit>>, logged: Option<usize>, result: &std::io::Result<()>) {
+    if result.is_ok() &&
+        let Some(index) = logged &&
+        let Ok(mut hits) = hits.lock() &&
+        let Some(hit) = hits.get_mut(index)
+    {
+        hit.answered = true;
+    }
+}
+
+/// Reads one request, logs it, and answers it. `logged` is set to the place of the request in
+/// the log.
+fn serve(
     mut stream: TcpStream,
     root: &Path,
     hits: &Mutex<Vec<Hit>>,
     run: &AtomicUsize,
+    logged: &mut Option<usize>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut raw = Vec::new();
@@ -289,9 +377,15 @@ fn handle(
         }
     }
     if let Ok(mut hits) = hits.lock() {
+        *logged = Some(hits.len());
         hits.push(Hit {
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
+            query: target
+                .split_once('?')
+                .map_or("", |(_, query)| query)
+                .to_owned(),
+            answered: false,
             conditional,
             part_from,
         });
@@ -491,6 +585,20 @@ fn handle(
                 )
                 .as_bytes(),
         ),
+        "/unasked-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_PAGE.as_bytes(),
+        ),
+        "/unasked-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_CHILD.as_bytes(),
+        ),
         "/left-frames.html" => respond(
             &mut stream,
             200,
@@ -505,6 +613,13 @@ fn handle(
             &[("Cache-Control", "no-store")],
             BACK_FRAMES_PAGE.as_bytes(),
         ),
+        "/back-two-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            BACK_TWO_FRAMES_PAGE.as_bytes(),
+        ),
         "/back-frame.html" => respond(
             &mut stream,
             200,
@@ -518,6 +633,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
+        ),
+        "/levels-top.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_TOP_PAGE.as_bytes(),
+        ),
+        "/levels.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_PAGE.as_bytes(),
         ),
         "/left-scripts.html" => respond(
             &mut stream,
@@ -604,6 +733,20 @@ fn handle(
                 ("Content-Security-Policy", "frame-ancestors 'none'"),
             ],
             LEFT_FRAME.as_bytes(),
+        ),
+        "/sandbox-back.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_PAGE.as_bytes(),
+        ),
+        "/sandbox-back-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_FRAME.as_bytes(),
         ),
         "/opaque-top.html" => respond(
             &mut stream,
@@ -918,6 +1061,68 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].run, 7);
         assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    /// A page may open hundreds of connections before the server accepts the first of them
+    /// (issue #1067). Nothing is accepted here, so all of them have to fit in the queue.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn many_connections_at_once_wait_without_being_dropped() {
+        for listener in listen().expect("listen") {
+            let address = listener.local_addr().expect("address");
+            // More than the standard library's 128. A connection that finds the queue full is
+            // not set up before the client sends again, one second later.
+            let waiting: Vec<_> = (0..300)
+                .map(|number| {
+                    TcpStream::connect_timeout(&address, Duration::from_millis(500))
+                        .unwrap_or_else(|error| panic!("connection {number} to {address}: {error}"))
+                })
+                .collect();
+            drop(waiting);
+        }
+    }
+
+    #[test]
+    fn the_log_says_what_was_asked_and_whether_it_was_answered() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "a").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let ask = |target: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect");
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").expect("send");
+            stream
+        };
+        let mut answered = String::new();
+        ask("/a.txt?n=3")
+            .read_to_string(&mut answered)
+            .expect("answer");
+        let _held_back = ask("/a.txt?delay=5000&n=4");
+        // Both are noted a moment after the client has, or has not, its answer.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while (server.hits().len() < 2 || !server.hits()[0].answered) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let hits = server.hits();
+        assert_eq!(hits[0].query, "n=3");
+        assert!(hits[0].answered);
+        assert_eq!(hits[1].query, "delay=5000&n=4");
+        assert!(!hits[1].answered);
+    }
+
+    #[test]
+    fn a_request_whose_answer_failed_is_not_marked_as_answered() {
+        let hits = Mutex::new(vec![Hit {
+            run: 0,
+            path: "/a".to_owned(),
+            query: String::new(),
+            answered: false,
+            conditional: false,
+            part_from: None,
+        }]);
+        mark_answered(&hits, Some(0), &Err(io::ErrorKind::BrokenPipe.into()));
+        assert!(!hits.lock().expect("hits")[0].answered);
+        mark_answered(&hits, Some(0), &Ok(()));
+        assert!(hits.lock().expect("hits")[0].answered);
     }
 
     #[test]

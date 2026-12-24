@@ -6,11 +6,12 @@ use std::borrow::Cow;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
+use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
-    self as gl, NativeBuffer, NativeFence, NativeFramebuffer, NativeProgram, NativeQuery,
-    NativeRenderbuffer, NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer, NativeSampler,
+    NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -38,6 +39,14 @@ where
 {
     servo_base::generic_channel::channel()
 }
+
+/// `MAX_CLIENT_WAIT_TIMEOUT_WEBGL`: the longest that a `ClientWaitSync` may wait. The page is told
+/// it, and the first process's gate and the WebGL thread hold a content process to it.
+///
+/// It is zero, so a page can ask whether a fence is signalled and cannot wait for it. The thread
+/// that would wait is shared by every page, and waits of any length can be sent one after another.
+/// WebGL allows a limit of zero (WebGL 2.0, section 5, "clientWaitSync"), and Chromium has it.
+pub const MAX_CLIENT_WAIT_TIMEOUT_WEBGL: Duration = Duration::ZERO;
 
 /// Entry point channel type used for sending WebGLMsg messages to the WebGL renderer.
 #[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
@@ -607,6 +616,8 @@ pub enum WebGLCommand {
     FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
     ReadBuffer(u32),
     DrawBuffers(Vec<u32>),
+    /// Whether the thread refused a draw since this was last asked (#1064).
+    TakeDrawError(GenericSender<bool>),
 }
 
 /// WebXR layer management
@@ -723,7 +734,8 @@ macro_rules! define_resource_id {
     };
 }
 
-define_resource_id!(WebGLBufferId, u32, NativeBuffer);
+// A number of the WebGL thread and not GL's name of the buffer (`components/webgl/draws.rs`).
+define_resource_id!(WebGLBufferId, u32);
 define_resource_id!(WebGLFramebufferId, u32, NativeFramebuffer);
 define_resource_id!(WebGLRenderbufferId, u32, NativeRenderbuffer);
 define_resource_id!(WebGLTextureId, u32, NativeTexture);
@@ -731,18 +743,8 @@ define_resource_id!(WebGLProgramId, u32, NativeProgram);
 define_resource_id!(WebGLQueryId, u32, NativeQuery);
 define_resource_id!(WebGLSamplerId, u32, NativeSampler);
 define_resource_id!(WebGLShaderId, u32, NativeShader);
+// Not GL's own name, which is a pointer: the WebGL thread hands these numbers out.
 define_resource_id!(WebGLSyncId, u64);
-impl WebGLSyncId {
-    #[inline]
-    pub fn glow(&self) -> NativeFence {
-        NativeFence(self.0.get() as _)
-    }
-
-    #[inline]
-    pub fn from_glow(glow: NativeFence) -> Self {
-        Self::maybe_new(glow.0 as _).expect("Glow should have valid fence")
-    }
-}
 define_resource_id!(WebGLVertexArrayId, u32, NativeVertexArray);
 define_resource_id!(WebXRLayerManagerId, u32);
 
@@ -820,8 +822,6 @@ pub struct ActiveUniformInfo {
     pub size: Option<i32>,
     /// The type of the uniform.
     pub type_: u32,
-    /// The index of the indexed uniform buffer binding, if it is bound.
-    pub bind_index: Option<u32>,
 }
 
 impl ActiveUniformInfo {
@@ -843,6 +843,8 @@ pub struct ActiveUniformBlockInfo {
     pub name: String,
     /// The size of the uniform block.
     pub size: i32,
+    /// The uniform buffer binding that the block reads from (`uniformBlockBinding`).
+    pub binding: u32,
 }
 
 macro_rules! parameters {
@@ -1241,6 +1243,117 @@ pub fn tex_upload_data_len(
         ),
         Some(PixelFormat::K8 | PixelFormat::KA8 | PixelFormat::RGB8) => None,
     }
+}
+
+/// Whether `target` is one that WebGL binds a buffer to. Desktop GL has more, and some of them
+/// change what the driver does with an address that it is given: with a buffer bound to
+/// `QUERY_BUFFER`, the address for the answer of a query is an offset in that buffer
+/// (`docs/design/process-broker/910-what-a-webgl-command-needs.md`).
+pub fn is_webgl_buffer_target(target: u32) -> bool {
+    matches!(
+        target,
+        gl::ARRAY_BUFFER |
+            gl::ELEMENT_ARRAY_BUFFER |
+            gl::COPY_READ_BUFFER |
+            gl::COPY_WRITE_BUFFER |
+            gl::PIXEL_PACK_BUFFER |
+            gl::PIXEL_UNPACK_BUFFER |
+            gl::TRANSFORM_FEEDBACK_BUFFER |
+            gl::UNIFORM_BUFFER
+    )
+}
+
+/// How many bytes of a buffer one vertex takes, for an attribute of `components` components of
+/// `type_`; `None` if WebGL has no such attribute.
+pub fn vertex_bytes(type_: u32, components: i32) -> Option<u32> {
+    let components = u32::try_from(components)
+        .ok()
+        .filter(|components| (1..=4).contains(components))?;
+    match type_ {
+        gl::BYTE | gl::UNSIGNED_BYTE => Some(components),
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT => Some(components * 2),
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT | gl::FIXED => Some(components * 4),
+        // All four components are packed into one number.
+        gl::INT_2_10_10_10_REV | gl::UNSIGNED_INT_2_10_10_10_REV if components == 4 => Some(4),
+        _ => None,
+    }
+}
+
+/// How many whole vertices of `bytes` bytes a buffer of `len` bytes holds, the first at `offset`
+/// and each `stride` bytes after the one before (0: one follows the other).
+pub fn vertices_in_buffer(len: u64, offset: u64, stride: u64, bytes: u64) -> u64 {
+    let stride = if stride == 0 { bytes } else { stride };
+    match len.checked_sub(offset) {
+        Some(room) if room >= bytes && stride > 0 => (room - bytes) / stride + 1,
+        _ => 0,
+    }
+}
+
+/// How many attributes an active attribute of `type_` takes: one for each column of a matrix.
+pub fn attribute_columns(type_: u32) -> u32 {
+    match type_ {
+        gl::FLOAT_MAT2 | gl::FLOAT_MAT2x3 | gl::FLOAT_MAT2x4 => 2,
+        gl::FLOAT_MAT3 | gl::FLOAT_MAT3x2 | gl::FLOAT_MAT3x4 => 3,
+        gl::FLOAT_MAT4 | gl::FLOAT_MAT4x2 | gl::FLOAT_MAT4x3 => 4,
+        _ => 1,
+    }
+}
+
+/// Whether a list of `held` values is as long as what GL reads for a `ClearBufferfv`,
+/// `ClearBufferiv` or `ClearBufferuiv` of `buffer`: four for a color, one for the depth or the
+/// stencil. GL is given the address of the list and not its length. No other buffer is cleared
+/// with a list.
+pub fn clear_buffer_has_its_values(buffer: u32, held: usize) -> bool {
+    match buffer {
+        gl::COLOR => held >= 4,
+        gl::DEPTH | gl::STENCIL => held >= 1,
+        _ => false,
+    }
+}
+
+/// Whether `pname` is a parameter of a sampler that WebGL can ask for. Each of these is one
+/// value, which is what the WebGL thread has room for; `TEXTURE_BORDER_COLOR`, which WebGL does
+/// not have, is four.
+pub fn is_webgl_sampler_parameter(pname: u32) -> bool {
+    matches!(
+        pname,
+        gl::TEXTURE_MIN_FILTER |
+            gl::TEXTURE_MAG_FILTER |
+            gl::TEXTURE_WRAP_R |
+            gl::TEXTURE_WRAP_S |
+            gl::TEXTURE_WRAP_T |
+            gl::TEXTURE_COMPARE_FUNC |
+            gl::TEXTURE_COMPARE_MODE |
+            gl::TEXTURE_MIN_LOD |
+            gl::TEXTURE_MAX_LOD
+    )
+}
+
+/// Whether a `TexStorage2D` (`dimensions` is 2, and `depth` is 1) or a `TexStorage3D` (3) names a
+/// texture that can be: a target of that many dimensions, sizes from 1 to what a GL size holds,
+/// and no more levels than the sizes have. How large a texture the driver takes is the WebGL
+/// thread's to ask.
+pub fn tex_storage_is_sound(
+    dimensions: u8,
+    target: u32,
+    levels: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+) -> bool {
+    if [width, height, depth]
+        .iter()
+        .any(|size| !(1..=i32::MAX as u32).contains(size))
+    {
+        return false;
+    }
+    let largest = match (dimensions, target) {
+        (2, gl::TEXTURE_2D) | (3, gl::TEXTURE_2D_ARRAY) => width.max(height),
+        (2, gl::TEXTURE_CUBE_MAP) if width == height => width,
+        (3, gl::TEXTURE_3D) => width.max(height).max(depth),
+        _ => return false,
+    };
+    (1..=largest.ilog2() + 1).contains(&levels)
 }
 
 impl TexFormat {

@@ -8,8 +8,9 @@
      The frame of the same origin as index.html. -->
 <meta charset="utf-8">
 <script>
-// The query of this document's address, which `location` does not give on Boa yet.
-var childName = document.URL.slice(document.URL.indexOf("?"));
+// The query of this document's address.
+var childName = location.search;
+function go(address) { location = address; }
 document.title = "child" + childName;
 var thisWasWindow = this === window && window === globalThis && self === window;
 var parentSaw = parent.variable;

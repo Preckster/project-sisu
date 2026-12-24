@@ -4,7 +4,7 @@
 
 <p align="center">
   A general-use web browser on an independent engine, with every part of the stack moving to Rust.<br>
-  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.3.1">0.3.1</a>, a security update: if you have 0.3.0 or older, replace it.</strong>
+  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0">0.4.0</a>: if you have an older one, replace it.</strong>
 </p>
 
 <p align="center">
@@ -53,9 +53,9 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype, and some of phase 2's work has begun.**
 
-**Releases.** The newest is [0.3.1](https://github.com/preck-dev/project-sisu/releases/tag/v0.3.1). It is 0.3.0 with SpiderMonkey 153.9, the part that runs the JavaScript of pages, and nothing else is new. 0.3.0 and older have [faults that Mozilla has published](https://www.mozilla.org/en-US/security/advisories/mfsa2026-138/), which a web page made for the purpose could use, in the worst case to run code of its own. **If you have an older release, download 0.3.1 and use it instead.** The browser does not update itself and does not tell you about new versions. (0.3.0 calls itself 0.2.0 in About.) A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
+**Releases.** The newest is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0). It brings the new look of the window, search with Qwant from the address field, and corrections for security and against crashes. **If you have an older release, download 0.4.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
 
-**On the `dev` branch,** which is well ahead of 0.3.1 (neither the new look of the window nor the search is in the release):
+**On the `dev` branch** (the window is also in the release; the headless program is built from source):
 
 - **A browser window, `preck-shell`,** with tabs, bookmarks, history, downloads, find in the page, zoom and settings ([what works today](#what-works-today)).
 - **A headless program, `preck-headless`,** which loads pages with no window and can be driven over WebDriver ([docs/headless.md](docs/headless.md)).
@@ -131,7 +131,7 @@ The exit code is 0 when every check passed. Lines on the standard error say that
 target/debug/preck-shell https://example.org/
 ```
 
-Type an address and press Enter, click links, and go back, forward and reload with the buttons or with Alt+Left, Alt+Right and F5. Ctrl+T opens a tab, and Ctrl+, opens the settings. Text that is not an address is searched for with Qwant when you press Enter; nothing is sent while you type. (Release 0.3.1 has no search.) The window is built without GStreamer, so `<audio>` and `<video>` play nothing in it. [docs/shell.md](docs/shell.md#using-it) says what the window does, and its sections say what is not there.
+Type an address and press Enter, click links, and go back, forward and reload with the buttons or with Alt+Left, Alt+Right and F5. Ctrl+T opens a tab, and Ctrl+, opens the settings. Text that is not an address is searched for with Qwant when you press Enter; nothing is sent while you type. The window is built without GStreamer, so `<audio>` and `<video>` play nothing in it. [docs/shell.md](docs/shell.md#using-it) says what the window does, and its sections say what is not there.
 
 **Next:** [docs/headless.md](docs/headless.md) has every command and option, and says how to drive the engine from a WebDriver client of your own. Read its [security note](docs/headless.md#control-it-over-webdriver) first: the WebDriver server has no password, which is why it listens on `127.0.0.1` only by default. [docs/shell.md](docs/shell.md#building-and-running) has the commands for Windows and the window's self-check.
 
@@ -143,7 +143,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | --- | --- |
 | Build the engine and its test shell from source on Linux | [docs/building.md](docs/building.md#linux) |
 | Open a page in a window of our own, with an address bar, Back, Forward and Reload, and follow links with the mouse | [docs/shell.md](docs/shell.md#using-it) |
-| Search the web with Qwant: type words in the address field and press Enter. While you type, a panel under the field says what Enter will do and offers open tabs, bookmarks and history from your computer; nothing is sent while you type. Not in release 0.3.1 | [docs/shell.md](docs/shell.md#using-it), [docs/design/ux/address-field.md](docs/design/ux/address-field.md#46-as-built) |
+| Search the web with Qwant: type words in the address field and press Enter. While you type, a panel under the field says what Enter will do and offers open tabs, bookmarks and history from your computer; nothing is sent while you type | [docs/shell.md](docs/shell.md#using-it), [docs/design/ux/address-field.md](docs/design/ux/address-field.md#46-as-built) |
 | Reach new tabs, bookmarks, history, downloads, zoom, find and settings from one menu. On Windows and Linux the tabs are in the title bar | [docs/design/ux/menu.md](docs/design/ux/menu.md), [title-bar.md](docs/design/ux/title-bar.md) |
 | Open several pages in tabs, with the keys that Firefox and Chrome share, and have the tabs come back at the next start if you choose that | [docs/design/ux/tabs.md](docs/design/ux/tabs.md) |
 | Type into the fields of a page | [docs/shell.md, Typing into a page](docs/shell.md#typing-into-a-page-issue-331) |
@@ -215,6 +215,7 @@ The main ones. [docs/limitations.md](docs/limitations.md) has each in full.
 - **It is not a browser yet.** No dialogs, pickers or context menus of a page, no second or private window, no stop button, and Tab does not go through a page's links.
 - **Nothing is blocked by default:** no blocker lists are shipped.
 - **No updates, no crash reports and no first-run screen.** Watch the releases yourself.
+- **The window keeps nothing unless you ask it to.** Bookmarks, history and settings are gone when it closes, unless you start it with a folder for them: `--profile FOLDER`.
 - **There is no sandbox that holds, and there has been no security audit.** The window runs the engine in one process. The process split and the test lockdowns are for testing.
 - **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. Nobody has used the window on a real screen, or followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
 - **JavaScript runs on SpiderMonkey (C++),** and will be slower on Boa, which has no JIT compiler.
@@ -258,7 +259,7 @@ flowchart TB
 - **Interface.** Ours is written from scratch in Iced, a native Rust toolkit that needs no browser engine. It is the window `preck-shell`, with its tabs, pages of its own and panels; the engine draws the page in software and the window copies the picture in, so that the interface can draw over the page ([docs/shell.md](docs/shell.md#how-the-page-gets-into-the-window)). `preck-headless` still reaches the engine through servoshell, Servo's test shell.
 - **Engine.** Servo: layout and styling, page objects, networking, rendering. The interface drives it through Servo's embedding API.
 - **Processes.** Page code runs in content processes, apart from the first process, which keeps the window, the network, storage, fonts and painting. `preck-headless` runs pages this way by default; servoshell started by hand does so only when asked, and `preck-shell` does not yet. In this mode the first process holds a broker (`preck/broker`): each content process gets channels of its own to the network, storage, fonts, painting and the rest, and the broker checks what comes through them against what the first process knows of that process. On Linux, `--sandbox` also stops a content process from opening files, making sockets or starting programs. The split and these checks are there; a confinement that holds is not ([docs/design/process-broker.md](docs/design/process-broker.md), [docs/design/process-split.md](docs/design/process-split.md), [limitations](#limitations)).
-- **The JavaScript swap.** Servo's scripting code reaches the JavaScript engine through one crate of ours, `preck-js`. Built one way it passes SpiderMonkey through unchanged; built the other way it offers the same names on top of Boa. Both stay buildable until Boa passes the gate of the last milestone, and only then is SpiderMonkey removed. The plan has ten milestones ([docs/design/boa-swap.md](docs/design/boa-swap.md)). The first four are done; [milestone 4's check](docs/design/boa-swap/milestone-4-check.md) records that the reference pages without script did not yet all match (99.36 % did). The fifth, [scripts run](docs/design/boa-swap/milestone-5.md), is under way.
+- **The JavaScript swap.** Servo's scripting code reaches the JavaScript engine through one crate of ours, `preck-js`. Built one way it passes SpiderMonkey through unchanged; built the other way it offers the same names on top of Boa. Both stay buildable until Boa passes the gate of the last milestone, and only then is SpiderMonkey removed. The plan has ten milestones ([docs/design/boa-swap.md](docs/design/boa-swap.md)). The first four are done; [milestone 4's check](docs/design/boa-swap/milestone-4-check.md) records that the reference pages without script did not yet all match (99.36 % did then; [99.63 % do since a later fix](docs/design/boa-swap/reftests-on-boa.md)). The fifth, [scripts run](docs/design/boa-swap/milestone-5.md), is under way.
   - **What loads on Boa today,** in the test shell servoshell built with `--features boa` (Linux and Windows): pages with classic scripts and event handlers. Module scripts, workers, `postMessage` and much else are not ported, and some ordinary pages stop or fail ([docs/building.md](docs/building.md#building-with-boa-the-experimental-engine)). **The downloads and releases still run on SpiderMonkey.**
   - **Speed,** measured on the scripts of 99 heavy sites in a test program, not as page loads: when the work on speed began, SpiderMonkey took 9.5 times less processor time than Boa on a first visit, and 53 times less on small hot loops. Since then Boa has become 3.4 times as fast on a first visit and 2.3 times on the loops, with one step switched on that is still off in the browser ([docs/design/boa-speed.md](docs/design/boa-speed.md), measured 23 December 2026).
 

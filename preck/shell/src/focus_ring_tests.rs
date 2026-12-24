@@ -11,6 +11,7 @@ use iced::widget::text_editor;
 
 use crate::bookmarks::model::Bookmarks;
 use crate::bookmarks::page as bookmarks_page;
+use crate::group_row::{self, Sizes, Strip};
 use crate::history::model::History;
 use crate::history::page as history_page;
 use crate::icons::Icon;
@@ -23,8 +24,8 @@ use crate::settings::page::{Facts, Key, ListButton, OpenAt, Page, Stop};
 use crate::settings::place;
 use crate::settings::profile::{Context, Profile};
 use crate::settings::tree::Cat;
-use crate::tab_row::Row;
-use crate::{bookmarks_view, history_view, report_view, settings_view, tab_view};
+use crate::tab::group::Colour;
+use crate::{bookmarks_view, group_view, history_view, report_view, settings_view, tab_view};
 
 fn paint(rings: bool) -> Paint {
     Paint::new(Colours::new(
@@ -111,6 +112,11 @@ fn in_bookmarks(page: &bookmarks_page::Page, rings: bool) -> usize {
             |_| (),
             true,
             None,
+            bookmarks_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: (),
+            },
         ));
     })
 }
@@ -197,12 +203,18 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
     let filled = bookmarks_page::Page::new(bookmarks, None);
     let mut import = filled.clone();
     import.click(bookmarks_page::Stop::Import);
+    let mut edit = filled.clone();
+    edit.click(bookmarks_page::Stop::More(vec![0]));
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
     let mut fields = 0;
-    for mut page in [filled, import] {
+    for mut page in [filled, import, edit] {
         for _ in 0..page.stops().len() {
             let field = matches!(
                 page.focus,
-                bookmarks_page::Stop::Search | bookmarks_page::Stop::File
+                bookmarks_page::Stop::Search |
+                    bookmarks_page::Stop::File |
+                    bookmarks_page::Stop::Name |
+                    bookmarks_page::Stop::Address
             );
             fields += usize::from(field);
             assert_eq!(in_bookmarks(&page, true), 1, "{:?}", page.focus);
@@ -215,8 +227,8 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
             page.press(bookmarks_page::Key::Tab);
         }
     }
-    // The search field of each of the two, and the field of the file.
-    assert_eq!(fields, 3);
+    // The search field of each of the three, the field of the file, and the two of the form.
+    assert_eq!(fields, 6);
 }
 
 #[test]
@@ -241,6 +253,7 @@ fn after_a_click_the_report_has_a_ring_on_its_two_fields_only() {
                     edit: |_| (),
                     press: |_| (),
                 },
+                1.0,
             ));
         })
     };
@@ -262,13 +275,26 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         site: None,
         camera: false,
     }];
-    let geometry = Row {
-        count: 1,
-        room: 600.0,
-        pad: look::RING_WIDTH,
-        least: look::TAB_MIN_WIDTH,
-        most: look::TAB_MAX_WIDTH,
-    };
+    // The one tab is in a group, so that the row has its label too.
+    let groups = [group_view::Label {
+        group: 1,
+        colour: Colour::Blue,
+        folded: false,
+        words: "Work".to_owned(),
+        whole: None,
+        width: 60.0,
+    }];
+    let entries = group_row::entries([Some(1)].into_iter(), |_| Some((60.0, false)));
+    let strip = Strip::new(
+        &entries,
+        Sizes {
+            room: 600.0,
+            pad: look::RING_WIDTH,
+            inside: look::GROUP_PAD,
+            least: look::TAB_MIN_WIDTH,
+            most: look::TAB_MAX_WIDTH,
+        },
+    );
     let handlers = tab_view::Handlers {
         moved: |_| (),
         pressed: (),
@@ -279,8 +305,13 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         open: (),
         left: (),
         context: (),
+        tab_context: (),
     };
-    for (keyboard, button_keyboard) in [(Some(0), false), (None, true)] {
+    for (keyboard, button_keyboard, label_keyboard) in [
+        (Some(0), false, None),
+        (None, true, None),
+        (None, false, Some(1)),
+    ] {
         for rings in [true, false] {
             let tabs = tab_view::Tabs {
                 labels: &labels,
@@ -290,11 +321,18 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
                 scale: 1.0,
                 marks: &marks,
                 pointed: None,
+                hints: true,
+                groups: &groups,
+                label_keyboard,
             };
             let count = lit(|| {
-                drop(tab_view::tab_row(paint(rings), &tabs, &geometry, &handlers));
+                drop(tab_view::tab_row(paint(rings), &tabs, &strip, &handlers));
             });
-            assert_eq!(count, usize::from(rings), "{keyboard:?}, {rings}");
+            assert_eq!(
+                count,
+                usize::from(rings),
+                "{keyboard:?}, {label_keyboard:?}, {rings}"
+            );
         }
     }
 }

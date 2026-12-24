@@ -14,6 +14,7 @@
 - **Changed:** 17 December 2026, [#406](https://github.com/Preckster/project-sisu/issues/406), decided by the orchestrator (the owner can reverse it). The merge is no longer tied to Servo's monthly version bump: see [How often](#how-often). The sections that describe the monthly rhythm as it was written are as they were.
 - **Corrected:** 22 December 2026, [#559](https://github.com/Preckster/project-sisu/issues/559). Steps 1 and 6 of [A later upstream merge](#a-later-upstream-merge): step 1 still chose the version bump, where "How often" had said since #406 that the target is the newest commit that is a day old and whose checks passed; step 6 removes Servo's files from the paths that are ours by name.
 - **Added:** 23 December 2026, [#678](https://github.com/preck-dev/project-sisu/issues/678). [What the merge of 21 December 2026 taught](#what-the-merge-of-21-december-2026-taught). The repository has been at `preck-dev/project-sisu` since 22 December, so the commands to be run and the rule of section 7 name that address. The old one, `Preckster/project-sisu`, forwards; it stays where this record tells what was done or measured.
+- **Added:** 24 December 2026, [#937](https://github.com/preck-dev/project-sisu/issues/937). Step 7 of [A later upstream merge](#a-later-upstream-merge): the calls of content processes are logged before and after each merge of Servo.
 - **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
@@ -204,7 +205,7 @@ Once a month. Servo releases every month: at the end of the month a commit title
 - **One release per merge, in order.** If we fall behind, the releases are merged one after another, never two in one merge. Each merge then matches one set of Servo's release notes and stays small enough to bisect.
 - **Not the release tag.** Tags sit on release branches, which carry backports that are not on `main` (2 commits for `v0.8.0`, 21 for `v0.6.0`).
 - **The first regular merge** is the bump to 0.10.0, expected around 1 January 2027.
-- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request.
+- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request. How we notice a security release of the code that we pin, also one that Servo has not taken, and how fast we mean to release it, is in [security-releases.md](../security-releases.md).
 
 ### How a merge lands
 
@@ -545,6 +546,11 @@ git diff --stat HEAD -- $OURS                # must print nothing
 #    The page census (docs/checks.md, "The page census") fails if Servo's tree of a page has
 #    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
+#    Calls of content processes (issue #937; docs/design/process-lockdown-linux.md, section 2.8):
+#    run the logging mode before and after the merge. etc/ci/lockdown_calls.sh is run as a job by
+#    hand with two parts (docs/checks.md, "Jobs by hand"), once on dev before the merge and once on
+#    the merged branch. Compare the tables, and explain in the pull request each call that is new
+#    after the merge.
 #    uv.lock stays ours, conflict or not: see "Python packages with known faults" below.
 #    Run the test files that Servo adds once (issue #748), those in directories that
 #    tests/wpt/include.ini skips too: a path named on the command line is run all the same, and

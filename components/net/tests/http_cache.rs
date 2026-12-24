@@ -2,7 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, EXPIRES, HeaderValue, RANGE};
+use http::header::{
+    ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, EXPIRES,
+    HeaderValue, RANGE, VARY,
+};
 use http::{HeaderMap, StatusCode};
 use net::http_cache::{CacheKey, HttpCache, HttpCacheAssignment, ValidationStatus, refresh};
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -270,12 +273,22 @@ async fn a_part_from_the_middle_of_a_stored_answer_says_where_it_begins() {
 
 #[tokio::test]
 async fn a_part_keeps_its_range_after_a_304() {
-    for (status, content_range) in [
-        (StatusCode::OK, None),
-        (StatusCode::PARTIAL_CONTENT, Some("bytes 0-99/100")),
+    for (status, content_range, range) in [
+        (StatusCode::OK, None, "bytes=50-"),
+        (StatusCode::OK, None, "Bytes=50-"),
+        (
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/100"),
+            "bytes=50-",
+        ),
+        (
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/100"),
+            "Bytes=50-",
+        ),
     ] {
         let cache = HttpCache::new(HttpCacheAssignment::Private);
-        let request = range_request(Some("bytes=50-"));
+        let request = range_request(Some(range));
         let stored = stored_response(status, content_range, whole_body());
         cache.store(&request, &stored).await;
 
@@ -524,4 +537,457 @@ async fn http_cache_do_not_evict_unfinished_requests() {
         .await;
     println!("cache {:?}", cache);
     assert!(result.is_some());
+}
+
+/// A cache that holds `body` as the answer with `status` to a request with `range`.
+async fn cache_with(
+    range: Option<&str>,
+    status: StatusCode,
+    content_range: Option<&str>,
+    body: Vec<u8>,
+) -> HttpCache {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let stored = stored_response(status, content_range, body);
+    cache.store(&range_request(range), &stored).await;
+    cache
+}
+
+/// The whole of the 100 bytes, stored in the two ways there are.
+async fn caches_of_the_whole() -> [HttpCache; 2] {
+    [
+        cache_with(None, StatusCode::OK, None, whole_body()).await,
+        cache_with(
+            Some("bytes=0-"),
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/100"),
+            whole_body(),
+        )
+        .await,
+    ]
+}
+
+/// The bytes `first` to `last` of the 100, stored as a part.
+async fn cache_of_a_part(first: usize, last: usize) -> HttpCache {
+    cache_with(
+        Some(&format!("bytes={first}-{last}")),
+        StatusCode::PARTIAL_CONTENT,
+        Some(&format!("bytes {first}-{last}/100")),
+        whole_body()[first..=last].to_vec(),
+    )
+    .await
+}
+
+/// The cache has no answer to a request with `range`, so the server is asked.
+async fn assert_asks_the_server(cache: &HttpCache, range: &str) {
+    let answer = cache
+        .construct_response(&range_request(Some(range)), &mut None)
+        .await;
+    assert!(
+        answer.is_none(),
+        "{range:?} is answered with {:?}",
+        answer.map(|response| response.headers)
+    );
+}
+
+#[tokio::test]
+async fn a_range_from_a_start() {
+    for cache in caches_of_the_whole().await {
+        assert_part(&part_from_cache(&cache, "bytes=0-").await, 0, 99);
+        assert_part(&part_from_cache(&cache, "bytes=99-").await, 99, 99);
+    }
+}
+
+#[tokio::test]
+async fn a_range_between_two_numbers() {
+    for cache in caches_of_the_whole().await {
+        assert_part(&part_from_cache(&cache, "bytes=0-0").await, 0, 0);
+        assert_part(&part_from_cache(&cache, "bytes=10-19").await, 10, 19);
+    }
+}
+
+#[tokio::test]
+async fn a_range_that_reaches_beyond_the_end_stops_at_the_end() {
+    for cache in caches_of_the_whole().await {
+        assert_part(&part_from_cache(&cache, "bytes=90-100").await, 90, 99);
+        assert_part(
+            &part_from_cache(&cache, "bytes=90-18446744073709551615").await,
+            90,
+            99,
+        );
+        assert_part(
+            &part_from_cache(&cache, "bytes=90-99999999999999999999").await,
+            90,
+            99,
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_range_counted_from_the_end() {
+    for cache in caches_of_the_whole().await {
+        assert_part(&part_from_cache(&cache, "bytes=-1").await, 99, 99);
+        assert_part(&part_from_cache(&cache, "bytes=-10").await, 90, 99);
+        assert_part(&part_from_cache(&cache, "bytes=-100").await, 0, 99);
+        // More than there is means all of it.
+        assert_part(&part_from_cache(&cache, "bytes=-101").await, 0, 99);
+        assert_part(
+            &part_from_cache(&cache, "bytes=-99999999999999999999").await,
+            0,
+            99,
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_unit_and_the_list_may_be_written_in_other_ways() {
+    for cache in caches_of_the_whole().await {
+        assert_part(&part_from_cache(&cache, "Bytes=10-19").await, 10, 19);
+        assert_part(&part_from_cache(&cache, "bytes=10-19,").await, 10, 19);
+        assert_part(&part_from_cache(&cache, "bytes=, \t10-19 ,").await, 10, 19);
+    }
+}
+
+#[tokio::test]
+async fn several_ranges_go_to_the_server() {
+    for cache in caches_of_the_whole().await {
+        assert_asks_the_server(&cache, "bytes=0-1,5-6").await;
+        assert_asks_the_server(&cache, "bytes=0-1, -5").await;
+        assert_asks_the_server(&cache, "bytes=200-,0-1").await;
+
+        // In two header lines.
+        let mut request = range_request(Some("bytes=0-1"));
+        request
+            .headers
+            .append(RANGE, HeaderValue::from_static("bytes=5-6"));
+        assert!(
+            cache
+                .construct_response(&request, &mut None)
+                .await
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_range_that_cannot_be_satisfied_goes_to_the_server() {
+    for cache in caches_of_the_whole().await {
+        assert_asks_the_server(&cache, "bytes=100-").await;
+        assert_asks_the_server(&cache, "bytes=100-200").await;
+        assert_asks_the_server(&cache, "bytes=99999999999999999999-").await;
+        assert_asks_the_server(&cache, "bytes=-0").await;
+    }
+
+    let empty = cache_with(None, StatusCode::OK, None, vec![]).await;
+    assert_asks_the_server(&empty, "bytes=0-").await;
+    assert_asks_the_server(&empty, "bytes=-5").await;
+}
+
+#[tokio::test]
+async fn a_range_that_is_not_well_formed_goes_to_the_server() {
+    for cache in caches_of_the_whole().await {
+        for range in [
+            "bytes=",
+            "bytes=,",
+            "bytes=-",
+            "bytes=x",
+            "bytes=5",
+            "bytes=a-b",
+            "bytes=-x",
+            "bytes=5-x",
+            "bytes=+5-9",
+            "bytes=5-+9",
+            "bytes=5 - 9",
+            "bytes=1-2-3",
+            "bytes=10-2",
+            "bytes = 0-1",
+            "bytes 0-1",
+            "items=0-1",
+            "",
+        ] {
+            assert_asks_the_server(&cache, range).await;
+        }
+
+        let mut request = range_request(None);
+        request
+            .headers
+            .insert(RANGE, HeaderValue::from_bytes(b"bytes=0-\xff").unwrap());
+        assert!(
+            cache
+                .construct_response(&request, &mut None)
+                .await
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stored_part_answers_only_what_it_holds() {
+    let cache = cache_of_a_part(20, 59).await;
+    assert_part(&part_from_cache(&cache, "bytes=20-59").await, 20, 59);
+    assert_part(&part_from_cache(&cache, "bytes=30-39").await, 30, 39);
+    for range in [
+        "bytes=19-30",
+        "bytes=50-60",
+        "bytes=50-",
+        "bytes=20-",
+        "bytes=-10",
+        "bytes=-80",
+        "bytes=60-70",
+        "bytes=100-",
+        "bytes=10-2",
+        "bytes=30-25",
+        "bytes=30-10",
+        "bytes=-0",
+        "bytes=x",
+        "bytes=30-31,40-41",
+    ] {
+        assert_asks_the_server(&cache, range).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stored_part_that_ends_at_the_end_answers_from_the_end() {
+    let cache = cache_of_a_part(60, 99).await;
+    assert_part(&part_from_cache(&cache, "bytes=-1").await, 99, 99);
+    assert_part(&part_from_cache(&cache, "bytes=-10").await, 90, 99);
+    assert_part(&part_from_cache(&cache, "bytes=-40").await, 60, 99);
+    assert_part(&part_from_cache(&cache, "bytes=60-").await, 60, 99);
+    assert_part(&part_from_cache(&cache, "bytes=90-1000").await, 90, 99);
+    assert_asks_the_server(&cache, "bytes=-41").await;
+    assert_asks_the_server(&cache, "bytes=-1000").await;
+    assert_asks_the_server(&cache, "bytes=59-").await;
+}
+
+#[tokio::test]
+async fn another_stored_part_is_asked_when_one_does_not_hold_the_range() {
+    let cache = cache_of_a_part(0, 19).await;
+    let request = range_request(Some("bytes=60-"));
+    let stored = stored_response(
+        StatusCode::PARTIAL_CONTENT,
+        Some("bytes 60-99/100"),
+        whole_body()[60..].to_vec(),
+    );
+    cache.store(&request, &stored).await;
+
+    assert_part(&part_from_cache(&cache, "bytes=5-9").await, 5, 9);
+    assert_part(&part_from_cache(&cache, "bytes=-5").await, 95, 99);
+}
+
+#[tokio::test]
+async fn a_stored_part_that_does_not_say_enough_is_not_used() {
+    for content_range in [
+        "bytes 0-9/*",
+        "bytes */0",
+        "bytes */100",
+        "bytes 0-0/0",
+        "none",
+    ] {
+        let cache = cache_with(
+            Some("bytes=0-9"),
+            StatusCode::PARTIAL_CONTENT,
+            Some(content_range),
+            whole_body()[..10].to_vec(),
+        )
+        .await;
+        assert_asks_the_server(&cache, "bytes=0-").await;
+        assert_asks_the_server(&cache, "bytes=0-0").await;
+        assert_asks_the_server(&cache, "bytes=-5").await;
+    }
+}
+
+#[tokio::test]
+async fn a_stored_part_with_fewer_bytes_than_it_names_is_not_stretched() {
+    let cache = cache_with(
+        Some("bytes=60-"),
+        StatusCode::PARTIAL_CONTENT,
+        Some("bytes 60-99/100"),
+        whole_body()[60..90].to_vec(),
+    )
+    .await;
+    assert_asks_the_server(&cache, "bytes=60-").await;
+    assert_asks_the_server(&cache, "bytes=95-").await;
+    assert_asks_the_server(&cache, "bytes=-5").await;
+    assert_part(&part_from_cache(&cache, "bytes=60-89").await, 60, 89);
+}
+
+#[tokio::test]
+async fn a_stored_part_with_more_bytes_than_it_names_gives_no_more_than_it_names() {
+    let cache = cache_with(
+        Some("bytes=20-29"),
+        StatusCode::PARTIAL_CONTENT,
+        Some("bytes 20-29/100"),
+        whole_body()[20..60].to_vec(),
+    )
+    .await;
+    assert_asks_the_server(&cache, "bytes=20-35").await;
+    assert_part(&part_from_cache(&cache, "bytes=20-29").await, 20, 29);
+}
+
+#[tokio::test]
+async fn a_body_that_is_still_arriving_goes_to_the_server() {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let stored = stored_response(StatusCode::OK, None, vec![]);
+    *stored.body.lock() = ResponseBody::Receiving(vec![1, 2, 3]);
+    cache.store(&range_request(None), &stored).await;
+
+    assert_asks_the_server(&cache, "bytes=0-").await;
+    assert_asks_the_server(&cache, "bytes=-2").await;
+}
+
+#[tokio::test]
+async fn an_answer_that_a_range_could_not_be_satisfied_is_not_used_again() {
+    let cache = cache_with(
+        Some("bytes=200-"),
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        Some("bytes */100"),
+        vec![],
+    )
+    .await;
+
+    assert_asks_the_server(&cache, "bytes=0-").await;
+    assert!(
+        cache
+            .construct_response(&range_request(None), &mut None)
+            .await
+            .is_none()
+    );
+}
+
+/// As [`stored_response`], but stale from the start, and with a validator and a type of its own.
+fn stale_response(
+    status: StatusCode,
+    content_range: Option<&str>,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> Response {
+    let mut response = stored_response(status, content_range, body);
+    response.headers.remove(CACHE_CONTROL);
+    response.headers.insert(
+        EXPIRES,
+        HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
+    );
+    response
+        .headers
+        .insert(ETAG, HeaderValue::from_static("\"a\""));
+    response
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+/// The server answers the request with `range` with a 304; the answer that the cache gives then.
+async fn answer_after_a_304(cache: &HttpCache, range: &str) -> Response {
+    let request = range_request(Some(range));
+    let mut not_modified = stored_response(StatusCode::NOT_MODIFIED, None, vec![]);
+    not_modified.headers.remove(CONTENT_LENGTH);
+    let mut resources = cache.get_or_guard(CacheKey::new(&request)).await;
+    refresh(
+        &request,
+        not_modified,
+        &mut None,
+        resources.try_as_mut().unwrap(),
+    )
+    .expect("a stored response is refreshed")
+}
+
+async fn freshness(cache: &HttpCache, range: &str) -> ValidationStatus {
+    cache
+        .construct_response_freshness(&range_request(Some(range)), &mut None)
+        .await
+        .expect("the cache has the part")
+}
+
+#[tokio::test]
+async fn a_304_renews_the_whole_answer_that_the_part_is_cut_from() {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let stored = stale_response(StatusCode::OK, None, "video/webm", whole_body());
+    cache.store(&range_request(None), &stored).await;
+    let mut unsatisfied = stored_response(
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        Some("bytes */100"),
+        vec![],
+    );
+    unsatisfied
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+    cache
+        .store(&range_request(Some("bytes=200-")), &unsatisfied)
+        .await;
+
+    let answer = answer_after_a_304(&cache, "bytes=10-19").await;
+
+    assert_part(&answer, 10, 19);
+    assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), "video/webm");
+    assert_eq!(
+        freshness(&cache, "bytes=10-19").await,
+        ValidationStatus::Valid
+    );
+}
+
+#[tokio::test]
+async fn a_304_renews_a_whole_answer_that_was_stored_after_a_part() {
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let part = stale_response(
+        StatusCode::PARTIAL_CONTENT,
+        Some("bytes 0-49/100"),
+        "text/plain",
+        whole_body()[..50].to_vec(),
+    );
+    cache.store(&range_request(Some("bytes=0-49")), &part).await;
+    let whole = stale_response(StatusCode::OK, None, "video/webm", whole_body());
+    cache.store(&range_request(None), &whole).await;
+
+    let answer = answer_after_a_304(&cache, "bytes=10-19").await;
+
+    assert_part(&answer, 10, 19);
+    assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), "video/webm");
+    assert_eq!(
+        freshness(&cache, "bytes=10-19").await,
+        ValidationStatus::Valid
+    );
+}
+
+#[tokio::test]
+async fn a_304_renews_the_stored_part_that_the_answer_is_cut_from() {
+    for (range, first, content_type, other) in [
+        ("bytes=0-9", 0, "video/webm", "bytes=50-59"),
+        ("bytes=50-59", 50, "video/mp4", "bytes=0-9"),
+    ] {
+        let cache = HttpCache::new(HttpCacheAssignment::Private);
+        // An answer for another language, which these requests cannot be given.
+        let mut in_german = range_request(None);
+        in_german
+            .headers
+            .insert(ACCEPT_LANGUAGE, HeaderValue::from_static("de"));
+        let mut german = stored_response(StatusCode::OK, None, whole_body());
+        german
+            .headers
+            .insert(VARY, HeaderValue::from_static("accept-language"));
+        cache.store(&in_german, &german).await;
+        for (content_range, content_type, body) in [
+            ("bytes 0-49/100", "video/webm", &whole_body()[..50]),
+            ("bytes 50-99/100", "video/mp4", &whole_body()[50..]),
+        ] {
+            let part = stale_response(
+                StatusCode::PARTIAL_CONTENT,
+                Some(content_range),
+                content_type,
+                body.to_vec(),
+            );
+            cache.store(&range_request(Some("bytes=0-")), &part).await;
+        }
+
+        let answer = answer_after_a_304(&cache, range).await;
+
+        assert_part(&answer, first, first + 9);
+        assert_eq!(answer.headers.get(CONTENT_TYPE).unwrap(), content_type);
+        assert_eq!(freshness(&cache, range).await, ValidationStatus::Valid);
+        // The other part was not asked about, and is as stale as it was.
+        assert_eq!(
+            freshness(&cache, other).await,
+            ValidationStatus::Stale {
+                revalidate_in_background: false
+            }
+        );
+    }
 }

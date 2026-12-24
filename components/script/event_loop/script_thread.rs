@@ -48,6 +48,7 @@ use embedder_traits::{
     ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
+use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
 use http::header::REFRESH;
@@ -123,6 +124,7 @@ use style::media_queries::MediaList;
 use style::shared_lock::SharedRwLock;
 use style::stylesheets::{AllowImportRules, DocumentStyleSheet, Origin, Stylesheet};
 use style::thread_state::{self, ThreadState};
+use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use timers::{TimerEventRequest, TimerId, TimerScheduler};
 use url::Position;
@@ -147,10 +149,12 @@ use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
 };
 use crate::dom::document::focus::FocusableArea;
-use crate::dom::document::{AbortReason, Document, HasBrowsingContext, IsHTMLDocument};
+use crate::dom::document::{
+    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason,
+};
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
+use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::permissions::reset_permission;
@@ -181,7 +185,8 @@ use crate::navigation::{InProgressLoad, NavigationListener};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
-    IntroductionType, Runtime, ScriptThreadEventCategory, ThreadSafeJSContext, get_reports,
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ScriptThreadEventCategory, ThreadSafeJSContext,
+    get_reports,
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
@@ -562,7 +567,7 @@ impl ScriptThreadFactory for ScriptThread {
         let script_thread_id = state.id;
         thread::Builder::new()
             .name(format!("Script#{script_thread_id}"))
-            .stack_size(8 * 1024 * 1024) // 8 MiB stack to be consistent with other browsers.
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
@@ -1385,6 +1390,9 @@ impl ScriptThread {
             // > doc's relevant global object as the timestamp. [INTERSECTIONOBSERVER]
             // TODO(stevennovaryo): The time attribute should be relative to the time origin of the global object
             document.update_intersection_observer_steps(cx, CrossProcessInstant::now());
+            // Unspecified: the observers of a frame that runs apart from this document cannot
+            // see past their own viewport, so this document tells them what of it is visible.
+            document.tell_remote_iframes_their_visible_part(cx);
 
             // See <https://github.com/whatwg/html/issues/12704>.
             // Unspecified, but necessary: Any of the previous callbacks may have put the
@@ -2062,17 +2070,18 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
+            },
+            ScriptThreadMessage::SetVisiblePart(id, visible_part) => {
+                self.handle_set_visible_part(id, visible_part)
             },
             ScriptThreadMessage::ResizeInactive(id, new_size) => {
                 self.handle_resize_inactive_msg(id, new_size)
@@ -2092,6 +2101,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
+            },
+            ScriptThreadMessage::SetWebViewHidden(pipeline_id, hidden) => {
+                self.handle_set_webview_hidden_msg(cx, pipeline_id, hidden)
             },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
@@ -2255,11 +2267,18 @@ impl ScriptThread {
                 self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
-                let mut current_preferences = prefs::get().clone();
-                for (name, value) in updates {
-                    current_preferences.set_value(&name, value);
+                // With one process the preferences are shared and already changed. Setting
+                // them again from here could put back a value that has since been replaced.
+                if servo_config::opts::get().multiprocess {
+                    let mut current_preferences = prefs::get().clone();
+                    for (name, value) in updates {
+                        current_preferences.set_value(&name, value);
+                    }
+                    prefs::set(current_preferences);
                 }
-                prefs::set(current_preferences);
+                for (_, document) in self.documents.borrow().iter() {
+                    document.window().refresh_reduced_motion();
+                }
             },
             ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
@@ -2702,7 +2721,7 @@ impl ScriptThread {
             ImageCacheResponseMessage::VectorImageRasterizationComplete(response) => {
                 let window = self.documents.borrow().find_window(response.pipeline_id);
                 if let Some(ref window) = window {
-                    window.handle_image_rasterization_complete_notification(cx.no_gc(), response);
+                    window.handle_image_rasterization_complete_notification(cx, response);
                 }
             },
         };
@@ -3203,6 +3222,27 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn handle_set_webview_hidden_msg(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        hidden: bool,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_webview_hidden(hidden);
+            window.Document().system_visibility_state_changed(cx);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.webview_hidden = hidden;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -3482,6 +3522,24 @@ impl ScriptThread {
             return warn!("update history state after pipeline {pipeline_id} closed.",);
         };
         window.History(cx).remove_states(history_states);
+    }
+
+    /// The page that embeds `id`, which runs in another script thread, says what part of it
+    /// can be seen.
+    fn handle_set_visible_part(&self, id: PipelineId, visible_part: Option<Rect<f32, CSSPixel>>) {
+        let documents = self.documents.borrow();
+        let Some(window) = documents.find_window(id) else {
+            return;
+        };
+        if !window.set_visible_part(visible_part) {
+            return;
+        }
+        // The frames below this one are seen through it, whether they run here or elsewhere.
+        for (_, document) in documents.iter() {
+            if document.webview_id() == window.webview_id() {
+                document.add_rendering_update_reason(RenderingUpdateReason::VisiblePartChanged);
+            }
+        }
     }
 
     /// Window was resized, but this script was not active, so don't reflow yet
@@ -4127,6 +4185,10 @@ impl ScriptThread {
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
 
+        // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
+        window.set_webview_hidden(incomplete.webview_hidden);
+        document.set_initial_visibility_state();
+
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {
             // https://html.spec.whatwg.org/multipage/#navigating-across-documents:delaying-load-events-mode-2
@@ -4346,19 +4408,16 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
     ) {
         let iframe = self
             .documents
             .borrow()
             .find_iframe(parent_pipeline_id, browsing_context_id);
         if let Some(iframe) = iframe {
-            iframe.navigate_or_reload_child_browsing_context(
+            iframe.navigate_child_browsing_context_for_constellation(
                 cx,
                 load_data,
                 history_handling,
-                ProcessingMode::NotFirstTime,
-                target_snapshot_params,
             );
         }
     }

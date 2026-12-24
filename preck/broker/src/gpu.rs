@@ -4,9 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the first process has given a content process of the things that draw: 2D canvases,
-//! WebGL contexts and WebXR layer managers (checks 33 and 34, F6 of
-//! `docs/design/process-broker.md`).
+//! What the first process has given a content process of the things that draw: 2D canvases
+//! and WebGL contexts (checks 33 and 34, F6 of `docs/design/process-broker.md`).
 //!
 //! Each of these lives in a thread of the first process, which names it by a number that it makes
 //! (a counter) and answers to whoever sends a message with the number in it. Every content
@@ -18,23 +17,26 @@
 //! The state is kept apart from [`ProcessRecord`]'s `Held`, so that this file and that one do not
 //! change together.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
 
+use paint_api::ImageUpdate;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
+use servo_base::id::PainterId;
 use servo_canvas_traits::canvas::CanvasMsg;
 use servo_canvas_traits::webgl::WebGLMsg;
 use webrender_api::ImageKey;
 
 use crate::Refused;
+use crate::images::{ForCanvas, Images};
 use crate::record::ProcessRecord;
 
-/// How many answers from the first process's threads (a new canvas, a new WebGL context, a layer
-/// manager) a process may be waiting for at once. Each has a thread of the first
-/// process that waits for the answer, as a request for a storage bottle has (check 30); a page
-/// waits for one answer at a time on each of its threads.
+/// How many answers from the first process's threads (a new canvas, a new WebGL context) a
+/// process may be waiting for at once. Each has a thread of the first process that waits for the
+/// answer, as a request for a storage bottle has (check 30); a page waits for one answer at a time
+/// on each of its threads.
 pub const MOST_PENDING_REPLIES: usize = 32;
 
 /// How many 2D canvases one process may have at once (check 33). A canvas is a pixel buffer in the
@@ -65,13 +67,10 @@ pub const MOST_WEBGL_AREA: u64 = 1 << 26;
 /// The most pixels that all of one process's WebGL contexts hold together (check 34).
 pub const MOST_WEBGL_PIXELS: u64 = 1 << 27;
 
-/// How many WebXR layer managers a process may have at once (check 34). A session has one.
-pub const MOST_LAYER_MANAGERS: usize = 16;
-
-/// How many image keys the first process records as given to one process (check 33). A key is
-/// one number of 8 bytes in the first process's memory; a page keeps one for each image, canvas
-/// and video frame that it shows, and keys that the process is given after this many are not
-/// recorded, so that the process cannot name them for a canvas.
+/// How many image keys the first process records as given to one process (check 33), without
+/// those whose image is deleted. A key is one number of 8 bytes in the first process's memory; a
+/// page keeps one for each image, canvas and video frame that it shows, and keys that the process
+/// is given after this many are not recorded, so that the process cannot use them.
 pub const MOST_IMAGE_KEYS: usize = 1 << 20;
 
 /// What the record keeps for these.
@@ -79,14 +78,17 @@ pub const MOST_IMAGE_KEYS: usize = 1 << 20;
 pub(crate) struct Gpu {
     /// The process is gone (or going): nothing more is granted, and the gates are let go.
     closed: bool,
-    /// The image keys that the first process gave this process: the answers to its
-    /// `GenerateImageKey` and the batches of `GenerateImageKeysForPipeline` that the constellation
-    /// sent to its pages. A canvas or a WebGL context may be given only one of these (checks 33
-    /// and 34): a key of the same window that is another process's is that process's image.
-    image_keys: HashSet<ImageKey>,
-    /// What `image_keys` held when the process ended, for a message that names one and is read
-    /// afterwards: it is late, not a fault. At most [`MOST_IMAGE_KEYS`].
-    image_keys_at_end: HashSet<ImageKey>,
+    /// The image keys that the first process gave this process, and what became of each: the
+    /// answers to its `GenerateImageKey` and the batches of `GenerateImageKeysForPipeline` that
+    /// the constellation sent to its pages. It may add an image only for one of these (check 18),
+    /// or give it to a canvas or a WebGL context (checks 33 and 34): a key of the same window that
+    /// is another process's is that process's image. They stay when the process ends, for a
+    /// message that is read afterwards: it is late, not a fault.
+    images: Images,
+    /// The key that each canvas was given last.
+    canvas_images: HashMap<u64, ImageKey>,
+    /// The key that each WebGL context was given last.
+    context_images: HashMap<u64, ImageKey>,
     /// How many threads of the first process wait for an answer for this process.
     pending_replies: usize,
     /// The 2D canvases that the canvas thread made for this process, with the pixels of each
@@ -102,8 +104,37 @@ pub(crate) struct Gpu {
     contexts: HashMap<u64, u64>,
     context_pixels: u64,
     webgl_gate: Option<GenericSender<WebGLMsg>>,
-    /// The WebXR layer managers that the WebGL thread made for this process.
-    layer_managers: HashSet<u32>,
+}
+
+impl Gpu {
+    fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
+        if self.closed && self.images.knows(key) {
+            return ForCanvas::Late;
+        }
+        self.images.for_canvas(key)
+    }
+
+    /// Give each canvas or context its key: all of them, or none if one may not be given. The
+    /// thread deletes the image that it had before.
+    fn give_keys(
+        &mut self,
+        keys: &[(u64, ImageKey)],
+        given: impl Fn(&mut Gpu) -> &mut HashMap<u64, ImageKey>,
+    ) -> ForCanvas {
+        for (_, key) in keys {
+            match self.image_key_for_canvas(*key) {
+                ForCanvas::Free => {},
+                not_free => return not_free,
+            }
+        }
+        for (id, key) in keys {
+            self.images.draw(*key);
+            if let Some(before) = given(self).insert(*id, *key) {
+                self.images.delete(before);
+            }
+        }
+        ForCanvas::Free
+    }
 }
 
 impl ProcessRecord {
@@ -115,8 +146,6 @@ impl ProcessRecord {
     pub(crate) fn close_gpu(&self) {
         let mut gpu = self.gpu();
         gpu.closed = true;
-        let keys = std::mem::take(&mut gpu.image_keys);
-        gpu.image_keys_at_end.extend(keys);
         gpu.canvas_gate = None;
         gpu.webgl_gate = None;
     }
@@ -148,28 +177,68 @@ impl ProcessRecord {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Image keys (checks 33 and 34).
+    // Image keys (checks 18, 33 and 34).
 
     /// The first process gave the process these image keys (a pipeline's batch, or an answer to
     /// its request). Keys past [`MOST_IMAGE_KEYS`] are not recorded.
     pub fn hold_image_keys(&self, keys: impl IntoIterator<Item = ImageKey>) {
         let mut gpu = self.gpu();
         for key in keys {
-            if gpu.closed || gpu.image_keys.len() >= MOST_IMAGE_KEYS {
-                return;
-            }
-            gpu.image_keys.insert(key);
+            gpu.images.give(key);
         }
     }
 
-    /// Whether the first process gave the process `key`.
+    /// Whether the first process gave the process `key`, and the image of it is not deleted. A
+    /// process that has ended holds none.
     pub fn holds_image_key(&self, key: ImageKey) -> bool {
-        self.gpu().image_keys.contains(&key)
+        let gpu = self.gpu();
+        !gpu.closed && gpu.images.holds(key)
     }
 
-    /// Whether the process held `key` when it ended.
-    pub(crate) fn held_image_key_at_end(&self, key: ImageKey) -> bool {
-        self.gpu().image_keys_at_end.contains(&key)
+    /// Whether a canvas or a WebGL context of the process may be given `key`.
+    pub(crate) fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
+        self.gpu().image_key_for_canvas(key)
+    }
+
+    /// Give each canvas its key: all of them, or none if one may not be given.
+    pub(crate) fn give_keys_to_canvases(&self, keys: &[(u64, ImageKey)]) -> ForCanvas {
+        self.gpu().give_keys(keys, |gpu| &mut gpu.canvas_images)
+    }
+
+    /// Give the WebGL context `id` its key, if it may be given.
+    pub(crate) fn give_key_to_context(&self, id: u64, key: ImageKey) -> ForCanvas {
+        self.gpu()
+            .give_keys(&[(id, key)], |gpu| &mut gpu.context_images)
+    }
+
+    /// Whether the process may send `updates` to the window of `painter` (check 18).
+    pub(crate) fn may_update_images(
+        &self,
+        painter: PainterId,
+        updates: &[ImageUpdate],
+    ) -> Result<(), Refused> {
+        self.gpu().images.plan(painter, updates).map(|_| ())
+    }
+
+    /// The same, and the record says what the process has in painting from now on. Returns, for
+    /// each of `updates`, whether it is passed on: a late one is not.
+    pub(crate) fn update_images(
+        &self,
+        painter: PainterId,
+        updates: &[ImageUpdate],
+    ) -> Result<Vec<bool>, Refused> {
+        let mut gpu = self.gpu();
+        let plan = gpu.images.plan(painter, updates)?;
+        Ok(gpu.images.commit(plan))
+    }
+
+    /// Those of `keys` whose next picture painting may wait for (check 18).
+    pub(crate) fn images_to_wait_for(
+        &self,
+        painter: PainterId,
+        keys: &[ImageKey],
+    ) -> Result<Vec<ImageKey>, Refused> {
+        self.gpu().images.to_wait_for(painter, keys)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -221,6 +290,9 @@ impl ProcessRecord {
     /// The canvas `id` is destroyed. Says whether the process held it.
     pub(crate) fn release_canvas(&self, id: u64) -> bool {
         let mut gpu = self.gpu();
+        if let Some(key) = gpu.canvas_images.remove(&id) {
+            gpu.images.delete(key);
+        }
         match gpu.canvases.remove(&id) {
             Some(pixels) => {
                 gpu.canvas_pixels = gpu.canvas_pixels.saturating_sub(pixels);
@@ -278,7 +350,7 @@ impl ProcessRecord {
     }
 
     // -----------------------------------------------------------------------------------------
-    // WebGL contexts and WebXR layer managers (check 34).
+    // WebGL contexts (check 34).
 
     /// Whether another context of `pixels` may be asked for.
     pub(crate) fn may_have_context(&self, pixels: u64) -> Result<(), String> {
@@ -329,6 +401,9 @@ impl ProcessRecord {
     /// The context `id` is removed. Says whether the process held it.
     pub(crate) fn release_context(&self, id: u64) -> bool {
         let mut gpu = self.gpu();
+        if let Some(key) = gpu.context_images.remove(&id) {
+            gpu.images.delete(key);
+        }
         match gpu.contexts.remove(&id) {
             Some(pixels) => {
                 gpu.context_pixels = gpu.context_pixels.saturating_sub(pixels);
@@ -377,37 +452,6 @@ impl ProcessRecord {
 
     pub(crate) fn webgl_gate(&self) -> Option<GenericSender<WebGLMsg>> {
         self.gpu().webgl_gate.clone()
-    }
-
-    /// Whether another WebXR layer manager may be asked for.
-    pub(crate) fn may_have_layer_manager(&self) -> Result<(), String> {
-        if self.gpu().layer_managers.len() >= MOST_LAYER_MANAGERS {
-            return Err(format!(
-                "it has {MOST_LAYER_MANAGERS} WebXR layer managers already"
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn grant_layer_manager(&self, manager: u32) -> bool {
-        let mut gpu = self.gpu();
-        if gpu.closed || gpu.layer_managers.len() >= MOST_LAYER_MANAGERS {
-            return false;
-        }
-        gpu.layer_managers.insert(manager);
-        true
-    }
-
-    pub fn holds_layer_manager(&self, manager: u32) -> bool {
-        self.gpu().layer_managers.contains(&manager)
-    }
-
-    pub(crate) fn release_layer_manager(&self, manager: u32) -> bool {
-        self.gpu().layer_managers.remove(&manager)
-    }
-
-    pub(crate) fn take_layer_managers(&self) -> Vec<u32> {
-        self.gpu().layer_managers.drain().collect()
     }
 }
 

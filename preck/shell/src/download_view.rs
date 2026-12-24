@@ -21,6 +21,7 @@ use iced::{Element, Fill, Length};
 use crate::download_page::{Bar, Screen, Stop};
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::strings::downloads as words;
 use crate::{fonts, look, sidebar_view, tap};
 
@@ -313,7 +314,7 @@ pub fn page<'a, M: Clone + 'static>(
         return sidebar_view::narrow_page(MAIN_ID, rows, page);
     }
     container(
-        container(scrollable(body).id(MAIN_ID))
+        container(repainted(scrollable(body).id(MAIN_ID)))
             .max_width(look::PAGE_COLUMN)
             .id(Id::new(PAGE_ID)),
     )

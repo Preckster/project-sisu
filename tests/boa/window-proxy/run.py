@@ -4,9 +4,10 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625, #632 and #854).
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854 and #1012). The Boa
+build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
 
-    python3 tests/boa/window-proxy/run.py target/debug/servoshell
+    python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
 Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
 A page is left as soon as DONE is logged.
@@ -21,11 +22,11 @@ from pathlib import Path
 
 # The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
 PAGES = [
-    ("index.html", "W625", 51, []),
-    ("named.html", "W632", 26, []),
+    ("index.html", "W625", 84, []),
+    ("named.html", "W632", 34, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
 ]
-TIMEOUT = 120
+TIMEOUT = 240
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -65,6 +66,10 @@ def load(servoshell: str, address: str, tag: str, expected: int, options: list[s
     failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
     if done and not failed and passes == expected:
         return True
+    # A panic's message is above a backtrace that is longer than the end of the log that is printed.
+    panic = next((at for at, line in enumerate(log) if "panicked" in line or "ERROR" in line), None)
+    if panic is not None:
+        print("".join(log[panic : panic + 5]))
     print("".join(log[-60:]))
     print(f"window-proxy, {tag}: done={done} failed={failed} passes={passes}, expected {expected}")
     return False
@@ -72,10 +77,11 @@ def load(servoshell: str, address: str, tag: str, expected: int, options: list[s
 
 def main() -> int:
     here, other = serve(), serve()
+    pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
     results = [
-        load(sys.argv[1], f"{here}{page}?{other}", tag, passes, options) for page, tag, passes, options in PAGES
+        load(sys.argv[1], f"{here}{page}?{other}", tag, passes, options) for page, tag, passes, options in pages
     ]
-    return 0 if all(results) else 1
+    return 0 if results and all(results) else 1
 
 
 if __name__ == "__main__":
