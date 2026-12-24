@@ -18,6 +18,9 @@ impl App {
         // Where the keyboard was before it went into the question comes back when the question
         // closes (rule PK7).
         if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
+            // The menu of a tab closes for the question: what comes back is where the keyboard
+            // was before the menu.
+            self.leave_tab_menu();
             self.question_from = self.access_state().focus;
         }
         self.focus = focus;

@@ -176,6 +176,16 @@ fn gr3_the_menu_closes_when_the_keyboard_goes_elsewhere() {
 }
 
 #[test]
+fn gr3_a_question_that_takes_the_keyboard_gets_the_place_from_before_the_menu() {
+    let mut app = window();
+    let _ = app.set_focus(Focus::Address);
+    let _ = app.open_tab_menu(1, true);
+    let _ = app.set_focus(Focus::Question(QuestionStop::Sentence));
+    assert!(app.tab_menu_data().is_none());
+    assert_eq!(app.question_from, Focus::Address);
+}
+
+#[test]
 fn gr3_a_command_of_another_part_of_the_window_closes_the_menu() {
     let mut app = window();
     let _ = app.set_focus(Focus::Tab(1));
