@@ -3541,6 +3541,11 @@ fn web_view_with_a_frame_held_back(
     webview
 }
 
+/// [`run_script`] waits for the load to end first, which it does not for a held page.
+fn run_script_while_loading(webview: &WebView, script: &str) {
+    webview.evaluate_javascript(script, |_| {});
+}
+
 #[test]
 fn test_a_stopped_page_does_not_say_that_it_loads_when_it_is_shown_again() {
     let servo_test = ServoTest::new();
@@ -3549,7 +3554,7 @@ fn test_a_stopped_page_does_not_say_that_it_loads_when_it_is_shown_again() {
     let first = url.join("/a").unwrap();
     let webview = web_view_with_a_frame_held_back(&servo_test, &slow, &first);
 
-    run_script(&servo_test, &webview, "window.stop()");
+    run_script_while_loading(&webview, "window.stop()");
     spin_for(&servo_test, "the stopped load", || {
         webview.load_status() == LoadStatus::Stopped
     });
@@ -3574,8 +3579,7 @@ fn test_back_to_a_page_left_by_a_link_before_it_had_loaded() {
     let webview = web_view_with_a_frame_held_back(&servo_test, &slow, &first);
 
     // A link, not `location`, which would take the place of a page that has not loaded.
-    run_script(
-        &servo_test,
+    run_script_while_loading(
         &webview,
         &format!(
             "const a = document.createElement('a'); a.href = '{next}'; \
