@@ -70,10 +70,14 @@ fn token_held(
     if record.holds_token(blob, token) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(token_not_given(message, blob, token))
+}
+
+fn token_not_given(message: &'static str, blob: Uuid, token: Uuid) -> Refused {
+    Refused::new(
         message,
         format!("it revoked token {token} of file {blob}, which the first process did not give it"),
-    ))
+    )
 }
 
 fn blob_with_a_token(
@@ -293,9 +297,11 @@ pub fn hand_over_claim(
     url: &TransferableUrlWithBlobClaim,
 ) -> bool {
     url.with_claim(|claim| {
+        // Taken in one step: a revocation that the page's gate passes on at the same time takes
+        // the same token, and only one of the two gets it.
         let Some(gates) = page
             .token_gates()
-            .filter(|_| page.holds_token(claim.file_id, claim.token))
+            .filter(|_| page.take_token(claim.file_id, claim.token))
         else {
             page.refuse(
                 TOKEN_CHANNEL,
@@ -308,7 +314,6 @@ pub fn hand_over_claim(
             );
             return false;
         };
-        page.drop_token(claim.file_id, claim.token);
         manager.grant_token(claim.file_id, claim.token);
         let gates = token_gates(manager, gates.network_revoke, gates.network_refresh);
         claim.set_channels(gates.revoke, gates.refresh);
@@ -380,8 +385,8 @@ pub(crate) fn token_rule(
     record: &Arc<ProcessRecord>,
     message: CoreResourceMsg,
 ) -> Option<CoreResourceMsg> {
-    match check_token_message(record, &message) {
-        Ok(()) => Some(pass_token_message(record, message)),
+    match check_token_message(record, &message).and_then(|()| pass_token_message(record, message)) {
+        Ok(message) => Some(message),
         Err(refused) => {
             record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
             None
@@ -389,15 +394,22 @@ pub(crate) fn token_rule(
     }
 }
 
-/// What is done when a message about a token is passed on: a revoked token is forgotten, and the
-/// token that a refresh makes is the process's.
+/// What is done when a message about a token is passed on: a revoked token is taken from the
+/// process, and the token that a refresh makes is the process's. A revocation of a token that has
+/// gone since it was checked (it was handed to a shared worker) is refused.
 pub(crate) fn pass_token_message(
     record: &Arc<ProcessRecord>,
     message: CoreResourceMsg,
-) -> CoreResourceMsg {
-    match message {
+) -> Result<CoreResourceMsg, Refused> {
+    Ok(match message {
         CoreResourceMsg::RevokeTokenForFile(request) => {
-            record.drop_token(request.blob_id, request.token);
+            if !record.take_token(request.blob_id, request.token) {
+                return Err(token_not_given(
+                    "RevokeTokenForFile",
+                    request.blob_id,
+                    request.token,
+                ));
+            }
             CoreResourceMsg::RevokeTokenForFile(request)
         },
         CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
@@ -408,5 +420,5 @@ pub(crate) fn pass_token_message(
             new_token_sender: interpose_refresh(record, blob_id, new_token_sender),
         }),
         other => other,
-    }
+    })
 }

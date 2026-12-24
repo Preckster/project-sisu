@@ -56,6 +56,7 @@ use webrender_api::{FontInstanceKey, FontKey, ImageKey};
 use webxr::WebXrRegistry;
 
 use crate::InitialPaintState;
+use crate::font_resources::new_font_keys;
 use crate::painter::Painter;
 use crate::webview_renderer::UnknownWebView;
 
@@ -1007,10 +1008,9 @@ impl Paint {
         );
     }
 
-    /// Generate font keys from the appropriate [`Painter`] or, if it is unknown, generate
-    /// dummy font keys. The unknown case needs to be handled because requests for keys
-    /// could theoretically come after a [`Painter`] has been released. A dummy key is okay
-    /// in this case because we will never render again in that case.
+    /// Generate font keys from the appropriate [`Painter`] or, if it is unknown, keys that
+    /// nothing is drawn with ([`new_font_keys`]). The unknown case needs to be handled because
+    /// requests for keys could theoretically come after a [`Painter`] has been released.
     fn handle_generate_font_keys(
         &self,
         number_of_font_keys: usize,
@@ -1019,24 +1019,14 @@ impl Paint {
         painter_id: PainterId,
     ) {
         let painter = self.maybe_painter(painter_id);
-        let font_keys = (0..number_of_font_keys)
-            .map(|_| {
-                painter.as_ref().map_or_else(
-                    || FontKey::new(painter_id.into(), 0),
-                    |painter| painter.webrender_api.generate_font_key(),
-                )
-            })
-            .collect();
-        let font_instance_keys = (0..number_of_font_instance_keys)
-            .map(|_| {
-                painter.as_ref().map_or_else(
-                    || FontInstanceKey::new(painter_id.into(), 0),
-                    |painter| painter.webrender_api.generate_font_instance_key(),
-                )
-            })
-            .collect();
+        let keys = new_font_keys(
+            painter.as_ref().map(|painter| &painter.webrender_api),
+            painter_id,
+            number_of_font_keys,
+            number_of_font_instance_keys,
+        );
 
-        let _ = result_sender.send((font_keys, font_instance_keys));
+        let _ = result_sender.send(keys);
     }
 
     /// Map the given [`PipelineRect`] into the device coordinates relative to the WebView origin,
