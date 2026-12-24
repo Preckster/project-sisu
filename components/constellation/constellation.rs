@@ -8145,11 +8145,7 @@ where
     /// Tells the embedder how far the load of the page is that has become the tab's page. For a
     /// page that was kept in the history nothing else says it (issue #1245). WebDriver waits for
     /// the end of the traversal, which it is told of by itself.
-    fn report_load_status_of_page_shown(
-        &mut self,
-        webview_id: WebViewId,
-        pipeline_id: PipelineId,
-    ) {
+    fn report_load_status_of_page_shown(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
         let Some(load_status) = self
             .pipelines
             .get(&pipeline_id)
