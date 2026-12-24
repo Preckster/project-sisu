@@ -664,7 +664,10 @@ mod tests {
         );
         let mut pixels = tiny_skia::Pixmap::new(WIDE, HIGH).unwrap();
         let mut mask = tiny_skia::Mask::new(WIDE, HIGH).unwrap();
-        held.renderer.draw(
+        let iced_renderer::fallback::Renderer::Secondary(software) = &mut held.renderer else {
+            panic!("not the software renderer");
+        };
+        software.draw(
             &mut pixels.as_mut(),
             &mut mask,
             &Viewport::with_physical_size(iced::Size::new(WIDE, HIGH), 1.0),

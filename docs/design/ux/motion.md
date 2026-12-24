@@ -43,7 +43,7 @@ Nothing else moves. Choosing a tab, going to another page and resizing the windo
 
 ## Why these, and not more
 
-The window is drawn by the processor. A movement of a large area costs a large picture each time, so what moves is small: a row of tabs, a card, a bar. There is no fading of a whole panel, which the drawing has no way to do but colour by colour; a short slide says the same.
+The window is drawn by the graphics card where there is one, else by the processor. For the processor, a movement of a large area costs a large picture each time, so the movements are kept small: a row of tabs, a card, a bar. There is no fading of a whole panel, which the drawing has no way to do but colour by colour; a short slide says the same.
 
 ## Not moved
 

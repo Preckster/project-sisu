@@ -1513,7 +1513,7 @@ pub(crate) mod tests {
             Held {
                 element,
                 tree,
-                renderer: Renderer::new(Font::DEFAULT, Pixels(16.0)),
+                renderer: crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0)),
                 said: Vec::new(),
             }
         }
