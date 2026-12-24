@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The styles of what a use element shows of another file</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .brand { --icon: #00aa00; }
+  .red-brand { --icon: red; }
+  .page-class { fill: red; }
+</style>
+<!-- A custom property of the page. -->
+<svg class="brand" viewBox="0 0 10 10"><use href="resources/styles.svg#variable"/></svg>
+<!-- Two copies with different ones. The second covers the first. -->
+<svg viewBox="0 0 10 10"><use class="red-brand" href="resources/styles.svg#variable"/><use class="brand" href="resources/styles.svg#variable"/></svg>
+<!-- A use element of the file passes another one on. -->
+<svg class="red-brand" viewBox="0 0 10 10"><use href="resources/styles.svg#nested"/></svg>
+<!-- The rules of the page are not for the elements of another file. -->
+<svg viewBox="0 0 10 10"><use href="resources/styles.svg#page-class"/></svg>
+<!-- What the element refers to in its file, from a style and from elements inside of it. -->
+<svg viewBox="0 0 10 10"><use href="resources/styles.svg#painted"/></svg>
+<!-- A use element of the file refers to an element that it is in, and shows nothing. -->
+<svg style="fill: #00aa00" viewBox="0 0 10 10"><use href="resources/styles.svg#around"/></svg>

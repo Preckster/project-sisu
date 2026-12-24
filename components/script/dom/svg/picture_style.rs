@@ -15,13 +15,15 @@
 //! a property that is in the `style` attribute already is written there.
 //!
 //! An inherited property is written only where it differs from the parent's value (or where the
-//! element sets it itself). The content of a `<symbol>` has to stay open for what the `<use>` that
-//! shows it passes on.
+//! element sets it itself).
+//!
+//! What a `<use>` shows is a copy with styles of its own, see [`used_copies`].
 //!
 //! The values are those of `ComputedValues` itself, never of its `visited_style()`: a page can read
 //! a picture, so it must not show which links were visited.
 //!
 //! [`SVGSVGElement`]: crate::dom::svg::svgsvgelement::SVGSVGElement
+//! [`used_copies`]: crate::dom::svg::used_copies
 
 use std::sync::OnceLock;
 
@@ -29,6 +31,7 @@ use cssparser::{BasicParseError, Delimiter, ParseError, Parser};
 use html5ever::{LocalName, local_name, ns};
 use js::context::JSContext;
 use percent_encoding::percent_decode_str;
+use rustc_hash::FxHashMap;
 use style::attr::AttrValue;
 use style::color::AbsoluteColor;
 use style::properties::{ComputedValues, PropertyDeclarationBlock};
@@ -41,7 +44,6 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::element::Element;
-use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::{Node, NodeTraits};
 
 /// The properties that are written into the picture.
@@ -57,7 +59,7 @@ const PROPERTIES: [&str; 7] = [
 
 /// Whether an element is the outermost `<svg>` of the picture.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum PictureRoot {
+enum PictureRoot {
     Yes,
     No,
 }
@@ -79,34 +81,63 @@ struct ElementStyle {
 pub(crate) struct PictureStyle(Vec<ElementStyle>);
 
 impl PictureStyle {
-    /// Read what has to be written from the current styles of `root` and its descendants. This
-    /// does not cause a reflow. An element without a style (it is in a subtree with
-    /// `display: none`) is left as it is.
-    pub(crate) fn collect(root: &Node, is_picture_root: PictureRoot) -> Self {
-        let elements = root
-            .traverse_preorder(ShadowIncluding::No)
+    /// Read what has to be written from the current styles of the `<svg>` of the picture and its
+    /// descendants, which are `nodes` in tree order. This does not cause a reflow. An element
+    /// without a style (it is in a subtree with `display: none`) is left as it is.
+    pub(crate) fn of_picture_root(nodes: &[DomRoot<Node>]) -> Self {
+        let elements = nodes
+            .iter()
             .enumerate()
             .filter_map(|(index, node)| {
-                let element = DomRoot::downcast::<Element>(node)?;
+                let element = node.downcast::<Element>()?;
                 if *element.namespace() != ns!(svg) {
                     return None;
                 }
-                let is_picture_root = match index {
-                    0 => is_picture_root,
-                    _ => PictureRoot::No,
-                };
-                ElementStyle::for_element(index, &element, is_picture_root)
+                let style = element.style_without_reflow()?;
+                if index == 0 {
+                    return ElementStyle::new(index, element, &style, None, PictureRoot::Yes);
+                }
+                let parent_style = node
+                    .GetParentElement()
+                    .and_then(|parent| parent.style_without_reflow());
+                let parent_style = parent_style.as_deref();
+                ElementStyle::new(index, element, &style, parent_style, PictureRoot::No)
             })
             .collect();
         Self(elements)
     }
 
-    /// Write the values into `copy`, a clone of the tree that they were read from.
-    pub(crate) fn apply(&self, cx: &mut JSContext, copy: &Node) {
-        if self.0.is_empty() {
-            return;
+    /// What has to be written into the copy of an element that a `<use>` shows. `nodes` are those of
+    /// the copy in tree order, `styles` has the style of each and `use_style` is that of the `<use>`.
+    pub(crate) fn of_used_copy(
+        nodes: &[DomRoot<Node>],
+        styles: &[Option<ServoArc<ComputedValues>>],
+        use_style: &ComputedValues,
+    ) -> Self {
+        let mut styles_of_nodes = FxHashMap::default();
+        let mut elements = Vec::new();
+        for (index, (node, style)) in nodes.iter().zip(styles).enumerate() {
+            let (Some(element), Some(style)) = (node.downcast::<Element>(), style) else {
+                continue;
+            };
+            let parent_style = node
+                .GetParentNode()
+                .and_then(|parent| styles_of_nodes.get(&parent.to_opaque()).copied())
+                .unwrap_or(use_style);
+            elements.extend(ElementStyle::new(
+                index,
+                element,
+                style,
+                Some(parent_style),
+                PictureRoot::No,
+            ));
+            styles_of_nodes.insert(node.to_opaque(), &**style);
         }
-        let nodes: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
+        Self(elements)
+    }
+
+    /// Write the values into the nodes of a clone of the tree that they are for, in tree order.
+    pub(crate) fn apply(&self, cx: &mut JSContext, nodes: &[DomRoot<Node>]) {
         for style in &self.0 {
             if let Some(element) = nodes
                 .get(style.index)
@@ -119,16 +150,13 @@ impl PictureStyle {
 }
 
 impl ElementStyle {
-    fn for_element(index: usize, element: &Element, is_picture_root: PictureRoot) -> Option<Self> {
-        let style = element.style_without_reflow()?;
-        let parent_style = match is_picture_root {
-            PictureRoot::Yes => None,
-            PictureRoot::No => element
-                .upcast::<Node>()
-                .GetParentElement()
-                .and_then(|parent| parent.style_without_reflow()),
-        };
-
+    fn new(
+        index: usize,
+        element: &Element,
+        style: &ComputedValues,
+        parent_style: Option<&ComputedValues>,
+        is_picture_root: PictureRoot,
+    ) -> Option<Self> {
         let inline_style = element.get_attribute_string_value(&local_name!("style"));
         let (other_declarations, inline_properties) = inline_style
             .as_deref()
@@ -137,7 +165,7 @@ impl ElementStyle {
 
         let mut attributes = Vec::new();
         let mut inline_style = String::new();
-        for (name, value, needed) in values(&style, parent_style.as_deref(), is_picture_root) {
+        for (name, value, needed) in values(style, parent_style, is_picture_root) {
             if inline_properties.contains(&name) {
                 inline_style.push_str(&format!("{name}:{};", value()));
                 continue;
@@ -175,18 +203,28 @@ impl ElementStyle {
             element.set_attribute(cx, name, AttrValue::String(value.clone()));
         }
         if let Some(value) = &self.style_attribute {
-            // Only the text of the attribute is used. With a parsed block beside it, the engine
-            // does not take this for a new `style` attribute that the Content Security Policy has
-            // to allow and, if it does not, to report.
-            let lock = element.owner_document().style_shared_author_lock().clone();
-            let value = AttrValue::Declaration {
-                block: ServoArc::new(lock.wrap(PropertyDeclarationBlock::new())),
-                lock,
-                serialization: OnceLock::from(value.clone()),
-            };
-            element.set_attribute(cx, &local_name!("style"), value);
+            // Only the text of the attribute is used.
+            set_style_attribute(cx, element, value.clone(), PropertyDeclarationBlock::new());
         }
     }
+}
+
+/// Set the `style` attribute of an element that is made for a picture. Because the parsed block is
+/// there too, the engine does not take this for a new `style` attribute that the Content Security
+/// Policy has to allow and, if it does not, to report.
+pub(crate) fn set_style_attribute(
+    cx: &mut JSContext,
+    element: &Element,
+    text: String,
+    block: PropertyDeclarationBlock,
+) {
+    let lock = element.owner_document().style_shared_author_lock().clone();
+    let value = AttrValue::Declaration {
+        block: ServoArc::new(lock.wrap(block)),
+        lock,
+        serialization: OnceLock::from(text),
+    };
+    element.set_attribute(cx, &local_name!("style"), value);
 }
 
 /// The name of a property, what writes its value, and whether the picture would be wrong without it

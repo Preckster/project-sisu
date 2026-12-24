@@ -196,6 +196,7 @@ use crate::dom::storage::Storage;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
+use crate::dom::svg::used_copies::UsedCopies;
 use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
@@ -2986,6 +2987,9 @@ impl Window {
             };
 
         // Send new document and relevant styles to layout.
+        let stylesheets_changed = restyle
+            .as_ref()
+            .is_some_and(|restyle| restyle.stylesheets_changed);
         let reflow = ReflowRequest {
             document: document.upcast::<Node>().to_trusted_node_address(),
             epoch: document.current_rendering_epoch(),
@@ -3025,6 +3029,7 @@ impl Window {
             reflow_result.pending_images,
             reflow_result.pending_rasterization_images,
             reflow_result.pending_svg_elements_for_serialization,
+            stylesheets_changed,
         );
 
         if let Some(candidate) = reflow_result.lcp_candidate {
@@ -4225,6 +4230,7 @@ impl Window {
         pending_images: Vec<PendingImage>,
         pending_rasterization_images: Vec<PendingRasterizationImage>,
         pending_svg_element_for_serialization: Vec<UntrustedNodeAddress>,
+        stylesheets_changed: bool,
     ) {
         let pipeline_id = self.pipeline_id();
         let image_cache = self.image_cache();
@@ -4284,8 +4290,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
@@ -4307,10 +4315,12 @@ impl Window {
             .map(|svg| svg.upcast::<Node>().to_opaque())
             .collect();
         let document = self.Document();
-        let outdated_svgs =
-            document
-                .inline_svg_pictures()
-                .find_outdated(cx.no_gc(), &document, &restyled);
+        let outdated_svgs = document.inline_svg_pictures().find_outdated(
+            cx.no_gc(),
+            &document,
+            &restyled,
+            stylesheets_changed,
+        );
         for svg in outdated_svgs {
             update(cx, &svg);
         }

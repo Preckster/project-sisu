@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>What a use element shows inherits from the use element, not from where it is written</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  /* All of this is for the place where the symbols are written. */
+  .sprite { --icon: red; color: red; fill: red; stroke-width: 0; font-size: 1px; }
+  .by-variable { fill: var(--icon); }
+  .em { stroke: #00aa00; stroke-width: 1em; }
+  .brand { --icon: #00aa00; }
+  .red-brand { --icon: red; }
+</style>
+<svg class="sprite">
+  <symbol id="variable" viewBox="0 0 10 10"><rect class="by-variable" width="10" height="10"/></symbol>
+  <symbol id="nested" viewBox="0 0 10 10"><use class="brand" href="#variable"/></symbol>
+  <symbol id="open" viewBox="0 0 10 10"><rect fill="currentColor" width="5" height="10"/><rect x="5" width="5" height="10"/></symbol>
+  <symbol id="em" viewBox="0 0 10 10"><path class="em" d="M0 5h10"/></symbol>
+</svg>
+
+<!-- A custom property of the SVG itself, and of an element around it. -->
+<svg class="brand" viewBox="0 0 10 10"><use href="#variable"/></svg>
+<div class="brand"><svg viewBox="0 0 10 10"><use href="#variable"/></svg></div>
+<!-- Two copies of one symbol in one drawing. The second covers the first. -->
+<svg viewBox="0 0 10 10"><use class="red-brand" href="#variable"/><use class="brand" href="#variable"/></svg>
+<!-- A use element in a symbol passes something else on. -->
+<svg class="red-brand" viewBox="0 0 10 10"><use href="#nested"/></svg>
+<!-- The colors. -->
+<svg style="color: #00aa00; fill: #00aa00" viewBox="0 0 10 10"><use href="#open"/></svg>
+<!-- A length that depends on the font. -->
+<svg style="font-size: 10px" viewBox="0 0 10 10"><use href="#em"/></svg>
