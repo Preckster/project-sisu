@@ -27,13 +27,14 @@ The developer tools' path has no test of its own.
 
 ## What a load carries besides
 
-`load_data` holds three more fields of a load to what an honest page can say: a script's result (`js_eval_result`) is at an address of a site that the process holds; no content process says that a page crashed (`crash`); and only an `about:blank` load is the initial `about:blank` (`is_initial_about_blank`).
+`load_data` holds three more fields of a load to what an honest page can say: a script's result (`js_eval_result`) is at an address of a site that the process holds (the rule also covers addresses without a site); no content process says that a page crashed (`crash`); and only an `about:blank` load is the initial `about:blank` (`is_initial_about_blank`).
 
-The constellation knows more. It drops a script's result that is not at the address of a page of the event loop that it takes a place in, or that would be in a new window, and it takes the initial `about:blank` flag only with that address (`components/constellation/load_checks.rs`). The other pages of the event loop count because `document.open()` gives a document another page's address without telling the constellation.
+The constellation knows more. It drops a script's result that is not at the address of a page of the event loop that it takes a place in, or that would be in a new window, and it takes the initial `about:blank` flag only with that address (`components/constellation/load_checks.rs`). The other pages of the event loop count because `document.open()` gives a document another page's address without telling the constellation. A result that a parent gives for its frame is dropped too if the page that the frame shows does not run in the parent's event loop; no test covers this.
 
 | Rule taken out | What fails |
 |---|---|
 | A script's result may be at any address (broker) | `check_15_the_result_of_a_script_is_at_an_address_of_a_held_site` |
+| The rule for a script's result does not cover addresses without a site | `check_15_the_result_of_a_script_is_at_an_address_of_a_held_site` |
 | A content process may say that a page crashed | `check_15_a_content_process_does_not_say_that_a_page_crashed` |
 | Any load may be the initial `about:blank` (broker) | `check_15_only_an_about_blank_load_is_called_the_initial_one` |
 | Any address is a page's (constellation) | `check_15_a_result_load_is_at_the_address_of_a_page_of_the_event_loop` |

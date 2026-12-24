@@ -4896,12 +4896,21 @@ where
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
         } else if load_data.js_eval_result.is_some() {
-            // What a frame asked for itself, above, was looked at when it asked.
+            // What a frame asked for itself, above, was looked at when it asked. A parent
+            // runs a script in the frame's window itself, so the two share an event loop.
             let shown = self
                 .browsing_contexts
                 .get(&browsing_context_id)
                 .map(|context| context.pipeline_id);
-            if !shown.is_some_and(|shown| self.may_load_in_place_of(shown, &load_data)) {
+            let event_loop = |page: PipelineId| {
+                self.pipelines
+                    .get(&page)
+                    .map(|pipeline| pipeline.event_loop.id())
+            };
+            if !shown.is_some_and(|shown| {
+                event_loop(shown) == event_loop(parent_pipeline_id) &&
+                    self.may_load_in_place_of(shown, &load_data)
+            }) {
                 self.settle_frame(browsing_context_id);
                 return;
             }

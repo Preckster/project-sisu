@@ -169,11 +169,16 @@ fn load_data(
         },
     }
     // What a load carries besides is held to what an honest page can say.
-    if load.js_eval_result.is_some() && !record.holds_site_of_url(&load.url) {
+    // An address without a site is anyone's to name, but a result at a `file:` address is a
+    // `file:` page's to give.
+    if load.js_eval_result.is_some() &&
+        (!record.holds_site_of_url(&load.url) ||
+            (load.url.scheme() == "file" && !record.holds_file_page()))
+    {
         return Err(Refused::new(
             message,
             format!(
-                "it gave the result of a script as the page at {}, whose site it does not hold",
+                "it gave the result of a script as the page at {}, which it does not hold",
                 load.url
             ),
         ));

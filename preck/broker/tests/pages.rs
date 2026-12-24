@@ -760,6 +760,15 @@ fn check_15_the_result_of_a_script_is_at_an_address_of_a_held_site() {
     for (name, message) in loads_with(&world, other(), result).into_iter().take(3) {
         is_refused_for(&world, name, message, "the result of a script");
     }
+    // An address without a site, which only a process that holds such a page may give.
+    let file = url("file:///page.html");
+    for (name, message) in loads_with(&world, file.clone(), result).into_iter().take(3) {
+        is_refused_for(&world, name, message, "the result of a script");
+    }
+    world.record.hold_url(&file);
+    for (name, message) in loads_with(&world, file, result).into_iter().take(3) {
+        assert_eq!(says(&world, message), Ok(()), "{name}");
+    }
 }
 
 #[test]
