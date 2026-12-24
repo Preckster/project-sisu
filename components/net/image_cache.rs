@@ -125,7 +125,9 @@ fn parse_svg_document_in_memory(
     let result = parse_svg_tree(&source, &usvg_options);
     // `usvg` leaves out a picture inside of this one that is refused, and goes on.
     if SVG_SOURCE_LEFT.get().is_none() {
-        return Err(SvgError::Refused("an SVG picture inside of it is too large"));
+        return Err(SvgError::Refused(
+            "an SVG picture inside of it is too large",
+        ));
     }
     result
 }
@@ -152,7 +154,9 @@ fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, SvgError> {
         .checked_sub(source.len() + growth)
         .ok_or(SVG_TOO_LARGE)?;
     if !is_svg_source_simple(&source, growth) {
-        return Err(SvgError::Refused("it has too many attributes or namespaces"));
+        return Err(SvgError::Refused(
+            "it has too many attributes or namespaces",
+        ));
     }
     SVG_SOURCE_LEFT.set(Some(left));
     Ok(source)

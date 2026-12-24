@@ -180,13 +180,7 @@ pub(crate) fn take_svg_work(document: &Document, max_depth: u32, left: &Cell<u64
 
     let mut walk = Walk::new(document, &style_sheet, max_depth, budget);
     for child in document.root().children() {
-        walk.element(
-            child,
-            &Style::default(),
-            &State::default(),
-            0,
-            Place::Drawn,
-        )?;
+        walk.element(child, &Style::default(), &State::default(), 0, Place::Drawn)?;
     }
     walk.take_searches()
 }
@@ -1007,9 +1001,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             }
             self.take(parts.saturating_mul(inputs) / 20)?;
         }
-        let has_content = chain
-            .iter()
-            .any(|link| link.children().any(is_svg_element));
+        let has_content = chain.iter().any(|link| link.children().any(is_svg_element));
         if is_sure &&
             has_content &&
             has_user_space(&chain, "filterUnits", false) &&
@@ -1649,7 +1641,10 @@ mod test {
         assert!(is_repeated(&path, r##"<use href="#a" xlink:href="#b"/>"##));
         assert!(!is_repeated(&path, r##"<use href="#b" xlink:href="#a"/>"##));
         assert!(!is_repeated(&path, r##"<use href="#b"/>"##));
-        let symbol = format!(r#"<symbol id="a"><path d="{}"/></symbol>"#, long_path(10_000));
+        let symbol = format!(
+            r#"<symbol id="a"><path d="{}"/></symbol>"#,
+            long_path(10_000)
+        );
         assert!(is_repeated(&symbol, r##"<use href="#a"/>"##));
         assert!(is_refused(&path, &r##"<use href="#a"/>"##.repeat(5_000)));
     }
@@ -1699,7 +1694,10 @@ mod test {
             let resource = |attributes: &str, content: &str| {
                 format!(r#"<{tag} id="a" width="9" height="9" {attributes}>{content}</{tag}>"#)
             };
-            assert_eq!(is_repeated(&resource("", &path), &shape), !default_is_shared);
+            assert_eq!(
+                is_repeated(&resource("", &path), &shape),
+                !default_is_shared
+            );
             assert!(!is_repeated(&resource(&user_space(units), &path), &shape));
             assert!(is_repeated(&resource(&bounding_box(units), &path), &shape));
             if let Some(content_units) = content_units {
@@ -1751,9 +1749,18 @@ mod test {
             long_path(10_000)
         );
         let shape = r#"<rect width="9" height="9"/>"#;
-        assert!(is_repeated(&defs, &format!(r#"<g fill="url(#a)">{shape}</g>"#)));
-        assert!(is_repeated(&defs, &format!(r#"<g stroke="url(#a)">{shape}</g>"#)));
-        assert!(!is_repeated(&defs, &format!(r#"<g fill="url(#a)">{}</g>"#, "<g/>")));
+        assert!(is_repeated(
+            &defs,
+            &format!(r#"<g fill="url(#a)">{shape}</g>"#)
+        ));
+        assert!(is_repeated(
+            &defs,
+            &format!(r#"<g stroke="url(#a)">{shape}</g>"#)
+        ));
+        assert!(!is_repeated(
+            &defs,
+            &format!(r#"<g fill="url(#a)">{}</g>"#, "<g/>")
+        ));
     }
 
     #[test]
@@ -1764,7 +1771,10 @@ mod test {
             long_path(10_000)
         );
         assert!(is_repeated(&defs, r##"<use href="#b" fill="url(#a)"/>"##));
-        assert!(!is_repeated(&defs, r##"<use href="#b" stroke="url(#a)"/>"##));
+        assert!(!is_repeated(
+            &defs,
+            r##"<use href="#b" stroke="url(#a)"/>"##
+        ));
     }
 
     #[test]
@@ -1779,7 +1789,10 @@ mod test {
         assert!(line(10_000, "marker-mid") > 10_000 * ELEMENT);
         assert!(line(10_000, "marker-start") < 5_000 * ELEMENT);
         assert!(line(10_000, "marker-end") < 5_000 * ELEMENT);
-        let style = format!(r#"<path style="marker:url(#a)" d="{}"/>"#, long_path(10_000));
+        let style = format!(
+            r#"<path style="marker:url(#a)" d="{}"/>"#,
+            long_path(10_000)
+        );
         assert!(work(defs, &style) > 10_000 * ELEMENT);
     }
 
@@ -1830,7 +1843,10 @@ mod test {
         let shapes = r#"<rect width="9" height="9"/>"#.repeat(1000);
         let group = |dashes: usize| {
             let dashes = "1 ".repeat(dashes);
-            work("", &format!(r#"<g stroke-dasharray="{dashes}">{shapes}</g>"#))
+            work(
+                "",
+                &format!(r#"<g stroke-dasharray="{dashes}">{shapes}</g>"#),
+            )
         };
         assert!(group(10_000) > 1000 * 20_000);
         assert!(group(10) < 1000 * 500);
@@ -1876,7 +1892,10 @@ mod test {
         // A brace in a comment, a string or parentheses does not end the list of selectors.
         for hidden in ["/*}*/", "[b='}']", ":not(})"] {
             let lists = format!("{}{hidden}{{{}}}", "a,".repeat(6_000), "b:c;".repeat(6_000));
-            assert!(is_refused(&format!("<style>{lists}</style>"), ""), "{hidden}");
+            assert!(
+                is_refused(&format!("<style>{lists}</style>"), ""),
+                "{hidden}"
+            );
         }
         // Commas in values make no copies.
         let colours: String = (0..3_000)
@@ -1893,9 +1912,15 @@ mod test {
         }
         // But nothing else can be hidden like this.
         let numbers = "1 ".repeat(100_000);
-        assert!(is_refused(&format!("<style>a{{data:{numbers}}}</style>"), ""));
+        assert!(is_refused(
+            &format!("<style>a{{data:{numbers}}}</style>"),
+            ""
+        ));
         let rules = "a{b:}".repeat(200_000);
-        assert!(is_refused(&format!("<style>a{{'data:}}{rules}</style>"), ""));
+        assert!(is_refused(
+            &format!("<style>a{{'data:}}{rules}</style>"),
+            ""
+        ));
         let classes: String = (0..500)
             .map(|index| format!(".st{index}{{fill:url(#a{index});stroke:#123456}}"))
             .collect();
@@ -1953,7 +1978,10 @@ mod test {
         assert!(is_repeated(&gradient(""), shape));
         // It can take the stops from another one.
         let defs = format!(r##"{}<linearGradient id="b" href="#a"/>"##, gradient(""));
-        assert!(is_repeated(&defs, r#"<rect width="9" height="9" fill="url(#b)"/>"#));
+        assert!(is_repeated(
+            &defs,
+            r#"<rect width="9" height="9" fill="url(#b)"/>"#
+        ));
         let defs = format!(
             r#"<linearGradient id="a">{}</linearGradient>"#,
             "<stop/>".repeat(200_000)
@@ -1990,14 +2018,20 @@ mod test {
         let units = r#" filterUnits="userSpaceOnUse""#;
         assert!(is_repeated(&filter("", "<feOffset/>"), element));
         assert!(!is_repeated(&filter(units, "<feOffset/>"), element));
-        assert!(is_repeated(&filter(units, r#"<feOffset width="0"/>"#), element));
+        assert!(is_repeated(
+            &filter(units, r#"<feOffset width="0"/>"#),
+            element
+        ));
         let path = format!(r#"<path id="b" d="{}"/>"#, long_path(10_000));
         let image = format!(r##"{path}<filter id="a"><feImage href="#b"/></filter>"##);
         assert!(is_repeated(&image, element));
         let functions = format!(r#"<g filter="{}"/>"#, "blur(1)".repeat(100_000));
         assert!(is_refused("", &functions));
         let parts = r#"<feOffset in="x"/>"#.repeat(60_000);
-        assert!(is_refused(&format!(r#"<filter id="a">{parts}</filter>"#), element));
+        assert!(is_refused(
+            &format!(r#"<filter id="a">{parts}</filter>"#),
+            element
+        ));
     }
 
     #[test]
@@ -2008,8 +2042,14 @@ mod test {
             .collect();
         let image = |address: &str| format!(r#"<image id="a" href="data:{address}"/>"#);
         let element = r##"<use href="#a"/>"##;
-        assert!(is_repeated(&image(&format!("image/svg+xml,{picture}")), element));
-        assert!(is_repeated(&image(&format!("text/plain,{picture}")), element));
+        assert!(is_repeated(
+            &image(&format!("image/svg+xml,{picture}")),
+            element
+        ));
+        assert!(is_repeated(
+            &image(&format!("text/plain,{picture}")),
+            element
+        ));
         let feimage = image(&format!("image/svg+xml,{picture}")).replace("image id", "feImage id");
         let filter = format!(r#"<filter id="b">{feimage}</filter>"#);
         assert!(is_repeated(&filter, r#"<g filter="url(#b)"/>"#));
@@ -2031,24 +2071,29 @@ mod test {
     #[test]
     fn a_source_that_is_slow_to_read_is_refused() {
         let is_simple = |source: &str| is_svg_source_simple(source.as_bytes(), 0);
-        let attributes = |count: usize| -> String {
-            (0..count).map(|index| format!(" a{index}=''")).collect()
-        };
+        let attributes =
+            |count: usize| -> String { (0..count).map(|index| format!(" a{index}=''")).collect() };
         assert!(is_simple(&format!("<g{}/>", attributes(500))));
         assert!(!is_simple(&format!("<g{}/>", attributes(501))));
         assert!(!is_simple(&format!("<g b='>'{}/>", attributes(500))));
         assert!(is_simple(&format!("<!-- {} -->", attributes(501))));
         assert!(is_simple(&format!("<g>{}</g>", attributes(501))));
 
-        let namespaces: String = (0..400).map(|index| format!(" xmlns:a{index}='b'")).collect();
+        let namespaces: String = (0..400)
+            .map(|index| format!(" xmlns:a{index}='b'"))
+            .collect();
         let children = "<g xmlns:b='c'/>".repeat(10_000);
         assert!(is_simple(&format!("<g{namespaces}/>")));
         assert!(!is_simple(&format!("<g{namespaces}>{children}</g>")));
         assert!(is_simple(&format!("<g>{children}</g>")));
 
         let entities = "<!ENTITY a 'b'>".repeat(10_000);
-        assert!(is_simple(&format!("<!DOCTYPE svg [{entities}]><svg>&a;</svg>")));
+        assert!(is_simple(&format!(
+            "<!DOCTYPE svg [{entities}]><svg>&a;</svg>"
+        )));
         let references = "&a;".repeat(100_000);
-        assert!(!is_simple(&format!("<!DOCTYPE svg [{entities}]><svg>{references}</svg>")));
+        assert!(!is_simple(&format!(
+            "<!DOCTYPE svg [{entities}]><svg>{references}</svg>"
+        )));
     }
 }

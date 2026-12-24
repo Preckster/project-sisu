@@ -1082,10 +1082,7 @@ fn test_refused_svg_pictures_are_named_in_the_console() {
     servo_test.spin(move || captured.console_messages.borrow().len() < 3);
     let messages = delegate.console_messages.borrow();
     for (level, message) in messages.iter() {
-        assert!(
-            matches!(level, servo::ConsoleLogLevel::Warn),
-            "{message}"
-        );
+        assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
         assert!(message.contains("is not shown"), "{message}");
     }
 }

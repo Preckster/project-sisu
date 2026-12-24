@@ -788,9 +788,9 @@ fn test_svg_of_maps_and_icon_sheets_is_shown() {
     assert!(is_svg_shown(include_bytes!(
         "../../../tests/blink_perf_tests/perf_tests/svg/resources/WorldIso.svg"
     )));
-    // SVGMapMaker.
+    // Another map, 1.1 MB.
     assert!(is_svg_shown(include_bytes!(
-        "../../../tests/blink_perf_tests/perf_tests/svg/resources/France.svg"
+        "../../../tests/blink_perf_tests/perf_tests/svg/resources/MtSaintHelens.svg"
     )));
     // The icons of Font Awesome.
     assert!(is_svg_shown(include_bytes!(
@@ -820,7 +820,10 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
     };
     let first_mask = r#"<mask id="l0"><path d="M0 0h1v1z"/></mask>"#;
     let mask = |level: usize, uses: usize| {
-        let shape = format!(r#"<rect width="1" height="1" mask="url(#l{})"/>"#, level - 1);
+        let shape = format!(
+            r#"<rect width="1" height="1" mask="url(#l{})"/>"#,
+            level - 1
+        );
         format!(r#"<mask id="l{level}">{}</mask>"#, shape.repeat(uses))
     };
     let doubled_uses = nested(25, r#"<path id="l0" d="M0 0h1v1z"/>"#, &|level| {
@@ -839,13 +842,14 @@ fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
             svg_with_picture("image/svg+xml", &uses, 1),
         ),
         ("a use", uses),
-        ("uses in uses", svg(&doubled_uses, r##"<use href="#l25"/>"##)),
+        (
+            "uses in uses",
+            svg(&doubled_uses, r##"<use href="#l25"/>"##),
+        ),
         (
             "a clip path",
             repeat(
-                format!(
-                    r#"<clipPath id="c" clipPathUnits="objectBoundingBox">{path}</clipPath>"#
-                ),
+                format!(r#"<clipPath id="c" clipPathUnits="objectBoundingBox">{path}</clipPath>"#),
                 &shape(r#"clip-path="url(#c)""#),
             ),
         ),
@@ -932,13 +936,19 @@ fn test_svg_that_grows_is_broken() {
 fn test_svg_resources_that_are_used_often_are_shown() {
     let shapes = |attribute: &str| format!(r#"<path d="M0 0h1v1z" {attribute}/>"#).repeat(1_000);
     for (defs, attribute) in [
-        (r#"<clipPath id="a"><path d="M0 0h1v1z"/></clipPath>"#, "clip-path"),
+        (
+            r#"<clipPath id="a"><path d="M0 0h1v1z"/></clipPath>"#,
+            "clip-path",
+        ),
         (r#"<mask id="a"><path d="M0 0h1v1z"/></mask>"#, "mask"),
         (
             r#"<pattern id="a" width="1" height="1"><path d="M0 0h1v1z"/></pattern>"#,
             "fill",
         ),
-        (r#"<marker id="a"><path d="M0 0h1v1z"/></marker>"#, "marker-mid"),
+        (
+            r#"<marker id="a"><path d="M0 0h1v1z"/></marker>"#,
+            "marker-mid",
+        ),
     ] {
         let content = shapes(&format!(r#"{attribute}="url(#a)""#));
         assert!(is_svg_shown(&svg(defs, &content)), "{attribute}");
@@ -998,7 +1008,10 @@ fn test_refused_svg_says_why() {
     // One that cannot be read is broken, but no limit of ours is the reason.
     assert_eq!(refusal(b"<svg"), None);
     let entities = refusal(&svg_with_entity(10_000, 3_000)).unwrap();
-    assert!(entities.contains("http://example.com/image.svg"), "{entities}");
+    assert!(
+        entities.contains("http://example.com/image.svg"),
+        "{entities}"
+    );
     assert!(entities.contains("entities"), "{entities}");
     let path = format!(r#"<path id="a" d="M0 0{}"/>"#, "h1".repeat(40_000));
     let uses = refusal(&svg(&path, &r##"<use href="#a"/>"##.repeat(5_000))).unwrap();
