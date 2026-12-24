@@ -7,7 +7,9 @@
 //! What the handlers of a page are told when the browser quits (issue #1140).
 
 use std::cell::RefCell;
+use std::io::Read;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,8 +17,8 @@ use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-use net::test_util::{make_body, make_server};
-use servo::{WebView, WebViewBuilder, WebViewDelegate};
+use net::test_util::{Server, make_body, make_server};
+use servo::{EmbedderControl, WebView, WebViewBuilder, WebViewDelegate};
 use servo_config::opts;
 
 use crate::common::ServoTest;
@@ -27,14 +29,20 @@ tests![
     test_the_last_handlers_run_on_quitting_in_several_processes,
     test_endless_last_handlers_do_not_hold_the_browser_open_in_one_process,
     test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes,
-    test_a_stuck_last_handler_does_not_hold_the_browser_open_in_one_process,
-    test_a_stuck_last_handler_does_not_hold_the_browser_open_in_several_processes,
+    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_one_process,
+    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_processes,
+    test_closing_a_tab_ends_its_stuck_last_handler_in_one_process,
+    test_closing_a_tab_ends_its_stuck_last_handler_in_several_processes,
+    test_closing_a_tab_ends_its_stuck_last_handler_beside_another_tab_in_one_process,
+    test_closing_a_tab_ends_its_stuck_last_handler_beside_another_tab_in_several_processes,
+    test_closing_a_tab_ends_a_request_it_is_stuck_in_in_one_process,
+    test_closing_a_tab_ends_a_request_it_is_stuck_in_in_several_processes,
 ];
 
 /// A document that says what it is told by a synchronous request, which the server has had when
 /// the handler goes on. With `loop` its last two handlers never end, with `open` it first opens
-/// a tab that runs on its thread, and with `stuck` its `pagehide` asks a server that never
-/// answers.
+/// a tab that runs on its thread, with `stuck` its `pagehide` asks a server that never answers,
+/// and with `busy` it asks that server while it is still shown. With `alert` it opens a dialog.
 const GOODBYE: &str = r#"<!DOCTYPE html><title>goodbye</title><body><script>
 const say = (what) => {
   for (let i = 0; i < 10000000; i++);
@@ -58,15 +66,26 @@ if (asked.has('stuck')) {
     request.send();
   });
 }
+if (asked.has('busy')) {
+  setTimeout(() => {
+    const request = new XMLHttpRequest();
+    request.open('GET', asked.get('busy'), false);
+    request.send();
+  }, 2000);
+}
+if (asked.has('alert')) {
+  setTimeout(() => alert('stay'), 2000);
+}
 if (asked.has('open')) {
   window.open('/empty');
 }
 </script>"#;
 
-/// Takes the tabs that pages open.
+/// Takes the tabs that pages open, and keeps their dialogs unanswered.
 struct Opened {
     rendering_context: Rc<dyn servo::RenderingContext>,
     tabs: RefCell<Vec<WebView>>,
+    dialogs: RefCell<Vec<EmbedderControl>>,
 }
 
 impl WebViewDelegate for Opened {
@@ -77,11 +96,23 @@ impl WebViewDelegate for Opened {
             .build();
         self.tabs.borrow_mut().push(tab);
     }
+
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        self.dialogs.borrow_mut().push(control);
+    }
 }
 
-/// Loads [`GOODBYE`] with `query`, quits, and gives how long that took and what the server was
-/// told until then.
-fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) {
+/// A browser whose tab shows [`GOODBYE`].
+struct Goodbye {
+    servo_test: ServoTest,
+    _server: Server,
+    webview: WebView,
+    opened: Rc<Opened>,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+/// Loads [`GOODBYE`] with `query`.
+fn load_goodbye(multiprocess: bool, query: &str) -> Goodbye {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = multiprocess;
@@ -91,7 +122,7 @@ fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) 
     });
     let said = Arc::new(Mutex::new(Vec::new()));
     let received = said.clone();
-    let (_server, url) = make_server(
+    let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let path = request.uri().path();
@@ -114,6 +145,7 @@ fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) 
     let opened = Rc::new(Opened {
         rendering_context: servo_test.rendering_context.clone(),
         tabs: Default::default(),
+        dialogs: Default::default(),
     });
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .delegate(opened.clone())
@@ -131,6 +163,25 @@ fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) 
         ));
     }
 
+    Goodbye {
+        servo_test,
+        _server: server,
+        webview,
+        opened,
+        said,
+    }
+}
+
+/// Loads [`GOODBYE`] with `query`, quits, and gives how long that took and what the server was
+/// told until then.
+fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) {
+    let Goodbye {
+        servo_test,
+        _server,
+        webview,
+        opened,
+        said,
+    } = load_goodbye(multiprocess, query);
     let start = Instant::now();
     let tabs = opened.tabs.take();
     drop(webview);
@@ -139,6 +190,60 @@ fn quit_with_a_page(multiprocess: bool, query: &str) -> (Duration, Vec<String>) 
     let took = start.elapsed();
     let said = said.lock().unwrap().clone();
     (took, said)
+}
+
+/// Loads [`GOODBYE`] with a request to a server that never answers, named by `how`, closes that
+/// tab alone, and waits for the request to be given up. With `beside` a second tab shares the
+/// script thread, and it has to go on.
+fn close_a_stuck_tab(multiprocess: bool, how: &str, beside: bool) {
+    // Connections are taken by the system, and nothing ever answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = silent.local_addr().expect("an address").port();
+    let asked = Arc::new(AtomicBool::new(false));
+    let given_up = Arc::new(AtomicBool::new(false));
+    let (was_asked, was_given_up) = (asked.clone(), given_up.clone());
+    std::thread::spawn(move || {
+        let (mut connection, _) = silent.accept().expect("a connection");
+        was_asked.store(true, Ordering::SeqCst);
+        let mut buffer = [0; 1024];
+        while matches!(connection.read(&mut buffer), Ok(read) if read > 0) {}
+        was_given_up.store(true, Ordering::SeqCst);
+    });
+
+    let more = if beside { "&open" } else { "" };
+    let Goodbye {
+        servo_test,
+        _server,
+        webview,
+        opened,
+        ..
+    } = load_goodbye(multiprocess, &format!("{how}=http://127.0.0.1:{port}/{more}"));
+    if how == "busy" {
+        spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+            !asked.load(Ordering::SeqCst)
+        });
+        assert!(asked.load(Ordering::SeqCst), "the page did not ask");
+    }
+
+    drop(webview);
+    spin_for_at_most(&servo_test, Duration::from_secs(6), || {
+        !given_up.load(Ordering::SeqCst)
+    });
+    assert!(asked.load(Ordering::SeqCst), "the page did not ask");
+    assert!(given_up.load(Ordering::SeqCst), "the request goes on");
+    if beside {
+        assert!(wait_for_title(
+            &servo_test,
+            &opened.tabs.borrow()[0],
+            "empty"
+        ));
+    }
+
+    let start = Instant::now();
+    drop(opened.tabs.take());
+    drop(servo_test);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
 /// Issue #1140: the last handlers of a page run when the browser quits.
@@ -156,14 +261,37 @@ fn test_endless_last_handlers_do_not_hold_the_browser_open(multiprocess: bool) {
     assert!(took < Duration::from_secs(9), "{took:?}");
 }
 
-/// Issue #1140: a last handler that waits for a server, which no interrupt ends, is left behind.
-fn test_a_stuck_last_handler_does_not_hold_the_browser_open(multiprocess: bool) {
-    // Connections are taken by the system, and nothing ever answers.
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let port = silent.local_addr().expect("an address").port();
-    let (took, _) = quit_with_a_page(multiprocess, &format!("stuck=http://127.0.0.1:{port}/"));
+/// Issue #1140: a page that waits for an answer to its dialog, which nothing ends, is left
+/// behind.
+fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(multiprocess: bool) {
+    let Goodbye {
+        servo_test,
+        _server,
+        webview,
+        opened,
+        ..
+    } = load_goodbye(multiprocess, "alert");
+    spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+        opened.dialogs.borrow().is_empty()
+    });
+    assert!(!opened.dialogs.borrow().is_empty(), "no dialog");
+
+    let start = Instant::now();
+    drop(webview);
+    drop(servo_test);
+    let took = start.elapsed();
+    // The dialog is never answered, also not as the test ends.
+    std::mem::forget(opened);
     assert!(took >= Duration::from_secs(9), "not stuck: {took:?}");
     assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_one_process() {
+    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(false);
+}
+
+fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_processes() {
+    test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open(true);
 }
 
 fn test_the_last_handlers_run_on_quitting_in_one_process() {
@@ -182,10 +310,29 @@ fn test_endless_last_handlers_do_not_hold_the_browser_open_in_several_processes(
     test_endless_last_handlers_do_not_hold_the_browser_open(true);
 }
 
-fn test_a_stuck_last_handler_does_not_hold_the_browser_open_in_one_process() {
-    test_a_stuck_last_handler_does_not_hold_the_browser_open(false);
+/// Issue #1140: a synchronous request does not outlive its closed tab.
+fn test_closing_a_tab_ends_its_stuck_last_handler_in_one_process() {
+    close_a_stuck_tab(false, "stuck", false);
 }
 
-fn test_a_stuck_last_handler_does_not_hold_the_browser_open_in_several_processes() {
-    test_a_stuck_last_handler_does_not_hold_the_browser_open(true);
+fn test_closing_a_tab_ends_its_stuck_last_handler_in_several_processes() {
+    close_a_stuck_tab(true, "stuck", false);
+}
+
+/// Issue #1140: a synchronous request does not outlive its closed tab.
+fn test_closing_a_tab_ends_its_stuck_last_handler_beside_another_tab_in_one_process() {
+    close_a_stuck_tab(false, "stuck", true);
+}
+
+fn test_closing_a_tab_ends_its_stuck_last_handler_beside_another_tab_in_several_processes() {
+    close_a_stuck_tab(true, "stuck", true);
+}
+
+/// Issue #1140: a synchronous request does not outlive its closed tab.
+fn test_closing_a_tab_ends_a_request_it_is_stuck_in_in_one_process() {
+    close_a_stuck_tab(false, "busy", false);
+}
+
+fn test_closing_a_tab_ends_a_request_it_is_stuck_in_in_several_processes() {
+    close_a_stuck_tab(true, "busy", false);
 }

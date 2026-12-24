@@ -42,8 +42,8 @@ impl DocumentCollection {
             .filter(|document| !document.window_detached())
     }
 
-    /// Like [`Self::find_document`], but also finds a document that has been destroyed and is
-    /// still in the list, such as that of a removed frame whose pipeline has yet to exit.
+    /// Like [`Self::find_document`], but also finds a document that is still in the list after
+    /// its window has been given a new one, and whose pipeline has yet to exit.
     pub(crate) fn find_document_even_if_detached(
         &self,
         pipeline_id: PipelineId,

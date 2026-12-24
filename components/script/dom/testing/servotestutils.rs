@@ -10,6 +10,7 @@ use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
+use servo_constellation_traits::ScriptToConstellationMessage;
 use time::Duration;
 use webrender_api::ExternalScrollId;
 
@@ -84,6 +85,12 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
             .Document()
             .event_handler()
             .handle_embedder_scroll_event(scroll_id);
+    }
+
+    fn FireBeforeUnloadInFrames(global: &GlobalScope) {
+        global
+            .as_window()
+            .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
     }
 
     fn LcpCandidateCount(global: &GlobalScope) -> u32 {

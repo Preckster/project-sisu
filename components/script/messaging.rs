@@ -73,6 +73,7 @@ impl MixedMessage {
                 ScriptThreadMessage::SetVisiblePart(id, ..) => Some(*id),
                 ScriptThreadMessage::UnloadDocument(id) => Some(*id),
                 ScriptThreadMessage::HidePage(id, _) => Some(*id),
+                ScriptThreadMessage::CloseTab(..) => None,
                 ScriptThreadMessage::FireBeforeUnload(id) => Some(*id),
                 ScriptThreadMessage::ExitPipeline(_webview_id, id, ..) => Some(*id),
                 ScriptThreadMessage::ExitScriptThread => None,

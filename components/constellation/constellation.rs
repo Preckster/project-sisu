@@ -763,8 +763,8 @@ pub struct InitialConstellationState {
 const WARNINGS_BUFFER_SIZE: usize = 32;
 
 /// How long a quit waits for the pages to run their last handlers and end. More than
-/// `EXIT_COMPONENT_WAIT`, after which the hang monitor ends scripts that still run; what it cannot
-/// end, such as a synchronous request that is not answered, is left behind after this time.
+/// `EXIT_COMPONENT_WAIT`, after which the hang monitor ends scripts that still run and their
+/// synchronous requests; what it cannot end is left behind after this time.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 impl<STF, SWF> Constellation<STF, SWF>
@@ -1746,6 +1746,7 @@ where
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                 self.stop_event_loops_of_closing_webview(webview_id);
+                self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
@@ -8141,6 +8142,19 @@ where
         self.hide_frames_of(pipeline, left);
     }
 
+    /// Tells the script threads that hold pages of a web view that the embedder closes, before
+    /// any of those pages hears of it: their synchronous requests are bounded from now on.
+    fn tell_event_loops_of_closed_tab(&self, webview_id: WebViewId) {
+        let mut told = FxHashSet::default();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id == webview_id && told.insert(pipeline.event_loop.id()) {
+                let _ = pipeline
+                    .event_loop
+                    .send(ScriptThreadMessage::CloseTab(webview_id));
+            }
+        }
+    }
+
     /// Fires `beforeunload` in the page of a web view that the embedder closes, and then in its
     /// frames. Nothing waits for an answer.
     fn fire_beforeunload_in_closed_page(&self, webview_id: WebViewId) {
@@ -8160,6 +8174,11 @@ where
     /// Fires `beforeunload` in the frames of `pipeline_id` that its script thread has not
     /// already told, which are those of other threads and all the frames below them.
     fn fire_beforeunload_in_frames(&self, pipeline_id: PipelineId) {
+        // The message comes from a content process. A page in the history is frozen, and
+        // neither it nor another process may make its frames run script.
+        if self.get_activity(pipeline_id) != DocumentActivity::FullyActive {
+            return;
+        }
         if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
             self.fire_beforeunload_below(pipeline, Some(pipeline.event_loop.id()));
         }
