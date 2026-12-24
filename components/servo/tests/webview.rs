@@ -357,23 +357,29 @@ fn test_theme_change_media_query_event() {
         )
         .build();
 
-    // Check that we increment mediaQueryChanges each time the theme changes.
-
+    // Check that we increment mediaQueryChanges each time the theme changes. The `change` event
+    // is fired by a later "update the rendering" of the page, and a new frame alone does not say
+    // that this one has run: an earlier one may still be on its way. So wait for the page to
+    // report the change (issue #1084).
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
     assert_eq!(result, Ok(JSValue::Number(0.0)));
 
-    webview.notify_theme_change(Theme::Dark);
+    servo_test.set_deadline(Duration::from_secs(15));
+    let wait_for_changes = |count: usize| {
+        servo_test.spin_for(
+            || format!("change number {count} of the media query"),
+            || delegate.console_messages.borrow().len() < count,
+        );
+        let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
+        assert_eq!(result, Ok(JSValue::Number(count as f64)));
+    };
 
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    webview.notify_theme_change(Theme::Dark);
+    wait_for_changes(1);
 
     webview.notify_theme_change(Theme::Light);
-
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(2.0)));
+    wait_for_changes(2);
 }
 
 #[test]
@@ -470,6 +476,75 @@ fn test_cursor_vertical_writing_modes() {
     let captured_delegate = delegate.clone();
     servo_test.spin(move || !captured_delegate.cursor_changed.get());
     assert_eq!(webview.cursor(), Cursor::Named(NamedCursor::VerticalText));
+}
+
+/// A window that a sandboxed frame opened stays sandboxed also when the embedder asks for the
+/// load, so that its page takes no part in it (issue #925).
+#[test]
+fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => "<iframe sandbox='allow-scripts allow-popups' src='/frame'></iframe>",
+                "/frame" => "<script>window.open('/popup')</script>",
+                _ => "<!DOCTYPE html>",
+            };
+            response
+                .headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+
+    struct PopupDelegate {
+        rendering_context: Rc<dyn RenderingContext>,
+        popup: RefCell<Option<WebView>>,
+    }
+
+    impl WebViewDelegate for PopupDelegate {
+        fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+            let webview = request
+                .builder(self.rendering_context.clone())
+                .delegate(parent_webview.delegate())
+                .build();
+            self.popup.borrow_mut().replace(webview);
+        }
+    }
+
+    let delegate = Rc::new(PopupDelegate {
+        rendering_context: servo_test.rendering_context.clone(),
+        popup: None.into(),
+    });
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().join("/top").unwrap())
+        .build();
+
+    let waiting = delegate.clone();
+    servo_test.spin(move || waiting.popup.borrow().is_none());
+    let popup = delegate.popup.borrow().clone().unwrap();
+
+    for path in ["/popup", "/other"] {
+        let address = url.as_url().join(path).unwrap();
+        if path == "/other" {
+            popup.load(address.clone());
+        }
+        let waiting = popup.clone();
+        servo_test.spin(move || {
+            waiting.url() != Some(address.clone()) || waiting.load_status() != LoadStatus::Complete
+        });
+        assert_eq!(
+            evaluate_javascript(&servo_test, popup.clone(), "self.origin"),
+            Ok(JSValue::String("null".into())),
+            "{path}"
+        );
+    }
+
+    // Ensure that the popup WebView is released before the end of the test.
+    *delegate.popup.borrow_mut() = None;
+    let _ = server.close();
 }
 
 /// A test that ensure that negative resize requests do not get passed to the embedder.
@@ -1084,6 +1159,46 @@ fn test_refused_svg_pictures_are_named_in_the_console() {
     for (level, message) in messages.iter() {
         assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
         assert!(message.contains("is not shown"), "{message}");
+    }
+}
+
+#[test]
+fn test_svg_pictures_that_are_not_drawn_are_named_in_the_console() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+
+    // Each group is a layer as large as the picture.
+    let group = "<g opacity='0.5'><rect width='9' height='9'/><rect width='8' height='8'/></g>";
+    let picture = |name: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' id='{name}' width='2000' height='2000' \
+                viewBox='0 0 9 9'>{}</svg>",
+            group.repeat(200)
+        )
+    };
+    let address = |name: &str| format!("data:image/svg%2Bxml,{}", picture(name));
+    let page = format!(
+        "data:text/html,<!doctype html><img src=\"{}\">\
+            <div style=\"width:2000px;height:2000px;background:url(&quot;{}&quot;)\"></div>{}",
+        address("first"),
+        address("second"),
+        picture("third"),
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&page).unwrap())
+        .build();
+
+    // One for the `<img>`, one for the background and one for the inline `<svg>`.
+    let captured = delegate.clone();
+    servo_test.spin(move || captured.console_messages.borrow().len() < 3);
+    let messages = delegate.console_messages.borrow();
+    for (level, message) in messages.iter() {
+        assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
+        assert!(
+            message.contains("is not shown at 2000 x 2000 pixels"),
+            "{message}"
+        );
     }
 }
 

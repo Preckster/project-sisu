@@ -8101,6 +8101,7 @@ dependencies = [
  "libc",
  "log",
  "mime",
+ "preck-media",
  "preck-process",
  "serde",
  "servo-background-hang-monitor-api",
@@ -8234,6 +8235,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "tempfile",
+ "uuid",
  "windows-sys 0.101.0",
 ]
 
@@ -8246,7 +8248,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -9561,6 +9563,7 @@ dependencies = [
  "mozangle",
  "ohos-pasteboard",
  "parking_lot",
+ "preck-media",
  "preck-process",
  "rustc-hash 2.1.4",
  "rustls",
@@ -9820,6 +9823,7 @@ dependencies = [
  "log",
  "parking_lot",
  "preck-broker",
+ "preck-media",
  "preck-process",
  "rand 0.10.4",
  "rustc-hash 2.1.4",

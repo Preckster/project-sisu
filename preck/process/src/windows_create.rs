@@ -78,6 +78,9 @@ pub(crate) struct Creation<'a> {
     pub(crate) mitigations: [u64; 2],
     /// The process may not make child processes (a property of its token).
     pub(crate) no_child_processes: bool,
+    /// The name of the desktop that the process is made on. `None` is the desktop of this
+    /// process.
+    pub(crate) desktop: Option<&'a str>,
 }
 
 /// A process that was made here: its handle, the handle of its first thread, and its number.
@@ -245,6 +248,15 @@ pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<M
         .as_ref()
         .map_or(ptr::null_mut(), AsRawHandle::as_raw_handle);
     startup.lpAttributeList = attributes.list();
+    // The name has to be writable, as the structure wants it, and to live until the call below
+    // has returned.
+    let mut desktop = creation
+        .desktop
+        .map(|name| wide(OsStr::new(name)))
+        .transpose()?;
+    if let Some(desktop) = &mut desktop {
+        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+    }
 
     let flags = CREATE_SUSPENDED |
         CREATE_UNICODE_ENVIRONMENT |
