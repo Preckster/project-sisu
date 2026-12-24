@@ -1333,8 +1333,15 @@ impl ProcessRecord {
     /// Whether what is said for `pipeline` may be from a service worker that has outlived the
     /// page: a page of the process registered one, and `pipeline` has gone. It is refused as for
     /// any closed page, and is not one of the refusals that end a process (check 50).
+    ///
+    /// Not [`has_gone`](ProcessRecord::has_gone): the number of an iframe's page is in the
+    /// process's own namespace, and the process holds such a number for ever.
     pub(crate) fn service_worker_outlived(&self, pipeline: PipelineId) -> bool {
-        self.held().registered_a_service_worker && self.has_gone(pipeline)
+        let held = self.held();
+        held.registered_a_service_worker &&
+            held.gone.contains(&pipeline) &&
+            !held.pipelines.contains_key(&pipeline) &&
+            !Self::recently_released(&held).any(|(id, _)| id == pipeline)
     }
 
     /// The same for a message that names a web view and no page: every page that the process
@@ -1343,6 +1350,17 @@ impl ProcessRecord {
         self.held().registered_a_service_worker &&
             !self.holds_webview(webview) &&
             self.has_held_webview(webview)
+    }
+
+    /// The same for a message that names a painter: the process had a page in a window of
+    /// `painter`, and every such page has gone.
+    pub(crate) fn service_worker_outlived_painter(&self, painter: PainterId) -> bool {
+        self.held().registered_a_service_worker &&
+            !self.holds_painter(painter) &&
+            self.held()
+                .left_webviews
+                .iter()
+                .any(|view| PainterId::from(*view) == painter)
     }
 
     /// Since when the process has been told to end, if it has been.

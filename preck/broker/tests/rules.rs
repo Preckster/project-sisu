@@ -21,6 +21,8 @@ use embedder_traits::{
     ClipboardReader, ConsoleLogLevel, EmbedderMsg, PermissionAnswer, PermissionFeature,
     PermissionSource,
 };
+use euclid::default::Size2D;
+use fonts_traits::SystemFontServiceMessage;
 use hyper_serde::Serde;
 use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -34,15 +36,17 @@ use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
     FilteredMetadata, Metadata, NetworkError, ResourceThreads,
 };
+use paint_api::PaintMessage;
 use preck_broker::{
-    ProcessRecord, RELEASED_GRACE, UserInput, admit_worker, constellation, embedder,
-    may_start_worker, resource, storage, worker_origin,
+    ProcessRecord, RELEASED_GRACE, UserInput, admit_worker, constellation, embedder, fonts,
+    may_start_worker, paint, resource, storage, webgl, worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
     CookieStoreId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
     TEST_WEBVIEW_ID, WebViewId,
 };
+use servo_canvas_traits::webgl::{GLContextAttributes, WebGLMsg, WebGLVersion};
 use servo_constellation_traits::{
     Job, JobType, ScriptToConstellationMessage, ServiceWorkerAlgorithm,
 };
@@ -396,16 +400,26 @@ fn check_50_a_claim_with_a_forgotten_token_does_not_end_a_process() {
 
 /// Check 50: a service worker keeps the channels of the page that registered it, and speaks in
 /// its name after the page has closed. That is refused, and does not end the page's process.
+/// The page is one that the constellation numbered, or the page of an iframe, whose number is
+/// in the process's own namespace.
 #[test]
 fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
     PipelineNamespace::install(PipelineNamespaceId(9));
-    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let painter = PainterId::from(IdNamespace(3));
+    let webview = WebViewId::new(painter);
     let (page, stays, never_held) = (pipeline(20), pipeline(21), pipeline(22));
-    let process = |registers: bool| {
+    let process = |registers: bool, iframe: bool, stays_in: WebViewId| {
         let record = ProcessRecord::quiet("test");
+        if iframe {
+            record.set_own_namespace(page.namespace_id);
+        }
         record.hold_url(&own());
         record.hold_pipeline(page, webview, &own());
-        record.hold_pipeline(stays, TEST_WEBVIEW_ID, &own());
+        record.hold_pipeline(stays, stays_in, &own());
+        // In the tab of the closed page, the other page is one that was left: in the history.
+        if stays_in == webview {
+            record.leave_tab_at(stays, Instant::now() - RELEASED_GRACE - Duration::from_secs(1));
+        }
         if registers {
             let job = Job::create_job(
                 JobType::Register,
@@ -427,10 +441,9 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
         );
         record
     };
-    // What the worker says on each channel that names its page: to the constellation, to the
-    // window (its console) and to the network (a `fetch` with `keepalive`).
-    let say = |record: &Arc<ProcessRecord>, on: usize, pipeline| match on {
-        0 => {
+    // What the worker says on each channel that names its page or the page's window.
+    let say = |record: &Arc<ProcessRecord>, on: &str, iframe: bool, pipeline| match on {
+        "constellation" => {
             let message = (
                 webview,
                 pipeline,
@@ -438,7 +451,7 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
             );
             assert!(constellation::rule(record, message).is_none());
         },
-        1 => {
+        "console" => {
             let message = EmbedderMsg::ShowConsoleApiMessage(
                 Some(webview),
                 ConsoleLogLevel::Log,
@@ -446,27 +459,102 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
             );
             assert!(embedder::rule(record, message).is_none());
         },
-        _ => {
+        "permission" => {
+            let (callback, _answer) = GenericCallback::new_blocking().expect("a callback");
+            let source = PermissionSource {
+                origin: "http://www.own.example".to_owned(),
+                is_frame: iframe,
+                pipeline_id: pipeline,
+            };
+            let message = EmbedderMsg::RequestPermission(
+                webview,
+                PermissionFeature::Notifications,
+                source,
+                callback,
+            );
+            assert!(embedder::rule(record, message).is_none());
+        },
+        // A `fetch` with `keepalive`.
+        "network" => {
             let (reply, _answer) = channel().expect("a channel");
             let message = CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(pipeline, reply);
             assert!(resource::rule(record, message).is_none());
         },
+        "webgl" => {
+            let (reply, _answer) = channel().expect("a channel");
+            let attributes = GLContextAttributes {
+                alpha: true,
+                depth: true,
+                stencil: false,
+                antialias: false,
+                premultiplied_alpha: true,
+                preserve_drawing_buffer: false,
+            };
+            let message = WebGLMsg::CreateContext(
+                painter,
+                WebGLVersion::WebGL2,
+                Size2D::new(1, 1),
+                attributes,
+                reply,
+            );
+            assert!(webgl::rule(record, message).is_none());
+        },
+        "fonts" => {
+            let message = SystemFontServiceMessage::PrefetchFontKeys(painter);
+            assert!(fonts::rule(record, message).is_none());
+        },
+        "painting" => {
+            let message = PaintMessage::RemoveFonts(painter, Vec::new(), Vec::new());
+            assert!(paint::rule(record, message).is_none());
+        },
+        _ => unreachable!("no channel {on}"),
     };
-    let ends = |record: &Arc<ProcessRecord>, on, pipeline| {
+    let ends = |record: &Arc<ProcessRecord>, on, iframe, pipeline| {
         for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
-            say(record, on, pipeline);
+            say(record, on, iframe, pipeline);
         }
         record.why_to_end(Duration::from_secs(60)).is_some()
     };
+    let check = |on, iframe, stays_in| {
+        let record = process(true, iframe, stays_in);
+        never_ends::never_ends(&record, || say(&record, on, iframe, page));
+        assert!(
+            ends(&process(false, iframe, stays_in), on, iframe, page),
+            "channel {on}, iframe {iframe}"
+        );
+    };
 
-    for on in 0..3 {
-        let record = process(true);
-        never_ends::never_ends(&record, || say(&record, on, page));
-        assert!(ends(&process(false), on, page), "channel {on}");
+    // The tab of the page has gone with it.
+    for iframe in [false, true] {
+        for on in [
+            "constellation",
+            "console",
+            "permission",
+            "webgl",
+            "fonts",
+            "painting",
+        ] {
+            check(on, iframe, TEST_WEBVIEW_ID);
+        }
     }
+    // The number of an iframe's page is the process's own, so this question of the network
+    // passes for it.
+    check("network", false, TEST_WEBVIEW_ID);
+    // The process still has another page in the tab.
+    check("permission", false, webview);
+    // And it shows none of them now, when an iframe that has closed asks.
+    check("permission", true, webview);
+
     // A page that the process never held is not a service worker's page.
-    assert!(ends(&process(true), 0, never_held));
-    assert!(ends(&process(true), 2, never_held));
+    for (on, iframe) in [
+        ("constellation", false),
+        ("constellation", true),
+        ("permission", false),
+        ("network", false),
+    ] {
+        let record = process(true, iframe, TEST_WEBVIEW_ID);
+        assert!(ends(&record, on, iframe, never_held), "channel {on}");
+    }
 }
 
 /// Check 1, cookies: `cookies_of` in `src/resource.rs`.

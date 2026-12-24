@@ -572,11 +572,17 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         },
         // A permission (check 11, and what follows it, check 29).
         EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
-            window_held(record, name, *webview)?;
-            document_that_asks(record, name, *webview, source)?;
+            // A service worker asks in the name of the page that registered it, for as long as
+            // it runs (check 50).
+            let outlived = |refused: Refused| {
+                refused.asked_by_a_page_if(record.service_worker_outlived(source.pipeline_id))
+            };
+            window_held(record, name, *webview)
+                .and_then(|()| document_that_asks(record, name, *webview, source))
+                .map_err(outlived)?;
             // One that is too late is not asked, so it opens no question.
             let shown = record.shown_page(source.pipeline_id, *webview);
-            if shown_now(name, *webview, shown)? == Timing::TooLate {
+            if shown_now(name, *webview, shown).map_err(outlived)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {
