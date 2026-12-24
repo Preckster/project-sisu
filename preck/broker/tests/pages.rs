@@ -1546,7 +1546,10 @@ fn check_18_font_keys_are_asked_of_painting_by_the_first_process_only() {
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     let refused = &record.refusals()[0];
     assert_eq!(refused.message, "GenerateFontKeys");
-    assert!(refused.reason.contains("only the first process"), "{refused:?}");
+    assert!(
+        refused.reason.contains("only the first process"),
+        "{refused:?}"
+    );
 }
 
 #[test]
