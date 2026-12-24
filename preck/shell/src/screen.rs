@@ -66,7 +66,7 @@ mod windows_screen {
 
     use crate::pace::Screen;
 
-    /// How long what was found for a monitor is believed: a person may change its rate.
+    /// How long a monitor's rate is believed: a person may change it.
     const KEPT: Duration = Duration::from_secs(1);
 
     #[derive(Clone)]
@@ -74,7 +74,9 @@ mod windows_screen {
         monitor: isize,
         at: Instant,
         rate: Option<f64>,
-        output: Option<IDXGIOutput>,
+        /// The output, and the factory that listed it: while the factory is current, so is the
+        /// output, and the adapters need not be walked again.
+        output: Option<(IDXGIFactory1, IDXGIOutput)>,
     }
 
     pub(super) struct Monitor {
@@ -82,8 +84,8 @@ mod windows_screen {
         found: Mutex<Option<Found>>,
     }
 
-    // SAFETY: the one thing in `Found` that Rust cannot tell this of is a DXGI object, and DXGI's
-    // objects may be used from any thread.
+    // SAFETY: the only things in `Found` that Rust cannot tell this of are DXGI objects, and
+    // DXGI's objects may be used from any thread.
     unsafe impl Send for Monitor {}
     // SAFETY: as above; the cache itself is behind a lock.
     unsafe impl Sync for Monitor {}
@@ -110,11 +112,19 @@ mod windows_screen {
             {
                 return found.clone();
             }
+            // This runs on the clock's thread just before the wait for the picture, so the
+            // output is looked for again only when it may have changed.
+            let kept = found
+                .take()
+                .filter(|found| found.monitor == monitor.0 as isize)
+                .and_then(|found| found.output)
+                // SAFETY: the factory is alive: this is a counted reference to it.
+                .filter(|(factory, _)| unsafe { factory.IsCurrent() }.as_bool());
             let new = Found {
                 monitor: monitor.0 as isize,
                 at: Instant::now(),
                 rate: rate_of(monitor),
-                output: output_of(monitor),
+                output: kept.or_else(|| output_of(monitor)),
             };
             *found = Some(new.clone());
             new
@@ -145,11 +155,11 @@ mod windows_screen {
     }
 
     /// The output of the graphics card that shows `monitor`.
-    fn output_of(monitor: HMONITOR) -> Option<IDXGIOutput> {
+    fn output_of(monitor: HMONITOR) -> Option<(IDXGIFactory1, IDXGIOutput)> {
         // SAFETY: makes a new factory, which knows the outputs as they are now.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
         // SAFETY (the three calls below): they are asked until they say that there is no more.
-        (0..)
+        let output = (0..)
             .map_while(|index| unsafe { factory.EnumAdapters1(index) }.ok())
             .find_map(|adapter| {
                 (0..)
@@ -158,7 +168,8 @@ mod windows_screen {
                         unsafe { output.GetDesc() }
                             .is_ok_and(|description| description.Monitor == monitor)
                     })
-            })
+            })?;
+        Some((factory, output))
     }
 
     impl Screen for Monitor {
@@ -177,7 +188,7 @@ mod windows_screen {
             // SAFETY: the output is alive: this is a counted reference to it.
             self.found()
                 .output
-                .is_some_and(|output| unsafe { output.WaitForVBlank() }.is_ok())
+                .is_some_and(|(_, output)| unsafe { output.WaitForVBlank() }.is_ok())
         }
     }
 }
