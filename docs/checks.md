@@ -336,6 +336,8 @@ The download appears only after all the parts passed. In run 50638499611 the bui
    - **GStreamer fetches nothing by itself, issue #569:** `python3 etc/ci/check_media_network.py target/debug/servoshell` gives a video element an HLS playlist that names a second one on another server, with no proxy, with the proxy of the environment and with the browser's proxy preference, and fails if anything asks for the second one ([`media/gstreamer-plugins.md`](media/gstreamer-plugins.md)). It takes about 20 s.
 4. **The programs of `preck/` that are built and run**, one line each, in alphabetical order:
    - **Headless smoke test, issue #5: `./mach build -p preck-headless`, then `target/debug/preck-headless smoke`.** It builds the test program in `preck/headless/` and runs it.
+     Each line of the test ends with the time that the check took, so when the step gets slower the log says which check did (issue #954).
+     The test server answers on `127.0.0.1` and on `::1`: the pages of another site are asked for as `localhost`, which the engine looks for at `::1` first, and on Windows a refused connection takes about two seconds before the next address is tried.
      It loads five pages (a form with a file among them), a page that cannot be loaded and an isolation check in servoshell, with no display (`docs/headless.md`).
      It is the place in the workflow that was kept free for #5.
      Since issue #85 page content runs in content processes by default, so this run also checks that a page really ran in a content process and that none is left behind when the engine stops (issue #54, `docs/design/process-split.md`).
@@ -701,9 +703,11 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-js-measure --no-default-features --features boa` | Linux | The same tests with the program built on Boa, so that both engines give the same answers to them. |
 | `cargo test -p preck-media` | Linux | The protocol between a content process and its media process and both ends of it (issue #460, section 8.4 of [`design/process-broker.md`](design/process-broker.md)), with a pretended player and no media library: a clip plays from start to end over the real channel; each end refuses what the other may not send (one test for each limit); a frame block is not written before it is done with; a media process that ends or stops answering gives every player an error, and so does a panic of the thread that reads it or a frame in a block that can still be shrunk; what waits for a player is bounded; both ends sleep while there is nothing to do. |
 | `cargo test -p preck-process` | Linux and Windows | The crate through which every child process is started (issue #90, [`design/process-launch.md`](design/process-launch.md)). One item for each test file [below](#cargo-test--p-preck-process). |
+| `cargo test -p preck-process --release --test lockdown_log` | Linux | A release build does not contain that mode (issue #935): neither its lines nor the names of its variables are in a program that has the whole lockdown in it, and a child that is told to log starts and writes nothing. It runs without `sccache`, so that nothing of a release build goes into the build cache; it compiles some 30 small crates, under a minute. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
 | `cargo test -p preck-shell --lib` | Linux and Windows | The unit tests of the browser window that need the feature `window`, which is on by default (issue #848): the keys of the window and of the page, the drawing, the focus ring, the downloads panel and the rest of what is compiled only with the window and the engine. It runs the library's other unit tests a second time. It needs no display. On Linux it is in the part of the page tests, which builds the engine; on Windows in the part of the window, and only there the tests for Windows run. |
 | `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. One item for each test file [below](#cargo-test--p-preck-shell---no-default-features). |
+| `cargo test -p preck-shell --test animating_page` | Linux | The page test of what script animations cost. More [below](#cargo-test--p-preck-shell---test-animating_page). |
 | `cargo test -p preck-shell --test blocker_no_tab` | Linux | The page test of the requests that the content blocker could miss. More [below](#cargo-test--p-preck-shell---test-blocker_no_tab). |
 | `cargo test -p preck-shell --test blocker_page` | Linux | The page test of the content blocker. More [below](#cargo-test--p-preck-shell---test-blocker_page). |
 | `cargo test -p preck-shell --test check_limit` | Linux | The time limit of a run of the window's program (issues #646 and #701, `preck/shell/tests/check_limit.rs`): a step that hangs on purpose ends the program and is named, and, with the built program, a run for a picture prints its steps from the start on. It needs no display. |
@@ -777,11 +781,13 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
 - `tests/identifiers.rs`: identifiers, file tokens and blobs: what a content process may name (checks 19 to 25, issue #397).
 - `tests/large_answers.rs`: on Windows, a write that fails while the process is still there ends its stream (F31 and F44, issue #510).
 - `tests/late.rs`: messages that are read after the constellation has collected the process (issue #780).
+- `tests/lifeline.rs` (issue #771, Linux and Windows) starts real content processes and watches their lifelines: one that only stays silent is left alone; one that sends into its lifeline, one that closes it and runs on, and one that sends half of a large message (at once, or after the watching has waited a while) are ended, and the half message holds up no message of another process; a reading that fails is a refusal; and the process's number is still held while what is kept under it is let go.
 - `tests/memory_profiler.rs`: check 31 against the real memory profiler, which a dead or silent reporter must not stop.
 - `tests/namespace_descriptors.rs`: check 31 and the first process's descriptors (issue #400).
 - `tests/first_process_says.rs` (checks 44 to 46, issue #1035): what a load and a navigation of a content process may hold, the page's address and the person's act as the first process writes them into a request.
 - `tests/pages.rs`: what a content process may say to the constellation and to painting (checks 13 to 17, issue #396).
 - `tests/profilers.rs`: checks 30 and 31: the profilers, the hang monitor, the namespace request and the threads of the client-storage gate (issue #400).
+- `tests/request_preflights.rs` (check 47, issue #1035): a method or a header that needs a preflight is refused where the network would make none, and what a page's `EventSource` and `report-uri` reports send goes on.
 - `tests/request_marks.rs` (check 43, issue #877) sends a request in every way there is with each value that only the first process or the network writes: the mark of the window's own download and the two other marks, a tainting, each header that no script may write, and each method that no script may use, also when a header asks for it.
 - `tests/request_tabs.rs` (check 42, issue #717) sends a request in every way there is, for a tab that the process holds, for one that it never held and for none: from a page, a frame of another site, a shared worker whose first page is gone, a service worker's manager, a page that was just closed and one that stays in the session history, whose navigations go on for no tab.
 - `tests/router_thread.rs`: the router that reads the answers of one content process ends with the process (F31, issue #511).
@@ -850,6 +856,13 @@ the Windows job does not build Boa.
   since issue #94, that the few files which describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and the others of `MACHINE_INFORMATION`) can be read and nothing next to them (`/proc/self/status`, a path with `..`, an open to write), and that a read which is allowed leaves no line in the log;
   that the child's first line in the log is `preck-lockdown: content process <number>: open, socket and exec are refused ...`, which the smoke test with `--sandbox` requires of every content process;
   since issue #621, that the child finds nothing of the process that started it in `/proc` (a made-up secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`), also through the lockdown's own descriptor of `/`, under a mount namespace and under Landlock, while the same child with no lockdown finds all five, that what is next to the listed files (`cgroup.procs`, `cpuidle`, `vulnerabilities`) cannot be opened, that every call that changes a file's mode, owner, size, times or attributes is refused and logged and leaves the file as it was, and that the files which describe the machine are read under either rule.
+- `tests/lockdown_log.rs`: Since issue #935, on Linux, the mode that logs what an allow list would refuse ([`design/process-lockdown-linux.md`](design/process-lockdown-linux.md), 2.8) in a real child:
+  a call that is not listed is written once and runs, also with every signal blocked;
+  a new process is written and a new thread is not;
+  what the lockdown refuses stays refused;
+  with `all` listed calls are written too, and no `clone3`, which the lockdown answers before the mode sees it;
+  a child that has a second thread is not started;
+  without the variable nothing is.
 - `tests/media_lockdown.rs`: Since issue #460, on Linux, the lockdown of the media process ([`design/process-broker.md`](design/process-broker.md), section 8.3) in a real child, under a mount namespace and under Landlock: the listed files can be read, also through a link, and no other;
   nothing can be written, created, renamed or removed, with the system call filter and without it;
   no program and no new process can be started;
@@ -933,6 +946,16 @@ the Windows job does not build Boa.
   an entry of the file that is not used is listed;
   a word of a setting's sentence finds it;
   and a file of settings that cannot be read is left exactly as it was, with the page saying so.
+
+#### `cargo test -p preck-shell --test animating_page`
+
+The page test of what script animations cost (issue #663, `preck/shell/tests/animating_page.rs`).
+The engine loads an empty page from a server on the loopback address, and the test runs scripts in it and looks whether the page still asks for rendering updates.
+It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
+A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
+200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
+It needs no display.
+If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
 
 #### `cargo test -p preck-shell --test blocker_no_tab`
 

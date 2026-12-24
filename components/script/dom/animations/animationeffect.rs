@@ -11,6 +11,7 @@ use script_bindings::codegen::GenericBindings::AnimationEffectBinding::{
 };
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::error::{Error, Fallible};
+use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
 use script_bindings::root::Dom;
@@ -23,6 +24,8 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
 use crate::dom::Window;
+use crate::dom::animations::keyframeeffect::KeyframeEffect;
+use crate::dom::animations::timing::Timing;
 use crate::dom::bindings::codegen::UnionTypes::UnrestrictedDoubleOrString;
 
 /// <https://drafts.csswg.org/web-animations-1/#animationeffect>
@@ -70,14 +73,14 @@ impl AnimationEffect {
             reflector: Reflector::new(),
             window: Dom::from_ref(window),
 
-            // The default values of the timing properties specified here don't matter.
-            // There is no way to construct a AnimationEffect without subsequently initializing them,
-            // even if they're not passed to the constructor.
+            // The initial values of the specification: `OptionalEffectTiming` changes only the
+            // members that it has, so a duration alone keeps all the others.
+            // <https://drafts.csswg.org/web-animations-1/#dictdef-effecttiming>
             specified_timing_properties: DomRefCell::new(SpecifiedTimingProperties {
                 start_delay: Default::default(),
                 end_delay: Default::default(),
-                fill_mode: FillMode::None,
-                iteration_count: Default::default(),
+                fill_mode: FillMode::Auto,
+                iteration_count: 1.,
                 iteration_start: Default::default(),
                 iteration_duration: IterationDurationOrAuto::Auto,
                 playback_direction: PlaybackDirection::Normal,
@@ -88,6 +91,33 @@ impl AnimationEffect {
 
     pub(crate) fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// The timing properties with `auto` resolved, for the calculations of the timing model.
+    pub(crate) fn timing(&self) -> Timing {
+        let specified = self.specified_timing_properties.borrow();
+        Timing {
+            delay: *specified.start_delay,
+            end_delay: *specified.end_delay,
+            fill: match specified.fill_mode {
+                FillMode::Auto => FillMode::None,
+                fill => fill,
+            },
+            iteration_start: *specified.iteration_start,
+            iterations: specified.iteration_count,
+            duration: specified.iteration_duration.computed_value(),
+            direction: specified.playback_direction,
+            easing: specified
+                .easing_function
+                .to_computed_value_without_context(),
+        }
+    }
+
+    fn changed(&self) {
+        // Every effect is a `KeyframeEffect`; it knows which animation has it.
+        if let Some(effect) = self.downcast::<KeyframeEffect>() {
+            effect.changed();
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>
@@ -260,6 +290,19 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
             specified_timing_properties.fill_mode
         };
 
+        let timing = Timing {
+            delay: *specified_timing_properties.start_delay,
+            end_delay: *specified_timing_properties.end_delay,
+            fill: computed_fill_mode,
+            iteration_start: *specified_timing_properties.iteration_start,
+            iterations: specified_timing_properties.iteration_count,
+            duration: computed_duration,
+            direction: specified_timing_properties.playback_direction,
+            easing: specified_timing_properties
+                .easing_function
+                .to_computed_value_without_context(),
+        };
+
         ComputedEffectTiming {
             parent: EffectTiming {
                 delay: specified_timing_properties.start_delay,
@@ -274,9 +317,10 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
                 iterationStart: specified_timing_properties.iteration_start,
                 iterations: specified_timing_properties.iteration_count,
             },
-            // FIXME: These are just placeholder values
-            endTime: None,
-            activeDuration: None,
+            // FIXME: The values that depend on the local time (localTime, progress and
+            // currentIteration) are not filled in: the effect does not know its animation.
+            endTime: Some(timing.end_time()),
+            activeDuration: Some(timing.active_duration()),
             localTime: None,
             progress: None,
             currentIteration: None,
@@ -287,7 +331,9 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
     fn UpdateTiming(&self, timing: &OptionalEffectTiming) -> Fallible<()> {
         // > Updates the specified timing properties of this animation effect by performing the procedure
         // > to update the timing properties of an animation effect passing the timing parameter as input.
-        self.update_the_timing_properties(timing)
+        self.update_the_timing_properties(timing)?;
+        self.changed();
+        Ok(())
     }
 }
 

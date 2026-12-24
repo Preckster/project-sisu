@@ -1,0 +1,31 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Checks 44 to 47: what a request is judged by (#1035)
+
+The table of checks and row F49 are in [the design](../process-broker.md).
+
+**What it was.** Check 43 left four things of a request to the content process's word (F49 (a) to (d)): the headers and the crash report of a load, the address of the page by which the content blocker judges a request, whether the person's act led to a navigation, and whether a preflight is made.
+
+**Refused, or written over.** A load or a navigation with what the engine does not write is refused (check 44), as in check 43. The page's address and the person's act are written over (checks 45 and 46) and nothing is refused for them: an honest page does not always know the first (a frame whose page is in another process does not), and may be a moment late with the second.
+
+**The page of a request.** It is the page of the tab that the request's page is in. A request whose page the constellation does not know yet (an iframe that the process has only just made a number for) has the page that the named tab shows. A request for which the first process knows no page (a service worker's) has none, and the window then goes by the tab's address, as before. A frame whose page is in another process had no page address before and now has one.
+
+**Preflights (check 47).** Looked at first, by reading, what the engine sends for a page without `unsafe_request` or `use_cors_preflight`: `fetch`, `XMLHttpRequest`, `sendBeacon` and `report-to` set the flag. An `EventSource` that connects again (`Last-Event-ID`) and a `report-uri` report (`application/csp-report`, mode `no-cors`) do not, and are let through by name. A media element's `Range` is safelisted. The rest sends no header of its own.
+
+**What this does not close.**
+
+- A taken-over process can send `Last-Event-ID`, or the `report-uri` type with a body of its choice, as far as a page can have the browser send them.
+- A WebSocket's handshake is not looked at by check 47.
+- The `referrer` of a request is still the process's: the pictures of a style sheet name the sheet's address, which may be another site's. The blocker's third-party test goes by it when it is there. The person's switch for a site goes by the page's address.
+- A process that has been taken over names the page and the tab of a request itself. It may name another of its own pages, in another tab, and have the request judged by that tab's page.
+- An address that a page gives its history entry or its fragment reaches the constellation a moment after the page has it. It is of the same origin.
+- `Accept` and `Accept-Language` of a navigation are whatever the process writes, unless the window gave them.
+- The person's act is not used up: a taken-over process may claim it for any number of loads in the five seconds after the person did something to one of its pages.
+
+| Piece changed | Caught by |
+| --- | --- |
+| MUTANTS | MUTANTS |

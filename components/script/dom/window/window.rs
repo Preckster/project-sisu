@@ -2873,6 +2873,11 @@ impl Window {
         self.document_unrooted(cx.no_gc())
             .ensure_safe_to_run_script_or_layout();
 
+        // The values of script animations are part of what layout has to see.
+        if document.script_animations().is_stale() {
+            document.script_animations().apply(cx, &document);
+        }
+
         // Explicitly match, so that a variant addition (unlikely but possible)
         // would break here, and force considering if parents are already laid out
         // or need a flush.
