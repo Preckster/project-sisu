@@ -77,6 +77,7 @@ use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
 use uuid::Uuid;
@@ -557,24 +558,49 @@ impl BodySink {
     }
 }
 
+/// Cancels `stalled` if the process that writes a request body says nothing of it for `limit`.
+/// Each message on the returned sender starts the time again, and dropping the sender ends the
+/// watch. The next chunk is asked for as soon as one has come, so a server that takes the body
+/// slowly does not count against the process.
+fn watch_for_a_stalled_body(limit: Duration, stalled: CancellationToken) -> UnboundedSender<()> {
+    let (came, mut comes) = unbounded_channel();
+    spawn_task(async move {
+        loop {
+            match tokio::time::timeout(limit, comes.recv()).await {
+                Ok(Some(())) => {},
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+        warn!("Nothing more of a request body came for {limit:?}.");
+        stalled.cancel();
+    });
+    came
+}
+
 /// The body of a streamed request. It ends as a whole body only if the sink said that it is
-/// one. A body that ends in any other way, or whose fetch is cancelled first, ends in an error:
+/// one. A body that ends in any other way, or whose fetch is cancelled or whose process stalls
+/// first, ends in an error:
 /// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
 fn streamed_body(
     receiver: UnboundedReceiver<Frame<Bytes>>,
     whole: StdArc<AtomicBool>,
     cancelled: OwnedNotified,
+    stalled: CancellationToken,
     broken_off: StdArc<AtomicBool>,
 ) -> RequestBoxedBody {
     let state = Some((receiver, Box::pin(cancelled)));
     let frames = futures::stream::unfold(state, move |state| {
         let whole = whole.clone();
         let broken_off = broken_off.clone();
+        let stalled = stalled.clone();
         async move {
             let (mut receiver, mut cancelled) = state?;
             tokio::select! {
                 biased;
                 _ = &mut cancelled => {},
+                // The server may have answered already: the fetch's end does not reach hyper.
+                () = stalled.cancelled() => {},
                 frame = receiver.recv() => match frame {
                     Some(frame) => return Some((Ok(frame), Some((receiver, cancelled)))),
                     None if whole.load(Ordering::SeqCst) => return None,
@@ -622,6 +648,7 @@ async fn obtain_response(
     request_id: Option<&Uuid>,
     context: &FetchContext,
     fetch_terminated: UnboundedSender<bool>,
+    stalled: CancellationToken,
 ) -> Result<(HyperResponse<Decoder>, DevtoolsResponse), NetworkError> {
     #[cfg(feature = "devtools")]
     let (destination, pipeline_id, browsing_context_id) = {
@@ -682,6 +709,7 @@ async fn obtain_response(
             unreadable_report,
             sink,
             fetch_terminated,
+            stalled.clone(),
         )?;
 
         #[cfg(not(feature = "devtools"))]
@@ -691,6 +719,7 @@ async fn obtain_response(
             unreadable_report,
             sink,
             fetch_terminated,
+            stalled.clone(),
         )?;
 
         let body = match stream {
@@ -701,6 +730,7 @@ async fn obtain_response(
                     .cancellation_listener
                     .clone()
                     .cancellation_notified(),
+                stalled,
                 broken_off.clone(),
             ),
             BodyStream::Buffered(mut receiver) => {
@@ -931,6 +961,7 @@ fn obtain_response_setup_router_callback(
     unreadable_report: UnreadableReport,
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
+    stalled: CancellationToken,
 ) -> Result<(), NetworkError> {
     let (body_chan, body_port) = ipc::channel().unwrap();
 
@@ -963,7 +994,9 @@ fn obtain_response_setup_router_callback(
         }
     }
 
-    let mut sink = Some(sink);
+    // Watched for as long as the sink is there: a body that is whole or given up does not stall.
+    let limit = Duration::from_secs(pref!(network_request_body_timeout));
+    let mut sink = Some((sink, watch_for_a_stalled_body(limit, stalled)));
 
     // The process writes this channel: what the router keeps of its unfinished messages is
     // counted against it.
@@ -998,7 +1031,7 @@ fn obtain_response_setup_router_callback(
                             "handling request body completion",
                         );
                     }
-                    if let Some(sink) = sink.take() {
+                    if let Some((sink, _)) = sink.take() {
                         sink.close();
                     }
 
@@ -1029,9 +1062,11 @@ fn obtain_response_setup_router_callback(
             // Step 5.1.2.2, transmit chunk over the network,
             // currently implemented by sending the bytes to the fetch worker.
             {
-                let Some(sink) = sink.as_ref() else {
+                let Some((sink, came)) = sink.as_ref() else {
                     return;
                 };
+                // Fails only after the watch has given the body up.
+                let _ = came.send(());
                 sink.transmit_bytes(bytes);
             }
 
@@ -2500,6 +2535,9 @@ async fn http_network_fetch(
                     .clone()
                     .cancellation_notified()
             );
+            // A process that stops writing the body ends the request: what is dropped then
+            // holds a connection and the part of the body that has come.
+            let stalled = CancellationToken::new();
             let road = context.state.road();
             let response_future = obtain_response(
                 fetch_params,
@@ -2509,6 +2547,7 @@ async fn http_network_fetch(
                 Some(&request_id),
                 context,
                 fetch_terminated_sender,
+                stalled.clone(),
             );
 
             // This will only get the headers, the body is read later
@@ -2516,6 +2555,9 @@ async fn http_network_fetch(
                 biased;
                 () = &mut cancelled => {
                     return Response::network_error(NetworkError::LoadCancelled);
+                },
+                () = stalled.cancelled() => {
+                    return Response::network_error(NetworkError::ConnectionFailure);
                 },
                 result = response_future => match result {
                     Ok(wrapped_response) => wrapped_response,
@@ -2529,6 +2571,9 @@ async fn http_network_fetch(
                 biased;
                 () = &mut cancelled => {
                     return Response::network_error(NetworkError::LoadCancelled);
+                },
+                () = stalled.cancelled() => {
+                    return Response::network_error(NetworkError::ConnectionFailure);
                 },
                 streamed = fetch_terminated_receiver.recv() => streamed,
             };

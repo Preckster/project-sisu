@@ -52,6 +52,7 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod webrtc_proxy;
 }
