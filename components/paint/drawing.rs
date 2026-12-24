@@ -45,6 +45,11 @@ impl DrawingWatch {
         self.ended.load(Ordering::SeqCst)
     }
 
+    /// Wakes the embedder's event loop.
+    pub(crate) fn wake(&self) {
+        self.waker.wake();
+    }
+
     fn end(&self) {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.waker.wake();

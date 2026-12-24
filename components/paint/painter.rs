@@ -400,7 +400,8 @@ impl Painter {
 
     pub(crate) fn needs_repaint(&self) -> bool {
         let repaint_reason = self.needs_repaint.get();
-        if repaint_reason.is_empty() {
+        // After the end nothing is drawn, so the embedder is not told of new frames (#968).
+        if repaint_reason.is_empty() || self.drawing.has_ended() {
             return false;
         }
 
@@ -1398,17 +1399,9 @@ impl Painter {
     }
 
     pub(crate) fn remove_fonts(&mut self, keys: Vec<FontKey>, instance_keys: Vec<FontInstanceKey>) {
-        let mut transaction = Transaction::new();
-
-        for instance in instance_keys.into_iter() {
-            transaction.delete_font_instance(instance);
+        if let Some(transaction) = self.fonts.remove(keys, instance_keys) {
+            self.send_transaction(transaction);
         }
-        for key in keys.into_iter() {
-            self.fonts.delete(key);
-            transaction.delete_font(key);
-        }
-
-        self.send_transaction(transaction);
     }
 
     pub(crate) fn set_viewport_description(
@@ -1629,6 +1622,8 @@ impl Painter {
     ) {
         if self.drawing.has_ended() {
             self.screenshot_taker.fail_new_request(callback);
+            // Nothing else may happen for a long time, and the callback waits for a turn.
+            self.drawing.wake();
             return;
         }
 

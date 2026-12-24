@@ -12,8 +12,11 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use embedder_traits::EventLoopWaker;
 use servo::{ScreenshotCaptureError, ServoDelegate, ServoError, WebViewBuilder};
 use url::Url;
 
@@ -35,9 +38,24 @@ impl ServoDelegate for Told {
     }
 }
 
+#[derive(Clone, Default)]
+struct Wakes(Arc<AtomicUsize>);
+
+impl EventLoopWaker for Wakes {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn test_a_drawing_thread_that_ends_is_noticed() {
-    let servo_test = ServoTest::new();
+    let wakes = Wakes::default();
+    let waker = Box::new(wakes.clone());
+    let servo_test = ServoTest::new_with_builder(|builder| builder.event_loop_waker(waker));
     let told = Rc::new(Told::default());
     servo_test.servo().set_delegate(told.clone());
     let delegate = Rc::new(WebViewDelegateImpl::default());
@@ -78,7 +96,12 @@ fn test_a_drawing_thread_that_ends_is_noticed() {
     );
 
     // One that is asked for afterwards.
+    wakes.0.store(0, Ordering::SeqCst);
     let later = take();
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "the event loop was not woken"
+    );
     let asked = Instant::now();
     servo_test.spin(|| later.borrow().is_none() && asked.elapsed() < NOTICED_WITHIN);
     assert_eq!(
@@ -87,8 +110,15 @@ fn test_a_drawing_thread_that_ends_is_noticed() {
     );
 
     // What else the embedder does goes on: none of it reaches WebRender.
+    delegate.new_frames.set(0);
     webview.resize(dpi::PhysicalSize::new(300, 300));
     webview.paint();
-    servo_test.spin(|| asked.elapsed() < Duration::from_millis(200));
+    let resized = Instant::now();
+    servo_test.spin(|| resized.elapsed() < Duration::from_millis(200));
+    assert!(
+        delegate.new_frames.get() <= 1,
+        "told of {} frames that are not drawn",
+        delegate.new_frames.get()
+    );
     assert_eq!(told.0.get(), 1, "told once");
 }

@@ -21,6 +21,11 @@ pub(crate) struct KnownFonts {
     /// WebRender forgets a deleted font later, in its own thread, and until then ignores an
     /// addition under the same key. So a key is not used a second time.
     deleted: FxHashSet<FontKey>,
+    /// The instances that WebRender has been given. It takes a deletion of a key that it does
+    /// not hold for one of its own keys of that number, which may be another page's.
+    instances: FxHashSet<FontInstanceKey>,
+    /// Not used a second time either, for the same reason as a font's key.
+    deleted_instances: FxHashSet<FontInstanceKey>,
 }
 
 impl KnownFonts {
@@ -38,15 +43,36 @@ impl KnownFonts {
         Some(transaction_adding_font(font))
     }
 
-    pub(crate) fn delete(&mut self, key: FontKey) {
-        if self.added.remove(&key) {
-            self.deleted.insert(key);
+    /// The transaction that deletes those of the fonts and instances that WebRender holds, or
+    /// `None` if it holds none of them.
+    pub(crate) fn remove(
+        &mut self,
+        keys: Vec<FontKey>,
+        instance_keys: Vec<FontInstanceKey>,
+    ) -> Option<Transaction> {
+        let mut transaction = Transaction::new();
+        let mut holds_any = false;
+        for instance in instance_keys {
+            if self.instances.remove(&instance) {
+                self.deleted_instances.insert(instance);
+                transaction.delete_font_instance(instance);
+                holds_any = true;
+            }
         }
+        for key in keys {
+            if self.added.remove(&key) {
+                self.deleted.insert(key);
+                transaction.delete_font(key);
+                holds_any = true;
+            }
+        }
+        holds_any.then_some(transaction)
     }
 
-    /// The transaction that adds an instance of `font`, or `None` if WebRender has no such font.
+    /// The transaction that adds an instance of `font`, or `None` if WebRender has no such font
+    /// or the instance's key has been deleted.
     pub(crate) fn add_instance(
-        &self,
+        &mut self,
         instance: FontInstanceKey,
         font: FontKey,
         size: f32,
@@ -58,6 +84,11 @@ impl KnownFonts {
             warn!("Left out an instance of a font: there is no font {font:?}.");
             return None;
         }
+        if self.deleted_instances.contains(&instance) {
+            warn!("Left out a font instance: the key {instance:?} was deleted before.");
+            return None;
+        }
+        self.instances.insert(instance);
         let mut transaction = Transaction::new();
         transaction.add_font_instance(
             instance,
@@ -96,10 +127,10 @@ mod tests {
     use dpi::PhysicalSize;
     use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
     use webrender::{RenderApi, SceneBuilderHooks};
-    use webrender_api::units::{DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize};
+    use webrender_api::units::{DeviceIntRect, DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize};
     use webrender_api::{
         ColorF, CommonItemProperties, DocumentId, Epoch, FontInstanceKey, FontKey, FramePublishId,
-        FrameReadyParams, GlyphInstance, PipelineId, RenderNotifier, RenderReasons,
+        FrameReadyParams, GlyphInstance, IdNamespace, PipelineId, RenderNotifier, RenderReasons,
         SpaceAndClipInfo, SpatialId,
     };
 
@@ -246,7 +277,7 @@ mod tests {
         let raw = || AddFont::Raw(font, Arc::new(FONT.to_vec()), 0);
 
         let mut fonts = KnownFonts::default();
-        let add_instance = |fonts: &KnownFonts, api: &mut RenderApi| {
+        let add_instance = |fonts: &mut KnownFonts, api: &mut RenderApi| {
             let transaction = fonts.add_instance(
                 instance,
                 font,
@@ -263,30 +294,128 @@ mod tests {
             added
         };
 
-        assert!(!add_instance(&fonts, &mut api), "before the font");
+        assert!(!add_instance(&mut fonts, &mut api), "before the font");
         api.send_transaction(document, fonts.add(raw()).expect("a new font"));
-        assert!(add_instance(&fonts, &mut api), "with the font");
+        assert!(add_instance(&mut fonts, &mut api), "with the font");
 
-        let mut transaction = Transaction::new();
-        transaction.delete_font_instance(instance);
-        transaction.delete_font(font);
-        api.send_transaction(document, transaction);
-        fonts.delete(font);
+        let deletion = fonts.remove(vec![font], vec![instance]);
+        api.send_transaction(document, deletion.expect("both are held"));
         assert!(
-            !add_instance(&fonts, &mut api),
+            fonts.remove(vec![font], vec![instance]).is_none(),
+            "deleted once"
+        );
+        assert!(
+            !add_instance(&mut fonts, &mut api),
             "after the font was deleted"
         );
         assert!(fonts.add(raw()).is_none(), "a key is not used again");
         assert!(
-            !add_instance(&fonts, &mut api),
+            !add_instance(&mut fonts, &mut api),
             "after the key was named again"
         );
+
+        // Nor is the instance's key used again, with another font.
+        let other = FontKey::new(api.get_namespace_id(), 3);
+        let added = fonts.add(AddFont::Raw(other, Arc::new(FONT.to_vec()), 0));
+        api.send_transaction(document, added.expect("a new font"));
+        let again = fonts.add_instance(
+            instance,
+            other,
+            32.0,
+            Default::default(),
+            Default::default(),
+            Vec::new(),
+        );
+        assert!(again.is_none(), "an instance key is not used again");
 
         // WebRender still draws.
         send_text(&mut api, document, instance);
         frames
             .recv_timeout(Duration::from_secs(30))
             .expect("no frame was reported ready");
+
+        api.shut_down(true);
+        renderer.deinit();
+    }
+
+    #[test]
+    fn a_deletion_of_what_was_never_added_deletes_nothing() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
+            .expect("no software rendering context");
+        context
+            .make_current()
+            .expect("cannot make the context current");
+        let (frame_sender, frames) = channel();
+        // As the painter makes it: one namespace for the client's keys and the shared ones.
+        let namespace = IdNamespace(1);
+        let (mut renderer, sender) = webrender::create_webrender_instance(
+            context.gleam_gl_api(),
+            Box::new(FrameReady(frame_sender)),
+            webrender::WebRenderOptions {
+                namespace_alloc_by_client: true,
+                shared_font_namespace: Some(namespace),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("Unable to initialize WebRender.");
+        let mut api = sender.create_api_by_client(namespace);
+        let document = api.add_document(DeviceIntSize::new(64, 64));
+        // WebRender numbers its shared keys from 1, so the page's keys are not 1.
+        let font = FontKey::new(namespace, 7);
+        let instance = FontInstanceKey::new(namespace, 7);
+
+        let mut fonts = KnownFonts::default();
+        let added = fonts.add(AddFont::Raw(font, Arc::new(FONT.to_vec()), 0));
+        api.send_transaction(document, added.expect("a new font"));
+        let added = fonts.add_instance(
+            instance,
+            font,
+            32.0,
+            Default::default(),
+            Default::default(),
+            Vec::new(),
+        );
+        api.send_transaction(document, added.expect("an instance of it"));
+
+        // Sends the text, draws the frame and counts the black pixels of it.
+        let mut draw = |api: &mut RenderApi| {
+            send_text(api, document, instance);
+            frames
+                .recv_timeout(Duration::from_secs(30))
+                .expect("no frame was reported ready");
+            renderer.update();
+            renderer
+                .render(DeviceIntSize::new(64, 64), 0)
+                .expect("the frame was not drawn");
+            let image = context
+                .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(64, 64)))
+                .expect("no picture");
+            image
+                .pixels()
+                .filter(|pixel| pixel.0 == [0, 0, 0, 255])
+                .count()
+        };
+        // The glyph is a square of the font's size, on a light ground.
+        let square = 500..2000;
+        assert!(square.contains(&draw(&mut api)), "before the deletions");
+
+        let deletion = fonts.remove(
+            vec![FontKey::new(namespace, 1)],
+            vec![FontInstanceKey::new(namespace, 1)],
+        );
+        let sent_nothing = deletion.is_none();
+        if let Some(deletion) = deletion {
+            api.send_transaction(document, deletion);
+        }
+        // The rasterizer forgets a font only at the end of the next frame.
+        for frame in 1..=2 {
+            assert!(
+                square.contains(&draw(&mut api)),
+                "frame {frame} after the deletions"
+            );
+        }
+        assert!(sent_nothing, "no deletion is sent");
 
         api.shut_down(true);
         renderer.deinit();
