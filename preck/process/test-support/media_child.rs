@@ -795,9 +795,20 @@ mod linux {
 
         let mut report = Report(Vec::new());
         state(&mut report);
+        sound(&mut report);
         files(&mut report, &tries.directory);
         programs_and_the_rest(&mut report, &tries, &before);
         tries.reply.send(report.0).expect("the test is still there");
+    }
+
+    /// Write into the sound's pipe, if the lockdown kept one.
+    fn sound(report: &mut Report) {
+        let Some(pipe) = preck_process::media_sound_pipe() else {
+            report.0.push("sound pipe: none".to_owned());
+            return;
+        };
+        let written = io::Write::write_all(&mut std::fs::File::from(pipe), b"sound");
+        report.add("sound pipe", written);
     }
 
     /// The capabilities that are left, and what one of them would do.

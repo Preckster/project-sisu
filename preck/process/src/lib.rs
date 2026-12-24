@@ -129,7 +129,7 @@ pub use crate::lockdown_log::LogCalls;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
+pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only, media_sound_pipe};
 pub use crate::output::drain_child_output;
 pub use crate::process::{ChildProcess, EndWatch};
 #[cfg(windows)]

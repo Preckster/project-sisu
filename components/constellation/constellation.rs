@@ -1536,11 +1536,9 @@ where
                     .find(|live| Some(live.id()) == event_loop)
                     .and_then(|live| live.process_record().cloned());
                 match (event_loop, record, &self.media_process) {
-                    (Some(event_loop), Some(record), Some(setup)) => {
-                        let registry = setup.registry.clone();
-                        self.media_processes
-                            .start(event_loop, number, record, registry, reply)
-                    },
+                    (Some(event_loop), Some(record), Some(setup)) => self
+                        .media_processes
+                        .start(event_loop, number, record, setup, reply),
                     // The content process is gone meanwhile.
                     _ => {
                         let _ = reply.send(None);

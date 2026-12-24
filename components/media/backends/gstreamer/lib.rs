@@ -14,6 +14,8 @@ mod media_stream_source;
 pub mod player;
 mod registry_scanner;
 mod render;
+#[cfg(target_os = "linux")]
+mod sound;
 mod source;
 pub mod webrtc;
 
@@ -48,13 +50,28 @@ use servo_media_streams::{MediaOutput, MediaSocket, MediaStreamType};
 use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
 use servo_media_webrtc::{WebRtcBackend, WebRtcController, WebRtcSignaller};
 
+#[cfg(target_os = "linux")]
+pub use crate::sound::{OutputDevice, set_sound_output};
+
 static BACKEND_BASE_TIME: LazyLock<gstreamer::ClockTime> =
     LazyLock::new(|| gstreamer::SystemClock::obtain().time());
 
 static BACKEND_THREAD: OnceLock<bool> = OnceLock::new();
 
-/// Set in a media process (issue #460): it is locked down, so it looks for no device, drops the
-/// sound and writes no file.
+/// The audio sink of one player in a media process: into the pipe to the first process.
+pub(crate) fn media_process_sink() -> Option<gstreamer::Element> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::sound::sink()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Set in a media process (issue #460): it is locked down, so it looks for no device, sends the
+/// sound to the first process and writes no file.
 static MEDIA_PROCESS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn in_media_process() -> bool {
@@ -78,9 +95,12 @@ pub fn load_for_media_process() -> Result<(), String> {
 pub fn type_table_without_loading() -> Result<(Vec<String>, Vec<String>), String> {
     gstreamer::init().map_err(|error| error.to_string())?;
     // A media process has no device plug-in, so their decoders are not in the table.
-    allowed_plugins::remove_devices();
+    let devices = allowed_plugins::remove_devices();
     allowed_plugins::remove_all_others_without_loading();
-    Ok(registry_scanner::GSTREAMER_REGISTRY_SCANNER.supported_types())
+    let types = registry_scanner::GSTREAMER_REGISTRY_SCANNER.supported_types();
+    // This process plays the sound of the media processes, so it needs them after all.
+    devices.put_back();
+    Ok(types)
 }
 
 pub type WeakMediaInstance = Weak<Mutex<dyn MediaInstance>>;

@@ -1654,7 +1654,7 @@ In the media process: the player's `appsink` gives a buffer in BGRA8 (the `video
 
 #### The sound
 
-Designed with step 2 (#460); nothing of it is built yet. The media process has no socket, so it cannot reach the sound server itself (decided on #460 after the review of the lockdown).
+Designed with step 2 (#460) and built in step 2b, on Linux ([what was built](#what-was-built-for-the-sound-460)). The media process has no socket, so it cannot reach the sound server itself (decided on #460 after the review of the lockdown).
 
 | Question | Answer |
 | --- | --- |
@@ -1671,7 +1671,25 @@ Designed with step 2 (#460); nothing of it is built yet. The media process has n
 | Mute | A media process that was taken over ignores mute and volume, and autoplay is decided in the content process. So the first process applies the web view's mute itself, by discarding what it reads. |
 | Where the samples go | Only to a sink of this one raw format, so nothing in the first process looks for the format of what it was given. |
 
-Built with the sound in step 2b: the clock in the media process, the pipe in the start of the process (a row for check 19, section 8.5), and tests that a flood neither blocks the first process nor grows its memory, that samples written in pieces (3 bytes, then the rest) arrive unchanged, that a writer that stops gives silence, and that a muted web view stays silent while the media process writes samples at full scale.
+##### What was built for the sound (#460)
+
+The pipe, both ends of it and its tests are `preck/media/src/sound.rs` and `preck/media/tests/sound.rs`; the sink of a player in the media process and the device of the first process are `components/media/backends/gstreamer/sound.rs`. The lockdown of the media process needs no system call that it did not have: it keeps one more descriptor (`MediaLockdown::sound`), and writes to it and asks `FIONREAD` of it. Where the build settles what the table leaves open:
+
+- **The sink** of each player is a `GstAudioSink` of the engine's own. Its clock is what `GstAudioBaseSink` makes of the samples written less those on their way: the player's queue (at most 40 ms), what the mixer holds, and what is in the pipe.
+- **The mixer** takes from every player that has samples as many as each of them can give, at most one period. A paused player holds up no other.
+- **The device** is `autoaudiosink` with a buffer of 80 ms (the preference `media_process_audio_sink` names another element). The fake sink that `autoaudiosink` takes on a computer without a device counts as no device.
+- **The first process's thread** reads once for each period and never waits in a read. Without a device it paces itself at 48,000 samples a second, and looks for one every second. A device that fails, or takes nothing for 2 s, is closed and looked for again. After 2 s without a byte the device is closed and the thread sleeps until one comes. A sound server that moves the default output takes the stream along by itself.
+- **Measured: the longest read under a flood.** A writer that writes without end, 200 reads: under 100 ms is what the test requires, and it prints the time (`a_flood_neither_blocks_the_reader_nor_grows_its_memory`).
+- **Measured: picture and sound.** The latency of the device does **not** reach the media process's clock: nothing goes from the first process to the media process. With a device of 200 ms latency the sound is heard 200 ms and at most one period after the clock, and with it the picture, has passed it (`the_offset_with_a_device_of_200_ms_latency`, a pretended device). With the 80 ms of `autoaudiosink` the offset is that buffer and what the sound server and the hardware add; that was not measured on a device.
+- **Mute.** The first process can silence a stream (`Reader::muted`), and a test shows it. The browser has no mute of a web view yet, so nothing sets it. The mute and volume of an element are applied in the media process.
+
+Still missing before `media_process_enabled` can be on by default:
+
+- Windows and macOS have no lockdown of a media process, so none is started there.
+- `decodeAudioData`, `AudioContext` and `MediaElementAudioSourceNode` (step 3) are still the dummy backend's in a locked-down content process.
+- The offset between picture and sound above, and a check by ear on a computer with a device.
+- The release-build measurement and the 140 media tests of section 8.7, the pixel check, and the idle measurement with the real player.
+- The list of system calls was not measured with `strace`.
 
 #### What step 2a built (#460)
 
@@ -1689,7 +1707,7 @@ The crate `preck-media` (`preck/media/`): the messages, `RemoteBackend` and `Rem
 
 **What starts a media process** (off by default: the preference `media_process_enabled`, and only with several processes, `--sandbox` and Linux). The first process runs the library's scanner when it starts, makes the table of `canPlayType` from the registry without loading a plug-in into itself, and gives the table to each content process. At the first player the content process asks (`MediaProcessRequest`, check 19). The first process makes the channel, gives one end to each side, keeps neither, and ends the media process when its content process reports it or is gone, and collects one that ended by itself.
 
-The media process reads the registry and loads every plug-in that it may use **before** it locks itself down, so the list of section 8.3 needs no library of theirs. It has no plug-in that opens a device; the sound of a clip is dropped at the clock's pace (`fakesink`) until the pipe of [The sound](#the-sound) is built, and no download buffer is written. A shared worker manager and a service worker are given no media process. `test_media_process` (`components/servo/tests/multiprocess.rs`) plays a clip from end to end this way.
+The media process reads the registry and loads every plug-in that it may use **before** it locks itself down, so the list of section 8.3 needs no library of theirs. It has no plug-in that opens a device; the sound of its players goes through the pipe of [The sound](#the-sound) to the first process, and no download buffer is written. A shared worker manager and a service worker are given no media process. `test_media_process` (`components/servo/tests/multiprocess.rs`) plays a clip from end to end this way.
 
 ### 8.5 What the broker adds
 
@@ -1699,6 +1717,7 @@ The first process already knows which processes exist and what each holds (the r
 | --- | --- |
 | A content process may ask for **one** media process at a time, for itself, on a channel of its own (`MediaProcessRequest`, not `ScriptToConstellationMessage`: the request belongs to the process and not to one page). It is given another only after the last has ended, and at most 6 in a minute. A report that its media process is lost counts only if it has one. | A request that is not allowed is refused and answered with no channel (the element then gets its prompt error). The record holds the number of the media process that was started for it. The rule is in `preck/broker/src/media.rs`; the constellation starts and ends the process (`components/constellation/media_processes.rs`). |
 | The channel that the content process gets is the one end of a pair that the first process made for it and for **its** media process. | The content process cannot name another process's media process. |
+| The one way from a media process to the first process is the pipe of the sound, made for it by the first process. The media process alone has the writing end. | The first process's copy goes with the launcher of the start, so the pipe ends with the media process; nothing on it is read as a message ([The sound](#the-sound)). |
 | A media process has **no gate**: it is given no channel to the network, storage, the constellation, painting or the embedder. | That nothing is there to check is the point. A test starts a media-kind child and shows that it cannot be given one: `ChildKind::Media` is not admitted by `admit_script_to_constellation` or `admit_worker`. |
 | The first process ends the media process with its content process, and kills it when that process reports that it does not answer a ping. | Both are the first process's, as for workers (section 5.9). |
 

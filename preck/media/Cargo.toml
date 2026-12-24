@@ -40,8 +40,8 @@ servo-media-traits = { workspace = true }
 [dev-dependencies]
 servo-media-dummy = { workspace = true }
 
-# The test that sends a frame as a media process that has been taken over would.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The pipe of the sound.
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
 
 [lints]

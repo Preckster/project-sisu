@@ -139,11 +139,39 @@ const DEVICE_PLUGINS: &[&str] = &[
     "video4linux2",
 ];
 
-pub(crate) fn remove_devices() {
+pub(crate) fn remove_devices() -> Removed {
     let registry = gstreamer::Registry::get();
+    let mut removed = Removed::default();
     for plugin in registry.plugins() {
-        if DEVICE_PLUGINS.contains(&plugin.plugin_name().as_str()) {
+        let name = plugin.plugin_name();
+        if DEVICE_PLUGINS.contains(&name.as_str()) {
+            removed.features.extend(registry.features_by_plugin(&name));
             registry.remove_plugin(&plugin);
+            removed.plugins.push(plugin);
+        }
+    }
+    removed
+}
+
+/// What [`remove_devices`] took out of the registry.
+#[derive(Default)]
+pub(crate) struct Removed {
+    plugins: Vec<gstreamer::Plugin>,
+    features: Vec<gstreamer::PluginFeature>,
+}
+
+impl Removed {
+    pub(crate) fn put_back(self) {
+        let registry = gstreamer::Registry::get();
+        for plugin in self.plugins {
+            if let Err(error) = registry.add_plugin(&plugin) {
+                log::warn!("A plug-in of a device could not be put back: {error}");
+            }
+        }
+        for feature in self.features {
+            if let Err(error) = registry.add_feature(&feature) {
+                log::warn!("An element of a device could not be put back: {error}");
+            }
         }
     }
 }

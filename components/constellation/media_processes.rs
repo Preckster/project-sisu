@@ -11,6 +11,8 @@
 //! has ended by the process itself (a pidfd).
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{io, thread};
@@ -36,7 +38,15 @@ pub struct MediaProcessSetup {
     pub types: TypeTable,
     /// The media library's registry. A media process reads it and never writes it.
     pub registry: PathBuf,
+    /// Opens the device that the sound of a media process is played on.
+    #[cfg(target_os = "linux")]
+    pub sound_device: OpenSoundDevice,
 }
+
+/// Opens a sound device; an error if the computer has none.
+#[cfg(target_os = "linux")]
+pub type OpenSoundDevice =
+    Arc<dyn Fn() -> Result<Box<dyn preck_media::sound::Device>, String> + Send + Sync>;
 
 /// What a new content process is given, so that it can have a media process.
 #[derive(Deserialize, Serialize)]
@@ -68,9 +78,11 @@ impl MediaProcesses {
         event_loop: ScriptEventLoopId,
         number: u64,
         record: Arc<ProcessRecord>,
-        registry: PathBuf,
+        setup: &MediaProcessSetup,
         reply: GenericSender<preck_media::MediaChannels>,
     ) {
+        let registry = setup.registry.clone();
+        let sound = SoundOfAProcess::new(setup);
         let (end, ended) = unbounded();
         self.0.insert(event_loop, end);
         let failed_reply = reply.clone();
@@ -84,7 +96,7 @@ impl MediaProcesses {
                     record.media_ended(number);
                     let _ = reply.send(None);
                 };
-                run(registry, reply, ended, failed);
+                run(registry, sound, reply, ended, failed);
                 record.media_ended(number);
             });
         if let Err(error) = spawned {
@@ -99,8 +111,38 @@ impl MediaProcesses {
     }
 }
 
+/// What the sound of one media process is played with.
+struct SoundOfAProcess {
+    #[cfg(target_os = "linux")]
+    device: OpenSoundDevice,
+}
+
+impl SoundOfAProcess {
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
+    fn new(setup: &MediaProcessSetup) -> SoundOfAProcess {
+        SoundOfAProcess {
+            #[cfg(target_os = "linux")]
+            device: setup.sound_device.clone(),
+        }
+    }
+}
+
+/// Plays what comes through the pipe, on a thread of its own, until the media process is gone
+/// and the pipe is empty.
+#[cfg(target_os = "linux")]
+fn play_on_own_thread(read_end: OwnedFd, open: OpenSoundDevice) {
+    let reader = preck_media::sound::Reader::new(read_end);
+    let spawned = thread::Builder::new()
+        .name("MediaSound".to_owned())
+        .spawn(move || preck_media::sound::play(reader, move || open()));
+    if let Err(error) = spawned {
+        warn!("No thread to play the sound of a media process with: {error}");
+    }
+}
+
 fn run(
     registry: PathBuf,
+    sound: SoundOfAProcess,
     reply: GenericSender<preck_media::MediaChannels>,
     ended: Receiver<()>,
     failed: impl Fn(&GenericSender<preck_media::MediaChannels>),
@@ -122,14 +164,29 @@ fn run(
         return;
     };
 
-    let launcher = Launcher::new()
+    // The pipe of the sound: the writing end is the media process's alone (check 19).
+    #[cfg(target_os = "linux")]
+    let (lockdown, read_end) = match preck_media::sound::pipe() {
+        Ok((read_end, write_end)) => (media_lockdown(registry, write_end), read_end),
+        Err(error) => {
+            warn!("No pipe for the sound of a media process: {error}");
+            failed(&reply);
+            return;
+        },
+    };
+    #[cfg(not(target_os = "linux"))]
+    let lockdown = media_lockdown(registry);
+    // The launcher is dropped at the end of this statement, and with it the first process's copy
+    // of the writing end: the pipe ends when the media process does.
+    let spawned = Launcher::new()
         .program(opts::get().content_process_program.clone())
-        .lockdown(media_lockdown(registry));
-    let mut process = match launcher.spawn(
-        ChildKind::Media,
-        Confinement::LockedDown,
-        UnprivilegedContent::Media(content),
-    ) {
+        .lockdown(lockdown)
+        .spawn(
+            ChildKind::Media,
+            Confinement::LockedDown,
+            UnprivilegedContent::Media(content),
+        );
+    let mut process = match spawned {
         Ok(process) => process,
         Err(error) => {
             warn!("{error}");
@@ -137,6 +194,10 @@ fn run(
             return;
         },
     };
+    #[cfg(target_os = "linux")]
+    play_on_own_thread(read_end, sound.device);
+    #[cfg(not(target_os = "linux"))]
+    let SoundOfAProcess {} = sound;
 
     // Before anything can collect the process, so that the number is still its own.
     let gone = match process.end_watch().and_then(watch_on_own_thread) {
@@ -175,17 +236,24 @@ fn watch_on_own_thread(end: EndWatch) -> io::Result<Receiver<()>> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn media_lockdown(registry: PathBuf) -> Option<Arc<dyn Lockdown>> {
+fn media_lockdown(registry: PathBuf, sound: OwnedFd) -> Option<Arc<dyn Lockdown>> {
     Some(Arc::new(
-        preck_process::MediaLockdown::new().registry(registry),
+        preck_process::MediaLockdown::new()
+            .registry(registry)
+            .sound(sound),
     ))
 }
 
 /// Only Linux has the lockdown of a media process; without it none is started.
-#[cfg(not(all(
+#[cfg(all(
     target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+fn media_lockdown(_registry: PathBuf, _sound: OwnedFd) -> Option<Arc<dyn Lockdown>> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
 fn media_lockdown(_registry: PathBuf) -> Option<Arc<dyn Lockdown>> {
     None
 }

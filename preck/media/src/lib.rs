@@ -10,6 +10,8 @@
 //! * [`RemoteBackend`] is the media backend of a content process. Its players send messages and
 //!   answer script's questions from what they keep, without waiting.
 //! * [`serve`] is the media process's end. It drives the players of any [`servo_media::Backend`].
+//! * `sound` (Linux) is the pipe that the media process's sound goes through to the first
+//!   process.
 //!
 //! Neither end trusts the other: every message is checked by the end that receives it
 //! ([`rules`]). A message that fails is refused, logged and counted ([`Refusals`]), and its player
@@ -22,6 +24,8 @@ mod proxy;
 mod request;
 pub mod rules;
 mod server;
+#[cfg(target_os = "linux")]
+pub mod sound;
 
 pub use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia, TypeTable};
 pub use crate::proxy::{Channels, RemoteBackend, Starter, Timeouts};
