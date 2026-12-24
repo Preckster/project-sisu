@@ -2201,19 +2201,22 @@ fn test_stop_as_the_answer_arrives_leaves_the_page_shown_complete() {
         let path = format!("/b{round}");
         webview.load(slow.url(&path));
         slow.wait_for_requests(&servo_test, &path, 1);
-        let done = Rc::new(Cell::new(false));
+        // Whether the script has ended, and if so whether it ran without an error.
+        let done = Rc::new(Cell::new(None));
         let set_done = done.clone();
+        // In a block: the window is the same in every round, and a `const` would be global.
         webview.evaluate_javascript(
-            "const end = Date.now() + 1000; while (Date.now() < end) {}",
-            move |_| set_done.set(true),
+            "{ const end = Date.now() + 1000; while (Date.now() < end) {} }",
+            move |result| set_done.set(Some(result.is_ok())),
         );
         spin_for_time(Duration::from_millis(300));
         slow.answer(&path, "<!DOCTYPE html><title>b</title>");
         spin_for_time(Duration::from_millis(300));
-        assert!(!done.get(), "the page was to be busy still");
+        assert_eq!(done.get(), None, "the page was to be busy still");
         webview.stop();
 
-        spin_for(&servo_test, "the busy script", || done.get());
+        spin_for(&servo_test, "the busy script", || done.get().is_some());
+        assert_eq!(done.get(), Some(true), "round {round}");
         spin_for_time(Duration::from_millis(500));
         assert_eq!(webview.load_status(), LoadStatus::Complete, "round {round}");
         assert_eq!(webview.url(), Some(first.clone()), "round {round}");
