@@ -365,9 +365,10 @@ fn list<'a, M: Clone + 'a>(
                 let Some(label) = label_of(group) else {
                     continue;
                 };
+                let keyboard = tabs.label_keyboard == Some(group);
                 (
                     Key::Label(group),
-                    group_view::label(paint, label, tabs.label_keyboard == Some(group)),
+                    group_view::label(paint, label, keyboard, tabs.hints),
                 )
             },
             Entry::Tab { index, group } => {

@@ -48,3 +48,5 @@ The window is drawn by the graphics card where there is one, else by the process
 ## Not moved
 
 The caption buttons' own menu and tooltips (the system's and the toolkit's), the sidebar as rows in a narrow window, the pages of the window itself, and scrolling, which is a matter of its own.
+
+The menu of a group opens and closes at once for now.

@@ -11,6 +11,7 @@ use iced::widget::{center, column};
 use super::motion::{Layer, Way, layered};
 use super::*;
 use crate::animate::Origin;
+use crate::group_row::Hit;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::resting_view::RestingText;
@@ -60,7 +61,11 @@ impl App {
         let tab_menu = state
             .tab_menu
             .as_ref()
-            .and_then(|menu| self.tab_menu_layer(menu, state.focus, Way::Coming));
+            .and_then(|menu| self.tab_menu_layer(menu, state.focus, Way::Coming))
+            .or_else(|| {
+                let menu = state.group_menu.as_ref()?;
+                Some(self.group_menu_layer(menu, state.focus))
+            });
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
@@ -686,23 +691,7 @@ impl App {
         focus: Focus,
         way: Way,
     ) -> Option<Element<'a, Message>> {
-        let edge = self.window_edge();
-        let margin = look::GAP + edge;
-        let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
-        let place = self.tabs.place_of(menu.tab)?;
-        let left = self
-            .strip_now()
-            .items
-            .iter()
-            .find(|placed| {
-                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
-            })
-            .map_or(0.0, |placed| placed.x - self.tab_scroll);
-        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
-        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
-        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
-            .on_press(Message::CloseTabMenu)
-            .on_right_press(Message::CloseTabMenu);
+        let at = Hit::Tab(self.tabs.place_of(menu.tab)?);
         let card = crate::tab_menu_view::menu(
             self.paint,
             menu,
@@ -710,33 +699,89 @@ impl App {
                 Focus::TabMenu(stop) => stop,
                 _ => None,
             },
-            width,
+            self.tab_menu_width(),
             Message::TabMenuPressed,
             Message::InMenu,
         );
-        let card = container(self.moving(
+        let card = self.moving(
             card,
             way,
             Origin::Above,
             Surface::TabMenu(menu.clone()).kind(),
             motion::COME,
             motion::GO,
-        ))
-        .padding(iced::Padding {
+        );
+        Some(self.below_the_row(at, card, way))
+    }
+
+    /// The menu of a group, where its label is. It opens and closes at once.
+    fn group_menu_layer<'a>(
+        &self,
+        menu: &crate::group_menu::GroupMenu,
+        focus: Focus,
+    ) -> Element<'a, Message> {
+        let card = crate::group_menu_view::menu(
+            self.paint,
+            menu,
+            match focus {
+                Focus::GroupMenu(stop) => stop,
+                _ => None,
+            },
+            self.tab_menu_width(),
+            self.pixel_scale(),
+            crate::group_menu_view::Handlers {
+                press: Message::GroupMenuPressed,
+                named: Message::GroupNamed,
+                inside: Message::InMenu,
+            },
+        );
+        self.below_the_row(Hit::Label(menu.group), card, Way::Coming)
+    }
+
+    /// How wide the menu of a tab or of a group is.
+    fn tab_menu_width(&self) -> f32 {
+        let margin = look::GAP + self.window_edge();
+        crate::menu::width(look::MENU_WIDTH, self.window_width, margin)
+    }
+
+    /// `card` below the row of tabs, where the tab or label `at` is. While it is open, not
+    /// while it is going, a press outside it closes it.
+    fn below_the_row<'a>(
+        &self,
+        at: Hit,
+        card: Element<'a, Message>,
+        way: Way,
+    ) -> Element<'a, Message> {
+        let edge = self.window_edge();
+        let margin = look::GAP + edge;
+        let width = self.tab_menu_width();
+        let left = self
+            .strip_now()
+            .items
+            .iter()
+            .find(|placed| match placed.entry {
+                group_row::Entry::Tab { index, .. } => at == Hit::Tab(index),
+                group_row::Entry::Label { group, .. } => at == Hit::Label(group),
+            })
+            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
+        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
+            .on_press(Message::CloseTabMenu)
+            .on_right_press(Message::CloseTabMenu);
+        let card = container(card).padding(iced::Padding {
             top: below,
             left,
             bottom: margin,
             right: 0.0,
         });
         let outside = matches!(way, Way::Coming).then_some(Element::from(outside));
-        Some(
-            Stack::new()
-                .extend(outside)
-                .push(card)
-                .width(Fill)
-                .height(Fill)
-                .into(),
-        )
+        Stack::new()
+            .extend(outside)
+            .push(card)
+            .width(Fill)
+            .height(Fill)
+            .into()
     }
 }
 
