@@ -17,11 +17,12 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use net_traits::CoreResourceMsg;
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
+use net_traits::{BlobResolver, CoreResourceMsg, ResourceThreads};
 use paint_api::PaintMessage;
 use preck_broker::{
-    ProcessRecord, admit_font_service, embedder, gate, paint, resource, storage,
+    ProcessRecord, admit_font_service, embedder, files, gate, paint, resource, storage,
 };
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
@@ -160,6 +161,81 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
     answers_that_need_a_channel_are_refused_and_not_a_panic();
     file_token_gates_that_cannot_be_made_are_refused();
     a_font_key_without_a_channel_is_refused_and_the_gate_goes_on();
+    a_claim_whose_gates_cannot_be_made_stays_with_the_page();
+}
+
+/// A claim on a blob address that a page sends to a shared worker is renewed by the worker's
+/// manager through gates of the manager's own (check 24). If they cannot be made, the manager
+/// gets no claim and the page keeps it.
+fn a_claim_whose_gates_cannot_be_made_stays_with_the_page() {
+    let ((page_record, own, ..), (manager, ..)) = (page(), page());
+    let blob = Uuid::new_v4();
+    let address = ServoUrl::parse(&format!(
+        "blob:{}/{blob}",
+        own.origin().ascii_serialization()
+    ))
+    .expect("an address");
+
+    // The page is given its gates and a token, as it is in the engine.
+    let (network_revoke, _revoked) = channel::<CoreResourceMsg>().expect("a channel");
+    let (network_refresh, refreshed) = channel::<CoreResourceMsg>().expect("a channel");
+    let first = Uuid::new_v4();
+    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
+    let message =
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
+    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+        _,
+        to_the_file_manager,
+    ))) = resource::rule(&page_record, message)
+    else {
+        panic!("the request was not passed on");
+    };
+    to_the_file_manager
+        .send(GetTokenForFileReply {
+            token: Some(first),
+            revoke_sender: network_revoke,
+            refresh_sender: network_refresh,
+        })
+        .expect("the answer is sent");
+    let given = answer
+        .try_recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("the process is answered"));
+
+    let (file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
+    thread::spawn(move || {
+        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
+            requests.recv()
+        {
+            let _ = reply.send(given);
+        }
+    });
+    let guard = BlobResolver {
+        origin: own.origin(),
+        resource_threads: &ResourceThreads::new(file_manager),
+    }
+    .acquire_blob_token_for(&address)
+    .expect("a token for a blob address");
+    let claim = UrlWithBlobClaim::new(address, Some(guard));
+
+    // The page sends it on its way: the network gives it a token of its own.
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    match refreshed.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(CoreResourceMsg::RefreshTokenForFile(request)) => request
+            .new_token_sender
+            .send(sent)
+            .expect("the answer is sent"),
+        _ => panic!("a refresh was expected"),
+    }
+    let transfer = transfer.join().expect("the transfer");
+
+    assert!(!with_no_room(|| files::hand_over_claim(&page_record, &manager, &transfer)));
+    assert!(page_record.holds_token(blob, sent));
+    assert!(!manager.holds_token(blob, sent));
+    assert_eq!((page_record.refused(), manager.refused()), (0, 1));
+
+    assert!(files::hand_over_claim(&page_record, &manager, &transfer));
+    assert!(manager.holds_token(blob, sent));
 }
 
 /// A record of a process that holds one page of the site `www.own.example`.
