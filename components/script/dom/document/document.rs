@@ -1696,15 +1696,14 @@ impl Document {
             return;
         }
         // A page that `document.open()` was called on after its load is "loading" for good.
-        let status = if self.completely_loaded() ||
-            self.ready_state.get() == DocumentReadyState::Complete
-        {
-            LoadStatus::Complete
-        } else if self.loader().aborted() {
-            LoadStatus::Stopped
-        } else {
-            LoadStatus::Started
-        };
+        let status =
+            if self.completely_loaded() || self.ready_state.get() == DocumentReadyState::Complete {
+                LoadStatus::Complete
+            } else if self.loader().aborted() {
+                LoadStatus::Stopped
+            } else {
+                LoadStatus::Started
+            };
         self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
             self.webview_id(),
             status,
