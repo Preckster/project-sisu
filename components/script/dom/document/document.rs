@@ -77,7 +77,7 @@ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use servo_config::pref;
 use servo_constellation_traits::{
-    NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
+    IFrameVisiblePart, NavigationHistoryBehavior, PaintMetricEvent, ScriptToConstellationMessage,
 };
 use servo_media::{ClientContextId, ServoMedia};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
@@ -191,10 +191,11 @@ use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
+use crate::dom::html::htmlobjectelement::HTMLObjectElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, visible_part_of_iframe};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -424,6 +425,9 @@ bitflags! {
         const FontReadyPromiseFulfilled = 1 << 2;
         /// The `delay` of an `IntersectionObserver` held a target back, and that delay is over.
         const IntersectionObserverDelayEnded = 1 << 3;
+        /// The page that embeds this one, or one above it, said that another part of it can be
+        /// seen, which changes what `IntersectionObserver`s report here and in frames below.
+        const VisiblePartChanged = 1 << 4;
     }
 }
 
@@ -3932,6 +3936,49 @@ impl Document {
         self.add_rendering_update_reason(RenderingUpdateReason::IntersectionObserverDelayEnded);
     }
 
+    /// Tell the page in each `<iframe>` of this document that runs in another script thread
+    /// what part of it can be seen, if that is not what it was told last.
+    pub(crate) fn tell_remote_iframes_their_visible_part(&self, cx: &mut JSContext) {
+        let remote_iframes: Vec<_> = self
+            .iframes()
+            .iter()
+            .filter(|iframe| {
+                iframe
+                    .pipeline_id()
+                    .is_some_and(|id| ScriptThread::find_document(id).is_none())
+            })
+            .collect();
+        if remote_iframes.is_empty() {
+            return;
+        }
+        self.window()
+            .reflow_for_non_flushing_update_the_rendering_queries(cx);
+
+        let mut parts = Vec::new();
+        for iframe in remote_iframes {
+            let (Some(pipeline_id), Some(browsing_context_id)) =
+                (iframe.pipeline_id(), iframe.browsing_context_id())
+            else {
+                continue;
+            };
+            // The size is unknown until layout has said it once.
+            let Some(size) = self.iframes().viewport_details(browsing_context_id) else {
+                continue;
+            };
+            let visible_part = visible_part_of_iframe(cx, iframe.upcast(), size.size);
+            if iframe.note_told_visible_part(pipeline_id, visible_part) {
+                parts.push(IFrameVisiblePart {
+                    browsing_context_id,
+                    visible_part,
+                });
+            }
+        }
+        if !parts.is_empty() {
+            self.window()
+                .send_to_constellation(ScriptToConstellationMessage::IFrameVisibleParts(parts));
+        }
+    }
+
     /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
     fn update_single_intersection_observer_steps(
         &self,
@@ -7344,23 +7391,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         }
         impl CollectionFilter for DocumentNamedGetter {
             fn filter(&self, elem: &Element, _root: &Node) -> bool {
-                let type_ = match elem.upcast::<Node>().type_id() {
-                    NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
-                    _ => return false,
-                };
-                match type_ {
-                    HTMLElementTypeId::HTMLFormElement | HTMLElementTypeId::HTMLIFrameElement => {
-                        elem.get_name().as_ref() == Some(&self.name)
-                    },
-                    HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
-                    }),
-                    // TODO handle <embed> and <object>; these depend on whether the element is
-                    // “exposed”, a concept that doesn’t fully make sense until embed/object
-                    // behaviour is actually implemented
-                    _ => false,
-                }
+                (is_named_element_with_name_attribute(elem) &&
+                    elem.get_name().as_ref() == Some(&self.name)) ||
+                    (is_named_element_with_id_attribute(elem) &&
+                        elem.get_id().as_ref() == Some(&self.name))
             }
         }
         let collection = HTMLCollection::create(
@@ -8052,22 +8086,20 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
         _ => return false,
     };
-    match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
-        // TODO handle <embed> and <object>; these depend on whether the element is
-        // “exposed”, a concept that doesn’t fully make sense until embed/object
-        // behaviour is actually implemented
-        _ => false,
-    }
+    matches!(
+        type_,
+        HTMLElementTypeId::HTMLEmbedElement |
+            HTMLElementTypeId::HTMLFormElement |
+            HTMLElementTypeId::HTMLIFrameElement |
+            HTMLElementTypeId::HTMLImageElement |
+            HTMLElementTypeId::HTMLObjectElement
+    )
 }
 
+/// An `object` is named by its `id` too, and so is an `img` that also has a `name`.
 fn is_named_element_with_id_attribute(elem: &Element) -> bool {
-    // TODO handle <embed> and <object>; these depend on whether the element is
-    // “exposed”, a concept that doesn’t fully make sense until embed/object
-    // behaviour is actually implemented
-    elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
+    elem.is::<HTMLObjectElement>() ||
+        elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
 }
 
 impl DocumentHelpers for Document {

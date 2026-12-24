@@ -72,7 +72,10 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
             length = value.trim().parse().unwrap_or(0);
         }
     }
-    let _ = reader.read_exact(&mut vec![0; length]);
+    // A request whose body does not come has not reached the server.
+    if reader.read_exact(&mut vec![0; length]).is_err() {
+        return;
+    }
     server.reached.lock().unwrap().push(target.clone());
 
     let (path, run) = target.split_once('?').unwrap_or((&target, ""));
@@ -130,10 +133,23 @@ fn answer(mut stream: TcpStream, port: u16, server: Arc<Server>) {
                  <iframe sandbox='allow-scripts' src='/boxed?{run}'></iframe>\
                  <script>\
                  navigator.sendBeacon('/held-beacon-{run}', 'x');\
+                 fetch('/held-keepalive-{run}', {{ method: 'POST', body: 'x', keepalive: true,\
+                   mode: 'no-cors' }});\
+                 addEventListener('pagehide', () => fetch('{other}/closing-{run}', {{\
+                   method: 'POST', body: new Blob(['x']), keepalive: true, mode: 'no-cors' }}));\
                  const shared = new SharedWorker('/shared.js?{run}', 'kept-{run}');\
                  shared.port.onmessage = () => document.title = 'connected';\
                  </script>"
             )
+        },
+        // A page that sends a request as it is left for another.
+        "/away" => {
+            kind = "text/html";
+            "<!doctype html><title>away</title><script>\
+             addEventListener('pagehide', () => fetch('/left', {\
+               method: 'POST', body: new Blob(['x']), keepalive: true }));\
+             </script>"
+                .to_owned()
         },
         // The frames of `/leave`, one of another site and one sandboxed: neither knows the
         // address of the tab's page, and under `no-referrer` neither names it.
@@ -380,6 +396,23 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         hook.asked()
     );
 
+    // A `fetch` with `keepalive` sent while the page is being left.
+    off.store(true, Ordering::SeqCst);
+    engine.load(address("/away"));
+    assert!(
+        work(&engine, &mut seen, Duration::from_secs(60), || {
+            engine.page().title.as_deref() == Some("away") && engine.page().loaded
+        }),
+        "the page to go away from"
+    );
+    engine.load(address("/elsewhere"));
+    assert!(
+        work(&engine, &mut seen, Duration::from_secs(30), || server
+            .reached("/left")),
+        "the request of a page that was left did not arrive: {:?}",
+        server.reached.lock().unwrap()
+    );
+
     // Part 3, after the tab has been closed, first with blocking off and then on, and then on
     // with the history cleared after the tab was closed.
     let stay = 0;
@@ -396,7 +429,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) &&
             !(title(&engine) == "connected" &&
-                ["beacon", "framed", "boxed"]
+                ["beacon", "framed", "boxed", "keepalive"]
                     .iter()
                     .all(|name| server.reached(&format!("/held-{name}-{run}"))))
         {
@@ -404,7 +437,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(title(&engine), "connected", "the page to leave");
-        for name in ["beacon", "framed", "boxed"] {
+        for name in ["beacon", "framed", "boxed", "keepalive"] {
             assert!(
                 server.reached(&format!("/held-{name}-{run}")),
                 "the {name} request to hold back was not made"
@@ -437,12 +470,14 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         switch_asked.lock().unwrap().clear();
         server.released.store(true, Ordering::SeqCst);
 
-        // No `fetch` with `keepalive` here: the engine does not yet hand that flag on from
-        // `fetch()`, so such a request is ended with its tab and there is nothing to ask about.
         let late = [
             "after-beacon",
             "after-framed",
             "after-boxed",
+            // A `fetch` with `keepalive` goes on without its tab: one that was under way, and
+            // one that the page sent as the tab was closed.
+            "after-keepalive",
+            "closing",
             "shared-after",
         ];
         if switched_off {

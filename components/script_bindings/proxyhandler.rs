@@ -12,8 +12,8 @@ use std::ptr::NonNull;
 use js::context::{JSContext, RawJSContext};
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
 use js::glue::{
-    GetProxyHandlerFamily, GetProxyPrivate, GetProxyReservedSlot, SetProxyPrivate,
-    SetProxyReservedSlot, UncheckedUnwrapObject,
+    GetProxyHandlerExtra, GetProxyHandlerFamily, GetProxyPrivate, GetProxyReservedSlot,
+    SetProxyPrivate, SetProxyReservedSlot, UncheckedUnwrapObject,
 };
 use js::jsapi::{
     DOMProxyShadowsResult, GetObjectRealmOrNull, GetRealmPrincipals, GetStaticPrototype,
@@ -52,6 +52,7 @@ use crate::js::{
 use crate::principals::ServoJSPrincipalsRef;
 use crate::reflector::DomObject;
 use crate::str::DOMString;
+use crate::utils::DOMClass;
 
 /// In WindowProxy and ProxyObject, the second slot is reserved for the
 /// cross-origin property holder weak map. This is a weak map between the realm
@@ -68,8 +69,6 @@ pub(crate) unsafe extern "C" fn shadow_check_callback(
     object: RawHandleObject,
     id: RawHandleId,
 ) -> DOMProxyShadowsResult {
-    // TODO: support OverrideBuiltins when #12978 is fixed.
-
     // SAFETY: it is safe to construct a JSContext from engine hook.
     let mut cx = unsafe { JSContext::from_ptr(NonNull::new(cx).unwrap()) };
     let cx = &mut cx;
@@ -88,6 +87,15 @@ pub(crate) unsafe extern "C" fn shadow_check_callback(
         if has_own {
             return DOMProxyShadowsResult::ShadowsViaDirectExpando;
         }
+    }
+
+    // With `[LegacyOverrideBuiltIns]` a name hides a member of the prototype chain, and a name can appear at any
+    // time: say "shadows" so that the compiled code asks the proxy's traps each time.
+    // SAFETY: the engine calls this for proxies of the DOM's handler family only, whose extra is the `DOMClass`
+    // or null.
+    let dom_class = unsafe { GetProxyHandlerExtra(object.get()) } as *const DOMClass;
+    if unsafe { dom_class.as_ref() }.is_some_and(|dom_class| dom_class.override_builtins) {
+        return DOMProxyShadowsResult::Shadows;
     }
 
     // Our expando, if any, didn't shadow, so we're not shadowing at all.

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
-use crate::server::Server;
+use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
@@ -43,10 +43,6 @@ use crate::webdriver::Client;
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it.
 const PAGE_PATIENCE: Duration = Duration::from_secs(10);
-
-/// How often a check of "Back over a frame" is run while it meets only the known fault of issue
-/// #1027: once, and two times more. This goes out again with the mend of that issue.
-const BACK_ANSWER_TRIES: usize = 3;
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -99,6 +95,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    report(check_frame_of_another_site_hears_unasked(
+        &server,
+        &options.load,
+    ));
     report(check_page_left_while_frames_load(&server, &options.load));
     report(check_scripts_of_frames_left_while_loading(
         &server,
@@ -123,6 +123,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         ));
     }
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
+    report(check_ancestors_on_several_levels(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -131,6 +132,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     ] {
         report(check_back_over_a_frame(&server, first, mid, &options.load));
     }
+    report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -1125,6 +1127,48 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame of another site hears that it came into view although nothing asks the browser for
+/// anything meanwhile (issue #711): being told so is reason enough for it to update its
+/// rendering. Only the server is watched, as every question to the browser over WebDriver updates
+/// the rendering of all frames.
+fn check_frame_of_another_site_hears_unasked(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame of another site hears that it came into view, unasked".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/unasked-frame.html");
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            let deadline = Instant::now() + PAGE_PATIENCE;
+            loop {
+                let heard = server
+                    .hits()
+                    .iter()
+                    .any(|hit| hit.path == "/unasked-frame-in-view");
+                if heard || Instant::now() >= deadline {
+                    break heard;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(true) => {},
+        Ok(false) => result
+            .problems
+            .push("the frame never said that its text was in view".to_owned()),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    result
+}
+
 /// A page that is left while its frames load does not crash, and the frames that arrive then are
 /// still frames of that page (issue #659): after Back, a frame of the page's origin and one of
 /// another site see the page as their parent, and `frame-ancestors 'none'` still refuses a frame.
@@ -1277,7 +1321,7 @@ fn check_back_over_a_frame(
     mid: &str,
     options: &LoadOptions,
 ) -> CheckResult {
-    let mut result = CheckResult {
+    let result = CheckResult {
         name: format!("frames: Back over a frame, first page {first}, later pages {mid}"),
         problems: Vec::new(),
     };
@@ -1289,85 +1333,131 @@ fn check_back_over_a_frame(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
          document {0}; load events 1 1 1 1; kept answer 1, document {0}, load events 0, loaded \
          again 0 times; new address going back during the load, answer 7, document {}, load \
-         events 1, Back answer 6, document {}; going forward during the load, answer 10, document \
-         {}, load events 1, Back answer 7, document {}; over a shown page during the load, load \
-         events 1; removed during the load, load events 0.",
+         events 1, Back answer 6, document {}, then answer 5, document {}; going forward during \
+         the load, answer 10, document {}, load events 1, Back answer 7, document {}, then answer \
+         6, document {}; over a shown page during the load, load events 1; removed during the \
+         load, load events 0.",
         document(first, "1"),
         document(mid, "3"),
         document(mid, "7"),
         document(mid, "6"),
+        document(mid, "5"),
         document(mid, "10"),
         document(mid, "7"),
+        document(mid, "6"),
     );
+    check_page_with_one_step_of_history(result, &url, &wanted, options)
+}
+
+/// New addresses for two frames while history loads both again: no page that is shown is closed,
+/// and Back leads to the pages that were shown (issue #892).
+fn check_new_addresses_over_two_frames(server: &Server, options: &LoadOptions) -> CheckResult {
+    let result = CheckResult {
+        name: "frames: new addresses while history loads two frames again".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/back-two-frames.html");
+    let wanted = "two frames: during the load, c and b2; then c and d; Back c and b2; Back a3 \
+                  and b2.";
+    check_page_with_one_step_of_history(result, &url, wanted, options)
+}
+
+/// Waits for the page at `url` to say what it saw, with one step of history kept, and compares
+/// it with `wanted`.
+fn check_page_with_one_step_of_history(
+    mut result: CheckResult,
+    url: &str,
+    wanted: &str,
+    options: &LoadOptions,
+) -> CheckResult {
     let mut options = options.clone();
     // One step of history is kept, so that going back two steps loads the page again.
     options
         .shell
         .preferences
         .push("session_history_max_length=1".to_owned());
-    let (problems, tries) = retry_known_fault(|| {
-        let mut problems = Vec::new();
-        let mut known_fault = false;
-        let (page, refusals) = refusals_caused_by(|| {
-            Run::start(&options).and_then(|mut run| {
-                // The page takes about 25 seconds by its own delays and pauses.
-                let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
-                    !page.text.contains("waiting")
-                });
-                run.finish();
-                page
-            })
-        });
-        match page {
-            Ok(page) if page.text.contains(&wanted) => {},
-            Ok(page) => {
-                known_fault = only_back_answer_lost(&page.text, &wanted, &refusals);
-                problems.push(format!("expected {wanted:?}, got {:?}", page.text.trim()));
-            },
-            Err(error) => problems.push(format!("could not load the page: {error}")),
-        }
-        if !refusals.is_empty() {
-            problems.push(format!("the first process refused: {refusals:?}"));
-        }
-        (problems, known_fault)
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(&options).and_then(|mut run| {
+            // The longest of the pages takes about 30 seconds by its own delays and pauses.
+            // On Windows each load from `localhost`, the other site, takes some seconds more.
+            let page = collect_page_when(&mut run, url, 12 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
     });
-    if let Some(line) = known_fault_line(&result.name, problems.is_empty(), tries) {
-        println!("{line}");
+    match page {
+        Ok(page) if page.text.contains(wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
-    result.problems = problems;
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
     result
 }
 
-/// Whether the text of the page of "Back over a frame" differs from `wanted` in one thing only:
-/// no page answered after the first Back (issue #1027). A refusal of the first process is a second
-/// thing.
-fn only_back_answer_lost(text: &str, wanted: &str, refusals: &[String]) -> bool {
-    refusals.is_empty() && text.contains(&wanted.replacen("Back answer 6,", "Back answer none,", 1))
-}
-
-/// Runs `attempt`, which gives the problems that it found and whether they are the known fault
-/// and nothing else, and runs it again while they are, `BACK_ANSWER_TRIES` times in all. Returns
-/// the problems of the last try and the number of tries.
-fn retry_known_fault(mut attempt: impl FnMut() -> (Vec<String>, bool)) -> (Vec<String>, usize) {
-    let mut tries = 1;
-    loop {
-        let (problems, known_fault) = attempt();
-        if !known_fault || tries == BACK_ANSWER_TRIES {
-            return (problems, tries);
-        }
-        tries += 1;
+/// Frames of other sites inside each other: the last one names every page above it, a page of a
+/// third site as well as one of the site at the top, and the first process refuses no question for
+/// that (issue #737, check 17 of `docs/design/process-broker.md`). Then the page is left, comes
+/// back with Back, and the frames that it makes then see the same.
+fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame names the pages above it on several levels, also after Back"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let port = server.port();
+    let url = server.url(&format!(
+        "/levels-top.html?third=localhost,{THIRD_SITE}/levels.html\
+         &top=localhost,127.0.0.1/levels.html"
+    ));
+    let seen = format!("http://localhost:{port} http://127.0.0.1:{port}");
+    let wanted = format!(
+        "levels: again third: {seen}; again top: {seen}; first third: {seen}; first top: {seen}."
+    );
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait.
+            let deadline = Instant::now() + 6 * PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(&wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(&wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
-}
-
-/// What the log says about a check that was run more than once.
-fn known_fault_line(name: &str, passed: bool, tries: usize) -> Option<String> {
-    let outcome = if passed { "passed" } else { "failed" };
-    (tries > 1).then(|| {
-        format!(
-            "      known fault #1027 (\"Back answer none\"): {name} {outcome} at try {tries} of \
-             {BACK_ANSWER_TRIES}"
-        )
-    })
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
 }
 
 /// The origin of a sandboxed frame is opaque. A frame below it that says `frame-ancestors 'self'`
@@ -2024,61 +2114,6 @@ mod tests {
         assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
         result.problems.push("broken".to_owned());
         assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
-    }
-
-    /// Runs `retry_known_fault` over tries with the given outcomes, `(problem, known fault)`.
-    fn tried(outcomes: &[(&str, bool)]) -> (Vec<String>, usize) {
-        let mut outcomes = outcomes.iter();
-        retry_known_fault(|| {
-            let &(problem, known_fault) = outcomes.next().expect("one try too many");
-            let problems = (!problem.is_empty()).then(|| problem.to_owned());
-            (problems.into_iter().collect(), known_fault)
-        })
-    }
-
-    #[test]
-    fn only_the_known_fault_is_tried_again() {
-        let lost = ("lost", true);
-        assert_eq!(tried(&[("", false)]), (vec![], 1));
-        assert_eq!(tried(&[("other", false)]), (vec!["other".to_owned()], 1));
-        assert_eq!(tried(&[lost, ("", false)]), (vec![], 2));
-        assert_eq!(tried(&[lost, lost, ("", false)]), (vec![], 3));
-        assert_eq!(tried(&[lost, lost, lost]), (vec!["lost".to_owned()], 3));
-        assert_eq!(
-            tried(&[lost, ("other", false)]),
-            (vec!["other".to_owned()], 2)
-        );
-    }
-
-    #[test]
-    fn the_known_fault_is_a_lost_answer_after_the_first_back_and_nothing_else() {
-        let wanted = "during answer 3, Back answer 6, document 6; Back answer 7, document 7.";
-        let lost = "during answer 3, Back answer none, document 6; Back answer 7, document 7.";
-        assert!(only_back_answer_lost(lost, wanted, &[]));
-        assert!(!only_back_answer_lost(wanted, wanted, &[]));
-        assert!(!only_back_answer_lost(lost, wanted, &["a file".to_owned()]));
-        for other in [
-            lost.replace("document 6", "document 7"),
-            lost.replace("answer 3", "answer none"),
-            wanted.replace("answer 7", "answer none"),
-            lost.replace("answer 7", "answer none"),
-            "back frame: waiting".to_owned(),
-        ] {
-            assert!(!only_back_answer_lost(&other, wanted, &[]), "{other}");
-        }
-    }
-
-    #[test]
-    fn a_line_names_the_known_fault_and_the_tries() {
-        assert_eq!(known_fault_line("a check", true, 1), None);
-        assert_eq!(
-            known_fault_line("a check", true, 2).as_deref(),
-            Some("      known fault #1027 (\"Back answer none\"): a check passed at try 2 of 3")
-        );
-        assert_eq!(
-            known_fault_line("a check", false, 3).as_deref(),
-            Some("      known fault #1027 (\"Back answer none\"): a check failed at try 3 of 3")
-        );
     }
 
     #[test]

@@ -86,8 +86,8 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
-    TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
+    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -821,6 +821,9 @@ async fn obtain_response(
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
             }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
+            }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.
             let refusal = causes().find_map(|cause| match cause.downcast_ref() {
@@ -914,8 +917,12 @@ fn obtain_response_setup_router_callback(
 
     let mut sink = Some(sink);
 
-    ROUTER.add_typed_route(
+    // The process writes this channel: what the router keeps of its unfinished messages is
+    // counted against it.
+    let group = unreadable_report.group();
+    ROUTER.add_typed_route_in_group(
         body_port,
+        group,
         Box::new(move |message| {
             info!("Received message");
             // The process writes these, and this runs on the router, which is one thread for
@@ -1618,32 +1625,22 @@ async fn http_network_or_cache_fetch(
         // Step 8.10.2. Let group be httpRequest’s client’s fetch group.
         // Step 8.10.3. Let inflightRecords be the set of fetch records
         // in group whose request’s keepalive is true and done flag is unset.
+        // Step 8.10.4. For each fetchRecord of inflightRecords:
+        // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
+        // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .get(
-                &http_request
+            .of_page(
+                http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
             )
-            .map(|records| {
-                // Step 8.10.4. For each fetchRecord of inflightRecords:
-                // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
-                // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
-                records
-                    .iter()
-                    .map(|record| {
-                        if record.request_id == http_request.id {
-                            // Don't double count for this request. We have already added it in
-                            // `fetch::methods::fetch`
-                            0
-                        } else {
-                            record.keep_alive_body_length
-                        }
-                    })
-                    .sum()
-            })
-            .unwrap_or_default();
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .filter(|record| record.request_id != http_request.id)
+            .map(|record| record.keep_alive_body_length)
+            .sum();
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
         if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
@@ -2384,6 +2381,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2649,24 +2647,25 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        // A server that sends nothing for now gives no chunk after which the flag would be seen,
-        // so wait for the cancellation too (issue #795).
-        let mut cancelled = std::pin::pin!(cancellation_listener.clone().cancellation_notified());
+        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
         loop {
+            // Also a body that the server has stopped sending is left at once when cancelled.
             let next = tokio::select! {
                 biased;
                 _ = &mut cancelled => None,
-                chunk = body_stream.try_next() => Some(chunk?),
+                next = body_stream.try_next() => Some(next?),
             };
-            if cancellation_listener.cancelled() {
+            if let Some(None) = next {
+                break;
+            }
+            let Some(Some(chunk)) = next else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
-            let Some(Some(chunk)) = next else { break };
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
