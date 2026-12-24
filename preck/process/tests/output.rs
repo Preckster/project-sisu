@@ -73,10 +73,10 @@ fn start(
     confinement: Confinement,
     what: &str,
 ) -> (ChildProcess, IpcReceiver<String>) {
-    let folder = folder();
     let (reply, replies) = ipc::channel::<String>().unwrap();
     let probe = Probe {
-        log: folder.join("probe-log"),
+        // No log: on Windows a child that is locked down cannot write to a file.
+        log: PathBuf::new(),
         reply,
         end_before_started: false,
         descriptors: None,
@@ -154,6 +154,7 @@ fn the_first_process() {
             flood.kill();
             half.kill();
         },
+        "collects" => collects(),
         "holds" => holds(),
         other => panic!("no role {other:?}"),
     }
@@ -262,6 +263,46 @@ fn a_child_that_stalls_or_floods_holds_up_nobody() {
             error.contains(" lines of this process's output were left out"),
         "nothing says that lines were left out"
     );
+}
+
+/// How long standard output of the first process is held in the test of collecting a child:
+/// much more than a child takes to end, and less than the launcher waits for its output.
+const HELD: Duration = Duration::from_millis(500);
+
+/// The first process's part: collect a child while its output cannot yet be passed on.
+fn collects() {
+    for kill in [false, true] {
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (collecting, is_collecting) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let lock = std::io::stdout().lock();
+            locked.send(()).unwrap();
+            is_collecting.recv().unwrap();
+            std::thread::sleep(HELD);
+            drop(lock);
+        });
+        is_locked.recv().unwrap();
+        let (mut child, replies) = start(ChildKind::Content, Confinement::Open, "last words");
+        replies.recv().expect("the child answers");
+        collecting.send(()).unwrap();
+        if kill {
+            child.kill();
+        } else {
+            child.wait().expect("the child's end can be read");
+        }
+        let output = std::fs::read_to_string(folder().join("output")).unwrap();
+        let line = format!("[content {}] last words\n", child.pid());
+        assert!(
+            output.contains(&line),
+            "the child was collected before its output was passed on (kill: {kill})"
+        );
+        holder.join().unwrap();
+    }
+}
+
+#[test]
+fn a_child_is_collected_only_when_its_output_is_passed_on() {
+    run("collects");
 }
 
 #[test]

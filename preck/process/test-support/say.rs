@@ -23,6 +23,11 @@ pub fn say(what: &str) -> (String, bool) {
             eprintln!("the last to standard error");
             (String::new(), false)
         },
+        // One line, and the end.
+        "last words" => {
+            println!("last words");
+            (String::new(), false)
+        },
         "one line" => {
             eprintln!("one line");
             (String::new(), true)

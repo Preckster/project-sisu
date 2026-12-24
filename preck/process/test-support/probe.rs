@@ -26,8 +26,11 @@ pub const LOG_VARIABLE: &str = "PRECK_PROCESS_TEST_LOG";
 /// If this is set in the child's environment, its `enter` fails.
 pub const FAIL_VARIABLE: &str = "PRECK_PROCESS_TEST_FAIL_ENTER";
 
-/// Add one line to the log.
+/// Add one line to the log. An empty path is no log.
 pub fn log(path: &Path, line: &str) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
