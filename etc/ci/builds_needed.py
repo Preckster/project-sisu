@@ -408,6 +408,7 @@ def self_test() -> int:
         "components/scripted/Cargo.toml": "[dependencies]\n",
         "components/scripted/build.rs": 'if env("CARGO_CFG") == "x" && cfg!(windows) {}',
         "components/scripted/src/lib.rs": "",
+        "docs/design/a.rs": "#[cfg(windows)]\nfn f() {}\n",
     }
 
     def texts_of(path: str) -> list[str]:
@@ -444,7 +445,8 @@ def self_test() -> int:
         expect(line, bool(CODE_BY_SYSTEM.search(line)), True)
     for line in ("#[cfg(test)]\nfn windows() {}", '#[cfg(target_os = "android")]', "let windows = 1;"):
         expect(line, bool(CODE_BY_SYSTEM.search(line)), False)
-    expect("code that is gone", concerns_windows("a/b.rs", lambda p: ["#[cfg(windows)]", ""] if p == "a/b.rs" else []), True)
+    gone = {"a/b.rs": ["#[cfg(windows)]", ""]}
+    expect("code that is gone", concerns_windows("a/b.rs", lambda p: gone.get(p, [])), True)
 
     def groups(system: str, changed: list[str], short=True) -> list[str]:
         return [part["group"] for part in parts_to_run(system, short, changed, texts_of)]
