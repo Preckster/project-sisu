@@ -393,7 +393,7 @@ pub(crate) async fn start_websocket(
     let destination: http::Uri = format!("{}://{host}:{port}/", url.scheme())
         .parse()
         .map_err(|_| Error::Url(UrlError::UnableToConnect("Unreadable address".into())))?;
-    let mut door = Door::new(road.proxy.clone(), road.gate.clone());
+    let mut door = Door::with_limits(road.proxy.clone(), road.gate.clone(), road.limits.clone());
 
     let admitted = Arc::new(Notify::new());
     let mut asker = Asker::of(client, cancellation_listener.clone());

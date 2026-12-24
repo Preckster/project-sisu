@@ -884,10 +884,6 @@ pub struct Door {
 }
 
 impl Door {
-    pub(crate) fn new(config: Arc<ProxyConfig>, gate: Gate) -> Self {
-        Self::with_limits(config, gate, ConnectionLimits::of_the_process())
-    }
-
     pub(crate) fn with_limits(
         config: Arc<ProxyConfig>,
         gate: Gate,
