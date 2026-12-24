@@ -5797,7 +5797,7 @@ where
                 }
                 // A frame of another event loop asks for itself. The parent's event loop only
                 // makes the number of the new page, and is told nothing of the load: it may be
-                // the process of another site. A `javascript:` URL is run by the parent's thread.
+                // the process of another site.
                 let (load_data, frame_request) = if what == FrameLoad::AskParent {
                     self.last_frame_request += 1;
                     let request = self.last_frame_request;

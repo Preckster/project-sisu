@@ -20,8 +20,9 @@ pub(crate) enum FrameLoad {
 }
 
 /// `parent_loop` says whether the page that asks runs in the parent's event loop, `source` is the
-/// activity of that page, and `javascript` says whether the address is a `javascript:` URL, which
-/// the parent's script thread runs.
+/// activity of that page, and `javascript` says whether the address is a `javascript:` URL. A page
+/// runs such a URL itself and asks for the load of what it gave, at its own address, so no honest
+/// page of another event loop asks for one, and the parent's event loop is not handed one.
 pub(crate) fn route_frame_load(
     parent_loop: bool,
     source: DocumentActivity,
@@ -29,10 +30,8 @@ pub(crate) fn route_frame_load(
 ) -> FrameLoad {
     if parent_loop {
         FrameLoad::SendToParent
-    } else if source == DocumentActivity::Inactive {
+    } else if source == DocumentActivity::Inactive || javascript {
         FrameLoad::Drop
-    } else if javascript {
-        FrameLoad::SendToParent
     } else {
         FrameLoad::AskParent
     }
@@ -61,10 +60,10 @@ mod tests {
     }
 
     #[test]
-    fn a_javascript_url_is_sent_to_the_parent() {
+    fn a_javascript_url_of_another_event_loop_is_not_handed_to_the_parent() {
         assert_eq!(
             route_frame_load(false, DocumentActivity::FullyActive, true),
-            FrameLoad::SendToParent
+            FrameLoad::Drop
         );
     }
 

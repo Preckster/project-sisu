@@ -55,9 +55,22 @@ pub struct Told {
     pub is_frame: Option<bool>,
 }
 
+/// A load that the constellation sent to a process. These are the only messages to a process that
+/// is running which say where a page is to go, and with what.
+#[derive(Clone, Debug)]
+pub struct Sent {
+    /// The label of the process's record.
+    pub process: String,
+    /// The name of the message.
+    pub message: &'static str,
+    /// Everything that the load says, as `Debug` writes it.
+    pub load: String,
+}
+
 static KEPT: AtomicBool = AtomicBool::new(false);
 static TRAIL: Mutex<Vec<Told>> = Mutex::new(Vec::new());
 static REFUSALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LOADS: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
 
 /// Keep the trail from now on.
 pub fn keep() {
@@ -73,6 +86,18 @@ pub(crate) fn note(told: Told) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(told);
+}
+
+pub(crate) fn note_load(sent: Sent) {
+    LOADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(sent);
+}
+
+/// The loads sent to processes since [`keep`], the oldest first.
+pub fn loads() -> Vec<Sent> {
+    LOADS.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 pub(crate) fn note_refusal(line: String) {
