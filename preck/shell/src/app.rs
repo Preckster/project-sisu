@@ -32,7 +32,7 @@ use iced::widget::{
 use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Point, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse,
-    system, theme,
+    system, theme, touch,
 };
 use preck_blocker::hook::Hook;
 use preck_blocker::{Blocker, Named, Source, State};
@@ -87,16 +87,17 @@ use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
-use crate::suggest::{self as address_suggest, Row as Suggested};
+use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
-    settings_view, sidebar_view, site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts, history,
+    history_view, licences, limit, look, menu_view, notice_view, notification_view, question_view,
+    report_view, settings_view, sidebar_view, site_view, start_view, strings, suggest_view,
+    tab_view,
 };
 
 mod address;
@@ -497,7 +498,7 @@ enum Message {
     /// Physical pixels to a logical one.
     Scale(f32),
     /// The window was given this width, in logical pixels.
-    Width(f32),
+    Width(f32, f32),
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -537,6 +538,12 @@ enum Message {
     HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
+    /// A press began in the panel under the address field.
+    SuggestionsHeld,
+    /// A press is over: the left button was let go, or a finger left the screen.
+    SuggestionsLet,
+    /// Half a second has gone by since the field was typed in this many times.
+    TypingPaused(u64),
     /// The pointer moved over the row of tabs, this far from its left edge.
     TabsMoved(Point),
     /// The left button was pressed on a tab: it is shown, and a drag may begin.
@@ -626,6 +633,7 @@ struct App {
     /// The width of the window in logical pixels: what it was opened with, then what Iced
     /// reports when it changes.
     window_width: f32,
+    window_height: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
     /// What the window tells screen readers.
@@ -722,9 +730,14 @@ struct App {
     history_items: Vec<HistoryItem>,
     /// The profile folder's file of the history, if there is a profile folder.
     history_store: Option<HistoryStore>,
-    /// The suggestions that the address field makes for what is typed (bookmarks and history),
-    /// and the row that is highlighted, while they are shown.
-    suggestions: Option<(Vec<Suggested>, Option<usize>)>,
+    /// The panel under the address field while it is open: what Enter will do, and the rows.
+    suggestions: Option<Suggestions>,
+    /// Whether a press that began in that panel still lasts.
+    suggestions_held: bool,
+    /// What a screen reader is told of that panel, once typing pauses (rule A5).
+    announced: address_suggest::Announced,
+    /// How many times the text of the field has been typed in, to know when it paused.
+    typed_count: u64,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
@@ -942,20 +955,9 @@ impl App {
                 self.redraws += 1;
                 self.pump()
             },
-            Message::AddressEdited(typed) => {
-                // The suggestions follow the text typed or pasted (rule G3): nothing when it is
-                // empty, and no empty box when nothing matches.
-                let rows = address_suggest::suggest(
-                    &self.bookmarks.bookmarks,
-                    &self.history.history,
-                    &typed,
-                    history::now(),
-                );
-                self.suggestions = (!rows.is_empty()).then_some((rows, None));
-                let tab = self.tabs.active_mut();
-                tab.address = typed;
-                tab.address_edited = true;
-                tab.notice = None;
+            Message::AddressEdited(typed) => self.type_address(typed),
+            Message::TypingPaused(count) => {
+                self.typing_paused(count);
                 Task::none()
             },
             Message::Command(command) => self.run(command),
@@ -969,6 +971,14 @@ impl App {
             Message::HistoryAct(stop) => self.history_act(stop),
             Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
+            Message::SuggestionsHeld => {
+                self.suggestions_held = true;
+                Task::none()
+            },
+            Message::SuggestionsLet => {
+                self.let_go_of_panel();
+                Task::none()
+            },
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SidePressed(entry) => self.press_side(entry),
             Message::SettingsInput(input) => self.settings_input(input),
@@ -1094,7 +1104,10 @@ impl App {
                     }
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
-                    self.suggestions = None;
+                    // A press that began in the panel keeps it until it is over.
+                    if !self.suggestions_held {
+                        self.close_panel_of_field();
+                    }
                 }
                 Task::none()
             },
@@ -1192,9 +1205,10 @@ impl App {
                 }
                 Task::none()
             },
-            Message::Width(width) => {
+            Message::Width(width, height) => {
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
+                self.window_height = height;
                 // The buttons of the title bar stand at the right edge: their places in the
                 // tree are looked for again.
                 if self.chrome.is_some() && self.access.attached {

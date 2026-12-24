@@ -35,6 +35,7 @@ mod downloads;
 mod location;
 mod report;
 mod tabs;
+mod typing;
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,12 @@ pub const PAGE_TWO: &str = include_str!("../tests/pages/two.html");
 pub enum Action {
     /// Put this text in the address bar and press Enter.
     TypeAddress(String),
+    /// Put this text in the address field as a key press does, one character more at a time.
+    TypeInField(String),
+    /// Press Enter in the address field.
+    PressEnter,
+    /// Leave the window alone for a few seconds (`check/typing.rs`).
+    Pause,
     Back,
     Forward,
     Reload,
@@ -501,6 +508,11 @@ enum Stage {
         step: usize,
         asked: bool,
     },
+    /// The page test of typing in the address field (`check_typing.rs`), with the same two states.
+    Typing {
+        step: usize,
+        asked: bool,
+    },
     /// The page test of the place in Settings (`check_place.rs`): this step is next, or was asked
     /// when the window had been drawn `asked_at` times and has not yet shown what it should.
     Place {
@@ -544,6 +556,8 @@ pub struct Script {
     /// after the first (`check_tabs.rs`).
     tab_pages: Option<[String; 3]>,
     tabs_again: bool,
+    /// The page test of typing (`check_typing.rs`), while it runs.
+    typing: Option<Box<typing::Run>>,
     /// The page test of downloads (`check_downloads.rs`): where its server is and the folder the
     /// files go to, and what the window said of downloads when it last looked.
     download_plan: Option<(check_downloads::Server, PathBuf)>,
@@ -581,6 +595,7 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
@@ -610,6 +625,7 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
@@ -642,6 +658,7 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
@@ -671,6 +688,7 @@ impl Script {
             report_page: None,
             tab_pages: None,
             tabs_again: false,
+            typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
@@ -747,6 +765,7 @@ impl Script {
             Stage::Settle { .. } => "the window to show the page",
             Stage::Shot => "the screenshot",
             Stage::Tabs { .. } => "the tabs to show what the last step did to them",
+            Stage::Typing { .. } => "the field and its panel to show what the last step did",
             Stage::Downloads { .. } | Stage::DownloadsShot { .. } => {
                 "downloads to show what the last step did to them"
             },
@@ -774,6 +793,7 @@ impl Script {
             Stage::DownloadsShot { step } => ("a screenshot", step + 1),
             Stage::Report { step } |
             Stage::Tabs { step, .. } |
+            Stage::Typing { step, .. } |
             Stage::Downloads { step, .. } |
             Stage::Place { step, .. } => (waited, step + 1),
             _ => return Some(format!("waiting for {waited}")),
@@ -1334,6 +1354,7 @@ impl Script {
             },
             Stage::Shot | Stage::Done => None,
             Stage::Tabs { step, asked } => self.tabs_step(step, asked, redraws),
+            Stage::Typing { step, asked } => self.typing_step(step, asked, redraws),
             Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
             Stage::Place { step, asked_at } => self.place_step(step, asked_at, redraws),
         }

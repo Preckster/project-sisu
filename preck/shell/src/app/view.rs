@@ -409,15 +409,29 @@ impl App {
                 .align_top(Fill),
             );
         }
-        if let Some((rows, highlighted)) = &self.suggestions {
-            // The suggestions hang under the address field and do not stop the page (rules G3
-            // and BK11); a click on a row opens it.
+        if let Some(panel) = &self.suggestions {
+            // The panel hangs under the address field and does not stop the page (rules G3 and
+            // BK11); a click on a line does what Enter would do with it.
+            let icons: Vec<_> = panel
+                .rows
+                .iter()
+                .map(|row| {
+                    let place = self.tabs.place_of(row.tab?)?;
+                    self.tabs.get(place)?.site_icon().cloned()
+                })
+                .collect();
             page = page.push(
-                container(bookmarks_view::suggestions(
+                container(suggest_view::panel(
                     paint,
-                    *highlighted,
-                    rows,
+                    panel,
+                    &icons,
+                    suggest_view::Place {
+                        window_width: self.window_width,
+                        scale,
+                    },
                     Message::SuggestionPressed,
+                    Message::Command(Command::GoToAddress),
+                    Message::SuggestionsHeld,
                 ))
                 .align_top(Fill),
             );
