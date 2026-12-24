@@ -155,7 +155,7 @@ mod media_platform {
             types: preck_media::TypeTable { containers, codecs },
             registry,
             #[cfg(target_os = "linux")]
-            sound_device: sound_device(pref!(media_process_audio_sink)),
+            sound_device: sound_device(servo_config::pref!(media_process_audio_sink)),
         })
     }
 

@@ -220,7 +220,7 @@ fn play_on_a_thread(reader: Reader, heard: Arc<Mutex<Heard>>) -> thread::JoinHan
     })
 }
 
-fn until(what: &str, is_so: impl Fn() -> bool) {
+fn until(what: &str, mut is_so: impl FnMut() -> bool) {
     let start = Instant::now();
     while !is_so() {
         assert!(start.elapsed() < Duration::from_secs(10), "{what}");
