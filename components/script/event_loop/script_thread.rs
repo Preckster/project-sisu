@@ -3421,6 +3421,37 @@ impl ScriptThread {
         metadata.map(|meta| self.load(cx, meta, load, origin, inherited_cookie_url))
     }
 
+    /// The load of `pipeline_id` was cancelled before any answer came, by the embedder (a content
+    /// blocker, for example), so it never gets a [`Document`]. If it was to be shown in a frame,
+    /// the frame keeps the document it has, and the page around it must not wait for the load any
+    /// longer: tell the constellation, as `Window::stop_loading` does, and give the load up.
+    pub(crate) fn handle_page_load_cancelled(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        parent_pipeline_id: Option<PipelineId>,
+    ) {
+        // A load is also cancelled when its pipeline is closed. Then nothing waits for it.
+        if parent_pipeline_id.is_none() || self.task_queue.is_pipeline_closed(&pipeline_id) {
+            return;
+        }
+        // The order matters: `AbortLoadUrl` closes the pipeline, and the constellation finds the
+        // frame that `LoadFinished` is about by the pipeline.
+        for message in [
+            ScriptToConstellationMessage::LoadFinished {
+                aborted: true,
+                initial_about_blank: false,
+            },
+            ScriptToConstellationMessage::AbortLoadUrl,
+        ] {
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                message,
+            ));
+        }
+    }
+
     /// Handles a request for the window title.
     fn handle_get_title_msg(&self, pipeline_id: PipelineId) {
         let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
@@ -3504,6 +3535,13 @@ impl ScriptThread {
         // Prevent any further work for this Pipeline.
         self.task_queue
             .remove_tasks_for_exiting_pipeline(&pipeline_id);
+
+        // A page that is closed before its response has arrived is loaded no more. Left in the
+        // list, it would be exited again when the thread ends, long after the constellation
+        // closed it, and the first process refuses that.
+        self.incomplete_loads
+            .borrow_mut()
+            .retain(|load| load.pipeline_id != pipeline_id);
 
         debug!("{pipeline_id}: Sending PipelineExited message to constellation");
         self.senders
@@ -4992,6 +5030,13 @@ impl ScriptThread {
     ) -> DomRoot<Window> {
         let webview_state = self.shared_webview_state(webview_state);
         let webview_id = webview_state.id;
+        // On Boa a realm's `this` is fixed when the realm is made: a browsing context that has a `WindowProxy`
+        // already gives it to the new window's realm.
+        #[cfg(not(feature = "spidermonkey"))]
+        if let Some(window_proxy) = self.window_proxies.find_window_proxy(browsing_context_id) {
+            use crate::DomObject as _;
+            js::dom::reuse_window_proxy(cx, window_proxy.reflector().get_jsobject());
+        }
         let window = Window::new(
             cx,
             webview_state,

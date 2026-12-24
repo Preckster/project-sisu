@@ -89,6 +89,7 @@ use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, Row as Suggested};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
+use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
 use crate::tab_row::{Hand, Row as TabRow};
 use crate::watch::watched;
@@ -530,6 +531,8 @@ enum Message {
     BookmarksAct(BookmarkStop),
     /// A stop of the history page was pressed or clicked.
     HistoryAct(HistoryStop),
+    /// A press outside the open menu of a history row.
+    HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
     /// The pointer moved over the row of tabs, this far from its left edge.
@@ -727,11 +730,11 @@ struct App {
     hand: Hand,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
-    /// The addresses of the tabs of last time that are not opened yet, after the first (rule
-    /// TB11), until the engine has started.
-    restore: Vec<String>,
-    /// The addresses of the tabs that were last written for the next start (rule TB11).
-    remembered: Vec<String>,
+    /// The tabs of last time and which of them the window started with (rules TB11 and GR11),
+    /// until the engine has started and the others are opened.
+    restore: Option<(SavedTabs, usize)>,
+    /// The tabs that were last written for the next start (rule TB11).
+    remembered: SavedTabs,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -907,6 +910,7 @@ impl App {
             },
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
             Message::HistoryAct(stop) => self.history_act(stop),
+            Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SidePressed(entry) => self.press_side(entry),
@@ -1232,6 +1236,11 @@ impl App {
             Message::SystemContrast(contrast) => {
                 self.system.contrast = contrast;
                 self.restyle();
+                let facts = self.settings_facts();
+                if let Some(page) = self.settings.as_mut() {
+                    page.facts = facts;
+                }
+                self.refresh_settings();
                 Task::none()
             },
         }

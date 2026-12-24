@@ -19,6 +19,7 @@ use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
 use crate::permission::Kind;
+use crate::tab::Closed;
 use crate::title_bar;
 
 /// What stands on a tab, given what its page is using now.
@@ -188,6 +189,7 @@ impl App {
         ) else {
             return Task::none();
         };
+        self.leave_history_menu();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
@@ -249,7 +251,8 @@ impl App {
             return Task::none();
         }
         if let Some(engine) = &mut self.engine {
-            engine.close_tab(index);
+            // The list says which tab comes, which may be past a folded group (rule GR9).
+            engine.close_tab(index, self.tabs.active_index());
         }
         if was_shown {
             // Another tab is shown in its place: what the closed tab kept goes with it (what it
@@ -291,32 +294,36 @@ impl App {
                     return Task::none();
                 };
                 let shown = self.open_tab(Some(url), true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved])
             },
             Content::Settings => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_settings(OpenAt::Menu)])
             },
             Content::Bookmarks => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_bookmarks(BookmarkOpenAt::Top)])
             },
             Content::History => {
                 let shown = self.open_tab(None, true);
-                let moved = self.move_to_place(closed.place);
+                let moved = self.move_to_place(&closed);
                 Task::batch([shown, moved, self.open_history()])
             },
             Content::Start(_) | Content::Report | Content::Downloads => Task::none(),
         }
     }
 
-    /// Moves the tab that is shown, which was just opened after the last, to the place it had.
-    fn move_to_place(&mut self, place: usize) -> Task<Message> {
-        let last = self.tabs.len().saturating_sub(1);
-        self.move_tab(self.tabs.active_index(), place.min(last))
+    /// Moves the tab that is shown, which was just opened after the last, to the place it had,
+    /// in the group it had (rules TB8 and GR10).
+    fn move_to_place(&mut self, closed: &Closed) -> Task<Message> {
+        let from = self.tabs.active_index();
+        match self.tabs.put_back(from, closed.place, closed.group) {
+            Some((from, to)) => self.follow_move(from, to),
+            None => Task::none(),
+        }
     }
 
     /// Moves the tab in a place to another place (rule TB7): the list, the engine's pages, and the
@@ -325,6 +332,11 @@ impl App {
         if !self.tabs.move_tab(from, to) {
             return Task::none();
         }
+        self.follow_move(from, to)
+    }
+
+    /// Moves what goes with a tab that the list has moved.
+    fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
@@ -332,6 +344,14 @@ impl App {
             self.focus = Focus::Tab(to);
         }
         self.reveal_active()
+    }
+
+    /// Moves the shown tab one step, as the keys do (rules TB7 and GR6).
+    fn step_tab(&mut self, by: isize) -> Task<Message> {
+        match self.tabs.step(self.tabs.active_index(), by) {
+            Some((from, to)) => self.follow_move(from, to),
+            None => Task::none(),
+        }
     }
 
     /// The commands of the tabs, from a key or a button.
@@ -343,11 +363,8 @@ impl App {
             Command::NextTab => self.show_tab(self.tabs.neighbour(1)),
             Command::PreviousTab => self.show_tab(self.tabs.neighbour(-1)),
             Command::ReopenTab => self.reopen_tab(),
-            Command::MoveTabLeft => match active.checked_sub(1) {
-                Some(to) => self.move_tab(active, to),
-                None => Task::none(),
-            },
-            Command::MoveTabRight => self.move_tab(active, active + 1),
+            Command::MoveTabLeft => self.step_tab(-1),
+            Command::MoveTabRight => self.step_tab(1),
             Command::GoToTab(number) => match self.tabs.place_by_number(Some(number)) {
                 Some(place) => self.show_tab(place),
                 None => Task::none(),
@@ -486,28 +503,33 @@ impl App {
 
     // ---------- the tabs of last time (rule TB11) ----------
 
-    /// Opens the tabs that were open last time, after the first, which the window started with.
-    /// The first stays the one that is shown.
+    /// Opens the tabs that were open last time round the one that the window started with,
+    /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
-        for typed in std::mem::take(&mut self.restore) {
-            if let Ok(url) = parse_address(&typed) {
-                let _ = self.open_tab(Some(url), false);
-            }
+        let Some((saved, shown)) = self.restore.take() else {
+            return;
+        };
+        for (place, address) in saved.others(shown) {
+            let Ok(url) = parse_address(address) else {
+                continue;
+            };
+            let _ = self.open_tab(Some(url), false);
+            let _ = self.move_tab(self.tabs.len() - 1, place);
+        }
+        if self.tabs.len() == saved.tabs.len() {
+            let places: Vec<Option<usize>> = saved.tabs.iter().map(|(_, group)| *group).collect();
+            self.tabs.restore_groups(&saved.groups, &places);
         }
     }
 
-    /// Writes the addresses of the tabs that show a page of the web, if they changed (rule TB11).
-    /// While the setting does not ask for the tabs of last time nothing of them is kept.
+    /// Writes the addresses of the tabs that show a page of the web and their groups, if they
+    /// changed (rules TB11 and GR11). While the setting does not ask for the tabs of last time
+    /// nothing of them is kept.
     pub(super) fn remember_tabs(&mut self) {
-        let addresses: Vec<String> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.content == Content::Web)
-            .filter_map(Tab::closed_address)
-            .collect();
-        if addresses != self.remembered {
-            self.loaded.remember_tabs(&addresses);
-            self.remembered = addresses;
+        let tabs = SavedTabs::of(&self.tabs);
+        if tabs != self.remembered {
+            self.loaded.remember_tabs(&tabs);
+            self.remembered = tabs;
         }
     }
 

@@ -805,9 +805,4 @@ impl PaintTimingHandler {
 
         (paint_timing_report, lcp_candidate)
     }
-
-    /// <https://www.w3.org/TR/largest-contentful-paint/#current-largest-contentful-paint-candidate>
-    pub(crate) fn largest_contentful_paint_candidate(&self) -> Option<LCPCandidate> {
-        self.current_lcp_candidate.clone()
-    }
 }
