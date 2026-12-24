@@ -195,7 +195,11 @@ mod tests {
         assert_eq!(cut_off_left(), [true, true, false], "at the start");
         cut_off();
         websites.clear();
-        assert_eq!(cut_off_left(), [false, false, false], "when the person clears");
+        assert_eq!(
+            cut_off_left(),
+            [false, false, false],
+            "when the person clears"
+        );
         cut_off();
         drop(websites);
         assert_eq!(cut_off_left(), [true, true, false], "at the end");
