@@ -165,6 +165,8 @@ pub(crate) struct InProgressLoad {
     pub(crate) activity: DocumentActivity,
     /// Window is throttled, running timers at a heavily limited rate.
     pub(crate) throttled: bool,
+    /// The `WebView` is hidden.
+    pub(crate) webview_hidden: bool,
     /// Timestamp reporting the time when the browser started this load.
     #[no_trace]
     pub(crate) navigation_start: CrossProcessInstant,
@@ -205,6 +207,7 @@ impl InProgressLoad {
             viewport_details: new_pipeline_info.viewport_details,
             activity: DocumentActivity::FullyActive,
             throttled: false,
+            webview_hidden: new_pipeline_info.webview_hidden,
             navigation_start: CrossProcessInstant::now(),
             controller: Default::default(),
             load_data: new_pipeline_info.load_data,
