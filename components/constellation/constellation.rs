@@ -1174,6 +1174,7 @@ where
             load_data,
             viewport_details: initial_viewport_details,
             user_content_manager_id,
+            webview_hidden,
             target_snapshot_params,
             frame_name: name,
         };
@@ -5217,6 +5218,11 @@ where
             Some(parent_pipeline_id) => {
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
+                if let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id) {
+                    parent_pipeline
+                        .event_loop
+                        .carry_body(browsing_context_id, &load_data);
+                }
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,
                     browsing_context_id,
@@ -6645,6 +6651,7 @@ where
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
+                pipeline.send_webview_hidden(hidden);
             }
         }
     }
