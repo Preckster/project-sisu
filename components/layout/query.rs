@@ -132,7 +132,7 @@ pub(crate) fn process_box_area_request(
 
 /// What comes closer to the plane of the viewer than this, in the `w` of a projected point,
 /// counts as behind the viewer.
-const NEAREST_W: f32 = 1e-4;
+const NEAREST_W: f32 = 1e-3;
 
 /// Where `transform` puts the plane `z = 0` of `rect`: the corners, in order, of the part of
 /// it that is in front of the viewer. There are none if all of it is behind.
@@ -167,6 +167,8 @@ fn project_rect_in_front(
 
 /// Whether a polygon is thinner than a layout unit, as a box that is turned edge-on is. Its
 /// bounding box does not tell: the line that is left of the box need not be level or upright.
+/// The cut at the plane of the viewer can put corners very far out, where their rounding is
+/// larger than a layout unit, so what counts as thin grows with the length.
 fn is_seen_edge_on(corners: &[Point2D<f32, CSSPixel>]) -> bool {
     let Some(first) = corners.first() else {
         return true;
@@ -179,7 +181,8 @@ fn is_seen_edge_on(corners: &[Point2D<f32, CSSPixel>]) -> bool {
         doubled_area += from_first.cross(to_first);
         longest_edge = longest_edge.max((to_first - from_first).length());
     }
-    doubled_area.abs() / 2. <= longest_edge / f64::from(Au::from_px(1).0)
+    let thickness = (1. / f64::from(Au::from_px(1).0)).max(longest_edge * 1e-6);
+    doubled_area.abs() / 2. <= longest_edge * thickness
 }
 
 /// The bounding box of projected corners, if there are any. What is projected further out

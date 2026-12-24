@@ -316,17 +316,22 @@ fn test_transformed_frame_is_placed_by_its_content_box() {
 }
 
 /// A frame that is turned edge-on shows nothing of its page, also when the line that is left
-/// of it is neither level nor upright. A frame of no size is not turned, and its target
-/// still counts as seen, at its edge.
+/// of it is neither level nor upright, or when it also reaches past the viewer. A frame of
+/// no size is not turned, and its target still counts as seen, at its edge.
 #[test]
 fn test_frame_turned_edge_on_shows_nothing() {
     let told = told_after(&format!(
         "{FRAMES} const size = 'left:100px;top:100px;width:100px;height:100px;'; \
          await seen(await frame(document, size + 'transform:rotateX(90deg)')); \
          await seen(await frame(document, size + 'transform:rotate(45deg) rotateX(90deg)')); \
+         for (const [distance, left, top] of [[200, 0, 20], [100, 10, 100], [50, 10, 20]]) \
+           await seen(await frame(document, \
+             `left:${{left}}px;top:${{top}}px;width:300px;height:600px;\
+              transform:perspective(${{distance}}px) rotateX(90deg)`)); \
          await seen(await frame(document, 'left:100px;top:100px;width:0;height:0'));"
     ));
-    assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 true:0,0,0,0");
+    assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 \
+         true:0,0,0,0");
 }
 
 /// With strong perspective a part of a frame is behind the viewer. What is in front of the
