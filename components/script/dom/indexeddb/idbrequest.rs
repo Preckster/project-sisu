@@ -561,7 +561,7 @@ impl IDBRequest {
                 transaction_mode,
                 operation,
             ))
-            .map_err(|_| Error::Operation(None))?;
+            .map_err(|_| Error::Operation(Some("The storage thread has left.".to_owned())))?;
 
         // Step 6
         Ok(request)

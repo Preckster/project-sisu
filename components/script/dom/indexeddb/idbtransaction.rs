@@ -201,7 +201,7 @@ impl IDBTransaction {
                 scope,
                 global.time_profiler_chan().clone(),
             )
-            .ok_or(Error::Operation(None))
+            .ok_or_else(|| Error::Operation(Some("No transaction could be created.".to_owned())))
     }
 
     /// <https://w3c.github.io/IndexedDB/#transaction-lifecycle>

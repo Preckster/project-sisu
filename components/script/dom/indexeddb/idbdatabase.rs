@@ -379,7 +379,7 @@ impl IDBDatabaseMethods<crate::DomTypeHolder> for IDBDatabase {
                 operation,
                 transaction_serial_number: transaction.get_serial_number(),
             })
-            .map_err(|_| Error::Operation(None))?;
+            .map_err(|_| Error::Operation(Some("The storage thread has left.".to_owned())))?;
 
         self.object_store_names
             .safe_borrow_mut(cx.no_gc())
@@ -429,7 +429,7 @@ impl IDBDatabaseMethods<crate::DomTypeHolder> for IDBDatabase {
                 operation,
                 transaction_serial_number: transaction.get_serial_number(),
             })
-            .map_err(|_| Error::Operation(None))?;
+            .map_err(|_| Error::Operation(Some("The storage thread has left.".to_owned())))?;
 
         Ok(())
     }
