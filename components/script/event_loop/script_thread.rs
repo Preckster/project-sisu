@@ -1396,6 +1396,10 @@ impl ScriptThread {
                 // > in the relative high resolution time given frameTimestamp and doc's
                 // > relevant global object as the timestamp.
                 document.run_the_animation_frame_callbacks(cx);
+                // Animations started by the steps above share the time of this frame.
+                document
+                    .script_animations()
+                    .run_pending_tasks(cx, &document);
             }
 
             // Run the resize observer steps. Note that this can cause a reflow
@@ -4814,6 +4818,8 @@ impl ScriptThread {
                 .unwrap_or(200),
         });
 
+        // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+        incomplete_load.controller.abort();
         incomplete_load.controller = FetchController::new(
             request_builder.id,
             false,

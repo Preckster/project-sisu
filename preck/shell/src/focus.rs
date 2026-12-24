@@ -26,6 +26,7 @@ use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
 use crate::tab::group::GroupId;
+use crate::tab_menu::Stop as TabMenuStop;
 use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
@@ -108,6 +109,10 @@ pub enum Focus {
     /// The open menu: one of its controls, or none, when it was opened with the pointer. While
     /// it is open Tab goes round its controls and nothing else (rule MN11).
     Menu(Option<MenuStop>),
+    /// The open menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`): one of its entries,
+    /// or none, when it was opened with the pointer. While it is open Tab goes round its entries
+    /// and nothing else.
+    TabMenu(Option<TabMenuStop>),
     /// An entry of the sidebar of the four pages (`sidebar.rs`): before the page it stands
     /// beside in the order of Tab.
     Side(Entry),
@@ -119,6 +124,13 @@ impl Focus {
     /// window's own pages, or else the page itself. A button that cannot be pressed is left out,
     /// as browsers leave out a disabled button.
     pub fn order(state: &State) -> Vec<Focus> {
+        if let Some(menu) = &state.tab_menu {
+            return menu
+                .stops()
+                .into_iter()
+                .map(|stop| Focus::TabMenu(Some(stop)))
+                .collect();
+        }
         if let Some(menu) = &state.menu {
             return menu
                 .stops()
@@ -228,6 +240,11 @@ impl Focus {
         {
             return self;
         }
+        if let Focus::TabMenu(None) = self &&
+            state.tab_menu.is_some()
+        {
+            return self;
+        }
         let order = Focus::order(state);
         if order.contains(&self) {
             return self;
@@ -260,6 +277,14 @@ impl Focus {
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
             Focus::MenuButton => Focus::MenuButton,
+            // The menu of a tab has gone: the keyboard is on the shown tab. Or what had it in
+            // the menu is no longer offered.
+            Focus::TabMenu(_) => state
+                .tab_menu
+                .as_ref()
+                .map_or(Focus::Tab(state.active_tab), |menu| {
+                    Focus::TabMenu(menu.first())
+                }),
             // The menu has gone: the keyboard is on its button. Or what had it in the menu can no
             // longer be used.
             Focus::Menu(_) => state
