@@ -150,16 +150,17 @@ pub fn loading_bar<'a, M: 'a>(paint: Paint, phase: f32, less_motion: bool) -> El
 
 /// The line under the toolbar: its sentence, and its buttons at the right, in a row of their
 /// own (NM3). The sentence wraps rather than being cut. After "Copy the address" the line also
-/// says "Copied." (NM9).
+/// says "Copied." (NM9). With `stacked`, for a narrow window, the buttons stand under the
+/// sentence, so that the sentence is not squeezed to nothing.
 pub fn line<M: Clone + 'static>(
     paint: Paint,
     shown: &Row,
     focus: Option<usize>,
     press: fn(usize) -> M,
+    stacked: bool,
 ) -> Element<'static, M> {
-    let mut items = row![text(shown.sentence.clone()).size(look::TEXT).width(Fill)]
-        .spacing(look::GAP)
-        .align_y(iced::Center);
+    let sentence = text(shown.sentence.clone()).size(look::TEXT).width(Fill);
+    let mut items = row![].spacing(look::GAP).align_y(iced::Center);
     if let Some(copied) = shown.status() {
         items = items.push(text(copied).size(look::TEXT));
     }
@@ -177,6 +178,15 @@ pub fn line<M: Clone + 'static>(
             focus == Some(index),
         ));
     }
+    let items: Element<'static, M> = if stacked {
+        // The buttons go on to another line where they do not fit beside each other.
+        column![sentence, items.wrap()].spacing(look::GAP).into()
+    } else {
+        row![sentence, items]
+            .spacing(look::GAP)
+            .align_y(iced::Center)
+            .into()
+    };
     container(items)
         .padding(look::PANEL_PADDING)
         .width(Fill)

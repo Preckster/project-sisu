@@ -63,7 +63,7 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 | `InvalidateFramebuffer`, `InvalidateSubFramebuffer`, `DrawBuffers`, `TransformFeedbackVaryings` | The address of a list and its length | Address and length come from one list |
 | `CompileShader` | The address of the source and its length | Address and length come from one string |
 | `BindAttribLocation`, `GetFragDataLocation`, `GetUniformLocation`, `GetUniformBlockIndex` | The address of a name | `glow` ends the name with a zero |
-| `IsSync`, `ClientWaitSync`, `WaitSync`, `GetSyncParameter`, `DeleteSync` | The address of a sync | [Section 4.1y](../process-broker.md): only an address that the driver itself made (#858) |
+| `IsSync`, `ClientWaitSync`, `WaitSync`, `GetSyncParameter`, `DeleteSync` | The address of a sync | [The page on the two waits of WebGL](858-two-waits-of-webgl.md): only an address that the driver itself made (#858) |
 
 The other commands hand over numbers, names of objects and settings only.
 

@@ -592,6 +592,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// Whether the chain of those who started the worker ends at a window. If it does not (a
+    /// worker of a shared worker), the worker can outlive the page of `pipeline_id`.
+    pub owned_by_a_page: bool,
     /// The address of the tab's page that the worker was started for, for the requests of the
     /// worker (`RequestClient::top_level_url`).
     pub top_level_url: Option<ServoUrl>,
@@ -874,7 +877,8 @@ pub enum ScriptToConstellationMessage {
     /// Discard the document.
     DiscardDocument,
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
-    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
+    /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of the
+    /// sender, if that page is still away, so that it is
     /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
     DiscardLeftPage,
     /// Discard the browsing context.

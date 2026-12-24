@@ -514,20 +514,12 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     assert_eq!(unique, in_classes);
 }
 
-/// Section 5.6 of the design note has a row for each message: the 29 that F3 listed, the two that
-/// were checked, and the two that the list left out (the cursors), 33 in all, and 31 of them
-/// built here (the other two, the gamepad's, only with its feature).
+/// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
+/// listed, the two that were checked, and the two that the list left out (the cursors), 33 in all,
+/// and 31 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
-    let note = include_str!("../../../docs/design/process-broker.md");
-    let start = note
-        .find("### 5.6 The embedder")
-        .expect("section 5.6 of the design note");
-    let end = note[start..]
-        .find("### 5.7 ")
-        .map(|at| start + at)
-        .expect("section 5.7 after it");
-    let section = &note[start..end];
+    let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
     // A row of a table whose first cell is one message in backticks.
     let rows: Vec<&str> = section
         .lines()
