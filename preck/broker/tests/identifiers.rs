@@ -14,7 +14,7 @@
 //! design note), and the tests name the function that the arm is in.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -1726,6 +1726,81 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     assert_eq!(another.refused(), 1);
 }
 
+/// Check 24, `hand_over_claim` and `pass_token_message` in `src/files.rs` (issue #1099): a page's
+/// process revokes a token while the first process hands it to a shared worker's manager, each on
+/// a thread of its own. The token is taken once: either the revocation is passed on and nothing is
+/// handed over, or the manager is given the token and the revocation is refused. Never both, which
+/// would leave the manager with a token that the network has revoked.
+#[test]
+fn check_24_a_token_that_is_revoked_while_it_is_handed_over_goes_one_way_only() {
+    // Not more than `MOST_FILE_TOKENS`: every round gives the same token again, so the record's
+    // list of the order in which tokens were given grows by one each round, and past twice that
+    // number every further gift would go through the whole list.
+    const ROUNDS: usize = 60_000;
+    let (page, manager) = (holding_one_site(), holding_one_site());
+    let blob = Uuid::new_v4();
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
+    let (network_revoke, _revoked) = watched::<CoreResourceMsg>();
+    let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
+    let first = Uuid::new_v4();
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
+    let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, sent);
+    let transfer = transfer.join().expect("the transfer");
+
+    // The two threads start each round together. They spin, to start within a few instructions
+    // of each other, and yield now and then for a machine with few processors.
+    let (started, finished) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let wait_for = |counter: &AtomicUsize, round: usize| {
+        let mut spins = 0u32;
+        while counter.load(Ordering::Acquire) < round {
+            spins += 1;
+            if spins.is_multiple_of(1024) {
+                thread::yield_now();
+            }
+            std::hint::spin_loop();
+        }
+    };
+    let revoked = AtomicBool::new(false);
+    let (mut both, mut neither) = (0, 0);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=ROUNDS {
+                wait_for(&started, round);
+                // A different moment in each round.
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                let passed_on = resource::rule(&page, revoke(blob, sent)).is_some();
+                revoked.store(passed_on, Ordering::Relaxed);
+                finished.store(round, Ordering::Release);
+            }
+        });
+        for round in 1..=ROUNDS {
+            page.grant_token(blob, sent);
+            manager.take_token(blob, sent);
+            started.store(round, Ordering::Release);
+            let handed_over = files::hand_over_claim(&page, &manager, &transfer);
+            wait_for(&finished, round);
+            match (handed_over, revoked.load(Ordering::Relaxed)) {
+                (true, true) => both += 1,
+                (false, false) => neither += 1,
+                _ => {},
+            }
+        }
+    });
+    assert_eq!(
+        (both, neither),
+        (0, 0),
+        "rounds in which the token went both ways, and no way"
+    );
+}
+
 /// Check 24, `interpose_replies` in `src/resource.rs`: the same two messages on the process's main
 /// channel to the network are held to the same rule: a revocation of a token that the process was
 /// given is passed on and the token forgotten, a refresh of a blob that it holds a token of is
@@ -1790,7 +1865,8 @@ fn check_24_the_oldest_token_is_forgotten_first() {
     for _ in 0..3 * preck_broker::MOST_FILE_TOKENS {
         let token = Uuid::new_v4();
         record.grant_token(other_blob, token);
-        record.drop_token(other_blob, token);
+        assert!(record.take_token(other_blob, token));
+        assert!(!record.take_token(other_blob, token), "it has gone");
     }
     assert!(!record.holds_a_token_of(other_blob));
     assert!(record.holds_token(blob, last));

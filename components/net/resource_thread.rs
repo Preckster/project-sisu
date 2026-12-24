@@ -21,7 +21,7 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, FileTokenCheck};
 use net_traits::pub_domains::public_suffix_list_size_of;
 use net_traits::request::{
-    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId,
+    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode,
     RequestPurpose,
 };
 use net_traits::response::{Response, ResponseInit};
@@ -39,7 +39,7 @@ use profile_traits::mem::{
 };
 use profile_traits::path;
 use profile_traits::time::ProfilerChan;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,7 @@ use servo_base::generic_channel::{
     self, CallbackSetter, GenericReceiver, GenericReceiverSet, GenericSelectionResult,
     GenericSender,
 };
+use servo_base::id::PipelineId;
 use servo_config::prefs::{self, PrefValue, PreferencesObserver};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::{Mutex as TokioMutex, watch};
@@ -269,6 +270,8 @@ fn spawn_resource_manager(
                 resource_manager,
                 storage_directory,
                 cancellation_listeners: Default::default(),
+                ending_with_page: Default::default(),
+                gone_pages: Default::default(),
                 backpressure_channels: Default::default(),
                 blob_token_communicator,
                 follower,
@@ -307,6 +310,13 @@ struct ResourceChannelManager {
     /// Set when the private session of this thread has ended: what a page of it still asks is
     /// cancelled before it starts, and nothing more is kept for it.
     private_session_over: bool,
+    /// The requests of each page that nothing but this thread ends with the page: navigations,
+    /// what the parser reads ahead and web fonts (#743). Without that, a server that stays
+    /// silent keeps their connections for as long as the browser runs.
+    ending_with_page: FxHashMap<PipelineId, Vec<Weak<CancellationListener>>>,
+    /// The pages that are gone. One may still ask for something of the above, such as the next
+    /// source of a web font whose first one has just been cancelled.
+    gone_pages: FxHashSet<PipelineId>,
     backpressure_channels: FxHashMap<RequestId, watch::Sender<u64>>,
 }
 
@@ -668,6 +678,43 @@ impl ResourceChannelManager {
         cancellation_listener
     }
 
+    /// Cancel the request of `listener` when the page of `pipeline_id` is gone, or at once if it
+    /// already is. A download stays ([`CancellationListener::cancel_for_page`]).
+    fn end_with_page(
+        &mut self,
+        pipeline_id: Option<PipelineId>,
+        listener: &Arc<CancellationListener>,
+    ) {
+        let Some(pipeline_id) = pipeline_id else {
+            return;
+        };
+        if self.gone_pages.contains(&pipeline_id) {
+            listener.cancel_for_page();
+            return;
+        }
+        let listeners = self.ending_with_page.entry(pipeline_id).or_default();
+        listeners.retain(|listener| listener.strong_count() > 0);
+        listeners.push(Arc::downgrade(listener));
+    }
+
+    fn page_is_gone(&mut self, pipeline_id: PipelineId) {
+        self.gone_pages.insert(pipeline_id);
+        let listeners = self.ending_with_page.remove(&pipeline_id);
+        for listener in listeners.iter().flatten().filter_map(Weak::upgrade) {
+            listener.cancel_for_page();
+        }
+    }
+
+    /// The listener of a fetch whose answer goes to a page. A page's own `fetch`, its scripts,
+    /// images and so on are cancelled by the page. Navigations and web fonts are not.
+    fn listener_of_fetch(&mut self, request: &RequestBuilder) -> Arc<CancellationListener> {
+        let listener = self.get_or_create_cancellation_listener(request.id);
+        if request.mode == RequestMode::Navigate || request.destination == Destination::Font {
+            self.end_with_page(request.pipeline_id, &listener);
+        }
+        listener
+    }
+
     fn backpressure_sender(&self, request_id: RequestId) -> Option<&watch::Sender<u64>> {
         self.backpressure_channels.get(&request_id)
     }
@@ -696,8 +743,7 @@ impl ResourceChannelManager {
         match msg {
             CoreResourceMsg::Fetch(request_builder, channels) => match channels {
                 FetchChannels::ResponseMsg(sender) => {
-                    let cancellation_listener =
-                        self.get_or_create_cancellation_listener(request_builder.id);
+                    let cancellation_listener = self.listener_of_fetch(&request_builder);
                     let backpressure_listener = match request_builder.backpressure_mode {
                         BackpressureMode::Disabled => None,
                         BackpressureMode::Controlled { initial_bytes } => Some(
@@ -743,6 +789,7 @@ impl ResourceChannelManager {
                     let request_builder = request_builder.purpose(RequestPurpose::ReadingAhead);
                     let cancellation_listener =
                         self.get_or_create_cancellation_listener(request_builder.id);
+                    self.end_with_page(request_builder.pipeline_id, &cancellation_listener);
                     self.resource_manager.fetch(
                         request_builder,
                         None,
@@ -760,7 +807,7 @@ impl ResourceChannelManager {
                     .into_iter()
                     .filter_map(|request_id| self.cancellation_listener(request_id))
                 {
-                    cancellation_listener.cancel();
+                    cancellation_listener.cancel_for_page();
                 }
             },
             CoreResourceMsg::SetResponseBackpressure(request_id, num_bytes) => {
@@ -770,10 +817,15 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id) => {
                 self.resource_manager
+                    .in_flight_keep_alive_records
+                    .lock()
+                    .page_gone(pipeline_id);
+                self.resource_manager
                     .preloaded_resources
                     .lock()
                     .unwrap()
                     .forget_page(pipeline_id);
+                self.page_is_gone(pipeline_id);
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
                 http_state
@@ -804,8 +856,7 @@ impl ResourceChannelManager {
                 return true;
             },
             CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
-                let cancellation_listener =
-                    self.get_or_create_cancellation_listener(request_builder.id);
+                let cancellation_listener = self.listener_of_fetch(&request_builder);
                 let backpressure_listener = match request_builder.backpressure_mode {
                     BackpressureMode::Disabled => None,
                     BackpressureMode::Controlled { initial_bytes } => {
@@ -989,14 +1040,9 @@ impl ResourceChannelManager {
                     .resource_manager
                     .in_flight_keep_alive_records
                     .lock()
-                    .get(&pipeline_id)
-                    .map(|records| {
-                        records
-                            .iter()
-                            .map(|record| record.keep_alive_body_length)
-                            .sum()
-                    })
-                    .unwrap_or_default();
+                    .of_page(pipeline_id)
+                    .map(|record| record.keep_alive_body_length)
+                    .sum();
                 sender.send_or_ignore(total);
             },
             CoreResourceMsg::Exit(sender) => {

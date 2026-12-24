@@ -35,6 +35,7 @@ use crate::media_stream::GStreamerMediaStream;
 use crate::media_stream_source::{ServoMediaStreamSrc, register_servo_media_stream_src};
 use crate::render::GStreamerRender;
 use crate::source::{ServoSrc, register_servo_src};
+use crate::track_choice::TrackChoice;
 
 const DEFAULT_MUTED: bool = false;
 const DEFAULT_PAUSED: bool = true;
@@ -157,6 +158,8 @@ struct PlayerInner {
     enough_data: Arc<AtomicBool>,
     /// To allow teardown to free seek_data that is waiting for the script thread.
     seek_lock: Option<SeekLock>,
+    audio_track: TrackChoice,
+    video_track: TrackChoice,
 }
 
 impl PlayerInner {
@@ -234,6 +237,8 @@ impl PlayerInner {
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
         self.player.stop();
+        self.audio_track.player_stopped();
+        self.video_track.player_stopped();
         self.paused.set(true);
         self.can_resume.set(false);
         self.last_metadata = None;
@@ -403,19 +408,31 @@ impl PlayerInner {
     }
 
     fn set_audio_track(&mut self, stream_index: i32, enabled: bool) -> Result<(), PlayerError> {
-        self.player
-            .set_audio_track(stream_index)
-            .map_err(|_| PlayerError::SetTrackFailed)?;
-        self.player.set_audio_track_enabled(enabled);
-        Ok(())
+        let wanted = TrackChoice {
+            index: stream_index,
+            enabled,
+        };
+        self.audio_track.change(wanted, || {
+            self.player
+                .set_audio_track(stream_index)
+                .map_err(|_| PlayerError::SetTrackFailed)?;
+            self.player.set_audio_track_enabled(enabled);
+            Ok(())
+        })
     }
 
     fn set_video_track(&mut self, stream_index: i32, enabled: bool) -> Result<(), PlayerError> {
-        self.player
-            .set_video_track(stream_index)
-            .map_err(|_| PlayerError::SetTrackFailed)?;
-        self.player.set_video_track_enabled(enabled);
-        Ok(())
+        let wanted = TrackChoice {
+            index: stream_index,
+            enabled,
+        };
+        self.video_track.change(wanted, || {
+            self.player
+                .set_video_track(stream_index)
+                .map_err(|_| PlayerError::SetTrackFailed)?;
+            self.player.set_video_track_enabled(enabled);
+            Ok(())
+        })
     }
 }
 
@@ -558,6 +575,7 @@ impl GStreamerPlayer {
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android") &&
             self.download_buffering_enabled.load(Ordering::Relaxed) &&
+            !crate::in_media_process() &&
             ensure_download_directory()
         {
             // Set player to perform progressive downloading. This will make the
@@ -597,6 +615,18 @@ impl GStreamerPlayer {
         player
             .set_config(config)
             .map_err(|e| PlayerError::Backend(e.to_string()))?;
+
+        if self.audio_renderer.is_none() && crate::in_media_process() {
+            // The sound is dropped at the clock's pace; the pipe to a process that has the
+            // device is a later step (issue #460).
+            let audio_sink = gstreamer::ElementFactory::make("fakesink")
+                .property("sync", true)
+                .build()
+                .map_err(|error| {
+                    PlayerError::Backend(format!("fakesink creation failed: {error:?}"))
+                })?;
+            pipeline.set_property("audio-sink", &audio_sink);
+        }
 
         if let Some(ref audio_renderer) = self.audio_renderer {
             let audio_sink =
@@ -700,6 +730,9 @@ impl GStreamerPlayer {
             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
+            audio_track: TrackChoice::first(true),
+            // Disabled above if there is nothing to show video with.
+            video_track: TrackChoice::first(self.video_renderer.is_some()),
         })));
 
         let inner = self.inner.borrow();

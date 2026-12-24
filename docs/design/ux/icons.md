@@ -56,10 +56,10 @@
 | Downloads row, cancel | "Cancel" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | `x` | |
 | Downloads row, show in folder | "Show in folder" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Words; no icon | `folder-open` | |
 | Bookmarks page, search field | Search the bookmarks | [Bookmarks](bookmarks.md) BK8; sketches 8 | **yes**: `bookmarks_view.rs` `field` | Words in an empty field; no icon | `search` | Also the search fields of history and Settings (`history_view.rs`, `settings_view.rs`) |
-| Bookmarks page, New folder | "New folder" | [Bookmarks](bookmarks.md); sketches 8 | **yes**: `bookmarks_view.rs` `entry` | Words; no icon | `folder-plus` | |
-| Bookmarks page, Import and Export | "Import", "Export" | [Bookmarks](bookmarks.md); sketches 8 | **yes**: `bookmarks_view.rs` `entry` | Words; no icon | `download`, `upload` | |
-| Delete buttons and "Clear browsing data" | Delete a bookmark or history entry; clear data | [Bookmarks](bookmarks.md) BK7; [history](history.md) CL1, HI6; sketches 8 | **yes**: `bookmarks_view.rs` `entry` (words); `history_view.rs` `page` and `line` | Bookmarks: words; no icon. History: Lucide, 15, on "Clear browsing data", and 16 in the row's menu | `trash` | Formerly `trash-2` |
-| History row, delete | "Delete: " and the page's name | [History](history.md) HI4, HI6; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in a 30 x 30 button, in `placeholder` | `x` | |
+| Bookmarks page, New folder | "New folder" | [Bookmarks](bookmarks.md); sketches 8 | **yes**: `bookmarks_view.rs` `page` | Lucide, 15, before the words | `folder-plus` | |
+| Bookmarks page, Import and Export | "Import", "Export" | [Bookmarks](bookmarks.md); sketches 8 | **yes**: `bookmarks_view.rs` `page` | Lucide, 15, before the words | `download`, `upload` | |
+| Delete buttons and "Clear browsing data" | Delete a bookmark or history entry; clear data | [Bookmarks](bookmarks.md) BK7; [history](history.md) CL1, HI6; sketches 8 | **yes**: `bookmarks_view.rs` `dots` (words); `history_view.rs` `page` and `line` | Bookmarks: words; no icon. History: Lucide, 15, on "Clear browsing data", and 16 in the row's menu | `trash` | Formerly `trash-2` |
+| History row, delete | "Delete: " and the page's name | [History](history.md) HI4, HI6; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 15, in a 30 x 30 button, in `placeholder` | `x` | |
 | History row, more | "More for " and the page's name | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in a 30 x 30 button, in `placeholder` | `ellipsis` | |
 | History row, open in a new tab | "Open in a new tab" | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in the row's menu | `external-link` | |
 | History row, the square at its start | None | [History](history.md) HI4; sketches 8 | **yes**: `history_view.rs` `line` | Lucide, 16, in a 32 x 32 square | `globe` | The list keeps no icons of sites |
@@ -97,7 +97,7 @@
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
 | Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **yes**: `settings_view.rs` | 15, beside the words | `funnel` | #548. Formerly `filter` |
 | Row that opens further; list that opens | Opens more | `main-window.md` section 5 | **yes**: `settings_view.rs` | 15 | `chevron-right`, `chevron-down` | #548. The row and the list are named by their words |
-| Folder | A bookmark folder | `main-window.md` section 5 | **not built, no code** | | `folder` | #549 |
+| Folder | A bookmark folder | `main-window.md` section 5 | **yes**: `bookmarks_view.rs` `line` | Lucide, 16, in a 32 x 32 square; before it `chevron-down` or `chevron-right`, 16 | `folder` | The row is named by the folder's name |
 | Row menu | More actions | `main-window.md` section 5 | **not built, no code** | | `ellipsis` | #549. Formerly `more-horizontal` |
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |
 | Downloaded file, its kind | A text or PDF file; an archive; any other | `main-window.md` section 5 | **not built, no code** | | `file-text`, `archive`, `file` | #549 |

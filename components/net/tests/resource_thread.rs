@@ -2,9 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::net::IpAddr;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -31,6 +34,7 @@ use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_base::id::TEST_PIPELINE_ID;
+use servo_config::prefs::Preferences;
 use servo_url::ServoUrl;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -376,8 +380,9 @@ fn answered(thread: &CoreResourceThread, url: &ServoUrl) -> bool {
 
 /// End the private session of `thread`, tell it to leave, and wait until it has.
 fn retire(thread: &CoreResourceThread) {
-    thread.send(CoreResourceMsg::EndPrivateSession).unwrap();
-    thread.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+    // Sending fails if the thread has left already, on an order that was sent before.
+    let _ = thread.send(CoreResourceMsg::EndPrivateSession);
+    let _ = thread.send(CoreResourceMsg::RetirePrivateSession);
     let start = std::time::Instant::now();
     while thread
         .send(CoreResourceMsg::DeleteCookies(None, None))
@@ -486,6 +491,39 @@ fn test_blob_claim_passed_on_after_the_thread_of_its_session_left() {
     exit(&public);
 }
 
+/// Every call that waits for an answer returns, with nothing, when the thread of its session
+/// has left or leaves before it reads the question.
+#[test]
+fn test_calls_to_a_network_thread_that_leaves_return_nothing() {
+    let calls: [fn(&ResourceThreads); 8] = [
+        |threads| assert!(threads.cookies().is_empty()),
+        |threads| assert!(threads.cache_entries().is_empty()),
+        |threads| {
+            let cookies = threads.cookies_for_url(example_url(), CookieSource::HTTP);
+            assert!(cookies.is_empty());
+        },
+        |threads| threads.clear_cache(),
+        |threads| threads.clear_cookies(),
+        |threads| threads.clear_session_cookies(),
+        |threads| threads.clear_cookies_for_sites(&["example.com"]),
+        |threads| {
+            let cookie = cookie::Cookie::new("late", "private");
+            threads.set_cookie_for_url_sync(example_url(), cookie, CookieSource::HTTP);
+        },
+    ];
+    for call in calls {
+        // Asked while it leaves: the question waits behind the order to leave, or comes after.
+        let (public, private, _directory) = network_threads();
+        private.send(CoreResourceMsg::EndPrivateSession).unwrap();
+        private.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+        call(&ResourceThreads::new(private.clone()));
+        // Asked after it has left.
+        retire(&private);
+        call(&ResourceThreads::new(private));
+        exit(&public);
+    }
+}
+
 /// A request to a network thread that has left fails, and the requests to other threads go on.
 #[test]
 fn test_request_to_a_network_thread_that_has_left() {
@@ -495,4 +533,158 @@ fn test_request_to_a_network_thread_that_has_left() {
     assert!(!answered(&private, &url));
     assert!(answered(&public, &url));
     exit(&public);
+}
+
+/// What a page that is gone still asks for is cancelled at once, such as the next source of a
+/// web font after the first one was cancelled with the page (#743).
+#[test]
+fn test_a_web_font_asked_for_after_its_page_is_gone_is_cancelled() {
+    // Takes connections into its backlog and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    thread
+        .send(CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID))
+        .unwrap();
+
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        Referrer::NoReferrer,
+    )
+    .destination(Destination::Font)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let callback = GenericCallback::new(move |message| {
+        if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = message {
+            let _ = sender.send(result);
+        }
+    })
+    .unwrap();
+    thread
+        .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
+        .unwrap();
+
+    let result = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the request was not cancelled");
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// A server for one request: it takes the request, sends `answer` and then says nothing more.
+/// The receiver gets a message when the request is there, and one when the client has closed
+/// the connection.
+fn make_silent_server(answer: &'static str) -> (ServoUrl, Receiver<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (arrived_sender, arrived) = channel();
+    let (closed_sender, closed) = channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0; 4096];
+        assert!(stream.read(&mut buffer).unwrap() > 0);
+        stream.write_all(answer.as_bytes()).unwrap();
+        let _ = arrived_sender.send(());
+        while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+        let _ = closed_sender.send(());
+    });
+    (url, arrived, closed)
+}
+
+/// What a `keepalive` request does when its page goes, with a time limit of one second.
+/// `gone_first` is for a request that reaches the network after the news of its page.
+fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
+    servo_config::prefs::set(Preferences {
+        network_keepalive_time_after_page_ms: 1000,
+        ..Default::default()
+    });
+    let (url, arrived, closed) = make_silent_server(answer);
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let temporary_directory = TempDir::new().unwrap();
+    let temporary_directory_path = temporary_directory.path().to_path_buf();
+    let (resource_thread, _private_resource_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        create_generic_embedder_proxy(),
+        temporary_directory_path.clone(),
+        temporary_directory_path,
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+    let page_goes = || {
+        resource_thread
+            .send(CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID))
+            .unwrap()
+    };
+    let request_url = UrlWithBlobClaim::new(url.clone(), None);
+    let mut request = RequestBuilder::new(None, request_url, Referrer::NoReferrer)
+        .method(Method::GET)
+        .origin(url.clone().origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default());
+    request.keep_alive = true;
+
+    if gone_first {
+        page_goes();
+    }
+    // The test reads the answers only at the end. A callback that waited for it (`new_blocking`
+    // does, from the second answer on) would hold up the thread that closes the connection.
+    let (response_sender, responses) = channel();
+    let callback = GenericCallback::new(move |response| {
+        let _ = response_sender.send(response.unwrap());
+    })
+    .unwrap();
+    resource_thread
+        .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
+        .unwrap();
+    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    if !gone_first {
+        // While its page is there, the request has no time limit.
+        assert!(closed.recv_timeout(Duration::from_secs(2)).is_err());
+        page_goes();
+    }
+    // It goes on without the page for a while, and then it is ended.
+    assert!(closed.recv_timeout(Duration::from_millis(300)).is_err());
+    closed.recv_timeout(Duration::from_secs(10)).unwrap();
+    // Whoever still listens, such as a shared worker, is told that the fetch is over.
+    loop {
+        let response = responses.recv_timeout(Duration::from_secs(10)).unwrap();
+        if let FetchResponseMsg::ProcessResponseEOF(..) = response {
+            break;
+        }
+    }
+}
+
+#[test]
+fn keepalive_request_waiting_for_its_answer_has_a_time_limit_without_its_page() {
+    check_keepalive_time_limit("", false);
+}
+
+#[test]
+fn keepalive_request_waiting_for_the_rest_of_the_body_has_a_time_limit_without_its_page() {
+    check_keepalive_time_limit("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nstart", false);
+}
+
+#[test]
+fn keepalive_request_that_arrives_after_its_page_has_gone_has_a_time_limit() {
+    check_keepalive_time_limit("", true);
 }

@@ -191,6 +191,13 @@ impl App {
 
     /// What has to be looked at again when another tab is on screen.
     fn tab_shown(&mut self) -> Task<Message> {
+        // The person has gone to a tab that was not loaded: it is loaded now (issue #1032).
+        if let Some(address) = self.tabs.active_mut().unloaded.take() &&
+            let Ok(url) = parse_address(&address) &&
+            let Some(engine) = &self.engine
+        {
+            engine.load(url);
+        }
         self.refresh_report_text();
         self.refresh_settings();
         self.refresh_bookmarks();
@@ -266,7 +273,7 @@ impl App {
         ) else {
             return Task::none();
         };
-        self.leave_history_menu();
+        self.leave_row_menus();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
         self.parked.insert(left, outgoing);
@@ -413,7 +420,7 @@ impl App {
     }
 
     /// Moves what goes with a tab that the list has moved.
-    fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
+    pub(super) fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
@@ -614,6 +621,10 @@ impl App {
     /// Opens the tabs that were open last time round the one that the window started with,
     /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
+        if let Some(saved) = self.loaded.take_tabs_after_restart() {
+            self.restore_unloaded(saved);
+            return;
+        }
         let Some((saved, shown)) = self.restore.take() else {
             return;
         };
@@ -630,11 +641,47 @@ impl App {
         }
     }
 
+    /// Opens the tabs that were open when the window asked to be started again (issue #1032):
+    /// before the tab the window started with, which stays the one that is shown, in their
+    /// order and groups. None of them is loaded: a page of one may be what ended the drawing,
+    /// so each is loaded when the person goes to it (`tab_shown`).
+    fn restore_unloaded(&mut self, saved: SavedTabs) {
+        let mut places = Vec::new();
+        for (address, group) in &saved.tabs {
+            let Ok(url) = parse_address(address) else {
+                continue;
+            };
+            let Some(engine) = &mut self.engine else {
+                return;
+            };
+            engine.open_tab(Url::parse("about:blank").expect("a fixed address"));
+            let mut tab = web_tab(&url);
+            tab.unloaded = Some(url.to_string());
+            let last = self.tabs.open(tab);
+            if let Some(id) = self.tabs.get(last).map(|tab| tab.id) {
+                self.permissions.open_tab(id);
+            }
+            let _ = self.move_tab(last, places.len());
+            places.push(*group);
+        }
+        places.resize(self.tabs.len(), None);
+        self.tabs.restore_groups(&saved.groups, &places);
+    }
+
     /// Writes the addresses of the tabs that show a page of the web and their groups, if they
     /// changed (rules TB11 and GR11). While the setting does not ask for the tabs of last time
-    /// nothing of them is kept.
+    /// nothing of them is kept. Once the engine draws no more they are kept for the next start
+    /// whatever the setting says (issue #1032).
     pub(super) fn remember_tabs(&mut self) {
         let tabs = SavedTabs::of(&self.tabs);
+        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
+            self.after_restart
+                .as_ref()
+                .is_none_or(|(kept, _)| *kept != tabs)
+        {
+            let come_back = self.loaded.keep_for_restart(&tabs, crate::notice::WINDOW);
+            self.after_restart = Some((tabs.clone(), come_back));
+        }
         if tabs != self.remembered {
             self.loaded.remember_tabs(&tabs);
             self.remembered = tabs;
@@ -647,7 +694,8 @@ impl App {
     pub(super) fn tab_facts(&self) -> Vec<check_tabs::TabFact> {
         self.tabs
             .iter()
-            .map(|tab| check_tabs::TabFact {
+            .enumerate()
+            .map(|(index, tab)| check_tabs::TabFact {
                 url: tab
                     .page
                     .url
@@ -655,6 +703,15 @@ impl App {
                     .filter(|url| tab.content == Content::Web && url != "about:blank"),
                 title: tab.page.title.clone(),
                 loaded: tab.page.loaded,
+                // Only if the engine really was asked for nothing but its blank page.
+                waiting: tab.unloaded.clone().filter(|_| {
+                    self.engine.as_ref().is_some_and(|engine| {
+                        engine
+                            .requested_of(index)
+                            .iter()
+                            .all(|url| url == "about:blank")
+                    })
+                }),
             })
             .collect()
     }
@@ -711,10 +768,12 @@ impl App {
     }
 
     /// Writes the three pages of the page test into the folder of the profile, and sets the script
-    /// up. In the first run (`again` is false) the profile is made to ask for the tabs of last
-    /// time, and the first page is the one that the window starts with; in the second, the window
-    /// starts as it does for a person who has asked for them.
-    pub(super) fn start_tabs_check(&mut self, again: bool) -> Result<(), String> {
+    /// up. In the first run the profile is made to ask for the tabs of last time, and the first
+    /// page is the one that the window starts with; in the second, the window starts as it does
+    /// for a person who has asked for them. The third follows the end of drawing that the second
+    /// brings about, with the setting left as it is: the restart must bring the tabs once, and
+    /// unloaded, and not the setting a second time.
+    pub(super) fn start_tabs_check(&mut self, run: check_tabs::Run) -> Result<(), String> {
         let folder = self
             .options
             .profile
@@ -738,10 +797,10 @@ impl App {
             .map_err(|_| "there are not three pages".to_owned())?;
         self.script = Some(Script::tabs(
             pages.clone(),
-            again,
+            run,
             self.options.screenshot.clone(),
         ));
-        if !again {
+        if run == check_tabs::Run::First {
             let profile = crate::settings::profile::change(
                 &self.context,
                 &self.loaded.profile,

@@ -76,6 +76,7 @@ impl App {
             downloads: self.downloads_bar(),
             downloads_page: self.downloads_screen(),
             menu: self.open_menu_data(),
+            tab_menu: self.tab_menu_data(),
             menu_dot: self
                 .menu
                 .update
@@ -124,6 +125,7 @@ impl App {
             self.settings_items.len(),
         );
         wanted.extend(menu_view::wanted(&self.surveyable_state()));
+        wanted.extend(crate::tab_menu_view::wanted(&self.surveyable_state()));
         wanted.extend(self.sidebar().into_iter().flat_map(|side| {
             side.entries()
                 .into_iter()
@@ -143,19 +145,25 @@ impl App {
             &self.surveyable_state(),
             self.history_items.len(),
         ));
-        // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on. The history page scrolls as one, all but the bar under it, and is the only
-        // one of the two that is shown when it has items.
-        let list_at = self
+        // The pages of bookmarks and of history scroll as one, all but the bar under them.
+        // Only one of the two is shown when it has items.
+        let bookmarks_scrolls = self
             .bookmarks_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+            .enumerate()
+            .filter(|(_, item)| {
+                let line = self.bookmarks.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
+                    item.stop != Some(crate::bookmarks::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
         let history_scrolls = self
             .history_items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.kind != crate::bookmarks::describe::Kind::Status &&
+                let line = self.history.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
                     item.stop != Some(crate::history::page::Stop::Undo)
             })
             .map(|(index, _)| index);
@@ -171,7 +179,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
-                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
+                .chain(bookmarks_scrolls)
                 .chain(history_scrolls)
                 .collect(),
             scroll: 0.0,
@@ -396,6 +404,12 @@ impl App {
         {
             eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu");
             return self.menu_press(stop);
+        }
+        if request.action == AccessAction::Click &&
+            let Some(stop) = access::tab_menu_stop_of(request.target_node)
+        {
+            eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu of a tab");
+            return self.tab_menu_press(stop);
         }
         match request.action {
             AccessAction::Click if request.target_node == access::SYSTEM_MENU => {
