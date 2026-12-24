@@ -25,4 +25,4 @@ A text item of a display list names a font instance, by a key. The keys of a win
 
 Taking text out costs about half a microsecond a piece, and only a list that no honest page sends pays it.
 
-Tests: `check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process` and `check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_asked_for` (`preck/broker/tests/display_list.rs`); honest pages (a web font, a font in a worker, one site in two tabs, zoom) in `components/servo/tests/multiprocess/text_of_its_own.rs`.
+Tests: `check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process` and `check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_asked_for` (`preck/broker/tests/display_list.rs`); honest pages (a web font, a font in a worker, one site in two tabs, zoom) in `components/servo/tests/multiprocess/text_of_its_own.rs`. For zoom it shows only that the text stays and nothing is refused: in that mode the picture is not drawn larger ([#1314](https://github.com/preck-dev/project-sisu/issues/1314)).
