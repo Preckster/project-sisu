@@ -301,6 +301,7 @@ impl App {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
+                    .autoscroll(self.autoscroll_sign())
                     .into(),
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
@@ -480,10 +481,19 @@ impl App {
                     .on_press(Message::ClosePanel),
             );
             page = page.push(page_area::hung(
-                container(site_view::panel(paint, open, focus, Message::PanelPressed))
-                    .padding(look::GAP)
-                    .align_left(Fill)
-                    .align_top(Fill),
+                container(site_view::panel(
+                    paint,
+                    open,
+                    scale,
+                    focus,
+                    Message::PanelPressed,
+                ))
+                .padding(iced::Padding {
+                    left: page_area::under_the_button(self.window_width, look::SITE_PANEL_WIDTH),
+                    ..iced::Padding::new(look::GAP)
+                })
+                .align_left(Fill)
+                .align_top(Fill),
                 inset,
             ));
         }
@@ -507,13 +517,15 @@ impl App {
             let card = question_view::card(
                 paint,
                 question,
+                scale,
                 focus,
                 Message::QuestionAnswer,
                 crate::toolbar::rows_are_stacked(self.window_width),
                 crate::toolbar::is_low(self.window_height),
                 Message::QuestionScrolled,
             );
-            (page, over_rows) = page_area::question(page, card, low, inset);
+            let left = page_area::under_the_button(self.window_width, look::QUESTION_WIDTH);
+            (page, over_rows) = page_area::question(page, card, left, low, inset);
         }
         if let Some(status) = state.status {
             let panel = container(text(status).size(look::SMALL_TEXT))
@@ -671,7 +683,11 @@ impl App {
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
-        self.with_edges(layers.into())
+        let window = self.with_edges(layers.into());
+        match &self.smooth {
+            Some(run) => crate::smooth_probe::probed(window, &run.drawn),
+            None => window,
+        }
     }
 
     /// The menu of a tab or of a group over the whole window, below the row and where its tab

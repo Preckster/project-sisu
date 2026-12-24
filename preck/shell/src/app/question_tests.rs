@@ -189,6 +189,7 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
     let card = question_view::card(
         paint(),
         question,
+        1.0,
         Focus::Page,
         Message::QuestionAnswer,
         crate::toolbar::rows_are_stacked(window.width),
@@ -196,7 +197,8 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
         Message::QuestionScrolled,
     );
     let low = crate::toolbar::is_low(window.height) && !rows.is_empty();
-    let (page, over) = page_area::question(page, card, low, inset);
+    let left = page_area::under_the_button(window.width, look::QUESTION_WIDTH);
+    let (page, over) = page_area::question(page, card, left, low, inset);
     let below = page_area::below(rows, page.into());
     Laid::new(
         page_area::under_toolbar(below, over).into(),
@@ -488,9 +490,9 @@ fn the_sign_beside_the_site_button_is_never_cut() {
 #[test]
 fn each_sign_has_its_picture() {
     for (words, icon) in [
-        ("Use your location?", Icon::Place),
-        ("Location blocked", Icon::Place),
-        ("No place chosen", Icon::Place),
+        ("Use your location?", Icon::Location),
+        ("Location blocked", Icon::Location),
+        ("No place chosen", Icon::Location),
         ("Show notifications?", Icon::Notifications),
         ("Read your clipboard?", Icon::Clipboard),
         ("Use your camera?", Icon::Camera),
@@ -548,6 +550,7 @@ fn a_click_on_the_question_does_not_go_through_it() {
     let card = question_view::card(
         paint(),
         &question(),
+        1.0,
         Focus::Page,
         Message::QuestionAnswer,
         false,
