@@ -288,6 +288,6 @@ fn a_generic_type_with_a_where_clause_gets_its_finalize() {
             last: Leaf("three"),
         },
     };
-    assert_eq!(wrapper.value.clone().skipped.0, "two");
+    assert_eq!(wrapper.value.skipped.0, "two");
     assert_eq!(report(&wrapper), ["three", "one"]);
 }

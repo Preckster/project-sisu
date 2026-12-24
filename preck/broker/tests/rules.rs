@@ -1436,7 +1436,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     // The redirect that was followed is not followed again.
     let (again, answered) = redirect_to(
         "http://www.own.example/redirect.html",
-        Some(Ok(elsewhere.clone())),
+        Some(Ok(elsewhere)),
         RequestMode::Navigate,
     );
     assert!(resource::rule(&record, again).is_none());
