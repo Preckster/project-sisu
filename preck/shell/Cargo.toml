@@ -42,6 +42,7 @@ window = [
     "dep:rfd",
     "dep:rustls",
     "dep:servo",
+    "dep:zbus",
     "preck-blocker/engine",
 ]
 
@@ -159,12 +160,20 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # Keeping the screen on while a page holds a wake lock (`src/keep_awake.rs`, issue #1152).
+    "Win32_System_Power",
     # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
     "Win32_System_Registry",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The desktop's screen saver is asked over D-Bus to stay away while a page holds a screen wake
+# lock (`src/keep_awake.rs`, issue #1152). The engine already holds it, so the lock file gains
+# no new package.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+zbus = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.

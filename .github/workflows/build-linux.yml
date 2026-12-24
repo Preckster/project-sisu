@@ -990,6 +990,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test minimised_page
 
+      # What the window asks of the desktop while a page holds a screen wake lock (issue #1152,
+      # docs/checks.md), against a screen saver that stands in, on a message bus of the test's own
+      # (`dbus-daemon`). It needs no display.
+      - name: The screen saver is held off while a lock is held (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test keep_awake
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from
