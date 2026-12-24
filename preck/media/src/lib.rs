@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The media process of a content process: what the two say to each other, and both ends of it
-//! (section 8.4 of `docs/design/process-broker.md`, issue #460).
+//! (section 8.4 of `docs/design/process-broker/454-media-process.md`, issue #460).
 //!
 //! * [`RemoteBackend`] is the media backend of a content process. Its players send messages and
 //!   answer script's questions from what they keep, without waiting.
