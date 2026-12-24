@@ -151,7 +151,7 @@ The same step runs `python3 etc/ci/prune_build_caches.py --self-test` and `pytho
 
 - **licenses:** every crate has a licence on the `allow` list in `deny.toml`;
 - **bans:** no crate on the `deny` list, and no second version of a crate unless it is on the `skip` list;
-- **advisories:** no known security advisory against a crate, except those in the `ignore` list;
+- **advisories:** no known security advisory against a crate, except those in the `ignore` list. Advisories that a crate is unsound (safe code can reach undefined behaviour) count for every crate, also one that comes only through others (`unsound = "all"`; the default looks at direct dependencies only). A package that is in `Cargo.lock` but that no feature turns on is not looked at;
 - **sources:** crates come from crates.io, or from the `servo` organisation on GitHub.
 
 The flags are the ones `./mach test-tidy` passes, so that the two never disagree. `--locked` makes the check fail instead of changing `Cargo.lock`.
