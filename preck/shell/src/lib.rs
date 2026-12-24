@@ -94,6 +94,7 @@ pub mod address;
 #[cfg(feature = "window")]
 pub mod animate;
 pub mod appearance;
+pub mod blocked_days;
 pub mod bookmarks;
 pub mod broken;
 pub mod check;
