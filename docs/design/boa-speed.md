@@ -563,6 +563,25 @@ One job on 24 December 2026, all builds with fat link-time optimisation and one 
 
 The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
 
+### A step back that the counts did not show: the stack of a worker
+
+The fork's topic `stack-depth` lets the parser go deep without a crash. For that it looks at the stack that is left before it parses a text, compiles a function late or drops a syntax tree, and asks for 2 MiB in a release build. A thread that has only 2 MiB can never give that, so each time a piece of 8 MiB is mapped and unmapped.
+
+Microseconds for one round, the least of five runs of 5,000 rounds on 24 December 2026, Boa alone, built with the settings of the release. Before is the fork at `ceed37c6`, after is `preck-0.22` at `24036ff2`:
+
+| One round | Before, 2 MiB | After, 2 MiB | After, 8 MiB |
+| --- | ---: | ---: | ---: |
+| Parse two nested functions | 11.7 | 52.4 | 12.5 |
+| Run the script `1;` | 4.6 | 27.6 | 4.9 |
+| Run a script with two nested functions that throws | 13.7 | 65.2 | 17.1 |
+| `new Function` and a call of it | 17.1 | 50.3 | 17.2 |
+
+- **No released state of the browser was slower by it:** the Boa that it pins (`ceed37c6`) is from before the topic. The thread of a page has 8 MiB. Threads of workers and worklets had 2 MiB and have 8 MiB since pull request 1113, before the pin moves. A worker in the browser itself was not measured.
+- **On 8 MiB the topic costs up to 9% more instructions** on such small texts (parsing the two functions: 55,609 before it and 60,751 with it).
+- **Counting instructions does not find such a thing.** On 2 MiB the parse takes 10% more instructions than before the topic and 4.5 times the time: the rest is spent in the kernel, which Callgrind does not count. It was found because one slow test took three times as long.
+
+The raw output is not in the repository.
+
 ### Where the time goes on all 99 sites after that
 
 One counted run of all 99 heavy sites on 23 December 2026, first visit, step 3 on, with the topics above except `check-names` and `lean-lexer`: 437,399 million instructions.
