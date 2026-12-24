@@ -546,6 +546,11 @@ git diff --stat HEAD -- $OURS                # must print nothing
 #    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
 #    uv.lock stays ours, conflict or not: see "Python packages with known faults" below.
+#    Run the test files that Servo adds once (issue #748), those in directories that
+#    tests/wpt/include.ini skips too: a path named on the command line is run all the same, and
+#    Servo has no expectation file for it. Look at each TIMEOUT and CRASH first; what Servo has
+#    not built gets an expectation file with the reason. This lists the files that git added:
+git diff --name-only --diff-filter=A HEAD -- tests/wpt/tests
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
 #    The template of the licence page, etc/about.hbs, is Servo's file with one paragraph of ours:
