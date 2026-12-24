@@ -1396,7 +1396,14 @@ fn replace_body_stream(
         return Ok(());
     };
     let scope = record.answers().scope_of(CHANNEL);
-    *stream = Some(proxy_ipc_stream(&scope, sender, BODY_STREAM)?);
+    match proxy_ipc_stream(&scope, sender, BODY_STREAM) {
+        Ok(proxied) => *stream = Some(proxied),
+        // A `keepalive` body that came with the request is sent from there, so a process that
+        // has ended since it sent the request loses nothing (issue #1061). The stream stays
+        // closed.
+        Err(_) if builder.keep_alive && body.kept().is_some() => {},
+        Err(reason) => return Err(reason),
+    }
     Ok(())
 }
 

@@ -468,10 +468,11 @@ pub struct RequestBody {
     /// which in a navigation need not be the one that makes the request. The first process writes
     /// it (`preck-broker`), so that what a content process wrote in it is never used.
     unreadable_report: UnreadableReport,
-    /// The bytes of a `keepalive` request's body, kept by the process that sends it and shared
-    /// by the copies of this value there: the process that wrote the body may be gone when a
-    /// redirect asks for it again. Never read from a message.
-    #[serde(skip)]
+    /// The bytes of a `keepalive` request's body, shared by the copies of this value in one
+    /// process: the process of the page may be gone when the request is sent, or when a redirect
+    /// asks for the body again. A content process writes its own body here or in the chunks, so
+    /// this gives it nothing to say that it could not say there.
+    #[serde(with = "kept_body")]
     #[ignore_malloc_size_of = "At most 64 KiB, held while the fetch lasts"]
     kept: Arc<OnceLock<Vec<u8>>>,
 }
@@ -479,6 +480,27 @@ pub struct RequestBody {
 /// <https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch>, step 8.10.5: the most
 /// that a `keepalive` request's body may hold.
 const KEPT_BODY_LIMIT: usize = 64 * 1024;
+
+/// [`RequestBody::kept`] in a message.
+mod kept_body {
+    use std::sync::{Arc, OnceLock};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        kept: &Arc<OnceLock<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        kept.get().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<OnceLock<Vec<u8>>>, D::Error> {
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?;
+        Ok(Arc::new(bytes.map(OnceLock::from).unwrap_or_default()))
+    }
+}
 
 impl RequestBody {
     pub fn new(

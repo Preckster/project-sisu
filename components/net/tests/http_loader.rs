@@ -759,6 +759,46 @@ fn request_body_whose_writer_goes(content: Vec<u8>, declared: usize) -> RequestB
 }
 
 #[test]
+fn a_kept_body_goes_along_in_a_message_and_needs_no_writer() {
+    // The writer is gone before the request is fetched, as the process of a closed page is.
+    let (writer, _) = ipc::channel().unwrap();
+    let body = RequestBody::new(writer, BodySource::Object, Some(5));
+    body.keep(b"xxxxx");
+    let (sender, receiver) = ipc::channel::<RequestBody>().unwrap();
+    sender.send(body).unwrap();
+    let body = receiver.recv().unwrap();
+
+    let handler = move |request: HyperRequest<Incoming>,
+                        response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+        assert_eq!(request.size_hint().exact(), Some(5));
+        *response.body_mut() = make_body(b"Yay!".to_vec());
+    };
+    let (server, url) = make_server(handler);
+
+    let mut request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .body(Some(body))
+        .method(Method::POST)
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    request.keep_alive = true;
+
+    let response = fetch(request, None);
+
+    let _ = server.close();
+
+    let status = response.clone().to_actual().status.try_code();
+    assert_eq!(
+        status,
+        Some(StatusCode::OK),
+        "{:?}",
+        response.get_network_error()
+    );
+}
+
+#[test]
 fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
     // The length that is declared, the length that is sent, `keepalive`, and whether the
     // redirected request arrives.
@@ -805,8 +845,9 @@ fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
         let _ = before_server.close();
         let _ = after_server.close();
 
+        let status = response.clone().to_actual().status.try_code();
         assert_eq!(
-            response.clone().to_actual().status.code().is_success(),
+            status.is_some_and(|code| code.is_success()),
             arrives,
             "declared {declared}, sent {length}, keepalive {keep_alive}: {:?}",
             response.get_network_error()

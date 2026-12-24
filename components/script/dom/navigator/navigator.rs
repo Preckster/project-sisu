@@ -595,7 +595,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
                     headers.insert(header::CONTENT_TYPE, content_type_header_value);
                 }
             }
-            request_body = Some(extracted_body.into_net_request_body(cx).0);
+            request_body = Some(extracted_body.into_net_request_body(cx, true).0);
         }
         // Step 7.1. Let req be a new request, initialized as follows:
         let request = RequestBuilder::new(

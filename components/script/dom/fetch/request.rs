@@ -497,7 +497,8 @@ impl Request {
             }
 
             // Step 37.2. Set initBody to bodyWithType’s body.
-            let (net_body, stream) = body_with_type.into_net_request_body(cx);
+            let keep_alive = request.request.borrow().keep_alive;
+            let (net_body, stream) = body_with_type.into_net_request_body(cx, keep_alive);
             request.body_stream.set(Some(&*stream));
             init_body = Some(net_body);
         }
