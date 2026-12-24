@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.0"
+version = "0.4.1"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -258,6 +258,16 @@ required-features = ["window"]
 # asked for again after `Engine::clear_cache`.
 [[test]]
 name = "clear_page"
+required-features = ["window"]
+
+# The page test of what websites keep from one run to the next (issue #1126), and of clearing it.
+[[test]]
+name = "kept_page"
+required-features = ["window"]
+
+# A second start on a folder that is held hands its address over and ends (issue #1126).
+[[test]]
+name = "second_start"
 required-features = ["window"]
 
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download

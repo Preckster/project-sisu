@@ -4,7 +4,7 @@
 
 <p align="center">
   A general-use web browser on an independent engine, with every part of the stack moving to Rust.<br>
-  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0">0.4.0</a>: if you have an older one, replace it.</strong>
+  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1">0.4.1</a>, a security update: if you have 0.4.0 or older, replace it.</strong>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype, and some of phase 2's work has begun.**
 
-**Releases.** The newest is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0). It brings the new look of the window, search with Qwant from the address field, and corrections for security and against crashes. **If you have an older release, download 0.4.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
+**Releases.** The newest is [0.4.1](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1). It is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0), which brought the new look of the window and search with Qwant from the address field, with corrections for the security of WebGL and of one point in requests between sites, and nothing else is new. **If you have an older release, download 0.4.1 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
 
 **On the `dev` branch** (the window is also in the release; the headless program is built from source):
 
@@ -146,6 +146,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | Search the web with Qwant: type words in the address field and press Enter. While you type, a panel under the field says what Enter will do and offers open tabs, bookmarks and history from your computer; nothing is sent while you type | [docs/shell.md](docs/shell.md#using-it), [docs/design/ux/address-field.md](docs/design/ux/address-field.md#46-as-built) |
 | Reach new tabs, bookmarks, history, downloads, zoom, find and settings from one menu. On Windows and Linux the tabs are in the title bar | [docs/design/ux/menu.md](docs/design/ux/menu.md), [title-bar.md](docs/design/ux/title-bar.md) |
 | Open several pages in tabs, with the keys that Firefox and Chrome share, and have the tabs come back at the next start if you choose that | [docs/design/ux/tabs.md](docs/design/ux/tabs.md) |
+| Keep bookmarks, history, settings and the sign-ins that sites remember from one start to the next, in a folder of your own account that Settings shows and opens | [docs/shell.md, Where the window keeps things](docs/shell.md#where-the-window-keeps-things-issue-1126) |
 | Type into the fields of a page | [docs/shell.md, Typing into a page](docs/shell.md#typing-into-a-page-issue-331) |
 | Keep bookmarks with the star in the address field, put them in folders, search them, and bring them in from or write them to the HTML file that Firefox and Chrome use | [docs/design/ux/bookmarks.md](docs/design/ux/bookmarks.md) |
 | See the pages you visited in a page of history with a search, get them as suggestions in the address field, and clear what the browser has kept | [docs/design/ux/history.md](docs/design/ux/history.md) |
@@ -213,9 +214,9 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 The main ones. [docs/limitations.md](docs/limitations.md) has each in full.
 
 - **It is not a browser yet.** No dialogs, pickers or context menus of a page, no second or private window, no stop button, and Tab does not go through a page's links.
+- **What you do is kept unencrypted on your computer,** in a folder of your account that Settings shows. Whoever can read your files can read it.
 - **Nothing is blocked by default:** no blocker lists are shipped.
 - **No updates, no crash reports and no first-run screen.** Watch the releases yourself.
-- **The window keeps nothing unless you ask it to.** Bookmarks, history and settings are gone when it closes, unless you start it with a folder for them: `--profile FOLDER`.
 - **There is no sandbox that holds, and there has been no security audit.** The window runs the engine in one process. The process split and the test lockdowns are for testing.
 - **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. Nobody has used the window on a real screen, or followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
 - **JavaScript runs on SpiderMonkey (C++),** and will be slower on Boa, which has no JIT compiler.
