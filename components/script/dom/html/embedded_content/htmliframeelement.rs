@@ -266,7 +266,6 @@ impl HTMLIFrameElement {
                 self.held_load.set(None);
                 &self.asked_load_blocker
             } else {
-                self.forget_asked_load(cx);
                 &self.load_blocker
             };
             // Any oustanding load is finished from the point of view of the blocked
@@ -360,6 +359,9 @@ impl HTMLIFrameElement {
         if frame_request.is_some() {
             self.asked_pipeline_id.set(Some(new_pipeline_id));
         } else {
+            // Only a load that is sent ends a question, as in the constellation: a
+            // `javascript:` URL that gives no document sends none.
+            self.forget_asked_load(cx);
             self.pending_pipeline_id.set(Some(new_pipeline_id));
             // The end of a load that history started is no longer waited for.
             self.reloaded_pipeline_id.set(None);
@@ -421,8 +423,11 @@ impl HTMLIFrameElement {
     /// The blocker of the question becomes that of the element's load.
     fn block_load_on_asked(&self, cx: &mut JSContext) {
         LoadBlocker::terminate(cx, &self.load_blocker);
-        let blocker = self.asked_load_blocker.safe_borrow_mut(cx.no_gc()).take();
-        *self.load_blocker.safe_borrow_mut(cx.no_gc()) = blocker;
+        // Swapped in place: the lint for unrooted values allows no local for the blocker.
+        std::mem::swap(
+            &mut *self.load_blocker.safe_borrow_mut(cx.no_gc()),
+            &mut *self.asked_load_blocker.safe_borrow_mut(cx.no_gc()),
+        );
     }
 
     /// The load that was asked for is not made, and the frame has the page `current`.

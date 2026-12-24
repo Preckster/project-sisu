@@ -20,9 +20,9 @@ The record holds one entry for each iframe, not for each question: the last numb
 
 A question that waits can be overtaken. The parent's `<iframe>` therefore keeps the number that it made **beside** what it loads itself (`HTMLIFrameElement::asked_pipeline_id`), with a hold of its own on the `load` event of its page. It becomes the element's load only when a page with that number shows up. A question that is not answered by a load is settled with `UpdatePipelineIdReason::NotLoaded`, which names the page that the frame has, and takes back only what the question added.
 
-- **Stop** drops the questions of the tab's frames and settles each (`handle_stop_msg`).
-- **A load of the parent's own** into the frame, a new `src` for one, drops the question too: an answer that then has no question settles the `<iframe>`, which may have been asked after it started its own load.
-- **A reload** that the frame asks for while another page is on its way into it is not made (`load_url`): it would take that page's place.
+- **Stop** drops the questions of the tab's frames and settles each (`handle_stop_msg`). It also settles each frame whose pending page it ends: the parent may have answered already and still wait for that page.
+- **A load of the parent's own** into the frame, a new `src` for one, drops the question too: an answer that then has no question settles the `<iframe>`, which may have been asked after it started its own load. Both sides end the question only when such a load is sent: a `javascript:` `src` that gives no document sends none, and the frame's load is made.
+- **A reload** that the frame asks for while another page is on its way into it is not made (`load_url`): it would take that page's place. This rule is not only the split's: it also changes the ordinary build with one process, for frames of the same event loop, and it holds when the page on its way is the frame's own earlier navigation.
 
 ## Tests
 
