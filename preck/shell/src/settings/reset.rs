@@ -518,6 +518,22 @@ mod tests {
         assert_eq!(todo.under.len(), 2);
     }
 
+    #[test]
+    fn putting_all_back_leaves_the_proxy_as_it_is_and_says_so() {
+        let context = Context::model();
+        let profile = Profile::new(&context).with_own(&[
+            (proxy::CHOICE, proxy::MANUAL),
+            (proxy::SERVER, "socks5://proxy.example:1080"),
+            ("appearance.theme", "dark"),
+        ]);
+        let todo = plan(&context, &profile, false);
+        assert_eq!(todo.rows, [COLOURS]);
+        for id in [proxy::CHOICE, proxy::SERVER] {
+            assert_eq!(todo.after.own.get(id), profile.own.get(id), "{id}");
+        }
+        assert!(todo.notes.iter().any(|n| n == words::RESET_PROXY_KEPT));
+    }
+
     /// A sweep over profiles, as the model's: what the rules of section 7 promise holds for
     /// each. It is not the model's 51,840 profiles, but the same five kinds of profile, the two
     /// modes, four states of the file, the box, and other keys or none.
