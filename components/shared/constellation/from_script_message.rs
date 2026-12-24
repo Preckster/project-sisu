@@ -561,8 +561,6 @@ pub struct IFrameLoadInfoWithData {
     pub info: IFrameLoadInfo,
     /// Load data containing the url to load
     pub load_data: LoadData,
-    /// The old pipeline ID for this iframe, if a page was previously loaded.
-    pub old_pipeline_id: Option<PipelineId>,
     /// The initial viewport size for this iframe.
     pub viewport_details: ViewportDetails,
 }
@@ -834,6 +832,9 @@ pub enum ScriptToConstellationMessage {
     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
     /// Abort loading after sending a LoadUrl message.
     AbortLoadUrl,
+    /// The answer to `ScriptThreadMessage::Stop`: every navigation that the page asked for
+    /// before it was stopped has been sent.
+    Stopped,
     /// Post a message to the currently active window of a given browsing context.
     PostMessage {
         /// The target of the posted message.
@@ -858,9 +859,9 @@ pub enum ScriptToConstellationMessage {
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.
     JointSessionHistoryLength(GenericSender<u32>),
-    /// Notification that this iframe should be removed.
-    /// Returns a list of pipelines which were closed.
-    RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
+    /// Notification that this iframe should be removed. The answer says that it was, and no more:
+    /// the pages in it and below it may be of other processes.
+    RemoveIFrame(BrowsingContextId, GenericSender<()>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
     /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps
@@ -879,7 +880,8 @@ pub enum ScriptToConstellationMessage {
     /// Discard the document.
     DiscardDocument,
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
-    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
+    /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of the
+    /// sender, if that page is still away, so that it is
     /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
     DiscardLeftPage,
     /// Discard the browsing context.

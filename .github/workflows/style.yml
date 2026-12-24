@@ -133,6 +133,10 @@ jobs:
       - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
         run: python3 etc/ci/flaky_tests.py --self-test
 
+      # What runs the runs of the headless smoke test side by side (issue #592).
+      - name: Tests of the runs of the smoke test side by side (etc/ci/smoke_runs.py)
+        run: python3 etc/ci/smoke_runs.py --self-test
+
       # The build workflows skip their builds for a pull request that changes only documents. A document
       # that a build or a test reads must not be one of those: this reads the code for names of documents.
       - name: Documents that a build or a test reads (etc/ci/builds_needed.py)
@@ -154,6 +158,13 @@ jobs:
         run: |
           python3 etc/ci/check_unit_tests_run.py --self-test
           python3 etc/ci/check_unit_tests_run.py
+
+      # The test program of the engine with content processes has a list of its own (issue #1159):
+      # a file or a test that is not in it never runs. Reads source files only.
+      - name: Every multiprocess test is in the list (etc/ci/check_multiprocess_tests.py)
+        run: |
+          python3 etc/ci/check_multiprocess_tests.py --self-test
+          python3 etc/ci/check_multiprocess_tests.py
 
       # The program that a scheduled job runs to notice security releases of what we pin (issue #931).
       # Only its tests run here, on data that it holds: no network, and well under a second.

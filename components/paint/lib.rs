@@ -22,6 +22,7 @@ pub use crate::paint::{Paint, WebRenderDebugOption};
 mod tracing;
 
 mod drawing;
+mod embedded_pages;
 mod font_resources;
 mod paint;
 mod painter;
@@ -30,6 +31,7 @@ mod pipeline_details;
 mod refresh_driver;
 mod render_notifier;
 mod screenshot;
+mod scroll_glide;
 mod touch;
 mod web_content_animation;
 #[cfg(feature = "webgl")]
