@@ -13,8 +13,10 @@
 //! The engine starts once in a process, so what is done with it here is one test. The other starts
 //! `preck-shell --multiprocess` and sees that it starts a content process.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -218,28 +220,39 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn the_option_multiprocess_starts_a_content_process() {
+    // A file and not a pipe: nothing has to read it while the browser runs, and a content process
+    // that outlives the browser holds nothing up.
+    let errors = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash_page-multiprocess.stderr");
     let mut shell = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
         .args(["--check-location", "--multiprocess"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(File::create(&errors).expect("a file for what preck-shell writes"))
         .spawn()
         .expect("preck-shell starts");
     let started = Instant::now();
-    let found = loop {
+    // If no content process is seen: what had become of the browser by then.
+    let missed = loop {
         if !content_processes(shell.id()).is_empty() {
-            break true;
+            break None;
         }
-        let ended = shell
-            .try_wait()
-            .expect("the state of preck-shell")
-            .is_some();
-        if ended || started.elapsed() > Duration::from_secs(90) {
-            break false;
+        if let Some(status) = shell.try_wait().expect("the state of preck-shell") {
+            break Some(format!("had ended ({status})"));
+        }
+        if started.elapsed() > Duration::from_secs(90) {
+            break Some("was still running".to_owned());
         }
         thread::sleep(Duration::from_millis(10));
     };
+    let waited = started.elapsed();
     // It may have ended by itself by now.
     let _ = shell.kill();
     let _ = shell.wait();
-    assert!(found, "no content process was seen");
+    if let Some(state) = missed {
+        let written = std::fs::read(&errors).expect("what preck-shell wrote");
+        panic!(
+            "no content process was seen: after {waited:?} preck-shell {state}. It wrote to \
+             stderr:\n{}",
+            String::from_utf8_lossy(&written)
+        );
+    }
 }
