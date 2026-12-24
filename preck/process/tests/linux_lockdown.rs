@@ -108,6 +108,7 @@ fn start(
         path: path.to_owned(),
         program: "/bin/true".to_owned(),
         look,
+        unlisted: false,
     };
     let mut process = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
