@@ -330,8 +330,11 @@ fn test_frame_turned_edge_on_shows_nothing() {
               transform:perspective(${{distance}}px) rotateX(90deg)`)); \
          await seen(await frame(document, 'left:100px;top:100px;width:0;height:0'));"
     ));
-    assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 \
-         true:0,0,0,0");
+    assert_eq!(
+        told,
+        "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 \
+         true:0,0,0,0"
+    );
 }
 
 /// With strong perspective a part of a frame is behind the viewer. What is in front of the
