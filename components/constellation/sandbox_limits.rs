@@ -45,20 +45,14 @@ mod tests {
 
     #[test]
     fn a_nested_page_has_what_is_stated_and_what_its_parent_has() {
-        assert_eq!(
-            of_nested_page(SCRIPTS, SandboxingFlagSet::empty()),
-            SCRIPTS
-        );
+        assert_eq!(of_nested_page(SCRIPTS, SandboxingFlagSet::empty()), SCRIPTS);
         assert_eq!(of_nested_page(SCRIPTS, FORMS), SCRIPTS | FORMS);
     }
 
     #[test]
     fn a_window_has_what_is_stated_and_what_its_opener_passes_on() {
         let opener = SCRIPTS | PROPAGATES;
-        assert_eq!(
-            of_auxiliary_window(opener, SandboxingFlagSet::empty()),
-            opener
-        );
+        assert_eq!(of_auxiliary_window(opener, SandboxingFlagSet::empty()), opener);
         assert_eq!(of_auxiliary_window(opener, FORMS), opener | FORMS);
     }
 
