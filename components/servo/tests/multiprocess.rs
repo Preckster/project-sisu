@@ -498,6 +498,40 @@ fn test_media_process() {
     let held: Vec<_> = before.iter().map(|process| sockets(*process)).collect();
 
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0"));
+    let started: Vec<u32> = content_processes(&list)
+        .into_iter()
+        .filter(|process| !before.contains(process))
+        .collect();
+    assert_eq!(
+        started.len(),
+        1,
+        "One media process should have been started"
+    );
+    let media = started[0];
+    let mine = sockets(std::process::id());
+    let theirs = sockets(media);
+    assert!(!theirs.is_empty());
+    assert!(
+        mine.is_disjoint(&theirs),
+        "The first process holds {:?} of the media process",
+        mine.intersection(&theirs).collect::<Vec<_>>()
+    );
+    // The other ends of the channel are the page's content process's: the two ends of a pair
+    // of sockets are two sockets, so the media process has neither. Taken before the page makes
+    // a canvas, whose channel the first process rightly holds too.
+    let gained: std::collections::BTreeSet<PathBuf> = before
+        .iter()
+        .zip(&held)
+        .flat_map(|(process, held)| &sockets(*process) - held)
+        .collect();
+    assert!(!gained.is_empty());
+    assert!(
+        mine.is_disjoint(&gained),
+        "The first process holds {:?} of what the content process was given",
+        mine.intersection(&gained).collect::<Vec<_>>()
+    );
+
     assert!(
         // The `ended` event, not the attribute: the clip's container names a duration that is a
         // little longer than its last sample.
@@ -528,38 +562,6 @@ fn test_media_process() {
             "`${video.videoWidth}x${video.videoHeight}, readyState ${video.readyState}, drawn ${\
              (() => { try { return drawn(); } catch (error) { return error; } })()}`"
         )
-    );
-
-    let started: Vec<u32> = content_processes(&list)
-        .into_iter()
-        .filter(|process| !before.contains(process))
-        .collect();
-    assert_eq!(
-        started.len(),
-        1,
-        "One media process should have been started"
-    );
-    let media = started[0];
-    let mine = sockets(std::process::id());
-    let theirs = sockets(media);
-    assert!(!theirs.is_empty());
-    assert!(
-        mine.is_disjoint(&theirs),
-        "The first process holds {:?} of the media process",
-        mine.intersection(&theirs).collect::<Vec<_>>()
-    );
-    // The other ends of the channel are the page's content process's: the two ends of a pair
-    // of sockets are two sockets, so the media process has neither.
-    let gained: std::collections::BTreeSet<PathBuf> = before
-        .iter()
-        .zip(&held)
-        .flat_map(|(process, held)| &sockets(*process) - held)
-        .collect();
-    assert!(!gained.is_empty());
-    assert!(
-        mine.is_disjoint(&gained),
-        "The first process holds {:?} of what the content process was given",
-        mine.intersection(&gained).collect::<Vec<_>>()
     );
 
     kill(media);
