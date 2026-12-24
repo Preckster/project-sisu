@@ -9577,6 +9577,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "image",
+ "inventory",
  "ipc-channel",
  "itertools 0.15.0",
  "keyboard-types",
