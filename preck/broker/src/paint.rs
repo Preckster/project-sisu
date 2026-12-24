@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -26,17 +27,21 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
+use paint_api::display_list::PaintDisplayListInfo;
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, UNUSED_KEY_NUMBER,
-    check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableDisplayListPayload,
+    SerializableImageData, UNUSED_KEY_NUMBER, check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey};
+use webrender_api::{
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListPayload, FontInstanceKey,
+    FontKey, IdNamespace, ImageDescriptor, ImageKey,
+};
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord, Shown};
+use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -496,11 +501,13 @@ fn serve(
     painting: &Sender<Result<PaintMessage, SendError>>,
     waker: &dyn EventLoopWaker,
 ) {
+    // Whether the process has sent a display list that cannot be read.
+    let mut unreadable = false;
     // The loop ends when the router has dropped the rule, which it does when every copy of the
     // process's sender is gone, and the queue is empty. The rule queues no errors.
     for message in queued.into_iter().flatten() {
         let counted = carries_channels(&message);
-        let message = with_its_data(record, message);
+        let message = with_its_data(record, message, &mut unreadable);
         if counted {
             waiting.fetch_sub(1, Ordering::Relaxed);
         }
@@ -516,8 +523,13 @@ fn serve(
 }
 
 /// The same message with what it announces read, if it announces anything. `None`, with a
-/// refusal, if that does not arrive, or if it is for a page that is not the process's.
-fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintMessage> {
+/// refusal, if that does not arrive, or if it is for a page that is not the process's or embeds one
+/// that it may not. `None` with no refusal if the page that it is for is gone.
+fn with_its_data(
+    record: &ProcessRecord,
+    message: PaintMessage,
+    unreadable: &mut bool,
+) -> Option<PaintMessage> {
     let PaintMessage::SendDisplayList {
         webview_id,
         display_list_descriptor,
@@ -553,6 +565,18 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
+    let checked = embedded_pages(display_list_data, display_list_descriptor, unreadable).and_then(
+        |(embedded, data)| {
+            may_embed(record, &display_list_info, &embedded).map(|may| may.then_some(data))
+        },
+    );
+    let display_list_data = match checked {
+        Ok(data) => data?,
+        Err(reason) => {
+            record.refuse(CHANNEL, "SendDisplayList", reason);
+            return None;
+        },
+    };
     // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
@@ -569,6 +593,108 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
         display_list_info: Box::new(display_list_info),
         display_list_data,
     })
+}
+
+/// The pages that the items of a display list embed, by WebRender's two numbers, and the data
+/// again. WebRender takes them from the items and from nowhere else. A list that asks for something
+/// that layout never makes is refused.
+///
+/// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
+/// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
+fn embedded_pages(
+    data: SerializableDisplayListPayload,
+    descriptor: BuiltDisplayListDescriptor,
+    unreadable: &mut bool,
+) -> Result<(Vec<(u32, u32)>, SerializableDisplayListPayload), String> {
+    if *unreadable {
+        return Err("it has sent a display list before that cannot be read".to_owned());
+    }
+    let list = BuiltDisplayList::from_data(
+        DisplayListPayload {
+            items_data: data.items_data,
+            spatial_tree: data.spatial_tree,
+        },
+        descriptor,
+    );
+    let (embedded, has_snapshot) = catch_unwind(AssertUnwindSafe(|| {
+        let mut embedded = Vec::new();
+        let mut has_snapshot = false;
+        let mut items = list.iter();
+        while let Some(item) = items.next_raw() {
+            match item.item() {
+                DisplayItem::Iframe(frame) => {
+                    embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
+                },
+                DisplayItem::PushStackingContext(context) => {
+                    has_snapshot |= context.snapshot.is_some();
+                },
+                _ => {},
+            }
+        }
+        (embedded, has_snapshot)
+    }))
+    .map_err(|_| {
+        *unreadable = true;
+        "its display list cannot be read".to_owned()
+    })?;
+    if has_snapshot {
+        return Err("its display list asks for something that layout never makes".to_owned());
+    }
+    let (payload, _) = list.into_data();
+    Ok((
+        embedded,
+        SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        },
+    ))
+}
+
+/// **Check 18, the embedded pages.** Whether a display list may embed the pages that its items
+/// embed: each once, each named in the information too (painting reads them there), and each in a
+/// frame of the page that the list is for. `Ok(false)` if the list came too late to matter.
+fn may_embed(
+    record: &ProcessRecord,
+    info: &PaintDisplayListInfo,
+    embedded: &[(u32, u32)],
+) -> Result<bool, String> {
+    let page = (info.pipeline_id.0, info.pipeline_id.1);
+    let mut once = HashSet::new();
+    for named in embedded {
+        let (namespace, index) = *named;
+        if *named == page {
+            return Err(format!(
+                "the display list of the page {namespace}:{index} embeds itself"
+            ));
+        }
+        if !once.insert(*named) {
+            return Err(format!(
+                "its display list embeds the page {namespace}:{index} twice"
+            ));
+        }
+    }
+    if info.iframes.len() != once.len() ||
+        !info
+            .iframes
+            .keys()
+            .all(|named| once.contains(&(named.0, named.1)))
+    {
+        return Err(
+            "the information of its display list names other embedded pages than the list"
+                .to_owned(),
+        );
+    }
+    if embedded.is_empty() {
+        return Ok(true);
+    }
+    match record.may_embed(page, embedded, DISPLAY_LIST_WAIT) {
+        Embedding::Allowed => Ok(true),
+        Embedding::Late => Ok(false),
+        Embedding::Refused(namespace, index) => Err(format!(
+            "the display list of the page {}:{} embeds {namespace}:{index}, which is in no frame of that page",
+            page.0, page.1
+        )),
+    }
 }
 
 /// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
