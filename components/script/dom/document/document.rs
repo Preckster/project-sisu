@@ -1234,8 +1234,7 @@ impl Document {
     pub(crate) fn report_load_status(&self, status: LoadStatus) {
         // A body that is put in after the load has ended does not start a load.
         if !self.window.is_top_level() ||
-            (status == LoadStatus::HeadParsed &&
-                self.load_status.get() == LoadStatus::Complete)
+            (status == LoadStatus::HeadParsed && self.load_status.get() == LoadStatus::Complete)
         {
             return;
         }

@@ -2064,7 +2064,10 @@ fn write_down_content_process() {
 /// held back: the broker takes what the page that is shown again says of its load (issue #1245).
 fn test_back_from_a_page_that_loads_in_several_processes() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("A listener");
-    let port = listener.local_addr().expect("The listener's address").port();
+    let port = listener
+        .local_addr()
+        .expect("The listener's address")
+        .port();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for mut stream in listener.incoming().flatten() {
@@ -2088,9 +2091,8 @@ fn test_back_from_a_page_that_loads_in_several_processes() {
             }
         }
     });
-    let at = |host: &str, path: &str| {
-        Url::parse(&format!("http://{host}:{port}{path}")).expect("A URL")
-    };
+    let at =
+        |host: &str, path: &str| Url::parse(&format!("http://{host}:{port}{path}")).expect("A URL");
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
@@ -2113,9 +2115,17 @@ fn test_back_from_a_page_that_loads_in_several_processes() {
     tab.load(next.clone());
     assert!(waits_for(&next, LoadStatus::HeadParsed));
     tab.go_back(1);
-    assert!(waits_for(&first, LoadStatus::Complete), "{:?}", tab.load_status());
+    assert!(
+        waits_for(&first, LoadStatus::Complete),
+        "{:?}",
+        tab.load_status()
+    );
     tab.go_forward(1);
-    assert!(waits_for(&next, LoadStatus::HeadParsed), "{:?}", tab.load_status());
+    assert!(
+        waits_for(&next, LoadStatus::HeadParsed),
+        "{:?}",
+        tab.load_status()
+    );
 }
 
 fn main() {
