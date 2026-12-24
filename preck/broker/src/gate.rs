@@ -201,6 +201,32 @@ where
     )
 }
 
+/// [`gate_late`], for a gate that is made while the first process serves a message: `None` if it
+/// has no channel or no thread for it, where [`gate_late`] panics.
+pub(crate) fn try_gate_late<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+) -> Option<GenericSender<T>>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    try_gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        None,
+        Some(Box::new(late)),
+        None,
+    )
+}
+
 /// The claim on a `blob` URL that a message carries, if it carries one.
 pub(crate) type ClaimOf<T> = fn(&T) -> Option<BlobUrlTransferGuard>;
 
@@ -273,8 +299,39 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
-    let (sender, receiver) =
-        generic_channel::channel().expect("a channel for the content process's own gate");
+    try_gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        finish,
+        passed,
+        turned_away,
+        late,
+        claim_of,
+    )
+    .expect("a channel and a thread for the content process's own gate")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_gate_direct_inner<T, R, F, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    passed: N,
+    turned_away: Option<TurnedAway<T>>,
+    late: Option<Late<T>>,
+    claim_of: Option<ClaimOf<T>>,
+) -> Option<GenericSender<T>>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+    N: Fn() + Send + 'static,
+{
+    let (sender, receiver) = generic_channel::channel()?;
     let record = Arc::clone(record);
     let answers = record.answers().channel(channel);
     thread::Builder::new()
@@ -345,8 +402,8 @@ where
             }
             finish(&record, &target);
         })
-        .expect("a thread for the content process's own gate");
-    sender
+        .ok()?;
+    Some(sender)
 }
 
 #[cfg(test)]

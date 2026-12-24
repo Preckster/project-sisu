@@ -45,6 +45,7 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;
 }
 

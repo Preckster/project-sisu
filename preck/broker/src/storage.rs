@@ -345,8 +345,14 @@ fn interpose(
             format!("it asked for another bottle, and {reason}"),
         )
     })?;
-    let (sender, receiver) = generic_channel::channel::<Result<StorageProxyMap, String>>()
-        .expect("a channel for the answer about a bottle");
+    let Some((sender, receiver)) =
+        generic_channel::channel::<Result<StorageProxyMap, String>>()
+    else {
+        return Err(Refused::asked_by_a_page(
+            "ObtainBottleMap",
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
+    };
     let record = Arc::clone(record);
     let spawned = thread::Builder::new()
         .name("Gate:bottle".to_owned())

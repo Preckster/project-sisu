@@ -1360,10 +1360,15 @@ fn interpose_replies(
 ) -> Option<CoreResourceMsg> {
     Some(match message {
         CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
-                blob,
-                files::interpose(record, blob, reply),
-            ))
+            match files::interpose(record, blob, reply) {
+                Ok(reply) => CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+                    blob, reply,
+                )),
+                Err(refused) => {
+                    record.turn_away(CHANNEL, &refused);
+                    return None;
+                },
+            }
         },
         message @ (CoreResourceMsg::RevokeTokenForFile(..) |
         CoreResourceMsg::RefreshTokenForFile(..)) => {

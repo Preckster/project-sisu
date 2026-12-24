@@ -202,6 +202,14 @@ pub fn rule(
     }
 }
 
+/// The first process has no channel for the answer of the service (it is out of descriptors):
+/// this one message is refused, and answered as any refusal is. Nothing that the process did.
+fn no_channel(record: &ProcessRecord, name: &'static str, message: SystemFontServiceMessage) {
+    let reason = "the first process could not make a channel for the answer".to_owned();
+    record.turn_away(CHANNEL, &Refused::asked_by_a_page(name, reason));
+    answer_refusal(message);
+}
+
 /// Ask `service` for what a `message` that [`rule`] passed asks for, if that is a key under which
 /// the process may then add a font or an instance (`GetFontKey`, `GetFontInstanceKey`): the key is
 /// noted on the record **before** the process has it, so that painting's rule knows it when the
@@ -219,7 +227,11 @@ pub(crate) fn note_given_key(
 ) -> Option<SystemFontServiceMessage> {
     match message {
         SystemFontServiceMessage::GetFontKey(painter, reply) => {
-            let (sender, receiver) = generic_channel::channel().expect("a channel for a font key");
+            let Some((sender, receiver)) = generic_channel::channel() else {
+                let message = SystemFontServiceMessage::GetFontKey(painter, reply);
+                no_channel(record, "GetFontKey", message);
+                return None;
+            };
             service
                 .send(SystemFontServiceMessage::GetFontKey(painter, sender))
                 .ok()?;
@@ -229,8 +241,11 @@ pub(crate) fn note_given_key(
             let _ = reply.send(key);
         },
         SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
-            let (sender, receiver) =
-                generic_channel::channel().expect("a channel for a font instance key");
+            let Some((sender, receiver)) = generic_channel::channel() else {
+                let message = SystemFontServiceMessage::GetFontInstanceKey(painter, reply);
+                no_channel(record, "GetFontInstanceKey", message);
+                return None;
+            };
             service
                 .send(SystemFontServiceMessage::GetFontInstanceKey(
                     painter, sender,
