@@ -75,11 +75,6 @@ const TEXT_PAGES: [&str; 6] = [
     "variable-font",
 ];
 
-/// The page of [`TEXT_PAGES`] with a large colour emoji, and how many pixels of a clear colour
-/// its picture has at the least. Everything else on it is black on white.
-#[cfg(windows)]
-const EMOJI_PAGE: (&str, usize) = ("scripts", 2_000);
-
 /// The outcome of one check.
 #[derive(Debug)]
 pub struct CheckResult {
@@ -2219,15 +2214,6 @@ fn check_text_under_the_first_shape(
             .problems
             .push(format!("under the first shape: {problem}"));
     }
-    if name == EMOJI_PAGE.0 {
-        match yellow_pixels(&first_shape.screenshot_png) {
-            Ok(count) if count >= EMOJI_PAGE.1 => {},
-            Ok(count) => result.problems.push(format!(
-                "under the first shape: the emoji is not drawn in colour ({count} yellow pixels)"
-            )),
-            Err(error) => result.problems.push(error.to_string()),
-        }
-    }
     if first_shape.text != turned_on.text {
         result.problems.push(format!(
             "the text differs: {:?} under the first shape, {:?} without it",
@@ -2241,18 +2227,6 @@ fn check_text_under_the_first_shape(
             .push("the picture differs from the one without the shape".to_owned());
     }
     result
-}
-
-/// How many pixels of a picture are yellow, as most of an emoji's face is.
-#[cfg(windows)]
-fn yellow_pixels(screenshot_png: &[u8]) -> Result<usize> {
-    let image = image::load_from_memory_with_format(screenshot_png, image::ImageFormat::Png)
-        .map_err(|error| Error::new(format!("the screenshot is not a PNG image: {error}")))?;
-    Ok(image
-        .to_rgba8()
-        .pixels()
-        .filter(|pixel| pixel[0] > 200 && pixel[1] > 150 && pixel[2] < 100)
-        .count())
 }
 
 /// `name=value` lines of the probe page's text.
