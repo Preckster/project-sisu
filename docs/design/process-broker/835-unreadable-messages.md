@@ -24,7 +24,7 @@ A request body that is collected before it is sent is not sent at all when a chu
 | The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped, as in `new_checked` |
 | A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
 | The developer tools' channel (`script_to_devtools_callback`) | **the content process** | logged and dropped, not counted |
-| A shared worker manager's lifeline (`constellation/sharedworker.rs`) | **the worker's process** | the message is not looked at |
+| A shared worker manager's lifeline when the manager is a thread (`constellation/sharedworker.rs`, `SharedWorkerLifeline::Thread`) | the first process. A worker's process has a lifeline that is read on a thread of its own instead (issue #771) | the message is not looked at |
 | `route_preserving_errors` (`generic_channel/mod.rs`: the constellation's receivers, the storage threads and others) | some of them a content process | the error is passed on as a value; the constellation logs it (`handle_request`), painting too (`servo.rs`) |
 | Painting's own channel (`servo.rs`) | the first process; a service worker manager (F21) | passed on as a value, painting logs it |
 | The routes of a process's own router (`answers.rs`) | the first process (the network, the gates' answers) | dropped |
