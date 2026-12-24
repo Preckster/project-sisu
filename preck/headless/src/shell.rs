@@ -1059,7 +1059,6 @@ fn check_program(path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-/// A TCP port on the local machine that nothing is listening on right now.
 #[cfg(test)]
 mod tests {
     use super::*;

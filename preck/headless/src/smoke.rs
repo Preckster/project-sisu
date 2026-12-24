@@ -37,8 +37,8 @@ use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
-    Shell, end_content_processes, find_servoshell, give_back_broker_refusals, running_content_processes,
-    take_broker_passes, take_broker_refusals,
+    Shell, end_content_processes, find_servoshell, give_back_broker_refusals,
+    running_content_processes, take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
 
