@@ -243,7 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
-- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv` and `step5-reading-counted.tsv`.
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv`, `step5-reading-counted.tsv` and `step5-reads-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -559,7 +559,7 @@ One job on 24 December 2026, all builds with fat link-time optimisation and one 
 - **`simple-opcodes`:** opcodes that only move, compare or count run within the loop of the machine, and so do reads and writes of captured variables. 3.2% in the sum, up to 6.2% (position 175), hardly anything where little code runs. Without the captured variables it is 1.4%; two jobs with the old settings had said the opposite.
 - **`lean-calls`:** a call no longer writes to a second list for backtraces, and does not count its variables again. 1.1% in the sum, up to 1.8%.
 - **With these settings small changes can be read.** Compared function by function, nearly all of the difference is in the functions that a topic changes: for `lean-calls`, 777 of 781 million in five functions that a call goes through.
-- `simple-opcodes` and `lean-calls` were not merged when this was written.
+- `simple-opcodes` is merged since. `lean-calls` was still in review on 24 December 2026.
 
 The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
 
@@ -586,6 +586,25 @@ Counted in the same way on 24 December 2026, on a newer state of the fork (`prec
 - Neither was merged when this was written.
 
 The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `recheck`, `names` and `two` for the columns above.
+
+### Reads without a property descriptor
+
+**`plain-get`:** a read that no inline cache answers takes the value or the getter straight out of the object. Before, it built a description of the property, copied the value out of it and dropped it. Counted in the same way on 24 December 2026, on `preck-0.22` at `fdf31348`, millions of instructions, first visit, step 3 on:
+
+| Position | Before | `plain-get` alone | and `lean-calls` |
+| --- | ---: | ---: | ---: |
+| 1 | 2,730 | 2,715 (-0.6%) | 2,706 (-0.9%) |
+| 53 | 2,259 | 2,256 (-0.1%) | 2,256 (-0.1%) |
+| 119 | 3,595 | 3,585 (-0.3%) | 3,583 (-0.3%) |
+| 129 | 3,491 | 3,471 (-0.6%) | 3,469 (-0.6%) |
+| 135 | 20,610 | 20,342 (-1.3%) | 20,113 (-2.4%) |
+| 171 | 7,955 | 7,817 (-1.7%) | 7,922 (-0.4%) |
+| 173 | 4,125 | 4,028 (-2.4%) | 3,996 (-3.1%) |
+| 175 | 20,006 | 19,896 (-0.5%) | 19,700 (-1.5%) |
+| 184 | 9,462 | 9,329 (-1.4%) | 9,281 (-1.9%) |
+| All added up | 74,233 | 73,438 (**-1.1%**) | 73,025 (**-1.6%**) |
+
+Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. Both topics were in review when this was written. The file is `step5-reads-counted.tsv`.
 
 ### A step back that the counts did not show: the stack of a worker
 
@@ -635,6 +654,7 @@ Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 is merged there sinc
 ### Tried and not merged
 
 - **`object-literal-walk`: 0.3% fewer instructions.** The check for `({ a = 1 })` goes through every function once more for each function around it. Stopping it at function bodies is right and small, and does not show on the three sites that were counted. The branch `topic/object-literal-walk` of the fork keeps it, for a page with deeper nesting.
+- **`simple-opcodes-2`: 0.3% fewer instructions.** `this`, texts of the source and elements of arrays, read within the loop of the machine like the other simple opcodes. They are among the most frequent opcodes that still go to a handler (68, 48 and 36 million on the nine sites), and the estimate was 5%. It was wrong: the handlers of these opcodes cost little, and the loop took over what they did (949 million instructions more in the loop, about 1,200 million fewer elsewhere). Position 173 gained 3.0%, position 175 lost 1.2%. The branch `topic/simple-opcodes-2` of the fork keeps it.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
