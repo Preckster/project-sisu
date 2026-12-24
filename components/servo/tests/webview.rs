@@ -2631,6 +2631,59 @@ fn test_back_twice_over_two_frames_reports_both_traversals() {
     wait_for_frame(&servo_test, &webview, 1, "/b1");
 }
 
+/// A sandboxed frame that history loads again is sandboxed as before: it has no origin.
+#[test]
+fn test_back_in_a_sandboxed_frame_keeps_its_sandbox() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer(
+        "/top",
+        "<!DOCTYPE html><script>var said = []; onmessage = e => said.push(e.data)</script>\
+         <iframe sandbox=allow-scripts src=/a1></iframe>",
+    );
+    let says = |path: &str, request: usize| {
+        slow.wait_for_requests(&servo_test, path, request);
+        slow.answer(
+            path,
+            "<!DOCTYPE html><script>\
+             parent.postMessage(location.pathname + ' ' + self.origin, '*')</script>",
+        );
+    };
+    let wait_for_said = |wanted: &str| {
+        let wanted = Ok(JSValue::String(wanted.into()));
+        let start = Instant::now();
+        loop {
+            let said = evaluate_javascript(&servo_test, webview.clone(), "said.join()");
+            if said == wanted {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "said {said:?}");
+        }
+    };
+    says("/a1", 1);
+    wait_for_page(&servo_test, &webview, &top);
+    wait_for_said("/a1 null");
+    run_script(
+        &servo_test,
+        &webview,
+        "document.querySelector('iframe').src = '/a2'",
+    );
+    says("/a2", 1);
+    wait_for_said("/a1 null,/a2 null");
+    // The constellation hears a moment later that the load is complete.
+    spin_a_while(&servo_test);
+
+    webview.go_back(1);
+    says("/a1", 2);
+    wait_for_said("/a1 null,/a2 null,/a1 null");
+}
+
 /// A page cannot cancel the person's way back by giving one of its frames a new address.
 #[test]
 fn test_a_new_frame_address_does_not_end_a_traversal_of_the_tab() {

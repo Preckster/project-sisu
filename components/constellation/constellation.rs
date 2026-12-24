@@ -5722,7 +5722,8 @@ where
         };
 
         // The person does not wait behind a traversal whose documents have not come, be it the
-        // page or a frame: it is ended when this one is applied. What pages asked for meanwhile is dropped.
+        // page or a frame: it is ended when this one is applied. What pages asked for meanwhile
+        // is dropped.
         if traversal_request.source == HistoryTraversalSource::Embedder &&
             webview.ongoing_history_traversal_request.is_some()
         {
