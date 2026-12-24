@@ -153,10 +153,9 @@ impl Inherited {
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
 /// * **Windows:** the pieces of the Windows lockdown that are turned on
-///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #270): a child at
-///   low integrity, which cannot open the first process, in a job of its own, with the policies
-///   that today's engine runs under. They are less than the lockdown that
-///   `docs/design/process-lockdown-windows.md` proposes, and no security boundary. The
+///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #945): the shape
+///   that `docs/design/process-lockdown-windows.md` proposes, in which a child can open nothing
+///   by name and cannot call into the window system. It has not been audited. The
 ///   environment variable `PRECK_WINDOWS_LOCKDOWN` names other pieces of
 ///   [`WindowsLockdown`](crate::WindowsLockdown), to be tried; a value that names no such piece
 ///   starts nothing. Until issue #270 this was the test token of issue #91
