@@ -223,7 +223,7 @@ impl Tab {
         click_at_point(
             &self.webview,
             DevicePoint::new(100., 56.),
-            MouseButton::Left,
+            MouseButton::Primary,
         );
     }
 
