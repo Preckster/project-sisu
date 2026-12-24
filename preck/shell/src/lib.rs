@@ -125,6 +125,7 @@ pub mod look;
 pub mod menu;
 pub mod notice;
 pub mod notification;
+pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
@@ -214,6 +215,8 @@ pub mod report_view;
 pub mod resting_view;
 #[cfg(all(test, feature = "window"))]
 mod ring_tests;
+#[cfg(feature = "window")]
+pub mod screen;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

@@ -61,12 +61,18 @@ impl App {
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
+            let after_the_clock = frame.after_the_clock;
             self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
             self.frames += 1;
             let image = started.elapsed();
             self.stats.record(timing, image, width, height);
             if let Some(run) = self.smooth.as_deref_mut() {
-                run.page((width, height), timing.paint, timing.read_back + image);
+                run.page(
+                    (width, height),
+                    timing.paint,
+                    timing.read_back + image,
+                    after_the_clock,
+                );
             }
         }
 
@@ -438,6 +444,10 @@ impl App {
             return;
         };
         let scale = self.pixel_scale();
+        // A minimised window has no size: the page keeps the one it had.
+        if size.width < 1.0 || size.height < 1.0 {
+            return;
+        }
         let width = (size.width * scale).round().max(1.0) as u32;
         let height = (size.height * scale).round().max(1.0) as u32;
         engine.resize(PhysicalSize::new(width, height), scale);
