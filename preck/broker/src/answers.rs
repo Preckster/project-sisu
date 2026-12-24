@@ -327,10 +327,6 @@ impl Answers {
     /// that it asks for the refusal of a message that was turned away. The same value for the
     /// same name.
     pub fn channel(self: &Arc<Self>, channel: &'static str) -> ChannelAnswers {
-        // Made here, with the process's first gate, and not by the first sender that a gate
-        // reads: a router cannot be made without descriptors but panics, and that would be the
-        // end of the gate (#1197).
-        self.router.get_or_init(RouterProxy::new);
         let count = Arc::clone(
             self.channels
                 .lock()

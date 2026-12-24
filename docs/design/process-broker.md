@@ -300,7 +300,7 @@ Until December 2026 these were sections 4.1a to 4.1y of this page. New pages are
 | 4.1w | [Check 18: the images that a content process gives to painting (#909)](process-broker/909-images-for-painting.md) |
 | 4.1x | [Check 43: what only the first process says of a request (#877)](process-broker/877-marks-of-the-first-process.md) |
 | 4.1y | [Check 34: two messages that made the WebGL thread wait (#858)](process-broker/858-two-waits-of-webgl.md) |
-| 4.1z | [A channel that cannot be made, and honest pages with web fonts (#1197)](process-broker/1197-no-descriptors.md) |
+| 4.1z | [Honest pages with web fonts (#1197)](process-broker/1197-web-fonts.md) |
 
 ### 4.2 One arm at a time
 

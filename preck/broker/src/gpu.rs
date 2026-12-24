@@ -508,12 +508,8 @@ where
     let pending = PendingReply {
         record: Arc::clone(record),
     };
-    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
-        return Err(Refused::asked_by_a_page(
-            message,
-            "the first process could not make a channel for the answer".to_owned(),
-        ));
-    };
+    let (sender, receiver) =
+        generic_channel::channel::<T>().expect("a channel for an answer to a content process");
     let record = Arc::clone(record);
     let spawned = thread::Builder::new()
         .name("Gate:reply".to_owned())
