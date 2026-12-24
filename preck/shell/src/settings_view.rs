@@ -14,8 +14,8 @@ use std::ops::Range;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Id, Space, Text, button, column, container, mouse_area, radio, rich_text, row, scrollable, span,
-    stack, text, toggler,
+    Id, Space, Text, button, column, container, mouse_area, radio, rich_text, row, scrollable,
+    span, stack, text, toggler,
 };
 use iced::{Element, Fill, Padding};
 
