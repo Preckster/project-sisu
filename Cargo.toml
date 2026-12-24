@@ -262,6 +262,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
 signal-hook-registry = "1.4.8"
+simplecss = "0.2.2"
 skrifa = "0.49.0"
 smallvec = { version = "1.15", features = ["serde", "union"] }
 speexdsp-resampler = "0.1.0"
@@ -523,10 +524,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "640c9182f0db91d65b226e8e5664c4988e8a7adb" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "640c9182f0db91d65b226e8e5664c4988e8a7adb" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "640c9182f0db91d65b226e8e5664c4988e8a7adb" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "640c9182f0db91d65b226e8e5664c4988e8a7adb" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

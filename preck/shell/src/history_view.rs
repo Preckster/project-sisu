@@ -11,11 +11,12 @@
 //! the bar are those of every list (`list_view.rs`).
 
 use iced::advanced::widget::Id;
-use iced::widget::{button, checkbox, column, container, row, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::{Kind, is_said};
+use crate::check_box::check_box;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
@@ -109,12 +110,13 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
                 Kind::Group => body = body.push(self.strong(index, look::SUBHEADING)),
                 Kind::Radio | Kind::Check => {
                     let press = self.press(index);
-                    let widget = checkbox(item.checked)
-                        .label(item.label.clone())
-                        .size(look::SMALL_TARGET)
-                        .text_size(look::TEXT)
-                        .style(self.paint.checkbox())
-                        .on_toggle(move |_| press.clone());
+                    let widget = check_box(
+                        self.paint,
+                        self.around.scale,
+                        item.checked,
+                        item.label.clone(),
+                        move |_| press.clone(),
+                    );
                     let widget = sidebar_view::ringed(self.paint, widget, self.keyboard(index));
                     body = body.push(self.placed(index, widget));
                 },

@@ -16,6 +16,7 @@ use iced::{Element, Fill, Font, Length, Padding, Rectangle, Renderer, Size, Them
 
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::{ellipsis, fonts, look, settings_view, sidebar_view, tap};
 
 /// What of the window a page of a list needs to draw itself.
@@ -208,11 +209,12 @@ pub fn frame<'a, M: Clone + 'static>(
     });
     let scrolling: Element<'a, M> = match rows {
         Some(rows) => sidebar_view::narrow_page(id, rows, content),
-        None => scrollable(tap::area(content, None))
-            .id(id)
-            .width(Fill)
-            .height(Fill)
-            .into(),
+        None => repainted(
+            scrollable(tap::area(content, None))
+                .id(id)
+                .width(Fill)
+                .height(Fill),
+        ),
     };
     let mut page = column![scrolling].width(Fill).height(Fill);
     page = page.extend(said.map(Element::from));

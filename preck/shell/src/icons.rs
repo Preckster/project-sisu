@@ -83,6 +83,7 @@ icons! {
     Filter => "funnel",
     Opens => "chevron-right",
     OpensDown => "chevron-down",
+    Tick => "check",
     More => "ellipsis",
     Site => "globe",
     OpenOutside => "external-link",

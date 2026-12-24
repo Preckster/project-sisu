@@ -220,6 +220,64 @@ fn every_stop_of_what_opens_on_settings_draws_one_ring() {
     );
 }
 
+/// Every setting of this build given by hand a value that is not its usual one, as a person can
+/// write it in `settings.json`.
+fn all_changed(context: &Context) -> Profile {
+    let mut profile = Profile::new(context);
+    for thing in tree::shown_things().filter(|thing| thing.is_setting() && !thing.no_usual) {
+        let usual = profile.usual(context, thing);
+        let other = context
+            .values_of(thing)
+            .into_iter()
+            .map(|(stored, _)| stored)
+            .find(|stored| !thing.free && Some(stored) != usual.as_ref())
+            .unwrap_or_else(|| "by hand".to_owned());
+        profile.own.insert(thing.id.to_owned(), other);
+    }
+    profile
+}
+
+/// The changed settings of every category, in a build with everything and in this browser's own
+/// (issue #1024): each stop draws its ring, "Put back" among them, and there is no button
+/// without its stop. A setting that the build does not show has neither.
+#[test]
+fn every_stop_beside_a_changed_setting_draws_one_ring() {
+    for context in [Context::model(), crate::settings::window::context()] {
+        let profile = all_changed(&context);
+        let mut seen = Vec::new();
+        for cat in Cat::ALL {
+            let mut p = Page::open(
+                context.clone(),
+                Keymap::model(),
+                profile.clone(),
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            p.cat = cat;
+            round(&mut p, &mut seen);
+            let buttons: Vec<Stop> = describe(&p)
+                .iter()
+                .filter_map(|item| item.stop)
+                .filter(|stop| matches!(stop, Stop::PutBack(_)))
+                .collect();
+            let stops: Vec<Stop> = p
+                .stops()
+                .into_iter()
+                .filter(|stop| matches!(stop, Stop::PutBack(_)))
+                .collect();
+            assert_eq!(buttons, stops, "{cat:?}");
+        }
+        for thing in tree::shown_things().filter(|thing| thing.is_setting() && !thing.no_usual) {
+            assert_eq!(
+                seen.contains(&Stop::PutBack(thing.id)),
+                profile.shown(&context, thing),
+                "{}",
+                thing.id
+            );
+        }
+    }
+}
+
 #[test]
 fn every_entry_of_the_sidebar_draws_one_ring() {
     for current in [Current::Settings, Current::Bookmarks] {
