@@ -1719,11 +1719,22 @@ impl XMLHttpRequest {
                 };
                 // Nobody is left to answer: the browser quits without this page.
                 let Some(message) = message else {
-                    return Err(Error::Network(None));
+                    return Err(Error::Network(Some(
+                        "The browser quit before the request was answered".into(),
+                    )));
                 };
-                if !global.process_event(cx, message) {
-                    // We're exiting.
-                    return Err(Error::Abort(None));
+                match worker {
+                    Some(worker) => {
+                        if !worker.process_event_of_running_script(message, cx) {
+                            return Err(Error::Abort(Some("The worker is closing".into())));
+                        }
+                    },
+                    None => {
+                        if !global.process_event(cx, message) {
+                            // We're exiting.
+                            return Err(Error::Abort(None));
+                        }
+                    },
                 }
                 if let Some(ref status) = *sync_status.borrow() {
                     return status.clone();
