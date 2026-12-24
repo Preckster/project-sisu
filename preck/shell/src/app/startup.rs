@@ -7,6 +7,7 @@
 //! How the window starts: its fields, the page it opens with, and the tree of the start page.
 
 use super::*;
+use crate::data_folder;
 
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
@@ -38,7 +39,20 @@ impl App {
         // told of them.
         let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
         let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy), less_motion) {
+        let storage = app
+            .options
+            .profile
+            .as_ref()
+            .map(|folder| folder.join(data_folder::WEBSITES));
+        // "Delete cookies and site data on close": also here, before the first page, for what a
+        // window that was killed has left.
+        if let Some(folder) = &storage &&
+            app.deletes_site_data_on_close()
+        {
+            forget_websites(folder);
+        }
+        let proxy = Some(&proxy);
+        match Engine::with_storage(wake, size, 1.0, start, hook, proxy, less_motion, storage) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);
@@ -46,6 +60,11 @@ impl App {
                 app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
+                if app.options.takes_second_starts &&
+                    let Some(folder) = app.options.profile.clone()
+                {
+                    watch_for_second_starts(folder);
+                }
             },
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -188,6 +207,10 @@ impl App {
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,
+            kept_said: options
+                .keeps_nothing
+                .as_ref()
+                .and_then(data_folder::Nothing::said),
             options,
         };
         app.show_rings();

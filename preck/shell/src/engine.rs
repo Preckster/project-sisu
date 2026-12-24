@@ -59,6 +59,9 @@ mod clear;
 mod find;
 mod location;
 mod stop;
+mod websites;
+
+pub use websites::forget_websites;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;
@@ -956,6 +959,8 @@ pub struct Engine {
     scale: Cell<f32>,
     zoom: Cell<f32>,
     keyboard: Cell<bool>,
+    /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
+    minimised: Cell<bool>,
     /// The place that pages that are allowed to know the location are told, for every page
     /// (`engine/location.rs`).
     place: location::SharedPlace,
@@ -964,6 +969,9 @@ pub struct Engine {
     source: location::SharedSource,
     backend: location::SharedBackend,
     wake: location::Wake,
+    /// The folder of what websites keep, where the window keeps it. The last field, so that it
+    /// is dropped after the engine has written its files.
+    websites: Option<websites::Websites>,
 }
 
 /// The program that runs the pages, if they are to run in content processes. Unset: they run in
@@ -1025,6 +1033,22 @@ impl Engine {
         proxy: Option<&proxy::Preferences>,
         less_motion: bool,
     ) -> Result<Self, EngineError> {
+        Engine::with_storage(wake, size, scale, url, blocker, proxy, less_motion, None)
+    }
+
+    /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
+    /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_storage(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1045,9 +1069,15 @@ impl Engine {
             preferences.network_proxy_url.clone_from(&proxy.url);
             preferences.network_proxy_bypass.clone_from(&proxy.bypass);
         }
+        let websites = storage.map(websites::Websites::open);
         let servo = ServoBuilder::default()
             .preferences(preferences)
-            .opts(options())
+            .opts(Opts {
+                storage_directory: websites
+                    .as_ref()
+                    .map(|websites| websites.folder().to_owned()),
+                ..options()
+            })
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -1086,10 +1116,12 @@ impl Engine {
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
+            minimised: Cell::new(false),
             place: Rc::default(),
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
+            websites,
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
@@ -1211,12 +1243,29 @@ impl Engine {
 
     fn show_active(&self) {
         let view = self.view();
-        view.webview.show();
+        // In a minimised window no page is shown, whichever tab comes to the front.
+        if !self.minimised.get() {
+            view.webview.show();
+        }
         view.webview.set_focused(self.keyboard.get());
         view.shared.frame_ready.set(true);
         view.shared.changed();
         // A page that watches and was told nothing while it was behind is told now (LP3).
         self.follow_location();
+    }
+
+    /// Says whether the window is minimised (issue #990). The page that is shown is hidden
+    /// while it is, and is shown again when the window comes back. It keeps its size, and its
+    /// sound goes on.
+    pub fn set_minimised(&self, minimised: bool) {
+        if self.minimised.replace(minimised) == minimised {
+            return;
+        }
+        if minimised {
+            self.view().webview.hide();
+        } else {
+            self.show_active();
+        }
     }
 
     /// Moves the page with this number to another place in the list. The one that is shown stays

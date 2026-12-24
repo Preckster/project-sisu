@@ -649,6 +649,30 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 server_fields(page, items, depth);
             }
         },
+        Control::DataFolder => {
+            let kept = page.facts.data_folder.as_deref();
+            let place = kept.unwrap_or(words::DATA_NOWHERE);
+            items.push(
+                Item::new(depth, region, Kind::Text, format!("{name}  {place}")).with(|item| {
+                    item.description = description.clone();
+                    // Without a button it is still a stop of the keyboard (rule EO2).
+                    if kept.is_none() {
+                        item.stop = Some(stop);
+                    }
+                }),
+            );
+            if kept.is_some() {
+                items.push(
+                    Item::new(depth + 1, region, Kind::Button, words::DATA_OPEN).with(|item| {
+                        item.stop = Some(stop);
+                        item.act = Act::Press(stop);
+                    }),
+                );
+            }
+            for line in &description {
+                items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
+            }
+        },
         Control::Folder => {
             items.push(Item::new(
                 depth,

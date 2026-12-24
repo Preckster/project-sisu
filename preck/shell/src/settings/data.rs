@@ -34,7 +34,7 @@ const PROXY_WORDS: &[&str] = &[
     "firewall",
 ];
 
-pub static THINGS: [Thing; 49] = [
+pub static THINGS: [Thing; 50] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -518,6 +518,36 @@ pub static THINGS: [Thing; 49] = [
             "forget",
         ],
         back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "data.folder",
+        cat: Cat::Privacy,
+        group: "What is kept on this computer",
+        kind: Kind::Line,
+        control: Control::DataFolder,
+        name: "Your data is in",
+        says: "Bookmarks, history, settings and what websites store are kept in this folder, on this computer.",
+        extra: &["Open the folder", "Nowhere: nothing is kept"],
+        always: &[],
+        folded: &[],
+        values: &[],
+        usual: Usual::None,
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &[
+            "folder",
+            "profile",
+            "directory",
+            "where",
+            "files",
+            "saved",
+            "backup",
+        ],
+        back: Back::Nothing,
         hidden: false,
         check: false,
     },

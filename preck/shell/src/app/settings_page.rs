@@ -8,6 +8,8 @@
 
 use super::reveal::Reveal;
 use super::*;
+use crate::data_folder::Nothing;
+use crate::download_manager;
 use crate::settings::describe::Region;
 use crate::settings::proxy;
 use crate::sidebar::Stands;
@@ -31,6 +33,13 @@ impl App {
             facts
                 .notices
                 .push(strings::settings::BLOCKER_NOT_STARTED.to_owned());
+        }
+        // Why nothing is kept, in the place of the general sentence.
+        if let Some(said) = self.options.keeps_nothing.as_ref().and_then(Nothing::said) {
+            facts
+                .notices
+                .retain(|notice| notice != strings::settings::PROFILE_NONE);
+            facts.notices.insert(0, said);
         }
         facts
     }
@@ -293,6 +302,12 @@ impl App {
         }
         if pressed.contains(&settings_window::LICENCES) {
             self.open_licences();
+        }
+        // "Open the folder" opens it in the system's file manager.
+        if pressed.contains(&settings_window::DATA_FOLDER) &&
+            let Some(folder) = &self.options.profile
+        {
+            download_manager::open(folder);
         }
         // "Clear browsing data" opens the form on the history page (rule CL1 of the history page).
         if pressed.contains(&settings_window::CLEAR_DATA) {
