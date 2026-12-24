@@ -5948,8 +5948,7 @@ impl Document {
     }
 
     pub(crate) fn set_resubmission_notice(&self) {
-        self.resubmission_notice
-            .set(Some(CrossProcessInstant::now()));
+        self.resubmission_notice.set(Some(CrossProcessInstant::now()));
     }
 
     pub(crate) fn is_resubmission_notice(&self) -> bool {

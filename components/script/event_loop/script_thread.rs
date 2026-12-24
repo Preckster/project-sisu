@@ -4953,14 +4953,14 @@ impl ScriptThread {
         // If this page load is the result of a javascript scheme url, map
         // the evaluation result into a response.
         let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+        // The notice in a frame has no button.
+        let notice = if incomplete.parent_info.is_some() {
+            Resource::ResubmitFormInFrameHTML
+        } else {
+            Resource::ResubmitFormHTML
+        };
         let chunk = match incomplete.load_data.js_eval_result {
-            _ if is_resubmission_notice => resources::read_string(
-                if incomplete.parent_info.is_some() {
-                    Resource::ResubmitFormInFrameHTML
-                } else {
-                    Resource::ResubmitFormHTML
-                },
-            ),
+            _ if is_resubmission_notice => resources::read_string(notice),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };
