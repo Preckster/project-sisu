@@ -28,4 +28,5 @@ The table of checks and row F49 are in [the design](../process-broker.md).
 
 | Piece changed | Caught by |
 | --- | --- |
-| MUTANTS | MUTANTS |
+| 49 mutants of checks 44 to 47 in the first process: each rule or condition of them taken out or loosened | the tests named `check_43_` to `check_47_` in `preck/broker`; all 49 are caught |
+| The constellation does not say the page of a pipeline | **nothing**: no test runs this wiring of the engine, and the window then goes by the tab's address, as before |
