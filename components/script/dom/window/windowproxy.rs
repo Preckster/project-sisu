@@ -2245,13 +2245,6 @@ impl WindowOrDissimilarOriginWindow {
         }
     }
 
-    fn global_scope(&self) -> DomRoot<GlobalScope> {
-        match self {
-            WindowOrDissimilarOriginWindow::Window(window) => window.global(),
-            WindowOrDissimilarOriginWindow::DissimilarOriginWindow(window) => window.global(),
-        }
-    }
-
     fn window_proxy(&self) -> DomRoot<WindowProxy> {
         match self {
             WindowOrDissimilarOriginWindow::Window(window) => window.window_proxy(),

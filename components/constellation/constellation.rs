@@ -5881,7 +5881,9 @@ where
         if let Some(group) = self.browsing_context_group_for_webview_id(&webview_id) &&
             let Some(pipeline) = self.pipelines.get(&new_pipeline_id)
         {
-            group.borrow_mut().add_event_loop(&pipeline.event_loop, &pipeline.load_data);
+            group
+                .borrow_mut()
+                .add_event_loop(&pipeline.event_loop, &pipeline.load_data);
         }
     }
 
