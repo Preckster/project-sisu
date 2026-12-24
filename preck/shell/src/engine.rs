@@ -58,6 +58,9 @@ mod clear;
 mod find;
 mod location;
 mod stop;
+mod websites;
+
+pub use websites::forget_websites;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;
@@ -956,6 +959,9 @@ pub struct Engine {
     source: location::SharedSource,
     backend: location::SharedBackend,
     wake: location::Wake,
+    /// The folder of what websites keep, where the window keeps it. The last field, so that it
+    /// is dropped after the engine has written its files.
+    websites: Option<websites::Websites>,
 }
 
 /// The program that runs the pages, if they are to run in content processes. Unset: they run in
@@ -970,6 +976,16 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
     let _ = CONTENT_PROCESSES.set(program);
 }
 
+/// Set if content processes are to run under the system's lockdown.
+static LOCKDOWN: OnceLock<()> = OnceLock::new();
+
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
+/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// started.
+pub fn lock_down_content_processes() {
+    let _ = LOCKDOWN.set(());
+}
+
 /// The engine's options.
 fn options() -> Opts {
     let Some(program) = CONTENT_PROCESSES.get() else {
@@ -981,6 +997,7 @@ fn options() -> Opts {
         // The default ends the whole program when the process of a page is lost. Without it the
         // tab shows the page for a crashed tab, and the other tabs go on.
         hard_fail: false,
+        sandbox: LOCKDOWN.get().is_some(),
         ..Opts::default()
     }
 }
@@ -1014,6 +1031,20 @@ impl Engine {
         blocker: Option<Hook>,
         less_motion: bool,
     ) -> Result<Self, EngineError> {
+        Engine::with_storage(wake, size, scale, url, blocker, less_motion, None)
+    }
+
+    /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
+    /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    pub fn with_storage(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1028,8 +1059,14 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let websites = storage.map(websites::Websites::open);
         let servo = ServoBuilder::default()
-            .opts(options())
+            .opts(Opts {
+                storage_directory: websites
+                    .as_ref()
+                    .map(|websites| websites.folder().to_owned()),
+                ..options()
+            })
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -1073,6 +1110,7 @@ impl Engine {
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
+            websites,
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");

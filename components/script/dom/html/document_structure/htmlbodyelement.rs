@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
-use embedder_traits::{EmbedderMsg, LoadStatus};
+use embedder_traits::LoadStatus;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
 use js::rust::HandleObject;
@@ -130,12 +130,8 @@ impl VirtualMethods for HTMLBodyElement {
 
         let window = self.owner_window();
         window.prevent_layout_until_load_event();
-        if window.is_top_level() {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                window.webview_id(),
-                LoadStatus::HeadParsed,
-            ));
-        }
+        self.owner_document()
+            .report_load_status(LoadStatus::HeadParsed);
     }
 
     fn parse_plain_attribute(&self, name: &LocalName, value: DOMString) -> AttrValue {
