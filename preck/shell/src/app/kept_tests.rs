@@ -1,0 +1,92 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The window's wiring of the folder it keeps (issue #1126, `docs/design/ux/data-folder.md`):
+//! "Delete cookies and site data on close" at the start and at the close, and what a second
+//! start hands over that is no address. The engine can be started once in a process, so each
+//! run is this test program again, told by a variable what to do. It needs no display.
+
+use std::process::Command;
+
+use super::*;
+use crate::data_folder;
+use crate::settings::store::Store;
+use crate::settings::tree::Mode;
+
+const TEST: &str = "app::kept_tests::the_window_deletes_site_data_and_refuses_what_is_no_address";
+const RUN: &str = "PRECK_WINDOW_KEPT_RUN";
+const FOLDER: &str = "PRECK_WINDOW_KEPT_FOLDER";
+
+fn one_run(run: &str, folder: &Path) {
+    let marker = folder.join(data_folder::WEBSITES).join("left-behind");
+    let options = Options {
+        profile: Some(folder.to_owned()),
+        takes_second_starts: run == "second-start",
+        ..Options::default()
+    };
+    let (mut app, _) = App::boot(options);
+    assert!(app.engine.is_some(), "{:?}", app.problem);
+    match run {
+        // Kept at the start; the mode is switched during the run, and counts at the close.
+        "switched" => {
+            assert!(marker.exists(), "kept while the setting is off");
+            app.loaded.profile = app.loaded.profile.clone().in_mode(Mode::PrivacyFirst);
+            drop(app);
+            assert!(!marker.exists(), "deleted at the close");
+        },
+        // What a killed window left is gone before the first page.
+        "on" => assert!(!marker.exists(), "deleted at the start"),
+        "second-start" => {
+            let inbox = folder.join("inbox");
+            std::fs::create_dir_all(&inbox).expect("made");
+            for (number, text) in ["two words", "mailto:ana@example.org"].iter().enumerate() {
+                std::fs::write(inbox.join(format!("{number}.open")), text).expect("handed over");
+            }
+            let tabs = app.tabs.len();
+            let _ = app.take_second_starts();
+            assert_eq!(app.tabs.len(), tabs + 2);
+            let refused = app.tabs.get(tabs).expect("the first of the two");
+            assert_eq!(refused.address, "two words");
+            assert!(refused.notice_is_refusal(), "{:?}", refused.notice);
+            // The other shows the new tab page, and nothing was asked of the engine for either.
+            assert_eq!(app.tabs.active().content, Content::Start(StartPage::NewTab));
+            let engine = app.engine.as_ref().expect("an engine");
+            let asked: Vec<String> = (0..app.tabs.len())
+                .flat_map(|index| engine.requested_of(index))
+                .collect();
+            assert!(!asked.iter().any(|url| url.contains("qwant")), "{asked:?}");
+        },
+        other => panic!("no run {other}"),
+    }
+}
+
+#[test]
+fn the_window_deletes_site_data_and_refuses_what_is_no_address() {
+    if let Ok(run) = std::env::var(RUN) {
+        let folder = std::env::var(FOLDER).expect("the folder");
+        one_run(&run, Path::new(&folder));
+        return;
+    }
+    for run in ["switched", "on", "second-start"] {
+        let folder = tempfile::tempdir().expect("a folder");
+        let websites = folder.path().join(data_folder::WEBSITES);
+        std::fs::create_dir_all(&websites).expect("made");
+        std::fs::write(websites.join("left-behind"), "").expect("written");
+        if run == "on" {
+            let profile = settings_window::load(Some(folder.path()), None, &Default::default())
+                .profile
+                .in_mode(Mode::PrivacyFirst);
+            Store::new(folder.path()).write(&profile).expect("written");
+        }
+        let status = Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(RUN, run)
+            .env(FOLDER, folder.path())
+            .status()
+            .expect("started");
+        assert!(status.success(), "the run {run:?} failed");
+    }
+}
