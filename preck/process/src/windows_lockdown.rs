@@ -647,6 +647,7 @@ impl Lockdown for WindowsLockdown {
         let creation = Creation {
             token: token.as_ref().map(AsHandle::as_handle),
             inherit: inherited.handles(),
+            output: inherited.output(),
             app_container: container.as_ref().map(|container| container.identifier),
             less_privileged: self.token == Token::LessPrivilegedAppContainer,
             mitigations: self.policies_at_creation(),

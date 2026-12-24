@@ -64,7 +64,7 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 
 **What a page can do to the log.** The path is a string that a page can influence, and it is written to a log that people read. Every byte that is not printable ASCII is written as `\xNN`, and `"` and `\` get a backslash, so a path cannot add a line or a terminal escape sequence (a test holds this). A path longer than 512 bytes is cut and ends in `...`. A call that is refused a second time in one process is not written again, and after 5,000 lines (5,000 different things asked for) the handler says so once and writes no more, so that a loop cannot fill the disk; the refusals go on.
 
-**Where it goes.** To standard error, which a content process inherits from servoshell: it is the same stream as servoshell's own log, and `preck-headless` keeps it in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
+**Where it goes.** To standard error, which in a child is a pipe to servoshell. servoshell passes each line on to its own standard error with the process before it, `[content 4242] preck-lockdown: ...` ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), and `preck-headless` keeps that in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
 
 **Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell inherits it, and its content processes do in a developer build, [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child)), every refusal is written, also one that the process was refused before, and each is followed by the stack of the call, one frame to a line as `module(symbol+offset)[address]` (glibc puts a space before the bracket in newer versions), written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
 
@@ -115,7 +115,7 @@ Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content
 
 **What stays open.** Under either rule a process that has been taken over can still:
 
-- use the standard output and error, which are kept. A terminal can be read, and typed into on a kernel that still allows `TIOCSTI`. A pipe can be opened again for reading through `/proc/self/task/<thread>/fd/1`, and in a namespace a log file too, which holds what the first process and the other children wrote. A file there can be cut with `ftruncate`, (`fallocate` and the `ioctl`s that set a file's flags are not on the list since #937).
+- use the standard output and error, which are kept. Since issue #936 they are pipes of the process's own ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), not the terminal, a log file or another child's, so what the process can do with them is to write lines that the first process passes on with its mark.
 
 Under Landlock it can also `stat` and `readlink` every path, so that the numbers and owners of the processes under `/proc` can be read, and `/proc/self/mountinfo` is the system's whole table of mounts, with the home directory and the names of mounted disks in it.
 
