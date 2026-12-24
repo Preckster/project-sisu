@@ -72,6 +72,8 @@ impl GLPlayerThread {
                 }
             },
             GLPlayerMsg::Lock(id, handler_sender) => {
+                // For a player that is not known the sender is dropped here, which tells the
+                // thread that paints that there is no frame.
                 if let Some(sender) = self.players.get(&id) {
                     sender.send(GLPlayerMsgForward::Lock(handler_sender)).ok();
                 }
