@@ -769,6 +769,9 @@ struct App {
     restore: Option<(SavedTabs, usize)>,
     /// The tabs that were last written for the next start (rule TB11).
     remembered: SavedTabs,
+    /// Once the engine draws no more: the tabs that were kept for the next start, and whether
+    /// the window may say that they come back (issue #1032).
+    after_restart: Option<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
