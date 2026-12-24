@@ -18,7 +18,7 @@ use gstreamer_play;
 use gstreamer_play::prelude::*;
 use malloc_size_of::MallocSizeOf;
 use malloc_size_of_derive::MallocSizeOf;
-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
+use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, TryReceiveError};
 use servo_media::MediaInstanceError;
 use servo_media_player::audio::AudioRenderer;
 use servo_media_player::context::PlayerGLContext;
@@ -48,6 +48,10 @@ const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
 
 /// How long the thread that drops a player waits for GstPlay to end.
 const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
+
+/// How often a `seek_data` that waits for the script thread looks whether its
+/// player is being dropped.
+const SEEK_POLL: time::Duration = time::Duration::from_millis(10);
 
 fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
     let dur = media_info.duration();
@@ -161,6 +165,9 @@ struct PlayerInner {
     enough_data: Arc<AtomicBool>,
     /// To allow teardown to free seek_data that is waiting for the script thread.
     seek_lock: Option<SeekLock>,
+    /// Set when the player is being dropped. No `seek_data` waits from then on.
+    #[conditional_malloc_size_of]
+    closing: Arc<AtomicBool>,
     audio_track: TrackChoice,
     video_track: TrackChoice,
 }
@@ -448,10 +455,11 @@ macro_rules! notify(
 struct SeekChannel {
     sender: SeekLock,
     recv: GenericReceiver<SeekLockMsg>,
+    closing: Arc<AtomicBool>,
 }
 
 impl SeekChannel {
-    fn new() -> Self {
+    fn new(closing: Arc<AtomicBool>) -> Self {
         let (sender, recv) =
             generic_channel::channel::<SeekLockMsg>().expect("Couldn't create IPC channel");
         Self {
@@ -459,6 +467,7 @@ impl SeekChannel {
                 lock_channel: sender,
             },
             recv,
+            closing,
         }
     }
 
@@ -466,8 +475,17 @@ impl SeekChannel {
         self.sender.clone()
     }
 
-    fn _await(&self) -> SeekLockMsg {
-        self.recv.recv().unwrap()
+    /// Waits for the answer of the script thread. There is none once the player
+    /// is being dropped: the script thread does that, and waits for GStreamer.
+    fn _await(&self) -> Option<SeekLockMsg> {
+        while !self.closing.load(Ordering::SeqCst) {
+            match self.recv.try_recv_timeout(SEEK_POLL) {
+                Ok(message) => return (!self.closing.load(Ordering::SeqCst)).then_some(message),
+                Err(TryReceiveError::Empty) => {},
+                Err(TryReceiveError::ReceiveError(_)) => break,
+            }
+        }
+        None
     }
 }
 
@@ -733,6 +751,7 @@ impl GStreamerPlayer {
             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
+            closing: Arc::new(AtomicBool::new(false)),
             audio_track: TrackChoice::first(true),
             // Disabled above if there is nothing to show video with.
             video_track: TrackChoice::first(self.video_renderer.is_some()),
@@ -970,7 +989,8 @@ impl GStreamerPlayer {
                         let weak_servosrc = servosrc.downgrade();
                         let enough_data_ = inner.enough_data.clone();
                         let enough_data__ = inner.enough_data.clone();
-                        let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
+                        let closing = inner.closing.clone();
+                        let seek_channel = Arc::new(Mutex::new(SeekChannel::new(closing.clone())));
                         inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
                         servosrc.set_callbacks(
                             gstreamer_app::AppSrcCallbacks::builder()
@@ -992,6 +1012,9 @@ impl GStreamerPlayer {
                                     let _ = notify!(observer__, PlayerEvent::EnoughData);
                                 })
                                 .seek_data(move |_, offset| {
+                                    if closing.load(Ordering::SeqCst) {
+                                        return false;
+                                    }
                                     let Some(servosrc_) = weak_servosrc.upgrade() else {
                                         return false;
                                     };
@@ -1003,8 +1026,11 @@ impl GStreamerPlayer {
                                                 seek_channel.lock().unwrap().sender()
                                             )
                                         );
-                                        let (ret, ack_channel) =
-                                            seek_channel.lock().unwrap()._await();
+                                        let Some((ret, ack_channel)) =
+                                            seek_channel.lock().unwrap()._await()
+                                        else {
+                                            return false;
+                                        };
                                         (ret, Some(ack_channel))
                                     } else {
                                         (true, None)
@@ -1182,12 +1208,15 @@ impl Drop for GStreamerPlayer {
         // GstPlay dispose would be done from its own thread and it would be
         // freed while still in use. Besides, the seek_data can be blocked
         // waiting for the script thread, which is this one, busy disposing the
-        // player. We release it first so that the join does not wait forever.
+        // player, and GStreamer can ask for more than one seek while it stops.
+        // We mark the player as closing and then release the one that waits, so
+        // that the join does not wait for us.
         //
-        // The join can hang all the same: GStreamer sometimes deadlocks while it
-        // takes down a pipeline that is still being set up. This thread waits
-        // only for a while, and then leaves that one player behind.
+        // The join can hang all the same: GStreamer sometimes deadlocks inside
+        // itself (seen in gst_pad_stop_task). This thread waits only for a while,
+        // and then leaves that one player behind.
         if let Some(inner) = self.inner.borrow_mut().take() {
+            inner.lock().unwrap().closing.store(true, Ordering::SeqCst);
             let seek_lock = inner.lock().unwrap().seek_lock.take();
             let player = inner.lock().unwrap().player.clone();
             let (ack_sender, _ack_receiver) =
@@ -1228,5 +1257,47 @@ impl Drop for GStreamerPlayer {
                 log::warn!("A media player did not stop in time and is left behind");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `_await` twice on a thread of its own and returns what it got.
+    fn await_twice(channel: SeekChannel) -> mpsc::Receiver<[bool; 2]> {
+        let (done_sender, done_receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let released = [channel._await().is_none(), channel._await().is_none()];
+            let _ = done_sender.send(released);
+        });
+        done_receiver
+    }
+
+    #[test]
+    fn no_seek_waits_for_a_player_that_is_closing() {
+        let closing = Arc::new(AtomicBool::new(false));
+        let done = await_twice(SeekChannel::new(closing.clone()));
+        // The first wait has begun or is about to; both have to end.
+        thread::sleep(SEEK_POLL * 3);
+        assert!(done.try_recv().is_err());
+        closing.store(true, Ordering::SeqCst);
+        assert_eq!(
+            done.recv_timeout(time::Duration::from_secs(10)),
+            Ok([true, true])
+        );
+    }
+
+    #[test]
+    fn a_seek_of_an_open_player_gets_its_answer() {
+        let channel = SeekChannel::new(Arc::new(AtomicBool::new(false)));
+        let (ack_sender, _ack_receiver) =
+            generic_channel::channel::<()>().expect("Couldn't create IPC channel");
+        channel
+            .sender()
+            .lock_channel
+            .send((true, ack_sender))
+            .unwrap();
+        assert!(matches!(channel._await(), Some((true, _))));
     }
 }
