@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Back over two frames</title>
+<!-- The smoke test's check of new addresses while history loads two frames again (issue #892).
+     Both frames go on, then the page goes back far enough that both first pages have to be loaded
+     again. The first frame gets a new address while both still load, and once that page is there
+     the second frame gets one too, sooner than its own page from history would have come. The new
+     address ends the whole traversal: no page that is shown is closed, and Back leads to the
+     pages that were shown. The frames are of this origin (back-frame.html). -->
+<pre id="state">two frames: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  let heard = [];
+  addEventListener("message", event => heard.push(event.data));
+  const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+  const frames_ = [0, 1].map(() => document.createElement("iframe"));
+  const open = (which, page) => {
+    frames_[which].src = "back-frame.html?n=" + page;
+  };
+
+  async function until(done) {
+    for (let i = 0; i < 200 && !done(); i++) {
+      await sleep(50);
+    }
+  }
+  const loaded = n => until(() => heard.some(said => said.kind === "loaded" && said.n === n));
+
+  // Which page of each frame answers a message.
+  async function shown() {
+    const answers = [];
+    for (const frame of frames_) {
+      heard = heard.filter(said => said.kind !== "answer");
+      const given = () => heard.filter(said => said.kind === "answer");
+      // As in back-frames.html: a page that history leaves just then does not answer, so the
+      // message is sent again, every half second (issue #1027).
+      for (let i = 0; i < 200 && given().length === 0; i++) {
+        if (i % 10 === 0) {
+          frame.contentWindow.postMessage("ping", "*");
+        }
+        await sleep(50);
+      }
+      answers.push(Array.from(new Set(given().map(said => said.n))).join() || "none");
+    }
+    return answers.join(" and ");
+  }
+
+  // What is shown, once it is `wanted` or after some seconds.
+  async function showing(wanted) {
+    const end = Date.now() + 8000;
+    let now = await shown();
+    while (now !== wanted && Date.now() < end) {
+      await sleep(100);
+      now = await shown();
+    }
+    return now;
+  }
+
+  (async () => {
+    open(0, "a1&delay=1000");
+    open(1, "b1&delay=3000");
+    document.body.append(...frames_);
+    await loaded("a1");
+    await loaded("b1");
+    for (const [which, page] of [[0, "a2"], [1, "b2"], [0, "a3"]]) {
+      await sleep(300);
+      open(which, page);
+      await loaded(page);
+    }
+    await sleep(300);
+
+    heard = [];
+    history.go(-3);
+    await sleep(200);
+    open(0, "c");
+    await loaded("c");
+    const first = await shown();
+    const given = heard.some(said => said.n === "b1" && said.kind === "loaded")
+      ? "too late" : "during the load";
+    open(1, "d");
+    await loaded("d");
+    await sleep(3500);
+    const second = await shown();
+    history.go(-1);
+    const back = await showing("c and b2");
+    history.go(-1);
+    const backTwice = await showing("a3 and b2");
+
+    state.textContent = "two frames: " + given + ", " + first + "; then " + second + "; Back " +
+      back + "; Back " + backTwice + ".";
+  })();
+</script>

@@ -20,7 +20,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         },
         Ok(Command::Version) => {
-            println!("preck-shell {}", env!("CARGO_PKG_VERSION"));
+            println!("preck-shell {}", preck_shell::version::version());
             return ExitCode::SUCCESS;
         },
         Err(message) => {

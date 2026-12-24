@@ -129,6 +129,9 @@ pub struct DOMClass {
     /// The pointer must point to a live instance of this interface, which
     /// is owned by an `Rc` of this interface (see `downgrade_erased`).
     pub downgrade_weak: Option<DowngradeWeakFn>,
+
+    /// `[LegacyOverrideBuiltIns]`: a named property hides the members of the prototype chain.
+    pub override_builtins: bool,
 }
 unsafe impl Sync for DOMClass {}
 

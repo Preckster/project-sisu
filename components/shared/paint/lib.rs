@@ -35,7 +35,8 @@ use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, SendError,
+    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, RouterGroup,
+    SendError,
 };
 pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
@@ -244,27 +245,33 @@ impl CrossProcessPaintApi {
     /// content process: `rule` sees each message first, on the router thread of the first
     /// process, and returns it if it may go on to `Paint`. A rule that returns `None` has dealt
     /// with the message itself (`docs/design/process-broker.md`).
+    ///
+    /// `group` is the process's own on the router (issue #645).
     pub fn new_checked(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
+        group: RouterGroup,
         mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
     ) -> Self {
-        let callback = GenericCallback::new(move |message: Result<PaintMessage, SendError>| {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    warn!("Script to Paint message error: {error}");
+        let callback = GenericCallback::new_in_group(
+            group,
+            move |message: Result<PaintMessage, SendError>| {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        warn!("Script to Paint message error: {error}");
+                        return;
+                    },
+                };
+                let Some(message) = rule(message) else {
                     return;
-                },
-            };
-            let Some(message) = rule(message) else {
-                return;
-            };
-            if let Err(error) = sender.send(Ok(message)) {
-                warn!("Failed to send response ({error:?}).");
-            }
-            waker.wake();
-        })
+                };
+                if let Err(error) = sender.send(Ok(message)) {
+                    warn!("Failed to send response ({error:?}).");
+                }
+                waker.wake();
+            },
+        )
         .expect("Failed to create callback");
         CrossProcessPaintApi(callback)
     }
