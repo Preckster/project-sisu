@@ -1131,13 +1131,44 @@ fn check_using(
 /// Whether the process had the right to send `message`, which was read after its record was
 /// closed ([`crate::gate::Late`]): [`check`]. The number of a request that it had the right to
 /// make is noted, so that the `Cancel` that follows it is not counted either.
-pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
+///
+/// Such a message is dropped by the gate, but for one kind, which is passed on to `network` here
+/// (issue #1332): a `keepalive` request without a body, a beacon say. It is made to outlive its
+/// page, and the last one of a tab that is closed is often read after the process is collected.
+/// Its answer goes nowhere. A body stays behind: the network would ask the process for it.
+pub(crate) fn late(
+    record: &ProcessRecord,
+    message: &mut CoreResourceMsg,
+    network: &GenericSender<CoreResourceMsg>,
+) -> bool {
     let honest = check(record, message).is_ok();
     if honest &&
         let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
             message
     {
         record.note_request(builder.id);
+    }
+    if honest &&
+        let CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(_)) = message &&
+        builder.keep_alive &&
+        builder.body.is_none() &&
+        builder.mode != RequestMode::Navigate
+    {
+        match GenericCallback::new(|_| {}) {
+            Ok(nobody) => {
+                let mut builder = builder.clone();
+                // Nobody is left to tell of a message that does not read; what the process
+                // wrote here could name another.
+                builder.unreadable_report = Default::default();
+                let mut request =
+                    CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(nobody));
+                number_kept_answers(record, &mut request);
+                for_a_tab_of_the_process(record, &mut request);
+                // It fails only when the first process is shutting down.
+                let _ = network.send(request);
+            },
+            Err(error) => log::warn!("A late keepalive request is lost: {error:?}"),
+        }
     }
     honest
 }

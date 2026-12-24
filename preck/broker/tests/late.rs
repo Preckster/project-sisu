@@ -7,7 +7,8 @@
 //! Messages that are read after the constellation has collected the process (issue #780): a
 //! process that ends honestly may have messages on their way. A message with a reply sender can no
 //! longer be answered into; one that the process had the right to send is dropped and not counted,
-//! and any other is refused and counted as before. Neither is passed on.
+//! and any other is refused and counted as before. Neither is passed on, but for a `keepalive`
+//! request without a body (issue #1332).
 //!
 //! Each test sends through the real gate: first what is honest, then what is not, and waits for
 //! the refusal of the last (a gate reads in order).
@@ -21,7 +22,11 @@ use embedder_traits::EventLoopWaker;
 use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
+use ipc_channel::ipc;
+use net_traits::request::{
+    BodyChunkRequest, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
+    RequestMode,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use pixels::SharedSnapshot;
@@ -143,6 +148,53 @@ fn a_late_fetch_is_dropped_and_not_counted() {
     assert!(dropped(&honest));
     // An origin whose site the process does not hold.
     let _refused = fetch(other());
+    only_the_last_was_counted(&record, &port);
+}
+
+/// Issue #1332: the last beacon of a tab that is closed is read after the process is collected.
+/// It goes on to the network, with an answer that nobody reads.
+#[test]
+fn a_late_keepalive_request_goes_on() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+
+    let fetch = |builder: RequestBuilder| {
+        let (callback, answers) =
+            GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
+        gate.send(CoreResourceMsg::Fetch(
+            builder,
+            FetchChannels::ResponseMsg(callback),
+        ))
+        .expect("the gate takes it");
+        answers
+    };
+    let beacon = || fetch_builder(webview, RequestMode::NoCors).keep_alive(true);
+
+    // These stay behind: a body that the process would be asked for, and a navigation.
+    let (stream, _chunks) = ipc::channel::<BodyChunkRequest>().expect("a channel");
+    let with_body = beacon().body(Some(RequestBody::new(stream, BodySource::Object, None)));
+    assert!(dropped(&fetch(with_body)));
+    let navigation = fetch_builder(webview, RequestMode::Navigate)
+        .keep_alive(true)
+        .pipeline_id(Some(page(1)))
+        .redirect_mode(RedirectMode::Manual);
+    assert!(dropped(&fetch(navigation)));
+
+    let honest = beacon();
+    let id = honest.id;
+    assert!(dropped(&fetch(honest)));
+    let Ok(CoreResourceMsg::Fetch(passed, FetchChannels::ResponseMsg(_))) =
+        port.try_recv_timeout(Duration::from_secs(10))
+    else {
+        panic!("the request is passed on");
+    };
+    assert_eq!(passed.id, id);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+
+    // An origin whose site the process does not hold.
+    let _refused = fetch(beacon().origin(other().origin()));
     only_the_last_was_counted(&record, &port);
 }
 
