@@ -1265,3 +1265,81 @@ impl<'a> CachedResourcesOrGuard<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use net_traits::blob_url_store::UrlWithBlobClaim;
+    use net_traits::request::{Referrer, RequestBuilder};
+
+    use super::*;
+
+    /// A stored answer whose load was cut short after the cache had chosen it for a request.
+    fn cut_short(url: &ServoUrl, status: StatusCode, body: &[u8]) -> CachedResource {
+        let mut headers = HeaderMap::new();
+        if status == StatusCode::PARTIAL_CONTENT {
+            headers.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_static("bytes 0-3/8"),
+            );
+        }
+        CachedResource {
+            request_headers: Serde(HeaderMap::new()),
+            body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(body.to_vec()))),
+            aborted: Arc::new(AtomicBool::new(true)),
+            end_unknown: Default::default(),
+            metadata: CachedMetadata {
+                headers: Arc::new(ParkingLotRwLock::new(Serde(headers))),
+                final_url: url.clone(),
+                content_type: None,
+                charset: None,
+                status: status.into(),
+            },
+            location_url: None,
+            status: status.into(),
+            url_list: vec![],
+            expires: ApproxDuration::from_secs(60),
+            stale_while_revalidate: ApproxDuration::zero(),
+            revalidating: StdArc::new(AtomicBool::new(false)),
+            last_validated: SystemTime::now(),
+        }
+    }
+
+    fn request(url: &ServoUrl, range: Option<&'static str>) -> Request {
+        let mut request = RequestBuilder::new(
+            None,
+            UrlWithBlobClaim::new(url.clone(), None),
+            Referrer::NoReferrer,
+        )
+        .build();
+        if let Some(range) = range {
+            request
+                .headers
+                .insert(header::RANGE, HeaderValue::from_static(range));
+        }
+        request
+    }
+
+    #[test]
+    fn a_body_cut_short_after_it_was_chosen_is_not_the_answer() {
+        let url = ServoUrl::parse("https://example.org/").unwrap();
+        let resource = cut_short(&url, StatusCode::OK, b"");
+        let headers = HeaderMap::new();
+        assert!(
+            create_cached_response(&request(&url, None), &resource, &headers, &mut None).is_none()
+        );
+    }
+
+    #[test]
+    fn a_range_of_a_body_cut_short_after_it_was_chosen_is_not_served() {
+        let url = ServoUrl::parse("https://example.org/").unwrap();
+        let ranged = request(&url, Some("bytes=1-2"));
+        for status in [StatusCode::OK, StatusCode::PARTIAL_CONTENT] {
+            // Bytes that could be cut from, so that only the mark keeps them back.
+            let resource = cut_short(&url, status, b"some");
+            assert!(
+                handle_range_request(&ranged, &[&resource], &mut None).is_none(),
+                "{status}"
+            );
+        }
+    }
+}
