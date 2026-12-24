@@ -26,8 +26,11 @@ pub const LOG_VARIABLE: &str = "PRECK_PROCESS_TEST_LOG";
 /// If this is set in the child's environment, its `enter` fails.
 pub const FAIL_VARIABLE: &str = "PRECK_PROCESS_TEST_FAIL_ENTER";
 
-/// Add one line to the log.
+/// Add one line to the log. An empty path is no log.
 pub fn log(path: &Path, line: &str) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -59,6 +62,8 @@ pub struct Probe {
     /// What the child is to do to the descriptors in flight: `flood` or `send`. In the payload,
     /// since a child gets only the environment variables on a written list.
     pub descriptors: Option<String>,
+    /// What the child is to write to its standard streams (`say.rs`).
+    pub say: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -67,6 +72,7 @@ struct ProbeData {
     reply: IpcSender<String>,
     end_before_started: bool,
     descriptors: Option<String>,
+    say: Option<String>,
 }
 
 impl From<Probe> for ProbeData {
@@ -77,6 +83,7 @@ impl From<Probe> for ProbeData {
             reply: probe.reply,
             end_before_started: probe.end_before_started,
             descriptors: probe.descriptors,
+            say: probe.say,
         }
     }
 }
@@ -89,9 +96,19 @@ impl From<ProbeData> for Probe {
             reply: data.reply,
             end_before_started: data.end_before_started,
             descriptors: data.descriptors,
+            say: data.say,
         }
     }
 }
+
+/// If this is set in the child's environment, it is locked down by a lockdown that does
+/// nothing.
+pub const PLAIN_VARIABLE: &str = "PRECK_PROCESS_TEST_PLAIN_ENTER";
+
+/// The child's end of a lockdown that does nothing.
+pub struct PlainLockdown;
+
+impl Lockdown for PlainLockdown {}
 
 /// A lockdown that does nothing but write down when its hooks run.
 pub struct RecordingLockdown {
