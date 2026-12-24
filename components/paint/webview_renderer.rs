@@ -961,7 +961,7 @@ impl WebViewRenderer {
         };
         let scale = self.device_pixels_per_page_pixel();
         let delta: LayoutVector2D = (delta.as_device_vector(scale) / scale).cast_unit();
-        self.scroll_glides.turn_back(delta);
+        self.scroll_glides.turn_back(delta, None);
 
         let mut previous_pipeline_id = None;
         for hit_test_result in self.hit_test(render_api, step.point) {
@@ -1049,7 +1049,15 @@ impl WebViewRenderer {
         }
         // Where the node is now, not where the last picture had it.
         let mut scroll_results = self.advance_scroll_glides(now);
-        self.scroll_glides.turn_back(delta);
+        // A key for a node that is not there turns nothing back.
+        let found = self
+            .pipelines
+            .get(&pipeline_id)
+            .and_then(|details| details.scroll_tree.scroll_offset(node));
+        if found.is_none() {
+            return scroll_results;
+        }
+        self.scroll_glides.turn_back(delta, Some(pipeline_id));
         let pending = self.scroll_glides.destination(pipeline_id, node);
         let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
             return scroll_results;
@@ -1614,3 +1622,180 @@ impl WebViewRenderer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnknownWebView(pub WebViewId);
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, LazyCell};
+
+    use embedder_traits::{EventLoopWaker, RefreshDriver, ScreenGeometry};
+    use paint_api::display_list::{
+        AxesScrollSensitivity, ScrollableNodeInfo, SpatialTreeNodeInfo, TouchAction,
+    };
+    use servo_base::id::TEST_WEBVIEW_ID;
+    use webrender_api::units::LayoutSize;
+    use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
+
+    use super::*;
+
+    struct Nothing;
+
+    impl WebViewTrait for Nothing {
+        fn id(&self) -> WebViewId {
+            TEST_WEBVIEW_ID
+        }
+
+        fn screen_geometry(&self) -> Option<ScreenGeometry> {
+            None
+        }
+
+        fn set_animating(&self, _: bool) {}
+
+        fn notify_viewport_updated(&self) {}
+    }
+
+    impl EventLoopWaker for Nothing {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(Nothing)
+        }
+
+        fn wake(&self) {}
+    }
+
+    impl RefreshDriver for Nothing {
+        fn observe_next_frame(&self, _: Box<dyn Fn() + Send + 'static>) {}
+    }
+
+    const START: LayoutVector2D = LayoutVector2D::new(100.0, 100.0);
+
+    fn page(number: u32) -> PipelineId {
+        PipelineId::from(WebRenderPipelineId(1, number))
+    }
+
+    fn node(page: PipelineId) -> ExternalScrollId {
+        ExternalScrollId(0, page.into())
+    }
+
+    /// A renderer with two pages, each with a node at [`START`] that can scroll both ways.
+    fn renderer() -> WebViewRenderer {
+        let (constellation, heard) = crossbeam_channel::unbounded();
+        // Kept open, so that what the renderer says can be sent.
+        std::mem::forget(heard);
+        let refresh_driver = BaseRefreshDriver::new(
+            Box::new(Nothing),
+            Some(Rc::new(Nothing)),
+            &LazyCell::new(|| unreachable!()),
+        );
+        let mut renderer = WebViewRenderer::new(
+            Box::new(Nothing),
+            ViewportDetails::default(),
+            constellation,
+            Rc::new(refresh_driver),
+            DocumentId::new(IdNamespace(1), 1),
+            PropertyBindingKey::new(1),
+            DrawingWatch::new(Box::new(Nothing)),
+        );
+        for page in [page(1), page(2)] {
+            renderer
+                .ensure_pipeline_details(page)
+                .scroll_tree
+                .add_scroll_tree_node(
+                    None,
+                    SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
+                        external_id: node(page),
+                        content_rect: LayoutSize::new(1000.0, 1000.0).into(),
+                        clip_rect: LayoutSize::new(100.0, 100.0).into(),
+                        scroll_sensitivity: AxesScrollSensitivity {
+                            x: ScrollType::Script | ScrollType::InputEvents,
+                            y: ScrollType::Script | ScrollType::InputEvents,
+                        },
+                        touch_action: TouchAction::Auto,
+                        offset: START,
+                        offset_changed: Cell::new(false),
+                    }),
+                );
+        }
+        renderer
+    }
+
+    fn offset(renderer: &WebViewRenderer, page: PipelineId) -> Option<LayoutVector2D> {
+        renderer.pipelines[&page]
+            .scroll_tree
+            .scroll_offset(node(page))
+    }
+
+    #[test]
+    fn a_key_turns_back_only_the_glides_of_its_page() {
+        let mut renderer = renderer();
+        let now = Instant::now();
+        let down = LayoutVector2D::new(0.0, 500.0);
+        renderer.scroll_node_by_key(page(1), node(page(1)), down, false, now);
+        renderer.scroll_node_by_key(page(2), node(page(2)), down, false, now);
+        let moving = |renderer: &WebViewRenderer, number| {
+            renderer
+                .scroll_glides
+                .is_moving(page(number), node(page(number)))
+        };
+
+        // A node that is not there.
+        let missing = ExternalScrollId(7, page(1).into());
+        renderer.scroll_node_by_key(page(1), missing, -down, false, now);
+        assert!(moving(&renderer, 1) && moving(&renderer, 2));
+
+        // A node of the first page, the other way: its glide turns, the other one goes on.
+        renderer.scroll_node_by_key(page(1), node(page(1)), -down, false, now);
+        assert!(moving(&renderer, 2));
+        assert!(
+            renderer
+                .scroll_glides
+                .destination(page(1), node(page(1)))
+                .is_some_and(|destination| destination.y < START.y)
+        );
+    }
+
+    /// Numbers that are not finite, one in each direction.
+    const NOT_FINITE: [LayoutVector2D; 4] = [
+        LayoutVector2D::new(f32::NAN, 0.0),
+        LayoutVector2D::new(0.0, f32::NAN),
+        LayoutVector2D::new(f32::INFINITY, 0.0),
+        LayoutVector2D::new(0.0, f32::INFINITY),
+    ];
+
+    fn assert_nothing_happened(renderer: &WebViewRenderer, results: Vec<ScrollResult>) {
+        assert!(results.is_empty());
+        assert!(renderer.scroll_glides.is_empty());
+        assert_eq!(offset(renderer, page(1)), Some(START));
+    }
+
+    #[test]
+    fn a_key_by_a_number_that_is_not_finite_does_nothing() {
+        for delta in NOT_FINITE {
+            let mut renderer = renderer();
+            let results = renderer.scroll_node_by_key(
+                page(1),
+                node(page(1)),
+                delta,
+                false,
+                Instant::now(),
+            );
+            assert_nothing_happened(&renderer, results);
+        }
+    }
+
+    #[test]
+    fn a_smooth_scroll_to_a_number_that_is_not_finite_does_nothing() {
+        for to in NOT_FINITE {
+            let mut renderer = renderer();
+            let results = renderer.smooth_scroll_node(page(1), node(page(1)), to);
+            assert_nothing_happened(&renderer, results);
+        }
+    }
+
+    #[test]
+    fn stopping_at_a_number_that_is_not_finite_does_nothing() {
+        for at in NOT_FINITE {
+            let mut renderer = renderer();
+            let results = renderer.stop_scroll_glide(page(1), node(page(1)), at);
+            assert_nothing_happened(&renderer, results);
+        }
+    }
+}

@@ -2055,6 +2055,21 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
     assert!(painting(&world, by_key(world.webview, world.foreign_page)).is_err());
     assert!(painting(&world, smooth(world.webview, world.foreign_page)).is_err());
 
+    // A node of another page than the one that the message names.
+    let (page, other) = (world.page, node(world.foreign_page));
+    let by_delta = |node| {
+        PaintMessage::ScrollNodeByDelta(world.webview, numbered(page), delta, node)
+    };
+    assert_eq!(painting(&world, by_delta(node(page))), Ok(()));
+    assert!(painting(&world, by_delta(other)).is_err());
+    for foreign in [
+        PaintMessage::ScrollNodeByKey(world.webview, page, other, delta, false),
+        PaintMessage::SmoothScrollNode(world.webview, page, other, delta),
+        PaintMessage::StopScrollGlide(world.webview, page, other, delta),
+    ] {
+        assert!(painting(&world, foreign).is_err());
+    }
+
     // A painter.
     assert_eq!(
         painting(&world, PaintMessage::GenerateFrame(vec![own_painter])),

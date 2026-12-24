@@ -211,9 +211,13 @@ impl ScrollGlides {
     }
 
     /// Stop what goes against `delta`, so that turning the wheel back turns the page at once.
-    pub(crate) fn turn_back(&mut self, delta: LayoutVector2D) {
-        self.moving
-            .retain(|moving| moving.movement.remaining().dot(delta) >= 0.0);
+    /// With a `page`, only its glides are stopped: a key of one page, which may be a frame of
+    /// another site, says nothing about the others.
+    pub(crate) fn turn_back(&mut self, delta: LayoutVector2D, page: Option<PipelineId>) {
+        self.moving.retain(|moving| {
+            page.is_some_and(|page| page != moving.pipeline_id) ||
+                moving.movement.remaining().dot(delta) >= 0.0
+        });
     }
 
     /// Whether this node is on its way.
@@ -502,9 +506,9 @@ mod tests {
         advance(&mut glides, later, &mut places);
         let turned_at = places[0].y;
 
-        glides.turn_back(down(76.0));
+        glides.turn_back(down(76.0), None);
         assert!(!glides.is_empty());
-        glides.turn_back(down(-76.0));
+        glides.turn_back(down(-76.0), None);
         assert!(glides.is_empty());
         let back = down(turned_at - 76.0);
         glides.go_to(pipeline(), node(0), places[0], back, later);

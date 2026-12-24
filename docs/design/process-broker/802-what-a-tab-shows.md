@@ -42,7 +42,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 | `SendDisplayList` | the page is the process's, in that tab (18) | the tab shows that page. Asked when the message comes, of any page of the process, and again when the data is there, of the page that it names | dropped |
 | `UpdateEpoch`, `DelayNewFrameForCanvas`, `ScrollNodeByDelta` | the same (18) | the tab shows that page | dropped |
 | `ScrollNodeByKey`, `SmoothScrollNode`, `StopScrollGlide` | the same (18) | the tab shows that page | dropped |
-| `ScrollViewportByKey` | a page of the tab (18) | the tab shows a page of the process | dropped |
+| `ScrollViewportByKey` | a page of the tab (18) | the **top** page is the process's. A frame is refused: Servo sends it for the top page only | dropped |
 | `Viewport` (the zoom of the tab) | a page of the tab (18) | the **top** page is the process's. A frame is refused: Servo sends it for the top page only | dropped |
 | `GenerateFrame` | a page of each window that it names (18) | a tab of the window shows a page of the process. One message is for all windows in which a script thread drew something, so each is asked about | the window is **taken out**, and the others get their frame; dropped if none is left |
 | `LoadUrl` of a page at the top | the page is the process's (13) | the tab shows that page. The constellation drops such a load, but only after the window was asked, and the window shows an address that it cannot open. A frame's load goes into the frame, and is not asked about | dropped |
