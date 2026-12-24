@@ -73,7 +73,20 @@ The gate's test sends each command as another process would, through a real gate
 
 Mesa refuses some of this itself. Where it does, a test that only runs the command would pass without our rule, so the test also asks the rule for its answer.
 
-MUTANTS
+**Mutants.** Each piece was taken out by itself, and the tests were run again (37 mutants, Linux):
+
+| Taken out | Mutants | Caught |
+| --- | --- | --- |
+| The gate: the rule of each of the 8 commands (`BindBuffer`, the three `ClearBuffer…`, the two `GetSamplerParameter…`, the two `TexStorage…`) | 8 | 8 |
+| The shared rules: values for a color, values for the depth, levels, sizes, a cube map with unequal sides | 5 | 5 |
+| The thread: a buffer has to be bound, its length, the offset; row length, skipped rows and skipped pixels of the pack state | 6 | 6 |
+| The thread: no buffer is bound during `ReadPixels` and each of the 5 uploads, and it is bound again | 7 | 7 |
+| The thread: `BindBuffer`, the three `ClearBuffer…`, the two `GetSamplerParameter…`, the room for a uniform, the range of the indices | 8 | 8 |
+| The thread, `TexStorage…`: the shared rule, GL's own limits, no zeros for a texture that GL refused | 3 | 2 |
+
+The one that was not caught took the shared rule of `TexStorage…` out of the thread. Mesa refuses the sizes and levels of that test itself, so nothing changed. `check_34_a_texture_is_made_for_a_target_of_webgl_only` was written for it afterwards: it names two targets that desktop GL has and WebGL has not, and its control shows that GL alone makes the texture.
+
+**Conformance tests.** 268 files of the WebGL conformance suite (buffers, reading, rendering, samplers, uniforms, textures/misc) ran with the change and without it. No result differs, except that a file that runs out of time in both runs came one subtest further with the change.
 
 ## What is left
 

@@ -6163,6 +6163,30 @@ mod tests {
                 .expect("a texture that cannot be was filled, or an assertion above failed");
         }
 
+        /// GL refuses a size or a level that cannot be by itself, but it has targets that WebGL
+        /// does not have. No texture is made for one of those, and the control shows that GL
+        /// would have made it.
+        #[test]
+        fn check_34_a_texture_is_made_for_a_target_of_webgl_only() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let is_made = |context: &SoftwareContext, target| {
+                let made = gl::TEXTURE_IMMUTABLE_FORMAT;
+                unsafe { context.gl.get_tex_parameter_i32(target, made) != 0 }
+            };
+            for target in [gl::TEXTURE_RECTANGLE, gl::TEXTURE_1D_ARRAY] {
+                texture(&mut context, target);
+                let storage = WebGLCommand::TexStorage2D(target, 1, TexFormat::RGBA8, 4, 4);
+                context.apply(storage);
+                assert!(!is_made(&context, target), "target {target:#x}");
+                unsafe { context.gl.tex_storage_2d(target, 1, gl::RGBA8, 4, 4) };
+                assert!(is_made(&context, target), "the control: {target:#x}");
+            }
+            texture(&mut context, gl::TEXTURE_2D);
+            let storage = WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 1, TexFormat::RGBA8, 4, 4);
+            context.apply(storage);
+            assert!(is_made(&context, gl::TEXTURE_2D), "a target of WebGL");
+        }
+
         // -----------------------------------------------------------------------------------
         // Check 36 (#400, F9, F34 (a), F39 (a) to (c)): the senders and the arguments that a
         // process writes into a command do not end the thread.
