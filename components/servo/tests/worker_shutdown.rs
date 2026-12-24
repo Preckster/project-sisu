@@ -38,6 +38,9 @@ const NEVER: &str = "/never.js";
 /// The path that the server answers after half a second.
 const LATE: &str = "/late";
 
+/// The path that the server answers at once, and ends the answer 5 milliseconds later.
+const QUICK: &str = "/quick";
+
 type Files = &'static [(&'static str, &'static str)];
 
 /// A server of its own thread: the servers of `net::test_util` run on the engine's async runtime,
@@ -77,6 +80,16 @@ fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave
     if path == LATE {
         thread::sleep(Duration::from_millis(500));
     }
+    if path == QUICK {
+        // With no length given, the answer ends when the connection closes. So the headers and the
+        // body are there at once, and the end, at which `load` fires, is waited for.
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nquick"
+        );
+        thread::sleep(Duration::from_millis(5));
+        return;
+    }
     let (content_type, body) = match files.iter().find(|(name, _)| *name == path) {
         Some((_, body)) => ("text/javascript", *body),
         None => ("text/html", "<!DOCTYPE html><title>page</title>"),
@@ -113,6 +126,12 @@ const WORKERS: Files = &[
         "close(); try { importScripts('/never.js') } catch (error) {}\
          const until = Date.now() + 500; while (Date.now() < until) {}\
          new BroadcastChannel('went-on').postMessage('went on')",
+    ),
+    (
+        "/closes-answered-then-waits.js",
+        "close(); const request = new XMLHttpRequest();\
+         request.open('GET', '/late', false); request.send();\
+         request.open('GET', '/never.js', false); request.send();",
     ),
     (
         "/timeout.js",
@@ -516,7 +535,6 @@ fn import_after_close(start: &str) {
         ),
         (
             "/shared-closes.js",
-            // Not through its port: that queues a task in the worker, and `close()` discards those.
             "onconnect = () => { close(); importScripts('/imported.js');\
              new BroadcastChannel('imported').postMessage(imported) }",
         ),
@@ -545,24 +563,241 @@ fn test_a_shared_worker_still_imports_after_it_has_closed_itself() {
     );
 }
 
-/// The request itself throws after `close()`, but only once the server has answered it.
+/// Run `start` in a page of `files` and wait until the page's title is `expected`.
+fn title_becomes(files: Files, start: &str, expected: &str) {
+    let browser = Browser::new(files, 20);
+    browser.run(&browser.webview, start);
+    let begun = Instant::now();
+    loop {
+        let title = browser.run(&browser.webview, "document.title");
+        if title == JSValue::String(expected.into()) {
+            break;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "the title is {title:?}, not {expected:?}"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    browser.shut_down();
+}
+
+/// A synchronous request of a script that has called `close()`: the answer, and the events.
+macro_rules! request_after_close {
+    () => {
+        "close(); const request = new XMLHttpRequest(); const seen = [];\
+         request.onreadystatechange = () => seen.push(request.readyState);\
+         request.onload = () => seen.push('load');\
+         request.open('GET', '/late', false);\
+         let got; try { request.send(); got = [request.status, ...seen].join() }\
+         catch (error) { got = error.name }"
+    };
+}
+
 #[test]
-fn test_a_synchronous_request_after_close_still_waits_for_the_server() {
-    const FILES: Files = &[(
-        "/closes.js",
-        "close(); const begun = Date.now(); const request = new XMLHttpRequest();\
-         request.open('GET', '/late', false); try { request.send() } catch (error) {}\
-         postMessage(Date.now() - begun >= 400 ? 'waited' : 'gave up')",
-    )];
-    let browser = Browser::new(FILES, 20);
+fn test_a_synchronous_request_after_close_is_answered() {
+    title_becomes(
+        &[(
+            "/closes.js",
+            concat!(request_after_close!(), "; postMessage(got)"),
+        )],
+        "new Worker('/closes.js').onmessage = event => document.title = event.data; 'started'",
+        "200,1,4,load",
+    );
+}
+
+#[test]
+fn test_a_synchronous_request_of_a_shared_worker_after_close_is_answered() {
+    title_becomes(
+        &[(
+            "/shared.js",
+            concat!(
+                "onconnect = () => {",
+                request_after_close!(),
+                "; new BroadcastChannel('got').postMessage(got) }"
+            ),
+        )],
+        "new BroadcastChannel('got').onmessage = event => document.title = event.data;\
+         new SharedWorker('/shared.js'); 'started'",
+        "200,1,4,load",
+    );
+}
+
+/// What a worker posts through a `MessagePort` arrives, whether `close()` comes before or after.
+const PORT_FILES: Files = &[
+    (
+        "/shared.js",
+        "onconnect = event => { const port = event.ports[0];\
+         port.postMessage('before'); close(); port.postMessage('after') }",
+    ),
+    (
+        "/dedicated.js",
+        "onmessage = event => { const port = event.ports[0];\
+         port.postMessage('before'); close(); port.postMessage('after') }",
+    ),
+    // The other end of the port that was posted to leaves the worker only afterwards.
+    (
+        "/before-transfer.js",
+        "const channel = new MessageChannel(); channel.port1.postMessage('before'); close();\
+         channel.port1.postMessage('after'); postMessage('port', [channel.port2])",
+    ),
+    (
+        "/after-transfer.js",
+        "const channel = new MessageChannel(); close(); postMessage('port', [channel.port2]);\
+         channel.port1.postMessage('before'); channel.port1.postMessage('after')",
+    ),
+    // As `before-transfer.js`, with no `close()` to pass anything on.
+    (
+        "/no-close.js",
+        "const channel = new MessageChannel(); channel.port1.postMessage('before');\
+         channel.port1.postMessage('after'); postMessage('port', [channel.port2])",
+    ),
+];
+
+/// The message is there while the script that has sent it still runs: here it waits for a server
+/// that never answers.
+fn a_port_gets_while_the_script_runs_on(files: Files) {
+    title_becomes(
+        files,
+        &format!("{LISTEN} listen(new SharedWorker('/shared.js').port); 'started'"),
+        "sent",
+    );
+}
+
+#[test]
+fn test_what_was_posted_before_close_does_not_wait_for_the_script_to_end() {
+    a_port_gets_while_the_script_runs_on(&[(
+        "/shared.js",
+        "onconnect = event => { event.ports[0].postMessage('sent'); close();\
+         const request = new XMLHttpRequest(); request.open('GET', '/never.js', false);\
+         request.send() }",
+    )]);
+}
+
+#[test]
+fn test_what_is_posted_after_close_does_not_wait_for_the_script_to_end() {
+    a_port_gets_while_the_script_runs_on(&[(
+        "/shared.js",
+        "onconnect = event => { close(); event.ports[0].postMessage('sent');\
+         const request = new XMLHttpRequest(); request.open('GET', '/never.js', false);\
+         request.send() }",
+    )]);
+}
+
+/// The page's title lists what has arrived at `port`.
+const LISTEN: &str = "const got = []; const listen = port =>\
+    port.onmessage = event => { got.push(event.data); document.title = got.join() };";
+
+fn what_a_port_gets(start: &str) {
+    title_becomes(
+        PORT_FILES,
+        &format!("{LISTEN} {start}; 'started'"),
+        "before,after",
+    );
+}
+
+#[test]
+fn test_a_shared_worker_posts_through_a_port_around_close() {
+    what_a_port_gets("listen(new SharedWorker('/shared.js').port)");
+}
+
+#[test]
+fn test_a_worker_posts_through_a_port_around_close() {
+    what_a_port_gets(
+        "const channel = new MessageChannel(); listen(channel.port1);\
+         new Worker('/dedicated.js').postMessage(0, [channel.port2])",
+    );
+}
+
+#[test]
+fn test_what_a_closing_worker_posted_goes_with_the_transferred_port() {
+    what_a_port_gets(
+        "new Worker('/before-transfer.js').onmessage = event => listen(event.ports[0])",
+    );
+}
+
+#[test]
+fn test_a_closing_worker_posts_to_a_port_it_has_transferred() {
+    what_a_port_gets(
+        "new Worker('/after-transfer.js').onmessage = event => listen(event.ports[0])",
+    );
+}
+
+#[test]
+fn test_what_a_worker_posted_goes_with_the_transferred_port() {
+    what_a_port_gets("new Worker('/no-close.js').onmessage = event => listen(event.ports[0])");
+}
+
+/// `terminate()` still ends the wait of a synchronous request that comes after a finished one.
+#[test]
+fn test_terminate_a_closed_worker_after_an_answered_request() {
+    terminate_a_worker_that_loads("/closes-answered-then-waits.js");
+}
+
+/// Workers that send one synchronous request after another, and catch whatever fails. The loop in
+/// the handler is there so that an interrupt is noticed inside it.
+const POLLS: Files = &[
+    (
+        "/polls.js",
+        "const channel = new BroadcastChannel('went-on'); let refused = 0;\
+         postMessage(0); for (;;) { try { const request = new XMLHttpRequest();\
+         request.onload = () => { for (let i = 0; i < 20; i++) {} };\
+         request.open('GET', '/quick', false); request.send() } catch (error) {\
+         if (error.name == 'AbortError' && ++refused == 100) channel.postMessage('went on') } }",
+    ),
+    (
+        "/closes-polls.js",
+        "const channel = new BroadcastChannel('went-on'); let refused = 0;\
+         postMessage(0); close(); for (;;) { try { const request = new XMLHttpRequest();\
+         request.onload = () => { for (let i = 0; i < 20; i++) {} };\
+         request.open('GET', '/quick', false); request.send() } catch (error) {\
+         if (error.name == 'AbortError' && ++refused == 100) channel.postMessage('went on') } }",
+    ),
+];
+
+/// `terminate()` comes while answers are on their way. A handler run for one of them takes the
+/// interrupt, and the worker's script must not go on for ever for that, every further request
+/// refused. Shutting down would interrupt it once more, so this is looked at before. Several
+/// workers, so that an answer is on its way for one of them at least.
+fn terminate_workers_that_poll(worker: &str) {
+    let browser = Browser::new(POLLS, 20);
     browser.run(
         &browser.webview,
-        "new Worker('/closes.js').onmessage = event => document.title = event.data; 'started'",
+        &format!(
+            "new BroadcastChannel('went-on').onmessage = event => document.title = event.data;\
+             window.begun = 0; window.workers = Array.from({{length: 12}}, () => {{\
+             const worker = new Worker('{worker}'); worker.onmessage = () => begun++;\
+             return worker }}); 'started'"
+        ),
     );
-    browser.spin_until("the closed worker did not wait for the server", || {
-        browser.run(&browser.webview, "document.title") == JSValue::String("waited".into())
+    browser.spin_until("the workers did not begin", || {
+        browser.run(&browser.webview, "begun") == JSValue::Number(12.)
     });
+    thread::sleep(Duration::from_millis(300));
+    browser.run(
+        &browser.webview,
+        "for (const worker of workers) worker.terminate(); 'ended'",
+    );
+    let ended = Instant::now();
+    while ended.elapsed() < Duration::from_secs(2) {
+        assert_eq!(
+            browser.run(&browser.webview, "document.title"),
+            JSValue::String("page".into()),
+            "the script of a worker went on"
+        );
+    }
+    // A worker that did not end keeps this from returning.
     browser.shut_down();
+}
+
+#[test]
+fn test_terminate_workers_while_answers_are_on_their_way() {
+    terminate_workers_that_poll("/polls.js");
+}
+
+#[test]
+fn test_terminate_closed_workers_while_answers_are_on_their_way() {
+    terminate_workers_that_poll("/closes-polls.js");
 }
 
 /// The wait for a worker's synchronous request still ends at its timeout.

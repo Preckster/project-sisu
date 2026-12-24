@@ -77,7 +77,10 @@ impl App {
         }
     }
 
-    fn window_task(&self, task: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
+    pub(super) fn window_task(
+        &self,
+        task: impl FnOnce(window::Id) -> Task<Message>,
+    ) -> Task<Message> {
         self.access.window.map_or_else(Task::none, task)
     }
 

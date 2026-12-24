@@ -182,6 +182,12 @@ pub(crate) struct GlobalScope {
     /// The message-port router id for this global, if it is managing ports.
     message_port_state: DomRefCell<MessagePortState>,
 
+    /// What a worker has posted through its message ports and not yet passed on, in order, each
+    /// with the port it is for. A task of the worker passes each one on, and `close()` discards
+    /// tasks, but not what is for a port elsewhere. See `send_held_port_messages`.
+    #[no_trace]
+    held_port_messages: DomRefCell<VecDeque<(MessagePortId, PortMessageTask)>>,
+
     /// The broadcast channels state this global, if it is managing any.
     broadcast_channel_state: DomRefCell<BroadcastChannelState>,
 
@@ -468,6 +474,7 @@ impl GlobalScope {
         let resource_threads_sender = resource_threads.sender();
         Self {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
+            held_port_messages: Default::default(),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
@@ -777,6 +784,9 @@ impl GlobalScope {
     /// Remove the routers for ports and broadcast-channels.
     /// Drain the list of workers.
     pub(crate) fn remove_web_messaging_and_dedicated_workers_infra(&self) {
+        // Before the router goes: what is for a port that has left this global since.
+        self.send_held_port_messages();
+        self.held_port_messages.borrow_mut().clear();
         self.remove_message_ports_router();
         self.remove_broadcast_channel_router();
 
@@ -990,33 +1000,70 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#message-port-post-message-steps>
     // Steps 6 and 7
     pub(crate) fn post_messageport_msg(&self, port_id: MessagePortId, task: PortMessageTask) {
-        if let MessagePortState::Managed(_id, message_ports) =
-            &mut *self.message_port_state.borrow_mut()
-        {
-            let entangled_port = match message_ports.get_mut(&port_id) {
-                None => panic!("post_messageport_msg called on an unknown port."),
-                Some(managed_port) => {
-                    if let Some(port_impl) = managed_port.port_impl.as_mut() {
-                        port_impl.entangled_port_id()
-                    } else {
-                        panic!("managed-port has no port-impl.");
-                    }
-                },
-            };
-            if let Some(entangled_id) = entangled_port {
-                // Step 7
-                let this = Trusted::new(self);
-                self.task_manager()
-                    .port_message_queue()
-                    .queue(task!(post_message: move |cx| {
-                        let global = this.root();
-                        // Note: we do this in a task, as this will ensure the global and constellation
-                        // are aware of any transfer that might still take place in the current task.
-                        global.route_task_to_port(cx, entangled_id, task);
-                    }));
-            }
+        let entangled_port = match &mut *self.message_port_state.borrow_mut() {
+            MessagePortState::Managed(_id, message_ports) => {
+                match message_ports.get_mut(&port_id) {
+                    None => panic!("post_messageport_msg called on an unknown port."),
+                    Some(managed_port) => {
+                        if let Some(port_impl) = managed_port.port_impl.as_mut() {
+                            port_impl.entangled_port_id()
+                        } else {
+                            panic!("managed-port has no port-impl.");
+                        }
+                    },
+                }
+            },
+            MessagePortState::UnManaged => {
+                return warn!("post_messageport_msg called on a global not managing any ports.");
+            },
+        };
+        let Some(entangled_id) = entangled_port else {
+            return;
+        };
+
+        // Step 7
+        // Note: we do this in a task, as this will ensure the global and constellation
+        // are aware of any transfer that might still take place in the current task.
+        let this = Trusted::new(self);
+        let Some(worker) = self.downcast::<WorkerGlobalScope>() else {
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    global.route_task_to_port(cx, entangled_id, task);
+                }));
+            return;
+        };
+        self.held_port_messages
+            .borrow_mut()
+            .push_back((entangled_id, task));
+        if worker.is_closing() {
+            self.send_held_port_messages();
         } else {
-            warn!("post_messageport_msg called on a global not managing any ports.");
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    let held = global.held_port_messages.borrow_mut().pop_front();
+                    if let Some((entangled_id, task)) = held {
+                        global.route_task_to_port(cx, entangled_id, task);
+                    }
+                }));
+        }
+    }
+
+    /// For a worker that runs no more tasks: pass on what it has posted to ports that are not its
+    /// own. What is for its own ports stays, in case the running script still transfers the port.
+    pub(crate) fn send_held_port_messages(&self) {
+        let held = std::mem::take(&mut *self.held_port_messages.borrow_mut());
+        for (port_id, task) in held {
+            if self.is_managing_port(&port_id) {
+                self.held_port_messages
+                    .borrow_mut()
+                    .push_back((port_id, task));
+            } else {
+                self.re_route_port_task(port_id, task);
+            }
         }
     }
 

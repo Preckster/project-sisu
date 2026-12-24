@@ -1273,6 +1273,7 @@ impl ScriptThread {
         // queue resize events on a child and have those run in the same call to this method, so
         // that needs to be sorted out to fix this.
         let mut painters_generating_frames = FxHashSet::default();
+        let mut updated_documents = Vec::new();
         for pipeline_id in documents_in_order.iter() {
             let Some(document) = self.documents.borrow().find_document(*pipeline_id) else {
                 continue;
@@ -1412,6 +1413,7 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            updated_documents.push(DomRoot::from_ref(&*document));
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
@@ -1421,6 +1423,10 @@ impl ScriptThread {
         if should_generate_frame {
             self.paint_api
                 .generate_frame(painters_generating_frames.into_iter().collect());
+        }
+        // Only now, after the frame is asked for.
+        for document in updated_documents {
+            document.send_rendering_epoch();
         }
 
         // Perform a microtask checkpoint as the specifications says that *update the rendering*
@@ -1749,8 +1755,7 @@ impl ScriptThread {
     /// that loads the document again, for one that is shown before that is heard or that cannot
     /// be discarded.
     fn load_again_when_shown(&self, pipeline_id: PipelineId) {
-        // A frame of another site cannot be loaded again by itself: the whole page is asked
-        // for again.
+        // The whole page is asked for again, not only this document.
         if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
         }
@@ -2127,12 +2132,14 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -4495,6 +4502,7 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
+        frame_request: Option<u64>,
     ) {
         let iframe = self
             .documents
@@ -4505,6 +4513,7 @@ impl ScriptThread {
                 cx,
                 load_data,
                 history_handling,
+                frame_request,
             );
         }
     }

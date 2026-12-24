@@ -340,7 +340,7 @@ fn interpose(
     reply: GenericSender<Result<StorageProxyMap, String>>,
 ) -> Result<GenericSender<Result<StorageProxyMap, String>>, Refused> {
     let pending = PendingBottleRequest::begin(record).map_err(|reason| {
-        Refused::new(
+        Refused::asked_by_a_page(
             "ObtainBottleMap",
             format!("it asked for another bottle, and {reason}"),
         )
@@ -373,7 +373,7 @@ fn interpose(
         Ok(_) => Ok(sender),
         // The system would not give the first process another thread. The request is refused
         // and the first process goes on (`pending` went with the closure).
-        Err(error) => Err(Refused::new(
+        Err(error) => Err(Refused::asked_by_a_page(
             "ObtainBottleMap",
             format!("the first process could not start a thread for it: {error}"),
         )),
@@ -408,7 +408,7 @@ pub fn client_storage_rule(
         },
         Err(refused) => refused,
     };
-    record.refuse(CLIENT_STORAGE, refused.message, refused.reason);
+    record.turn_away(CLIENT_STORAGE, &refused);
     None
 }
 

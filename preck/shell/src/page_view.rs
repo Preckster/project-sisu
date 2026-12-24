@@ -51,6 +51,13 @@ pub struct InputField {
     pub secret: bool,
 }
 
+/// The size to tell the program, if the page area has a new one. A minimised window on Windows
+/// is laid out with no size at all, and that is not told: the page keeps the size it had (issue
+/// #990).
+fn size_to_report(last: Option<Size>, now: Size) -> Option<Size> {
+    (now.width > 0.0 && now.height > 0.0 && last != Some(now)).then_some(now)
+}
+
 /// `bounds`, in logical pixels, with each edge moved to a whole physical pixel of a window of
 /// this scale. Every edge is rounded by itself, so that an edge at the window's edge stays there
 /// (issue #827: at a scale of 1.5 the page can begin at half a pixel).
@@ -208,8 +215,7 @@ where
 
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
-                let size = bounds.size();
-                if state.size != Some(size) {
+                if let Some(size) = size_to_report(state.size, bounds.size()) {
                     state.size = Some(size);
                     shell.publish((self.on_event)(PageEvent::Resized(size)));
                 }
@@ -299,5 +305,20 @@ where
 {
     fn from(view: PageView<'a, Message>) -> Self {
         Element::new(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_size_is_told_once_and_no_size_is_not_told() {
+        let size = Size::new(800.0, 600.0);
+        assert_eq!(size_to_report(None, size), Some(size));
+        assert_eq!(size_to_report(Some(size), size), None);
+        for (width, height) in [(0.0, 0.0), (800.0, 0.0), (0.0, 600.0)] {
+            assert_eq!(size_to_report(Some(size), Size::new(width, height)), None);
+        }
     }
 }
