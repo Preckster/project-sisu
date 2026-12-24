@@ -4,12 +4,11 @@
 
 use std::fs::File;
 use std::future::{Future, ready};
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::pin::Pin;
 
 use headers::{ContentLength, ContentRange, ContentType, HeaderMapExt};
 use http::{Method, header};
-use net_traits::filemanager_thread::RelativePos;
 use net_traits::request::Request;
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTiming};
@@ -74,11 +73,10 @@ impl ProtocolHandler for FileProtocolHander {
                 } else {
                     None
                 };
-                let range = part.map_or_else(RelativePos::full_range, |(first, last)| {
-                    RelativePos::from_opts(Some(first as i64), Some(last as i64))
-                });
+                let (start, length) =
+                    part.map_or((0, u64::MAX), |(first, last)| (first, last - first + 1));
                 let mut reader = BufReader::with_capacity(FILE_CHUNK_SIZE, file);
-                if reader.seek(SeekFrom::Start(range.start as u64)).is_err() {
+                if reader.seek(SeekFrom::Start(start)).is_err() {
                     return Box::pin(ready(Response::network_error(NetworkError::InvalidMethod)));
                 }
 
@@ -107,10 +105,9 @@ impl ProtocolHandler for FileProtocolHander {
 
                 context.filemanager.fetch_file_in_chunks(
                     &mut done_sender,
-                    reader,
+                    reader.take(length),
                     response.body.clone(),
                     context.cancellation_listener.clone(),
-                    range,
                 );
 
                 response

@@ -1058,7 +1058,10 @@ impl ResourceChannelManager {
                     &self.storage_directory,
                     "auth_cache.json",
                 );
-                let jar = http_state.cookie_jar.read();
+                // Expired cookies, those marked as expired to delete them included, are
+                // not written.
+                let mut jar = http_state.cookie_jar.write();
+                jar.remove_all_expired_cookies();
                 servo_base::write_json_to_file(&*jar, &self.storage_directory, "cookie_jar.json");
                 let hsts = http_state.hsts_list.read();
                 servo_base::write_json_to_file(&*hsts, &self.storage_directory, "hsts_list.json");

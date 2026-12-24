@@ -10,14 +10,21 @@
 mod common;
 
 use std::cell::Cell;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ipc_channel::ipc;
+use net_traits::request::{BodyChunkRequest, BodyChunkResponse};
+use servo::protocol_handler::{
+    DoneChannel, FetchContext, ProtocolHandler, ProtocolRegistry, Request, Response,
+};
 use servo::{JSValue, WebViewBuilder};
 use url::Url;
 
@@ -81,6 +88,8 @@ fn server() -> (Url, Arc<Mutex<Vec<u8>>>, Receiver<()>) {
 #[derive(Clone, Copy, PartialEq)]
 enum Then {
     Close,
+    /// The stream is closed, but what the pending read says of it cannot be read.
+    CloseUnread,
     Abort,
     Fail,
     CloseTab,
@@ -122,6 +131,23 @@ fn upload_then(then: Then) {
     // What the page does, and what it is told; a closed tab is told nothing.
     let action = match then {
         Then::Close => Some(("stream.close(); true", "answered")),
+        // The read's result is looked at for a `then`, which gives the engine nothing in
+        // place of the result, this once.
+        Then::CloseUnread => Some((
+            r#"
+                Object.defineProperty(Object.prototype, "then", {
+                    configurable: true,
+                    get() {
+                        if (!("done" in this)) return undefined;
+                        delete Object.prototype.then;
+                        return resolve => resolve(undefined);
+                    },
+                });
+                stream.close();
+                true
+            "#,
+            "TypeError",
+        )),
         Then::Abort => Some(("controller.abort(); true", "AbortError")),
         Then::Fail => Some(("stream.error(new Error('no more')); true", "TypeError")),
         Then::CloseTab => None,
@@ -167,6 +193,115 @@ fn upload_then(then: Then) {
 #[test]
 fn test_upload_that_is_closed_is_whole() {
     upload_then(Then::Close);
+}
+
+#[test]
+fn test_upload_whose_read_cannot_be_taken_is_not_whole() {
+    upload_then(Then::CloseUnread);
+}
+
+/// What the reader of a body is told.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Part,
+    Done,
+    Error,
+}
+
+/// Reads an upload's body as the network does and passes on what it is told. No answer ever
+/// comes. A server cannot show this: the network is told of an abort on a road of its own too,
+/// and may break the upload off before the body says anything.
+struct BodyReader(Sender<Told>);
+
+impl ProtocolHandler for BodyReader {
+    fn load<'a>(
+        &'a self,
+        request: &'a mut Request,
+        _done_chan: &mut DoneChannel,
+        _context: &FetchContext,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+        let stream = request.body.as_ref().expect("a body").clone_stream();
+        let told = self.0.clone();
+        thread::spawn(move || {
+            let (sender, receiver) = ipc::channel().expect("a channel");
+            let ask = |message| {
+                let mut stream = stream.lock();
+                let requester = stream.as_mut().expect("an open stream");
+                requester.send(message).expect("the body listens");
+            };
+            ask(BodyChunkRequest::Connect(sender));
+            loop {
+                ask(BodyChunkRequest::Chunk);
+                let (word, more) = match receiver.try_recv_timeout(WAIT) {
+                    Ok(BodyChunkResponse::Chunk(_)) => (Told::Part, true),
+                    Ok(BodyChunkResponse::Done) => (Told::Done, false),
+                    Ok(BodyChunkResponse::Error) => (Told::Error, false),
+                    Err(_) => return,
+                };
+                if told.send(word).is_err() || !more {
+                    return;
+                }
+            }
+        });
+        Box::pin(std::future::pending())
+    }
+
+    fn is_fetchable(&self) -> bool {
+        true
+    }
+
+    fn is_secure(&self) -> bool {
+        true
+    }
+}
+
+/// An abort cancels the body's stream, and the pending read then says "done".
+#[test]
+fn test_upload_that_is_aborted_says_that_its_body_failed() {
+    let (tell, told) = channel();
+    let mut protocols = ProtocolRegistry::default();
+    protocols
+        .register("upload", BodyReader(tell))
+        .expect("a new scheme");
+    let servo_test = ServoTest::new_with_builder(|builder| builder.protocol_registry(protocols));
+    let (url, _, _) = server();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url)
+        .build();
+    servo_test.spin(move || !delegate.url_changed.get());
+
+    let script = r#"
+        window.controller = new AbortController();
+        const body = new ReadableStream({
+            start(stream) {
+                stream.enqueue(new TextEncoder().encode("the first part"));
+            },
+        });
+        fetch("upload:body", { method: "POST", body, duplex: "half", signal: controller.signal })
+            .catch(() => {});
+        true
+    "#;
+    let started = evaluate_javascript(&servo_test, webview.clone(), script);
+    assert_eq!(started, Ok(JSValue::Boolean(true)));
+
+    let next = || {
+        let start = Instant::now();
+        let word = Cell::new(None);
+        servo_test.spin(|| match told.try_recv() {
+            Ok(said) => {
+                word.set(Some(said));
+                false
+            },
+            Err(_) => start.elapsed() < WAIT,
+        });
+        word.into_inner()
+    };
+    assert_eq!(next(), Some(Told::Part));
+    let done = evaluate_javascript(&servo_test, webview, "controller.abort(); true");
+    assert_eq!(done, Ok(JSValue::Boolean(true)));
+    assert_eq!(next(), Some(Told::Error));
 }
 
 #[test]

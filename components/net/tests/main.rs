@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod blob;
 mod broken_uploads;
 mod cache_wait;
 mod certificates;
