@@ -98,7 +98,7 @@ The page [`site-looks/pages/svg-page-css.html`](site-looks/pages/svg-page-css.ht
 
 Twelve test pages for the copies (`use-*.html` in `tests/wpt/mozilla/tests/mozilla/svg`, issue #863) were compared with Firefox 162.0.2 too. `use-many-styles.html` was left out, because its 2^40 copies are there only for a limit of ours. Eight look the same in Firefox. In three, Firefox differs from SVG 2 in one point each, and we follow SVG 2:
 
-- **Another file** (`use-file-styles.html`): in Firefox the rules of the page reach the elements of another file. SVG 2 gives them only the style sheets of that file.
+- **Another file** (`use-file-styles.html`): in Firefox the rules of the page reach the elements of another file. SVG 2 gives them only the style sheets of that file. Chrome does as SVG 2 says; this was read in its source (`ScopedResolverFor` in `core/css/resolver/style_resolver.cc`, at 55021596d79c) and not tried.
 - **Animations of a script** (`use-script-animations.html`): Firefox does not show them in the copies. SVG 2 wants all animations of the original there.
 - **Circles** (`use-circle-styles.html`): where two symbols use each other and pass other styles on, Firefox shows one copy more before it stops. In SVG 2 the `<use>` that would close the circle shows nothing.
 

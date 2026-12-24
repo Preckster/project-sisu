@@ -21,11 +21,13 @@
 <svg viewBox="0 0 10 10"><use class="green" href="#gradient"/><rect fill="red" width="10" height="10"/><use class="red" href="#gradient"/></svg>
 <!-- The SVG itself has an element with the same id as one in the symbol, and is the first to have it. -->
 <svg viewBox="0 0 10 10"><linearGradient id="twice"><stop stop-color="#00aa00"/></linearGradient><use href="#with-id"/><rect fill="url(#twice)" width="10" height="10"/></svg>
-<!-- The size of the use element is for an SVG and for a symbol. -->
-<svg viewBox="0 0 10 10"><defs><svg id="svg" width="1" height="1" viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg></defs><use href="#svg" width="10" height="10"/></svg>
-<svg viewBox="0 0 20 20"><use href="#gradient" width="20" height="20"/></svg>
+<!-- The gradient has the color of the copy that it is in. Only the first copy keeps the id. The second one is outside of the picture. -->
+<svg viewBox="0 0 10 10"><use class="green" href="#of-color"/><use class="red" x="20" href="#of-color"/></svg>
+<!-- The size of the use element is for an SVG (left half) and for a symbol (right half). -->
+<svg viewBox="0 0 20 10" preserveAspectRatio="none"><defs><svg id="svg" width="1" height="1" viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg></defs><use href="#svg" width="10" height="10"/><use href="#gradient" x="10" width="10" height="10"/></svg>
 
 <svg class="sprite">
   <symbol id="gradient" viewBox="0 0 10 10"><linearGradient id="inner"><stop stop-color="#00aa00"/></linearGradient><rect fill="url(#inner)" width="10" height="10"/></symbol>
+  <symbol id="of-color" viewBox="0 0 10 10"><linearGradient id="inner-color"><stop stop-color="currentColor"/></linearGradient><rect fill="url(#inner-color)" width="10" height="10"/></symbol>
   <symbol id="with-id" viewBox="0 0 10 10"><linearGradient id="twice"><stop stop-color="red"/></linearGradient></symbol>
 </svg>
