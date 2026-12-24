@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 pub const PAGE: &str = include_str!("../LICENCES.html");
 
 /// Where the source code of this program is. The page says which tag or commit.
-pub const SOURCE_ADDRESS: &str = "https://github.com/Preckster/project-sisu";
+pub const SOURCE_ADDRESS: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The name of the file that a package holds beside the program.
 pub const FILE_NAME: &str = "LICENCES.html";

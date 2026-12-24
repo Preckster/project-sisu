@@ -165,6 +165,7 @@ fn check_f44_an_image_whose_block_is_shrunk_is_refused_and_the_first_process_liv
     record.hold_url(&url);
     record.hold_pipeline(PipelineId::new(), webview, &url);
     let painter = PainterId::from(webview);
+    record.hold_image_keys([ImageKey::new(IdNamespace(3), 1)]);
 
     let (painting, painting_port) = crossbeam_channel::unbounded();
     let api: CrossProcessPaintApi = admit_paint(&record, painting, Box::new(NoWaker));

@@ -8,18 +8,26 @@
 # release's (0.2.0). A switch of the mode says its two lines once. A long title is cut at its
 # own room and does not run under the button that closes the tab. The hint of the button for a
 # new tab stands to its left, over the row of tabs, and does not cover the buttons at the right
-# end of the toolbar. Pointer only, but for the answer to the question of the switch.
+# end of the toolbar. The page of About is the same after the page of privacy was open as before
+# it: nothing of that page stays on the screen (issue #500). Pointer only, but for the answer to
+# the question of the switch.
 start --size 1100x800 --profile $TMP/s about:settings
 wait 4
-click 172 595
+click 172 534
 wait 1.5
 shot small-about
-click 172 365
+click 172 344
+wait 1.5
+shot small-privacy
+click 172 534
+wait 1.5
+shot small-about-again
+click 172 344
 wait 1.5
 click 370 428
 wait 1.5
 shot small-mode-question
-click 454 470
+click 352 361
 wait 1.5
 shot small-mode-switched
 stop

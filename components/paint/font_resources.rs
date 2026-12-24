@@ -127,10 +127,13 @@ mod tests {
     use dpi::PhysicalSize;
     use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
     use webrender::{RenderApi, SceneBuilderHooks};
-    use webrender_api::units::{DeviceIntRect, DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize};
+    use webrender_api::units::{
+        DeviceIntRect, DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D,
+    };
     use webrender_api::{
-        ColorF, CommonItemProperties, DocumentId, Epoch, FontInstanceKey, FontKey, FramePublishId,
-        FrameReadyParams, GlyphInstance, IdNamespace, PipelineId, RenderNotifier, RenderReasons,
+        ColorF, CommonItemProperties, DocumentId, Epoch, ExternalScrollId, FontInstanceKey,
+        FontKey, FramePublishId, FrameReadyParams, GlyphInstance, HasScrollLinkedEffect,
+        IdNamespace, PipelineId, RenderNotifier, RenderReasons, SampledScrollOffset,
         SpaceAndClipInfo, SpatialId,
     };
 
@@ -416,6 +419,118 @@ mod tests {
             );
         }
         assert!(sent_nothing, "no deletion is sent");
+
+        api.shut_down(true);
+        renderer.deinit();
+    }
+
+    /// A page that ends takes its fonts back while WebRender's scene still shows its text (#969).
+    #[test]
+    fn text_of_a_removed_font_is_left_out_of_later_frames() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
+            .expect("no software rendering context");
+        context
+            .make_current()
+            .expect("cannot make the context current");
+        let (frame_sender, frames) = channel();
+        let (mut renderer, sender) = webrender::create_webrender_instance(
+            context.gleam_gl_api(),
+            Box::new(FrameReady(frame_sender)),
+            webrender::WebRenderOptions::default(),
+            None,
+        )
+        .expect("Unable to initialize WebRender.");
+        let mut api = sender.create_api();
+        let document = api.add_document(DeviceIntSize::new(64, 64));
+        let font = FontKey::new(api.get_namespace_id(), 1);
+        let instance = FontInstanceKey::new(api.get_namespace_id(), 2);
+
+        let mut fonts = KnownFonts::default();
+        let added = fonts.add(AddFont::Raw(font, Arc::new(FONT.to_vec()), 0));
+        api.send_transaction(document, added.expect("a new font"));
+        let added = fonts.add_instance(
+            instance,
+            font,
+            32.0,
+            Default::default(),
+            Default::default(),
+            Vec::new(),
+        );
+        api.send_transaction(document, added.expect("an instance of it"));
+
+        // A line of text every 250 pixels down a scroll frame, so that a scroll draws text
+        // again without a new scene.
+        let pipeline = PipelineId(0, 1);
+        let mut builder = webrender_api::DisplayListBuilder::new(pipeline);
+        builder.begin();
+        let content = LayoutRect::from_size(LayoutSize::new(64.0, 4000.0));
+        let scroll_id = ExternalScrollId(1, pipeline);
+        let spatial_id = builder.define_scroll_frame(
+            SpatialId::root_reference_frame(pipeline),
+            scroll_id,
+            content,
+            LayoutRect::from_size(LayoutSize::new(64.0, 64.0)),
+            Default::default(),
+            0,
+            HasScrollLinkedEffect::No,
+        );
+        let space = SpaceAndClipInfo {
+            spatial_id,
+            clip_chain_id: webrender_api::ClipChainId::INVALID,
+        };
+        let glyphs: Vec<_> = (0..16)
+            .map(|line| GlyphInstance {
+                index: 5,
+                point: LayoutPoint::new(8.0, 40.0 + 250.0 * line as f32),
+            })
+            .collect();
+        builder.push_text(
+            &CommonItemProperties::new(content, space),
+            content,
+            &glyphs,
+            instance,
+            ColorF::BLACK,
+            None,
+        );
+        let mut transaction = Transaction::new();
+        transaction.set_root_pipeline(pipeline);
+        transaction.set_display_list(Epoch(0), builder.end());
+
+        // Draws the next frame and counts the black pixels of it.
+        let mut draw = |api: &mut RenderApi, mut transaction: Transaction| {
+            transaction.generate_frame(0, true, false, RenderReasons::empty());
+            api.send_transaction(document, transaction);
+            frames
+                .recv_timeout(Duration::from_secs(30))
+                .expect("no frame was reported ready");
+            renderer.update();
+            renderer
+                .render(DeviceIntSize::new(64, 64), 0)
+                .expect("the frame was not drawn");
+            let image = context
+                .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(64, 64)))
+                .expect("no picture");
+            image
+                .pixels()
+                .filter(|pixel| pixel.0 == [0, 0, 0, 255])
+                .count()
+        };
+        assert!(draw(&mut api, transaction) > 500, "before the removal");
+
+        let removal = fonts.remove(vec![font], vec![instance]);
+        api.send_transaction(document, removal.expect("both are held"));
+        // Twice: WebRender's glyph rasterizer forgets a font at the end of a frame.
+        for round in 1..=2u8 {
+            let mut transaction = Transaction::new();
+            transaction.set_scroll_offsets(
+                scroll_id,
+                vec![SampledScrollOffset {
+                    offset: LayoutVector2D::new(0.0, 1000.0 * f32::from(round)),
+                    generation: u64::from(round).into(),
+                }],
+            );
+            assert_eq!(draw(&mut api, transaction), 0, "frame {round} after");
+        }
 
         api.shut_down(true);
         renderer.deinit();

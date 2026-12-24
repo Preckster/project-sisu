@@ -38,6 +38,8 @@ pub struct EventLoop {
     script_chan: GenericSender<ScriptThreadMessage>,
     id: ScriptEventLoopId,
     is_private: bool,
+    /// The number of the private session that this event loop was started in.
+    private_session: u64,
     /// When running in another process, this is an `IpcSender` to the BackgroundHangMonitor
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
@@ -274,6 +276,8 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let event_loop = Self::spawn_in_thread(constellation, initial_script_state, is_private);
 
+        let mut event_loop = event_loop;
+        event_loop.private_session = constellation.private_session;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -302,6 +306,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: None,
             #[cfg(feature = "multiprocess")]
             process_record: None,
@@ -400,6 +405,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: Some(background_hang_monitor_sender),
             process_record,
             queued_script_sender,
@@ -659,6 +665,16 @@ impl EventLoop {
 
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    /// Whether this event loop's pages are private and their session is over, `current` being
+    /// the number of the session now.
+    pub(crate) fn is_of_ended_session(&self, current: u64) -> bool {
+        self.is_private && self.private_session != current
+    }
+
+    pub(crate) fn private_session(&self) -> u64 {
+        self.private_session
     }
 
     /// Whether this event loop runs in a content process of its own, so that it can be lost

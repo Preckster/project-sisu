@@ -29,6 +29,7 @@ mod admit;
 mod gate;
 mod gpu;
 mod ids;
+mod images;
 mod lifeline;
 mod record;
 
