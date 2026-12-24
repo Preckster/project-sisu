@@ -553,6 +553,9 @@ impl GlobalScope {
                 task_source: task_source.clone(),
             }),
             network_timing_handler: Box::new(FontNetworkTimingHandler { task_source }),
+            pipeline_id: (!self.is::<SharedWorkerGlobalScope>() &&
+                !self.is::<ServiceWorkerGlobalScope>())
+            .then(|| self.pipeline_id()),
         }
     }
 

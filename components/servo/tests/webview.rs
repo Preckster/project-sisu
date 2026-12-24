@@ -3119,3 +3119,142 @@ fn test_typed_load_after_a_push_while_forward_is_pending() {
 fn test_push_after_a_typed_load_replaced_a_pending_forward() {
     typed_load_after_a_push_while_forward_is_pending(true);
 }
+
+/// A server that takes one request, sends `answer` and then nothing. It tells of the request,
+/// and of the end of its connection.
+fn server_that_stops_after(answer: String) -> (String, Receiver<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = stream.write_all(answer.as_bytes());
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+    (url, was_asked, has_ended)
+}
+
+/// Open `page`, wait for the request to a server that stops, close the tab, and wait for the
+/// end of that connection.
+fn close_a_tab_and_wait_for_the_end(page: &str, was_asked: Receiver<()>, has_ended: Receiver<()>) {
+    let servo_test = ServoTest::new();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request");
+    // Time for what was answered to reach the page.
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended under an open page");
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the connection");
+}
+
+/// The frame has its document, and the rest of the page never comes (#743).
+#[test]
+fn test_closing_a_webview_ends_a_frame_whose_page_never_ends() {
+    let (url, was_asked, has_ended) = server_that_stops_after(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\n\r\n<p>start"
+            .to_owned(),
+    );
+    close_a_tab_and_wait_for_the_end(
+        &format!("data:text/html,<iframe src='{url}'></iframe>"),
+        was_asked,
+        has_ended,
+    );
+}
+
+/// The page is held by a script that never comes, so only what the parser reads ahead asks for
+/// the image (#743).
+#[test]
+fn test_closing_a_webview_ends_what_the_parser_read_ahead() {
+    let (script, _script_asked, _script_ended) = server_that_stops_after(String::new());
+    let (image, was_asked, has_ended) = server_that_stops_after(String::new());
+    let body = format!("<script src='{script}'></script><img src='{image}'>");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    close_a_tab_and_wait_for_the_end(&page, was_asked, has_ended);
+}
+
+/// Nothing in the page's scripts can cancel the load of a web font (#743).
+#[test]
+fn test_closing_a_webview_ends_the_load_of_a_web_font() {
+    let (font, was_asked, has_ended) = server_that_stops_after(String::new());
+    close_a_tab_and_wait_for_the_end(
+        &format!(
+            "data:text/html,<style>@font-face{{font-family:x;src:url('{font}')}}</style>\
+             <p style='font-family:x'>text</p>"
+        ),
+        was_asked,
+        has_ended,
+    );
+}
+
+/// A navigation follows a redirect with a new request. The first one is ended, also under an
+/// open tab: its body may never come. The new one still has the body of the `POST` (#743).
+#[test]
+fn test_a_followed_redirect_of_a_navigation_is_ended() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!("http://{}/", target.local_addr().unwrap());
+    let (arrived, has_arrived) = channel();
+    std::thread::spawn(move || {
+        let (stream, _) = target.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if !reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let _ = (&stream).write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\n<p>ok",
+        );
+        let _ = arrived.send((head, body));
+    });
+    let (url, _was_asked, has_ended) = server_that_stops_after(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 100\r\n\r\n"
+    ));
+
+    let servo_test = ServoTest::new();
+    let page = format!(
+        "data:text/html,<form method=post action='{url}'><input name=a value=b></form>\
+         <script>document.forms[0].submit()</script>"
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    let request = RefCell::new(None);
+    spin_for(&servo_test, "the redirect to be followed", || {
+        if let Ok(arrived) = has_arrived.try_recv() {
+            *request.borrow_mut() = Some(arrived);
+        }
+        request.borrow().is_some()
+    });
+    let (head, body) = request.into_inner().unwrap();
+    assert!(head.starts_with("POST "), "{head}");
+    assert_eq!(body, b"a=b");
+    wait_for_signal(&servo_test, &has_ended, "the end of the 307's connection");
+}

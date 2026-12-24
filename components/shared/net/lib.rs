@@ -822,7 +822,8 @@ pub enum CoreResourceMsg {
     /// `network_keepalive_page_gone_timeout_ms` are cancelled.
     PageGone(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used. The page's navigations, what its parser read ahead and its web fonts that still
+    /// run are cancelled (#743). Only the constellation sends this.
     ForgetPreloadsOfPage(PipelineId),
     /// The last private page is closed: cancel every request of private pages and drop all
     /// that is kept for them. Only the constellation sends this.

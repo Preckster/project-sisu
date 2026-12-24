@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::net::IpAddr;
+use std::net::{IpAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -495,4 +495,56 @@ fn test_request_to_a_network_thread_that_has_left() {
     assert!(!answered(&private, &url));
     assert!(answered(&public, &url));
     exit(&public);
+}
+
+/// What a page that is gone still asks for is cancelled at once, such as the next source of a
+/// web font after the first one was cancelled with the page (#743).
+#[test]
+fn test_a_web_font_asked_for_after_its_page_is_gone_is_cancelled() {
+    // Takes connections into its backlog and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    thread
+        .send(CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID))
+        .unwrap();
+
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        Referrer::NoReferrer,
+    )
+    .destination(Destination::Font)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let callback = GenericCallback::new(move |message| {
+        if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = message {
+            let _ = sender.send(result);
+        }
+    })
+    .unwrap();
+    thread
+        .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
+        .unwrap();
+
+    let result = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the request was not cancelled");
+    assert!(result.is_err(), "{result:?}");
 }
