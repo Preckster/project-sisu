@@ -7389,6 +7389,7 @@ where
             is_private,
             target_snapshot_params,
             None,
+            None,
         );
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return warn!("Reload of a lost page in unknown WebView: {webview_id:?}");

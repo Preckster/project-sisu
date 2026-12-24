@@ -17,6 +17,7 @@ use net_traits::response::PendingRedirect;
 use servo_constellation_traits::LoadData;
 
 /// What the gate of the network tells of a redirect that it answered a navigation with.
+#[derive(Debug)]
 pub(crate) enum Redirected {
     /// It stays in the site, and the process follows it: its status.
     Within(u16),
