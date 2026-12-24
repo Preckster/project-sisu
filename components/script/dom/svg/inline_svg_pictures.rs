@@ -36,7 +36,7 @@ pub(crate) type UsedIds = HashMapTracedValues<Atom, UsedId, FxBuildHasher>;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct InlineSvgPictures {
     svgs: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
-    /// Those with a change inside since they were last looked at.
+    /// Those with a change inside since they were last looked at, or whose update was put off.
     changed: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
     /// Each id that a `<use>` in one of the pictures refers to.
     used: DomRefCell<UsedIds>,
@@ -157,7 +157,7 @@ impl InlineSvgPictures {
         }
     }
 
-    /// Something in this `<svg>`, or the element itself, has changed.
+    /// Something in this `<svg>`, or the element itself, has changed, or its update was put off.
     pub(crate) fn note_change(&self, svg: &SVGSVGElement) {
         self.changed.borrow_mut().insert(Dom::from_ref(svg));
     }
@@ -206,11 +206,6 @@ impl InlineSvgPictures {
         candidates.retain(|svg| {
             seen.insert(svg.upcast::<Node>().to_opaque()) && svg.has_outdated_picture(no_gc, &used)
         });
-        // One that still waits for its last picture, or for a background image, does not get a new
-        // picture yet. So it is looked at again the next time.
-        for svg in &candidates {
-            self.note_change(svg);
-        }
         candidates
     }
 }

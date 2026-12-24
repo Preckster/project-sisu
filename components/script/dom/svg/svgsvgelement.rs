@@ -70,6 +70,9 @@ pub(crate) struct SVGSVGElement {
     /// The state of the page's elements that the cached source was made from.
     #[no_trace]
     serialized_content: DomRefCell<PictureContent>,
+    /// Whether a look at what the cached source was made from was put off, because this element
+    /// waited for an image. Which styles had changed by then is not known any more.
+    is_update_put_off: Cell<bool>,
 }
 
 /// The state of the elements that a picture is made from, to find out whether they have changed.
@@ -161,6 +164,7 @@ impl SVGSVGElement {
             previous_serialized_data_url: Default::default(),
             serialized_styles: Default::default(),
             serialized_content: Default::default(),
+            is_update_put_off: Default::default(),
         }
     }
 
@@ -186,10 +190,16 @@ impl SVGSVGElement {
     pub(crate) fn update_serialized_subtree(&self, cx: &mut js::context::JSContext) -> bool {
         let is_serialized = self.cached_serialized_data_url.borrow().is_some();
         // One picture at a time: with a new one for each frame of a transition, none would ever
-        // be ready. This element is laid out again when the picture is, and then comes back here.
+        // be ready. A background image can keep this element waiting as well, and it is not always
+        // laid out again when that is there. So the document has to come back to it.
         if is_serialized && self.owner_window().is_waiting_for_image(self.upcast()) {
+            self.is_update_put_off.set(true);
+            self.owner_document()
+                .inline_svg_pictures()
+                .note_change(self);
             return false;
         }
+        self.is_update_put_off.set(false);
 
         let (content, used_elements) = self.collect_content(cx.no_gc());
         let styles: Vec<_> =
@@ -251,10 +261,13 @@ impl SVGSVGElement {
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
     /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
-    /// into account.
+    /// into account. An element whose update was put off counts as outdated.
     pub(crate) fn has_outdated_picture(&self, no_gc: &NoGC, used_ids: &UsedIds) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
+        }
+        if self.is_update_put_off.get() {
+            return true;
         }
         let content = self.serialized_content.borrow();
         if content.own_version != self.content_version(no_gc) {
