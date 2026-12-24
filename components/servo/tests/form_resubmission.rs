@@ -377,10 +377,8 @@ fn test_the_embedder_is_asked_before_the_button_sends_the_form() {
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
-/// The process of the notice itself crashes. Reload of the page shown for the crash brings the
-/// notice back, with what its button sends.
-#[test]
-fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
+/// A tab whose notice has just crashed: the page shown for the crash may not be there yet.
+fn with_a_crashed_notice() -> Tab {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
@@ -410,6 +408,14 @@ fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
         tab.delegate.crashes.get() > 0
     });
     let _ = std::panic::take_hook();
+    tab
+}
+
+/// The process of the notice itself crashes. Reload of the page shown for the crash brings the
+/// notice back, with what its button sends.
+#[test]
+fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
+    let tab = with_a_crashed_notice();
     spin_for(&tab.servo_test, "the page shown for the crash", || {
         tab.run("document.body.textContent.includes('Servo crashed!')") ==
             Some(JSValue::Boolean(true))
@@ -420,6 +426,25 @@ fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
         tab.run("document.title") == Some(JSValue::String(NOTICE.into()))
     });
     tab.assert_notice("Reload after the crash");
+
+    tab.press_the_button();
+    tab.wait_for("answer");
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+/// Reload, asked for before the page shown for the crash is there, brings the notice back as
+/// sandboxed as it was: it is not the site's page (issue #926).
+#[test]
+fn test_a_reload_at_once_after_the_notice_crashed_keeps_it_sandboxed() {
+    let tab = with_a_crashed_notice();
+
+    tab.webview.reload();
+    spin_for(&tab.servo_test, "the notice after the crash", || {
+        tab.run("document.title") == Some(JSValue::String(NOTICE.into()))
+    });
+    tab.assert_notice("Reload at once after the crash");
+    assert_eq!(tab.run("self.origin"), Some(JSValue::String("null".into())));
 
     tab.press_the_button();
     tab.wait_for("answer");

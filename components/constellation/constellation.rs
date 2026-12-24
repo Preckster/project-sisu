@@ -7168,6 +7168,10 @@ where
         // sandboxed frame opened stays sandboxed.
         let target_snapshot_params = browsing_context.target_snapshot_params;
         load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        // The notice about a form is not the site's page: it keeps its own limits (issue #926).
+        if load_data.shows_resubmission_notice() {
+            load_data.turn_into_resubmission_notice();
+        }
 
         let new_pipeline_id = PipelineId::new();
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
