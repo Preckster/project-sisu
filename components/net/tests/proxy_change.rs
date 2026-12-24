@@ -231,10 +231,7 @@ fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {
         ),
         "{established:?}"
     );
-    Socket {
-        events,
-        actions,
-    }
+    Socket { events, actions }
 }
 
 impl Socket {

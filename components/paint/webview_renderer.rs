@@ -34,6 +34,7 @@ use webrender_api::units::{
 };
 use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
 
+use crate::drawing::DrawingWatch;
 use crate::paint::RepaintReason;
 use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
@@ -136,6 +137,8 @@ pub(crate) struct WebViewRenderer {
     refresh_driver: Rc<BaseRefreshDriver>,
     /// The active webrender document.
     webrender_document: DocumentId,
+    /// Whether WebRender's threads still draw: a hit test asks one of them.
+    drawing: DrawingWatch,
 }
 
 impl WebViewRenderer {
@@ -146,6 +149,7 @@ impl WebViewRenderer {
         refresh_driver: Rc<BaseRefreshDriver>,
         webrender_document: DocumentId,
         pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
+        drawing: DrawingWatch,
     ) -> Self {
         let hidpi_scale_factor = viewport_details.hidpi_scale_factor;
         let size = viewport_details.size * viewport_details.hidpi_scale_factor;
@@ -171,6 +175,7 @@ impl WebViewRenderer {
             refresh_driver,
             webrender_document,
             pinch_zoom_property_binding_key,
+            drawing,
         }
     }
 
@@ -178,6 +183,7 @@ impl WebViewRenderer {
         Painter::hit_test_at_point_with_api_and_document(
             webrender_api,
             self.webrender_document,
+            &self.drawing,
             point,
         )
     }
