@@ -32,7 +32,7 @@ use iced::widget::{
 use iced::window::{self, Screenshot};
 use iced::{
     Element, Fill, Point, Rectangle, Size, Subscription, Task, event, exit, keyboard, mouse,
-    system, theme,
+    system, theme, touch,
 };
 use preck_blocker::hook::Hook;
 use preck_blocker::{Blocker, Named, Source, State};
@@ -56,7 +56,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
-use crate::focus::{self, Focus, QuestionStop};
+use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
 use crate::history::page::{Key as HistoryKey, Page as HistoryPage, Stop as HistoryStop};
 use crate::history::store::Store as HistoryStore;
@@ -87,16 +87,18 @@ use crate::site::site_key;
 use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
-use crate::suggest::{self as address_suggest, Row as Suggested};
+use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
 use crate::switch::{Blocker as SwitchBlocker, Profile};
+use crate::tab::group::GroupId;
 use crate::tab::saved::SavedTabs;
 use crate::tab::{Content, REPORT_ADDRESS, Tab, TabId, Tabs};
-use crate::tab_row::{Hand, Row as TabRow};
+use crate::tab_row::Hand;
 use crate::watch::watched;
 use crate::{
-    appearance, bookmarks, bookmarks_view, check_tabs, download_view, fonts, history, history_view,
-    licences, limit, look, menu_view, notice_view, notification_view, question_view, report_view,
-    settings_view, sidebar_view, site_view, start_view, strings, tab_view,
+    appearance, bookmarks, bookmarks_view, check_tabs, check_typing, download_view, fonts,
+    group_view, history, history_view, licences, limit, look, menu_view, notice_view,
+    notification_view, question_view, report_view, settings_view, sidebar_view, site_view,
+    start_view, strings, suggest_view, tab_view,
 };
 
 mod address;
@@ -127,7 +129,7 @@ mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
-use self::view::{command_button, ring};
+use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
 use crate::{frame, title_bar_view};
 
@@ -165,6 +167,7 @@ const STATUS_ID: &str = "status";
 /// The parts whose place is asked for, each with the id it has in Iced.
 fn surveyed_parts(
     tabs: usize,
+    groups: impl Iterator<Item = GroupId>,
     panel: Option<&crate::panel::Panel>,
     settings: usize,
 ) -> Vec<(widget::Id, Part)> {
@@ -191,6 +194,9 @@ fn surveyed_parts(
     }
     for index in 0..tabs {
         parts.push((tab_view::tab_id(index), Part::Tab(index)));
+    }
+    for group in groups {
+        parts.push((group_view::label_id(group), Part::Group(group)));
     }
     for index in 0..settings {
         parts.push((settings_view::item_id(index), Part::Settings(index)));
@@ -260,7 +266,7 @@ impl Survey {
                     None => 0.0,
                 };
                 let moved_x = match part {
-                    Part::Tab(_) => self.tab_scroll,
+                    Part::Tab(_) | Part::Group(_) => self.tab_scroll,
                     _ => 0.0,
                 };
                 self.found.parts.insert(
@@ -454,6 +460,8 @@ enum Message {
     OutsideQuestion,
     /// The left mouse button was pressed somewhere in the window.
     MousePressed,
+    /// Any mouse button, or a finger, went down: the ring of the keyboard goes.
+    PointerDown,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
     AddressFocused(bool),
     /// A key was pressed or released, or a mouse button was: whatever it did to the address
@@ -495,7 +503,7 @@ enum Message {
     /// Physical pixels to a logical one.
     Scale(f32),
     /// The window was given this width, in logical pixels.
-    Width(f32),
+    Width(f32, f32),
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -514,7 +522,7 @@ enum Message {
     /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>),
+    SystemContrast(Option<look::SystemColours>, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
     /// A press on an entry of the sidebar of the four pages.
@@ -535,10 +543,18 @@ enum Message {
     HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
     SuggestionPressed(usize),
+    /// A press began in the panel under the address field.
+    SuggestionsHeld,
+    /// A press is over: the left button was let go, or a finger left the screen.
+    SuggestionsLet,
+    /// Half a second has gone by since the field was typed in this many times.
+    TypingPaused(u64),
     /// The pointer moved over the row of tabs, this far from its left edge.
     TabsMoved(Point),
     /// The left button was pressed on a tab: it is shown, and a drag may begin.
     TabsPressed,
+    /// The left button was let go over the row of tabs.
+    TabsReleased,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
     /// The pointer left the row of tabs.
@@ -624,6 +640,7 @@ struct App {
     /// The width of the window in logical pixels: what it was opened with, then what Iced
     /// reports when it changes.
     window_width: f32,
+    window_height: f32,
     /// The size of the page area in logical pixels, once the window has reported it.
     page_size: Option<Size>,
     /// What the window tells screen readers.
@@ -656,6 +673,10 @@ struct App {
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
+    /// Whether the keyboard was the last to move it (`focus::led_by_keyboard`).
+    by_keyboard: bool,
+    /// Whether the system is set to show where the keyboard is at all times (Windows).
+    keyboard_cues: bool,
     /// What the system says about colours: light or dark (Iced reads it), and the contrast
     /// theme, if one is on (Windows).
     system: look::System,
@@ -716,14 +737,23 @@ struct App {
     history_items: Vec<HistoryItem>,
     /// The profile folder's file of the history, if there is a profile folder.
     history_store: Option<HistoryStore>,
-    /// The suggestions that the address field makes for what is typed (bookmarks and history),
-    /// and the row that is highlighted, while they are shown.
-    suggestions: Option<(Vec<Suggested>, Option<usize>)>,
+    /// The panel under the address field while it is open: what Enter will do, and the rows.
+    suggestions: Option<Suggestions>,
+    /// Whether a press that began in that panel still lasts.
+    suggestions_held: bool,
+    /// What a screen reader is told of that panel, once typing pauses (rule A5).
+    announced: address_suggest::Announced,
+    /// How many times the text of the field has been typed in, to know when it paused.
+    typed_count: u64,
     /// What the tabs that are not shown keep, by their numbers.
     parked: HashMap<TabId, Parked>,
     /// Where the pointer was last seen on the row of tabs, from its left edge (for a press, a
     /// middle click and a drag).
     tabs_pointer: Option<f32>,
+    /// The label of a group that the left button was pressed on and not yet let go.
+    label_pressed: Option<GroupId>,
+    /// What the status says of the groups of tabs, until the next key or press.
+    tabs_said: Option<String>,
     /// The window's own title bar, while it has one.
     chrome: Option<Chrome>,
     /// The left button, and the tab it holds while it is down: perhaps being dragged.
@@ -864,7 +894,58 @@ impl App {
         }
     }
 
+    /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
+    /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        let travels = match &message {
+            Message::Key(shortcut) => {
+                Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
+            },
+            Message::Chord(_) | Message::SettingsInput(_) => Some(false),
+            Message::PointerDown => {
+                self.note(Cause::Pointer);
+                None
+            },
+            Message::Platform(FromPlatform::Action(request))
+                if request.action == AccessAction::Focus =>
+            {
+                self.note(Cause::AssistiveTool);
+                None
+            },
+            _ => None,
+        };
+        let Some(travels) = travels else {
+            return self.act(message);
+        };
+        let before = self.keyboard_place();
+        let task = self.act(message);
+        let moved = before != self.keyboard_place();
+        self.note(Cause::Key { travels, moved });
+        task
+    }
+
+    /// The control that has the keyboard and, on the pages with stops of their own, which.
+    fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.settings.as_ref().map(SettingsPage::keyboard_place),
+            self.bookmarks.focus.clone(),
+            self.history.focus.clone(),
+        )
+    }
+
+    fn note(&mut self, cause: Cause) {
+        self.by_keyboard = focus::led_by_keyboard(self.by_keyboard, cause);
+        self.show_rings();
+    }
+
+    fn show_rings(&mut self) {
+        self.paint = self
+            .paint
+            .with_rings(self.by_keyboard || self.keyboard_cues);
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
@@ -885,20 +966,9 @@ impl App {
                 self.redraws += 1;
                 self.pump()
             },
-            Message::AddressEdited(typed) => {
-                // The suggestions follow the text typed or pasted (rule G3): nothing when it is
-                // empty, and no empty box when nothing matches.
-                let rows = address_suggest::suggest(
-                    &self.bookmarks.bookmarks,
-                    &self.history.history,
-                    &typed,
-                    history::now(),
-                );
-                self.suggestions = (!rows.is_empty()).then_some((rows, None));
-                let tab = self.tabs.active_mut();
-                tab.address = typed;
-                tab.address_edited = true;
-                tab.notice = None;
+            Message::AddressEdited(typed) => self.type_address(typed),
+            Message::TypingPaused(count) => {
+                self.typing_paused(count);
                 Task::none()
             },
             Message::Command(command) => self.run(command),
@@ -912,15 +982,27 @@ impl App {
             Message::HistoryAct(stop) => self.history_act(stop),
             Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
+            Message::SuggestionsHeld => {
+                self.suggestions_held = true;
+                Task::none()
+            },
+            Message::SuggestionsLet => {
+                self.let_go_of_panel();
+                Task::none()
+            },
             Message::SettingsAct(act) => self.settings_act(act),
             Message::SidePressed(entry) => self.press_side(entry),
             Message::SettingsInput(input) => self.settings_input(input),
             Message::Chord(chord) => self.chord(chord),
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
+            Message::TabsReleased => self.tabs_released(),
             Message::TabsMiddle => self.tabs_middle(),
             // The pointer is no longer followed: `follow_pointer` has done that.
-            Message::TabsLeft => Task::none(),
+            Message::TabsLeft => {
+                self.label_pressed = None;
+                Task::none()
+            },
             Message::Chrome(message) => self.chrome_message(message),
             Message::PointerReleased => {
                 self.hand.release();
@@ -982,6 +1064,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.tabs_said = None;
                 self.key(shortcut)
             },
             Message::PageKey(event) => {
@@ -993,8 +1076,13 @@ impl App {
                 Task::none()
             },
             Message::OutsideQuestion => self.press_outside_question(),
+            // Noted by `handle`.
+            Message::PointerDown => Task::none(),
             Message::MousePressed => {
                 self.panel_closed_by_page = false;
+                // What was said of the groups is over with the next press, wherever it is. A
+                // group folds when its label is let go, which is after this.
+                self.tabs_said = None;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
                 if matches!(self.focus, Focus::Stop(_)) &&
@@ -1035,7 +1123,10 @@ impl App {
                     }
                 } else if self.focus == Focus::Address {
                     self.focus = Focus::Page;
-                    self.suggestions = None;
+                    // A press that began in the panel keeps it until it is over.
+                    if !self.suggestions_held {
+                        self.close_panel_of_field();
+                    }
                 }
                 Task::none()
             },
@@ -1133,9 +1224,10 @@ impl App {
                 }
                 Task::none()
             },
-            Message::Width(width) => {
+            Message::Width(width, height) => {
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
+                self.window_height = height;
                 // The buttons of the title bar stand at the right edge: their places in the
                 // tree are looked for again.
                 if self.chrome.is_some() && self.access.attached {
@@ -1233,8 +1325,9 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast) => {
+            Message::SystemContrast(contrast, cues) => {
                 self.system.contrast = contrast;
+                self.keyboard_cues = cues;
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {

@@ -67,6 +67,7 @@ use crate::strings::{
     self, Control as Kind, broken as strings_broken, downloads as strings_downloads,
     find as strings_find, permission as strings_permission,
 };
+use crate::tab::group::GroupId;
 use crate::title_bar::WindowButton;
 use crate::zoom::Indicator as ZoomIndicator;
 
@@ -283,8 +284,15 @@ pub const SUGGESTION_FIRST: u64 = 60_000;
 /// suggestions under it (rule BK11).
 pub const STAR: NodeId = NodeId(16);
 pub const SUGGESTIONS: NodeId = NodeId(17);
+/// The Enter line at the head of the panel, which can be pressed, and the status that says it
+/// when typing pauses (rules A5 and G3 of the address field).
+pub const ENTER_LINE: NodeId = NodeId(19);
+pub const ENTER_STATUS: NodeId = NodeId(28);
+pub const ENTER_STATUS_TEXT: NodeId = NodeId(29);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
+/// The labels of the groups of tabs: `GROUP_FIRST + the number of the group`.
+const GROUP_FIRST: u64 = 80_000;
 /// The text of the address field is in nodes of its own, from this one on: one for every
 /// [`RUN`] characters.
 pub const ADDRESS_TEXT: u64 = 1000;
@@ -297,6 +305,7 @@ pub const RUN: usize = 200;
 pub fn node_of(focus: Focus) -> NodeId {
     match focus {
         Focus::Tab(index) => NodeId(TAB_FIRST + index as u64),
+        Focus::Group(id) => NodeId(GROUP_FIRST + u64::from(id)),
         Focus::Window(button) => window_button_node(button),
         Focus::Button(command) => button_node(command).unwrap_or(WINDOW),
         Focus::Site => SITE_BUTTON,
@@ -320,10 +329,21 @@ pub fn node_of(focus: Focus) -> NodeId {
     }
 }
 
+/// The group whose label a node is.
+pub fn group_of(node: NodeId) -> Option<GroupId> {
+    let number = node.0.checked_sub(GROUP_FIRST)?;
+    (number < 10_000)
+        .then(|| GroupId::try_from(number).ok())
+        .flatten()
+}
+
 /// The control that a node stands for, if the node is one that can take the keyboard. An
 /// assistive tool that asks for the keyboard to be put on a node (the action `Focus`) is
 /// answered with this.
 pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
+    if let Some(id) = group_of(node) {
+        return Some(Focus::Group(id));
+    }
     if node == ADDRESS {
         return Some(Focus::Address);
     }
@@ -463,6 +483,8 @@ pub fn command_of(node: NodeId) -> Option<Command> {
 pub enum Part {
     /// The tab with this number.
     Tab(usize),
+    /// The label of a group of tabs.
+    Group(GroupId),
     /// One of the window's three buttons.
     WindowButton(WindowButton),
     Toolbar,
@@ -494,6 +516,8 @@ pub enum Part {
     Bookmarks(usize),
     /// The item with this number of the history page's list, as for the bookmarks page.
     History(usize),
+    /// The Enter line of the panel under the address field.
+    EnterLine,
     /// The list of suggestions under the address field, and its row with this number.
     Suggestions,
     Suggestion(usize),
@@ -558,6 +582,24 @@ pub struct PageTree {
     pub shown: bool,
 }
 
+/// A group of tabs, as far as the tree and the keyboard are concerned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupFact {
+    pub id: GroupId,
+    /// What stands on its label: the name, or its colour's name.
+    pub name: String,
+    pub folded: bool,
+    /// The place of its first tab, and how many tabs it has.
+    pub first: usize,
+    pub count: usize,
+}
+
+impl GroupFact {
+    fn has(&self, tab: usize) -> bool {
+        (self.first..self.first + self.count).contains(&tab)
+    }
+}
+
 /// What the window shows, as far as the tree is concerned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -580,6 +622,8 @@ pub struct State {
     /// The label of each tab, and the number of the active one.
     pub tabs: Vec<String>,
     pub active_tab: usize,
+    /// The groups of the tabs, in the order of the row.
+    pub groups: Vec<GroupFact>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     /// Whether there is an engine to reload with.
@@ -639,6 +683,13 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the tab in this place is in a folded group, and so not in the row.
+    pub fn is_folded_away(&self, tab: usize) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.folded && group.has(tab))
+    }
+
     /// Whether the button of a command can be pressed now.
     pub fn enabled(&self, command: Command) -> bool {
         match command {
@@ -720,8 +771,12 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         window_children.push(TITLE_BAR);
     }
     window_children.push(TOOLBAR);
-    if state.suggestions.is_some() {
-        window_children.push(SUGGESTIONS);
+    if let Some(panel) = &state.suggestions {
+        window_children.extend([ENTER_LINE, ENTER_STATUS]);
+        // With no rows there is no empty list (section 4.2 of the address field).
+        if !panel.rows.is_empty() {
+            window_children.push(SUGGESTIONS);
+        }
     }
     // The line stands between the toolbar and the page, and the page of ours is the page's
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).
@@ -768,11 +823,23 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs. The name of each tab is the words drawn on it.
     let mut tab_list = Node::new(Role::TabList);
     tab_list.set_label(strings::TABS);
-    // The size of the set is the list's, and the place of each tab in it is the tab's, counted
-    // from zero (the adapters add one), as for the categories of the settings.
-    tab_list.set_size_of_set(state.tabs.len());
+    // The size of the set is that of the tabs in sight, and the place of each tab in it is the
+    // tab's, counted from zero (the adapters add one), as for the categories of the settings.
+    let seen: Vec<usize> = (0..state.tabs.len())
+        .filter(|index| !state.is_folded_away(*index))
+        .collect();
+    tab_list.set_size_of_set(seen.len());
+    // The labels of the groups stand in the row before their first tab.
     let tab_nodes: Vec<NodeId> = (0..state.tabs.len())
-        .map(|index| NodeId(TAB_FIRST + index as u64))
+        .flat_map(|index| {
+            let label = state
+                .groups
+                .iter()
+                .find(|group| group.first == index)
+                .map(|group| node_of(Focus::Group(group.id)));
+            let tab = (!state.is_folded_away(index)).then(|| node_of(Focus::Tab(index)));
+            label.into_iter().chain(tab)
+        })
         .collect();
     // The button that opens a tab is the last child of the list: it is at the end of the row.
     tab_list.set_children(
@@ -785,7 +852,14 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     // The row of tabs is where its tabs are, from the first one's left edge to the last one's
     // right edge, and the button after them; Iced's row has no place of its own to ask for.
     let tab_places: Vec<Rect> = (0..state.tabs.len())
+        .filter(|index| !state.is_folded_away(*index))
         .filter_map(|index| layout.parts.get(&Part::Tab(index)).copied())
+        .chain(
+            state
+                .groups
+                .iter()
+                .filter_map(|group| layout.parts.get(&Part::Group(group.id)).copied()),
+        )
         .chain(layout.parts.get(&Part::Button(Command::NewTab)).copied())
         .collect();
     if let Some(first) = tab_places.first() {
@@ -798,17 +872,35 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     new_tab.add_action(Action::Click);
     new_tab.add_action(Action::Focus);
     nodes.push((NEW_TAB, new_tab));
-    for (index, (id, label)) in tab_nodes.into_iter().zip(&state.tabs).enumerate() {
+    for group in &state.groups {
+        let mut label = Node::new(Role::Button);
+        label.set_label(strings::group_label_name(&group.name, group.count));
+        label.set_expanded(!group.folded);
+        set_bounds(&mut label, layout, Part::Group(group.id));
+        label.add_action(Action::Focus);
+        label.add_action(Action::Click);
+        label.add_action(if group.folded {
+            Action::Expand
+        } else {
+            Action::Collapse
+        });
+        nodes.push((node_of(Focus::Group(group.id)), label));
+    }
+    for (position, index) in seen.into_iter().enumerate() {
         let mut tab = Node::new(role_named(strings::TAB));
-        tab.set_label(label.clone());
+        let words = &state.tabs[index];
+        tab.set_label(match state.groups.iter().find(|group| group.has(index)) {
+            Some(group) => strings::tab_in_group(words, &group.name),
+            None => words.clone(),
+        });
         tab.set_selected(index == state.active_tab);
-        tab.set_position_in_set(index);
+        tab.set_position_in_set(position);
         set_bounds(&mut tab, layout, Part::Tab(index));
         // A tab can take the keyboard (Tab moves to it), and says so. Choosing it, as a screen
         // reader does with the SelectionItem pattern, shows it (rule TB6).
         tab.add_action(Action::Focus);
         tab.add_action(Action::Click);
-        nodes.push((id, tab));
+        nodes.push((node_of(Focus::Tab(index)), tab));
     }
 
     if let Some(maximised) = state.window_buttons {

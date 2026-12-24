@@ -17,7 +17,7 @@ use jiff::{Timestamp, ZonedDateTime};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::clear::{Data, Form, Range, Request};
-use super::model::{Entry, History, site_of};
+use super::model::{Deleted, Entry, History, site_of};
 use crate::strings::history as words;
 
 /// The most rows the page draws (rule HI4).
@@ -93,6 +93,7 @@ pub struct Page {
     changed: bool,
     open: Option<String>,
     clear: Option<Request>,
+    deleted: Option<Deleted>,
 }
 
 impl Page {
@@ -113,6 +114,7 @@ impl Page {
             changed: false,
             open: None,
             clear: None,
+            deleted: None,
         }
     }
 
@@ -143,6 +145,12 @@ impl Page {
     /// (rule CL2). The history is cleared by the page itself.
     pub fn take_clear(&mut self) -> Option<Request> {
         self.clear.take()
+    }
+
+    /// The page or the site that a button just deleted, once: the window forgets its closed
+    /// tabs (rule CL2). Undo does not bring those back.
+    pub fn take_deleted(&mut self) -> Option<Deleted> {
+        self.deleted.take()
     }
 
     /// The address of the page that was pressed, once.
@@ -479,6 +487,7 @@ impl Page {
                     return;
                 };
                 self.line = Some(words::deleted(gone.name()));
+                self.deleted = Some(Deleted::Page(url));
                 self.removed = Some(vec![gone]);
                 self.menu = None;
                 self.changed = true;
@@ -495,6 +504,7 @@ impl Page {
                     return;
                 }
                 self.line = Some(words::deleted_site(&site, gone.len()));
+                self.deleted = Some(Deleted::Site(site));
                 self.removed = Some(gone);
                 self.menu = None;
                 self.changed = true;
