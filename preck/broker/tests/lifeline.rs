@@ -22,12 +22,12 @@ use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, TryRecvError};
 use net_traits::ResourceThreads;
+#[cfg(target_os = "linux")]
+use preck_broker::wait_within_thread_limit;
 use preck_broker::{
     LifelineRead, LifelineTimes, ProcessRecord, admit_worker, profilers, watch_lifeline,
     watch_lifeline_reading, what_was_read,
 };
-#[cfg(target_os = "linux")]
-use preck_broker::wait_within_thread_limit;
 use preck_process::{
     CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, Lockdown, enter_with,
 };
@@ -149,8 +149,8 @@ fn main() {
 // ---- The content processes --------------------------------------------------------------------
 
 fn child(token: String) {
-    let bootstrap =
-        enter_with::<Role>(token, Some(&ThreadLimit(0))).expect("the child enters");
+    let bootstrap = enter_with::<Role>(token, Some(&ThreadLimit(0)))
+        .expect("the child enters");
     match bootstrap.started().expect("the launcher is still there") {
         Role::Lifeline {
             lifeline,
@@ -722,9 +722,16 @@ fn with_threads(limit: u64, count: usize) -> (ChildProcess, GenericReceiver<Byte
 fn watched_with_threads(limit: u64, count: usize) -> (Receiver<()>, IpcSender<()>) {
     let (process, receiver, end) = with_threads(limit, count);
     let (ended_sender, ended) = unbounded();
-    watch_lifeline(process, receiver, None, TIMES, || {}, move || {
-        let _ = ended_sender.send(());
-    });
+    watch_lifeline(
+        process,
+        receiver,
+        None,
+        TIMES,
+        || {},
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
     (ended, end)
 }
 

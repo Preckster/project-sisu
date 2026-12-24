@@ -90,6 +90,7 @@ The lockdown of [process-lockdown-linux.md](../process-lockdown-linux.md) was, w
   - **The user's own limit on threads stays** (the inherited `RLIMIT_NPROC`, and what the system sets for the machine or the session). It counts all of the user's threads, so it does not hold one media process apart from the rest of the session.
   - **The limit on addresses bounds threads that have an ordinary stack.** A thread's stack counts against `RLIMIT_AS`, so under 16 GiB there are fewer threads than 16 GiB divided by the size of a stack: about 2,000 with the C library's 8 MiB. Code that was taken over can give a thread a much smaller stack, and is not held by this.
   - **The watchdog's ping does not count threads:** a process that starts them and goes on answering is not caught by it.
+  - **The first process counts them** (issue #1236): each 5 seconds it reads `Threads:` in `/proc/<pid>/status` of each locked-down content, worker and media process, and ends one that has more than the limit of its kind (512, and 256 for a media process). It is no exact limit: between two looks a process can start as many as the system and its addresses let it.
 - **The watchdog** of the last row is the first process's and comes with step 2.
 
 ## 8.4 The protocol, and how frames reach the compositor
@@ -220,4 +221,3 @@ At 60 frames a second a frame has 16.7 ms. **A new memory file for each frame is
 - A media process that is killed, or that cannot start, gives the page `error` on its elements at once, and the page goes on.
 
 **Decided in this note, so that the issue does not have to ask:** the first step is software decoding only (no hardware decoding: it needs `/dev/dri`, which the media process does not get; it is a widening of section 8.3 with its own review, later); one media process for each content process that plays media (the isolation is worth the process, and section 8.6 lists the cost); the media process is Linux only until #96 has a Windows lockdown to design it against, and on macOS until one is designed; there a page gets the prompt error of section 8.1. A second review is asked for the lockdown of step 1, as for the other security work.
-  - **The first process counts them** (issue #1236): each 5 seconds it reads `Threads:` in `/proc/<pid>/status` of each locked-down content, worker and media process, and ends one that has more than the limit of its kind (512, and 256 for a media process). It is no exact limit: between two looks a process can start as many as the system and its addresses let it.

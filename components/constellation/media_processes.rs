@@ -7,8 +7,8 @@
 //! The media processes of the content processes (issue #460, `docs/design/process-broker.md`,
 //! section 8). The first process starts one when a content process asks, gives the content
 //! process its ends of the channel, keeps neither, and ends the media process when the content
-//! process reports it or is gone, or when it has more threads than it may have. It reads nothing that a media process says: it sees that one
-//! has ended by the process itself (a pidfd).
+//! process reports it or is gone, or when it has more threads than it may have. It reads nothing
+//! that a media process says: it sees that one has ended by the process itself (a pidfd).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
