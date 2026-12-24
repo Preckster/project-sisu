@@ -168,9 +168,11 @@ impl MediaLockdown {
         self
     }
 
-    /// The limit on the process's threads. It is set only where the kernel counts them by
-    /// themselves: in a user namespace of its own, from Linux 5.14. The kernel does not apply it
-    /// to the user `root`.
+    /// The limit on the process's threads. The kernel holds the process to it only where it
+    /// counts its threads by themselves: in a user namespace of its own, from Linux 5.14, and
+    /// not for the user `root`. Everywhere the first process looks at the number from time to
+    /// time and ends a process that is over it
+    /// ([`ChildProcess::threads_over_limit`](crate::ChildProcess::threads_over_limit)).
     pub fn max_threads(mut self, threads: u64) -> MediaLockdown {
         self.max_threads = threads;
         self
@@ -231,6 +233,10 @@ fn check_listed_path(path: &Path) -> io::Result<()> {
 }
 
 impl Lockdown for MediaLockdown {
+    fn thread_limit(&self, _: ChildKind) -> Option<u64> {
+        Some(self.max_threads)
+    }
+
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         only_media(kind)?;
         let list = self.checked_list()?;
