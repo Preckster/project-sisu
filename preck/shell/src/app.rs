@@ -624,6 +624,8 @@ struct Parked {
     notice: PageNotice,
     notice_shown: Option<(String, u64)>,
     load: Load,
+    /// The count of finished loads of the page when the load began.
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     panel_closed_by_page: bool,
     held: Held,
@@ -675,6 +677,7 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
+    load_began_at: u64,
     load_phase: f32,
     loaded_at: Option<Instant>,
     less_motion: bool,
@@ -996,7 +999,7 @@ impl App {
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
-                if self.load == Load::Loaded &&
+                if matches!(self.load, Load::Loaded | Load::Stopped) &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
@@ -1072,7 +1075,7 @@ impl App {
                 self.site.close_panel();
                 self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
-                Task::batch([moved, self.run(command)])
+                Task::batch([moved, self.press_button(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),

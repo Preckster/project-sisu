@@ -6,7 +6,7 @@
 
 //! Tests of the media process's lockdown (issue #460) against a real child,
 //! `preck-process-media-child`, one for each row of the table of section 8.3 of
-//! `docs/design/process-broker.md`.
+//! `docs/design/process-broker/454-media-process.md`.
 //!
 //! Each runs under every rule over paths that this machine has: a mount namespace, and Landlock
 //! (with the namespace refused to the child). A machine may refuse one of them; with
@@ -35,7 +35,7 @@ use preck_process::{
     ChildKind, Confinement, Launcher, Lockdown, MediaLockdown, PathRule, StartError,
 };
 
-use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, Tries};
+use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, ThreadStack, Tries};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-media-child");
 
@@ -165,7 +165,7 @@ fn start_then(
     place: &Place,
     lockdown: MediaLockdown,
     before: &str,
-    threads_when: Option<IpcReceiver<usize>>,
+    threads_when: Option<IpcReceiver<(usize, ThreadStack)>>,
     locked_down: impl FnOnce(),
 ) -> Result<Run, (StartError, String)> {
     let standard_error = place.path().join("standard-error");
@@ -559,7 +559,7 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
         let mut other = None;
         let run = start_then(&place, lockdown, "", Some(when), || {
             other = Some(OtherProgram::with_threads(200));
-            go.send(100).unwrap();
+            go.send((100, ThreadStack::Small)).unwrap();
         })
         .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
         drop(other);
@@ -576,7 +576,8 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
                     eprintln!("skipped: the kernel does not limit the threads of root");
                 } else {
                     run.says("more threads", "EAGAIN");
-                    assert!(run.number("threads started") < 40);
+                    // Its own few threads count, the other program's 200 do not.
+                    assert!((30..40).contains(&run.number("threads started")));
                 }
             },
             PathRule::Landlock => {
@@ -592,6 +593,34 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
             },
         }
     }
+}
+
+/// What section 8.3 says is left without the limit on threads: the limit on addresses bounds
+/// threads that have an ordinary stack, at no more than that limit divided by the size of one.
+/// Under Landlock there is no other limit of the process's own.
+#[test]
+fn threads_with_the_default_stack_end_at_the_limit_on_addresses() {
+    const ADDRESSES: u64 = 4 << 30;
+    let place = Place::new();
+    let lockdown = place
+        .lockdown(PathRule::Landlock)
+        .max_address_space(ADDRESSES);
+    if !rules().iter().any(|(rule, _)| *rule == PathRule::Landlock) {
+        eprintln!("skipped: no Landlock here");
+        return;
+    }
+    let (go, when) = ipc::channel().unwrap();
+    let run = start_then(&place, lockdown, "", Some(when), || {
+        go.send((4000, ThreadStack::OfTheCLibrary)).unwrap();
+    })
+    .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+    run.says("more threads", "EAGAIN");
+    let started = run.number("threads started");
+    let most = ADDRESSES / run.number("stack size");
+    assert!(
+        (30..most).contains(&started),
+        "{started} threads started, the addresses hold fewer than {most}"
+    );
 }
 
 /// A kernel before Linux 6.3, stood for by a filter that answers as it does: `ipc-channel` makes
