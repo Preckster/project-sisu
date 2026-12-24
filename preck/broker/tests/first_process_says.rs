@@ -226,7 +226,7 @@ fn check_44_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
         );
     }
     // Without the text, the load would be fetched with the header.
-    let mut other = of_the_address.clone();
+    let mut other = of_the_address;
     other.headers = headers(&[("content-type", "application/json")]);
     for written in [load(&[("content-type", html)]), other] {
         for (name, message) in loads(&world, &written) {
