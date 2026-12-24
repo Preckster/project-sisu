@@ -22,12 +22,14 @@ use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, TryRecvError};
 use net_traits::{CoreResourceMsg, ResourceThreads};
+#[cfg(target_os = "linux")]
+use preck_broker::wait_within_thread_limit;
 use preck_broker::{
     LifelineRead, LifelineTimes, MOST_REFUSALS_IN_WINDOW, ProcessRecord, admit_worker, profilers,
     watch_lifeline, watch_lifeline_reading, what_was_read,
 };
 use preck_process::{
-    CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, enter_with,
+    CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, Lockdown, enter_with,
 };
 use profile_traits::mem::{self, Reporter};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,9 @@ enum How {
     /// Keeps the lifeline open for longer than two silences, then ends.
     Honest,
     Sends,
+    /// Starts this many threads besides its own and keeps them, then ends when it is told. With
+    /// `true` it first takes a name that is not UTF-8.
+    StartsThreads(usize, bool, IpcReceiver<()>),
     ClosesAndRunsOn,
     SendsHalf,
     /// The same, but only when it is told to, after the watching has begun. It says in the
@@ -149,12 +154,23 @@ fn main() {
     println!("test a_process_that_is_refused_less_often_is_left_to_go_on ... ok");
     what_an_ended_process_held_is_given_back();
     println!("test what_an_ended_process_held_is_given_back ... ok");
+    #[cfg(target_os = "linux")]
+    {
+        a_process_that_starts_too_many_threads_is_ended();
+        println!("test a_process_that_starts_too_many_threads_is_ended ... ok");
+        a_process_with_a_name_that_is_not_utf8_has_its_threads_counted();
+        println!("test a_process_with_a_name_that_is_not_utf8_has_its_threads_counted ... ok");
+        a_process_with_many_threads_within_its_limit_is_left();
+        println!("test a_process_with_many_threads_within_its_limit_is_left ... ok");
+        the_wait_for_a_process_without_a_lifeline_counts_its_threads();
+        println!("test the_wait_for_a_process_without_a_lifeline_counts_its_threads ... ok");
+    }
 }
 
 // ---- The content processes --------------------------------------------------------------------
 
 fn child(token: String) {
-    let bootstrap = enter_with::<Role>(token, None).expect("the child enters");
+    let bootstrap = enter_with::<Role>(token, Some(&ThreadLimit(0))).expect("the child enters");
     match bootstrap.started().expect("the launcher is still there") {
         Role::Lifeline {
             lifeline,
@@ -169,6 +185,31 @@ fn child(token: String) {
                 lifeline.send(Bytes::default()).expect("sent");
                 ready.send(()).expect("the test");
                 run_on();
+            },
+            How::StartsThreads(count, odd_name, end) => {
+                #[cfg(not(target_os = "linux"))]
+                let _ = odd_name;
+                #[cfg(target_os = "linux")]
+                if odd_name {
+                    let name = c"\xff\xfe";
+                    // SAFETY: the name ends with a zero byte, and the call only reads it.
+                    let named = unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+                    assert_eq!(named, 0, "the name is taken");
+                }
+                for _ in 0..count {
+                    thread::Builder::new()
+                        .stack_size(64 * 1024)
+                        .spawn(|| {
+                            loop {
+                                thread::park();
+                            }
+                        })
+                        .expect("a thread");
+                }
+                ready.send(()).expect("the test");
+                // An error: the test has gone.
+                let _ = end.recv();
+                drop(lifeline);
             },
             How::ClosesAndRunsOn => {
                 drop(lifeline);
@@ -279,6 +320,15 @@ fn start(role: Role) -> ChildProcess {
         .program(Some(std::env::current_exe().expect("this program")))
         .spawn(ChildKind::Content, Confinement::Open, role)
         .expect("the content process starts")
+}
+
+/// A lockdown that confines nothing and says how many threads a child may have.
+struct ThreadLimit(u64);
+
+impl Lockdown for ThreadLimit {
+    fn thread_limit(&self, _: ChildKind) -> Option<u64> {
+        Some(self.0)
+    }
 }
 
 /// Whether the system still keeps the number `pid` for the process that had it.
@@ -852,4 +902,108 @@ fn a_worker_managers_refusal_is_counted_and_its_names_are_let_go() {
     );
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     assert!(record.is_closed());
+}
+
+// ---- The threads of a process (issue #1236) ---------------------------------------------------
+
+/// A content process that may have `limit` threads and starts `count` besides its own. It ends
+/// when the sender that is returned is used. For `odd_name` see [`How::StartsThreads`].
+#[cfg(target_os = "linux")]
+fn with_threads(
+    limit: u64,
+    count: usize,
+    odd_name: bool,
+) -> (ChildProcess, GenericReceiver<Bytes>, IpcSender<()>) {
+    let (lifeline, receiver): (GenericSender<Bytes>, GenericReceiver<Bytes>) =
+        channel().expect("a channel");
+    let (ready, is_ready) = ipc::channel().expect("a channel");
+    let (end, ended) = ipc::channel().expect("a channel");
+    let process = Launcher::new()
+        .program(Some(std::env::current_exe().expect("this program")))
+        .lockdown(Some(Arc::new(ThreadLimit(limit))))
+        .spawn(
+            ChildKind::Content,
+            Confinement::LockedDown,
+            Role::Lifeline {
+                lifeline,
+                how: How::StartsThreads(count, odd_name, ended),
+                ready,
+            },
+        )
+        .expect("the content process starts");
+    is_ready
+        .try_recv_timeout(PATIENCE)
+        .expect("the content process has its threads");
+    (process, receiver, end)
+}
+
+/// Watch a process of [`with_threads`]. The receiver says when it has ended.
+#[cfg(target_os = "linux")]
+fn watched_with_threads(limit: u64, count: usize, odd_name: bool) -> (Receiver<()>, IpcSender<()>) {
+    let (process, receiver, end) = with_threads(limit, count, odd_name);
+    let (ended_sender, ended) = unbounded();
+    watch_lifeline(
+        process,
+        receiver,
+        None,
+        TIMES,
+        || {},
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
+    (ended, end)
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_that_starts_too_many_threads_is_ended() {
+    // Kept: the process would end by itself if it were dropped.
+    let (ended, _end) = watched_with_threads(40, 100, false);
+    ended
+        .recv_timeout(PATIENCE)
+        .expect("the process is ended for its threads");
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_with_a_name_that_is_not_utf8_has_its_threads_counted() {
+    // Kept: the process would end by itself if it were dropped.
+    let (ended, _end) = watched_with_threads(40, 100, true);
+    ended
+        .recv_timeout(PATIENCE)
+        .expect("the process is ended for its threads");
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_with_many_threads_within_its_limit_is_left() {
+    let (ended, end) = watched_with_threads(200, 100, false);
+    assert!(
+        ended.recv_timeout(TIMES.tick * 10).is_err(),
+        "a process within its limit was ended"
+    );
+    end.send(()).expect("the process is there");
+    ended.recv_timeout(PATIENCE).expect("it ends by itself");
+}
+
+#[cfg(target_os = "linux")]
+fn the_wait_for_a_process_without_a_lifeline_counts_its_threads() {
+    // All three are kept: without the sender the child would end by itself, and without the
+    // receiver its lifeline would not be what a running process has.
+    let (mut over, _lifeline_of_over, _end_of_over) = with_threads(40, 100, false);
+    let since = Instant::now();
+    wait_within_thread_limit(&over, TIMES.tick, |tick| {
+        thread::sleep(tick);
+        since.elapsed() > PATIENCE
+    });
+    assert!(since.elapsed() < PATIENCE, "the threads were not counted");
+    over.kill();
+
+    let (mut within, _lifeline, _end) = with_threads(200, 100, false);
+    let mut ticks = 0;
+    wait_within_thread_limit(&within, TIMES.tick, |tick| {
+        thread::sleep(tick);
+        ticks += 1;
+        ticks > 5
+    });
+    assert_eq!(ticks, 6, "the wait ended before it was told to");
+    within.kill();
 }

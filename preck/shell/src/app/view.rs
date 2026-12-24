@@ -9,6 +9,7 @@
 use iced::widget::{center, column};
 
 use super::*;
+use crate::group_row::Hit;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::resting_view::RestingText;
@@ -420,7 +421,7 @@ impl App {
         // A page of the web goes to the window's edges; the window's own pages, among them the
         // one for a load that failed, keep their room, and so does what hangs over the page.
         let find_bar = self.find_row(&state);
-        let inset = page_area::inset(state.line.is_some() || find_bar.is_some());
+        let inset = page_area::inset();
         let room = page_area::room(tab.content, state.ours.is_some(), inset);
         let ringed = focus == Focus::Page &&
             state.page_stops == 0 &&
@@ -630,11 +631,11 @@ impl App {
         } else {
             strip.into()
         };
-        let mut rows = Vec::new();
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            rows.push(watch(
+            let line = watch(
                 notice_view::line(
                     paint,
                     shown,
@@ -644,21 +645,21 @@ impl App {
                     },
                     Message::LinePressed,
                     crate::toolbar::rows_are_stacked(self.window_width),
+                    self.pixel_scale(),
                 ),
                 close_menu.clone(),
-            ));
+            );
+            rows.push(line.into());
+            rows.push(bar_rule(paint));
         }
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
         if let Some(bar) = find_bar {
-            rows.push(watch(bar, close_menu));
+            rows.push(watch(bar, close_menu).into());
+            rows.push(bar_rule(paint));
         }
         let below = page_area::below(rows, page.into());
-        let rule = container(Space::new())
-            .width(Fill)
-            .height(look::EDGE_WIDTH)
-            .style(paint.rule());
-        let window: Element<'_, Message> = column![strip, toolbar, rule, below].into();
+        let window: Element<'_, Message> = column![strip, toolbar, bar_rule(paint), below].into();
         let edge = self.window_edge();
         let window = if edge > 0.0 {
             container(window)
@@ -672,24 +673,32 @@ impl App {
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
-        self.with_edges(layers.into())
+        let window = self.with_edges(layers.into());
+        match &self.smooth {
+            Some(run) => crate::smooth_probe::probed(window, &run.drawn),
+            None => window,
+        }
     }
 
-    /// The menu of a tab over the whole window, below the row and where its tab is. A click
-    /// outside it closes it and does nothing else. The window is in a stack also while no menu
-    /// is open, so that its widgets keep their state when one opens.
+    /// The menu of a tab or of a group over the whole window, below the row and where its tab
+    /// or label is. A click outside it closes it and does nothing else. The window is in a stack
+    /// also while no menu is open, so that its widgets keep their state when one opens.
     fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
-        let menu = state.tab_menu.as_ref()?;
+        let at = match (&state.tab_menu, &state.group_menu) {
+            (Some(menu), _) => Hit::Tab(self.tabs.place_of(menu.tab)?),
+            (None, Some(menu)) => Hit::Label(menu.group),
+            (None, None) => return None,
+        };
         let edge = self.window_edge();
         let margin = look::GAP + edge;
         let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
-        let place = self.tabs.place_of(menu.tab)?;
         let left = self
             .strip_now()
             .items
             .iter()
-            .find(|placed| {
-                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            .find(|placed| match placed.entry {
+                group_row::Entry::Tab { index, .. } => at == Hit::Tab(index),
+                group_row::Entry::Label { group, .. } => at == Hit::Label(group),
             })
             .map_or(0.0, |placed| placed.x - self.tab_scroll);
         let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
@@ -697,18 +706,36 @@ impl App {
         let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
             .on_press(Message::CloseTabMenu)
             .on_right_press(Message::CloseTabMenu);
-        let card = container(crate::tab_menu_view::menu(
-            self.paint,
-            menu,
-            match state.focus {
-                Focus::TabMenu(stop) => stop,
-                _ => None,
-            },
-            width,
-            Message::TabMenuPressed,
-            Message::InMenu,
-        ))
-        .padding(iced::Padding {
+        let menu = match (&state.tab_menu, &state.group_menu) {
+            (Some(menu), _) => crate::tab_menu_view::menu(
+                self.paint,
+                menu,
+                match state.focus {
+                    Focus::TabMenu(stop) => stop,
+                    _ => None,
+                },
+                width,
+                Message::TabMenuPressed,
+                Message::InMenu,
+            ),
+            (None, Some(menu)) => crate::group_menu_view::menu(
+                self.paint,
+                menu,
+                match state.focus {
+                    Focus::GroupMenu(stop) => stop,
+                    _ => None,
+                },
+                width,
+                self.pixel_scale(),
+                crate::group_menu_view::Handlers {
+                    press: Message::GroupMenuPressed,
+                    named: Message::GroupNamed,
+                    inside: Message::InMenu,
+                },
+            ),
+            (None, None) => return None,
+        };
+        let card = container(menu).padding(iced::Padding {
             top: below,
             left,
             bottom: margin,
@@ -725,6 +752,15 @@ impl App {
     }
 }
 
+/// The thin line under the toolbar, and under each bar that stands below it.
+fn bar_rule(paint: Paint) -> Element<'static, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(look::EDGE_WIDTH)
+        .style(paint.rule())
+        .into()
+}
+
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
 pub(super) fn icon_button(
@@ -737,7 +773,8 @@ pub(super) fn icon_button(
     let face = button(center(icon))
         .width(look::TARGET)
         .height(look::TARGET)
-        .padding(0);
+        .padding(0)
+        .style(paint.tool_button(look::BUTTON_RADIUS));
     with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
@@ -747,7 +784,8 @@ fn stop_button(paint: Paint, focused: bool, scale: f32) -> Element<'static, Mess
     let face = button(center(Picture::new(Icon::Stop, look::ICON_RELOAD, scale)))
         .width(look::TARGET)
         .height(look::TARGET)
-        .padding(0);
+        .padding(0)
+        .style(paint.tool_button(look::BUTTON_RADIUS));
     with_hint(
         paint,
         Command::Reload,
@@ -771,6 +809,7 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
+    let face = face.style(paint.button());
     with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
@@ -785,8 +824,7 @@ fn with_hint(
     ring(
         paint,
         container(tooltip(
-            face.style(paint.tool_button(look::BUTTON_RADIUS))
-                .on_press_maybe(enabled.then_some(Message::Pressed(command))),
+            face.on_press_maybe(enabled.then_some(Message::Pressed(command))),
             container(text(hint).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),

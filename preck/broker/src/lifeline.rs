@@ -93,6 +93,7 @@ pub fn what_was_read<T>(read: Result<T, TryReceiveError>) -> LifelineRead {
 /// number; then the child is collected, and `ended` is called.
 ///
 /// The child is ended if it sends anything into its lifeline (a refusal, kept in `record`), if it
+/// has more threads than it may have (looked at each [`tick`](LifelineTimes::tick)), if it
 /// is still running [`grace`](LifelineTimes::grace) after its lifeline closed, if `record` says
 /// that it has to be ([`ProcessRecord::why_to_end`], looked at about once a
 /// [`tick`](LifelineTimes::tick)), or if it cannot be watched.
@@ -161,6 +162,34 @@ pub fn watch_reading<L, R, F>(
     }
 }
 
+/// Whether the child has more threads than its lockdown lets it have, which is said in the log.
+fn has_too_many_threads(process: &ChildProcess) -> bool {
+    let Some((threads, limit)) = process.threads_over_limit() else {
+        return false;
+    };
+    warn!(
+        "Process {} has {threads} threads, more than the {limit} that it may have; it is ended",
+        process.pid()
+    );
+    true
+}
+
+/// Wait until `done` says that the wait is over, or until the child has more threads than it may
+/// have (issue #1236). `done` is given `tick` to wait in, after which the threads are counted.
+/// The caller ends the child. This is the watch over the threads of a child that has no
+/// lifeline, as a media process has none.
+pub fn wait_within_thread_limit(
+    process: &ChildProcess,
+    tick: Duration,
+    mut done: impl FnMut(Duration) -> bool,
+) {
+    while !done(tick) {
+        if has_too_many_threads(process) {
+            return;
+        }
+    }
+}
+
 /// Wait until the child has to be ended or has closed its lifeline, then end and collect it.
 ///
 /// `ChildProcess::kill`, `wait` and `exit_status` all collect the child, so `release` comes before
@@ -204,7 +233,15 @@ fn end_with_lifeline<L, R>(
             return;
         }
         match heard.recv_timeout(times.silence) {
-            Ok(LifelineRead::Waiting) => silent = 0,
+            Ok(LifelineRead::Waiting) => {
+                silent = 0;
+                // Once a tick: a lifeline of an honest process says nothing else.
+                if has_too_many_threads(&process) {
+                    release();
+                    process.kill();
+                    return;
+                }
+            },
             Ok(LifelineRead::Closed) => break None,
             Ok(LifelineRead::Broken(reason)) => break Some(reason),
             // The reading thread has gone without a word: it panicked.
