@@ -6804,8 +6804,6 @@ mod tests {
             context.apply(WebGLCommand::GetExtensions(dead!()));
             context.apply(WebGLCommand::CreateBuffer(dead!()));
             context.apply(WebGLCommand::CreateTexture(dead!()));
-            context.apply(WebGLCommand::DrawingBufferWidth(dead!()));
-            context.apply(WebGLCommand::DrawingBufferHeight(dead!()));
             context.apply(WebGLCommand::GetShaderPrecisionFormat(
                 gl::FRAGMENT_SHADER,
                 gl::HIGH_FLOAT,
