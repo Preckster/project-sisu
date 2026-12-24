@@ -34,6 +34,7 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | `step5-copies-counted.tsv` | `less-copying`: the instructions of a first visit to all 99 sites. `base` is before it, `copies` has it |
 | `allocator-times.tsv`, `allocator-counted.tsv` | The same program with jemalloc (`jemalloc`) and with the C library's allocator (`system`): all 99 sites, three runs in turns, and the instructions of nine sites |
 | `allocator-peaks.tsv` | The peak of memory of each run of `allocator-times.tsv`: allocator, site, exit code, KiB |
+| `allocator-windows.tsv` | Eleven public packages and a loop on Windows with four allocators, nine runs in turns: `system`, `segment` (the newer heap of Windows), `front` (free lists for each thread in Rust), `mimalloc` |
 | `profile.py` | Adds up Callgrind's files: by phase, by kind of work, by function |
 | `overlap.py` | How much script is the same file on several sites, on another day, or in a public package |
 | `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. `--check` does it with a check of the whole syntax that makes no tree (`check.rs`), on the scripts as they are and with one token changed, and `--test262` runs that check on Test262. It has a workspace of its own, so the browser's build does not see it |

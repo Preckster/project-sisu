@@ -73,7 +73,18 @@ What that means for the figures: two builds are compared fairly, because both ha
 | Processor time in milliseconds, median (smallest to largest) | 60,082 (56,699 to 64,125) | 67,153 (62,488 to 70,011) |
 | Sum of the sites' peaks of memory | 9.5 GB | 8.8 GB |
 
-So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the single runs) and 7% less memory. In instructions, on nine heavy sites, it is only 1.7% more. **The heap of Windows is another one again and is not measured yet.** The files are `allocator-times.tsv`, `allocator-peaks.tsv` and `allocator-counted.tsv`.
+So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the single runs) and 7% less memory. In instructions, on nine heavy sites, it is only 1.7% more. The files are `allocator-times.tsv`, `allocator-peaks.tsv` and `allocator-counted.tsv`.
+
+**On Windows the system's heap costs Boa about a quarter of its time.** Measured on 24 December 2026 on one of GitHub's machines with Windows, with a small program that has Boa (the fork at `5676058b`) and nothing of the browser: eleven public packages (React, lodash, d3, Babel, TypeScript and others) are parsed and run, then a loop makes 300,000 small objects. Nine runs in turns; the sum of a run in milliseconds, median (smallest to largest):
+
+| Allocator | All | How many times faster than the system's |
+| --- | ---: | ---: |
+| The system's heap | 3,702 (3,618 to 4,039) | 1 |
+| The system's newer heap (segment heap) | 3,835 (3,681 to 4,083) | 0.97 |
+| Free lists for each thread, 60 lines of Rust in front of the system's heap | 2,884 (2,742 to 2,955) | **1.28** |
+| mimalloc (C, only to compare) | 2,692 (2,589 to 2,755) | 1.38 |
+
+Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. How much of the gain is left if only Boa's own objects and strings have lists is being measured. The file is `allocator-windows.tsv`.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
