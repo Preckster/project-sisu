@@ -2711,9 +2711,9 @@ impl WebGLImpl {
                 let value = unsafe { gl.get_sampler_parameter_f32(sampler_id.glow(), pname) };
                 sender.send_or_warn(value);
             },
-            WebGLCommand::BindBufferBase(target, index, id) => state
-                .draws
-                .bind_indexed_buffer(gl, target, index, id, None),
+            WebGLCommand::BindBufferBase(target, index, id) => {
+                state.draws.bind_indexed_buffer(gl, target, index, id, None)
+            },
             WebGLCommand::BindBufferRange(target, index, id, offset, size) => state
                 .draws
                 .bind_indexed_buffer(gl, target, index, id, Some((offset, size))),
@@ -3231,11 +3231,7 @@ impl WebGLImpl {
         chan.send_or_warn(texture);
     }
 
-    fn create_program(
-        gl: &Gl,
-        state: &mut GLState,
-        chan: &GenericSender<Option<WebGLProgramId>>,
-    ) {
+    fn create_program(gl: &Gl, state: &mut GLState, chan: &GenericSender<Option<WebGLProgramId>>) {
         let program = unsafe { gl.create_program() }
             .ok()
             .map(WebGLProgramId::from_glow);
@@ -4807,10 +4803,8 @@ mod tests {
                 let (sender, receiver) = channel().expect("a channel");
                 self.apply(WebGLCommand::CreateProgram(sender));
                 let id = receiver.recv().expect("an answer").expect("a program");
-                for (kind, source) in [
-                    (gl::VERTEX_SHADER, vertex),
-                    (gl::FRAGMENT_SHADER, fragment),
-                ] {
+                for (kind, source) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)]
+                {
                     unsafe {
                         let shader = self.gl.create_shader(kind).expect("a shader");
                         self.gl.shader_source(shader, source);
@@ -5433,7 +5427,10 @@ mod tests {
                 "vertex 3 is not in the buffer"
             );
             assert!(!context.drawn());
-            assert!(!draws(&mut context, draw_elements(6, gl::UNSIGNED_SHORT, 0)));
+            assert!(!draws(
+                &mut context,
+                draw_elements(6, gl::UNSIGNED_SHORT, 0)
+            ));
             let instanced = |primcount| WebGLCommand::DrawElementsInstanced {
                 mode: gl::TRIANGLES,
                 count: 6,
@@ -5535,8 +5532,8 @@ mod tests {
         #[test]
         fn check_34_a_buffer_holds_indices_or_other_data() {
             let mut context = with_a_triangle(WebGLVersion::WebGL2);
-            let bound = |context: &SoftwareContext, name| {
-                unsafe { context.gl.get_parameter_i32(name) != 0 }
+            let bound = |context: &SoftwareContext, name| unsafe {
+                context.gl.get_parameter_i32(name) != 0
             };
             let indices = create_buffer(&mut context);
             let other = create_buffer(&mut context);
@@ -5552,10 +5549,7 @@ mod tests {
             assert!(bound(&context, gl::COPY_READ_BUFFER_BINDING));
             buffer_data(&mut context, gl::ELEMENT_ARRAY_BUFFER, &[0, 1, 2]);
             buffer_data(&mut context, gl::COPY_WRITE_BUFFER, &[0, 1, 9]);
-            assert!(draws(
-                &mut context,
-                draw_elements(3, gl::UNSIGNED_BYTE, 0)
-            ));
+            assert!(draws(&mut context, draw_elements(3, gl::UNSIGNED_BYTE, 0)));
 
             // Other data is not copied into indices.
             context.apply(WebGLCommand::CopyBufferSubData(
@@ -5600,10 +5594,7 @@ mod tests {
             assert!(!bound(&context, gl::TEXTURE_BUFFER_BINDING));
 
             context.apply(WebGLCommand::DeleteBuffer(indices));
-            assert!(!draws(
-                &mut context,
-                draw_elements(3, gl::UNSIGNED_BYTE, 0)
-            ));
+            assert!(!draws(&mut context, draw_elements(3, gl::UNSIGNED_BYTE, 0)));
             for _ in 0..4 {
                 let new = create_buffer(&mut context);
                 assert!(![indices, other, copied].contains(&new), "{new:?}");
@@ -5700,7 +5691,14 @@ mod tests {
             };
             assert!(draws(&mut context, arrays(0, 3, 1)));
             assert!(draws(&mut context, elements(1)));
-            for (first, count) in [(1, 3), (0, 4), (3, 1), (i32::MAX, i32::MAX), (-1, 1), (0, -1)] {
+            for (first, count) in [
+                (1, 3),
+                (0, 4),
+                (3, 1),
+                (i32::MAX, i32::MAX),
+                (-1, 1),
+                (0, -1),
+            ] {
                 assert!(
                     !draws(&mut context, arrays(first, count, 1)),
                     "{count} from {first}"

@@ -90,14 +90,18 @@ impl IndexData {
             1 => read_indices(bytes.iter().map(|byte| u32::from(*byte)), u8::MAX.into()),
             2 => read_indices(
                 bytes
-                    .chunks_exact(2)
-                    .map(|index| u32::from(u16::from_ne_bytes([index[0], index[1]]))),
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|index| u32::from(u16::from_ne_bytes(*index))),
                 u16::MAX.into(),
             ),
             _ => read_indices(
                 bytes
-                    .chunks_exact(4)
-                    .map(|index| u32::from_ne_bytes([index[0], index[1], index[2], index[3]])),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|index| u32::from_ne_bytes(*index)),
                 u32::MAX,
             ),
         };
@@ -555,11 +559,15 @@ impl DrawState {
             return;
         };
         let kind_with = |id: WebGLBufferId, start: i32| {
-            self.buffers.get(&id).filter(|buffer| {
-                start >= 0 &&
-                    len >= 0 &&
-                    u64::from(start.unsigned_abs()) + u64::from(len.unsigned_abs()) <= buffer.len
-            })?.kind
+            self.buffers
+                .get(&id)
+                .filter(|buffer| {
+                    start >= 0 &&
+                        len >= 0 &&
+                        u64::from(start.unsigned_abs()) + u64::from(len.unsigned_abs()) <=
+                            buffer.len
+                })?
+                .kind
         };
         let kind = kind_with(from_id, from);
         if kind.is_none() || kind != kind_with(to_id, to) {
