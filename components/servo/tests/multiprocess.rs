@@ -42,6 +42,7 @@ mod multiprocess {
     pub(crate) mod fonts_that_go;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_frames;
+    pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
     pub(crate) mod notify_crashed;
