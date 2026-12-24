@@ -29,6 +29,7 @@ mod admit;
 mod gate;
 mod gpu;
 mod ids;
+mod lifeline;
 mod record;
 
 pub mod answers;
@@ -64,6 +65,10 @@ pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
     MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
     MOST_WEBGL_PIXELS,
+};
+pub use crate::lifeline::{
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
+    watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
