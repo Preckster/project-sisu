@@ -10,7 +10,7 @@ A small SVG file can need very much memory. Its document type can hold a long en
 
 ## The limits
 
-Both are asked before the picture is parsed (`svg_source` in `components/net/image_cache.rs`). A picture beyond one of them is broken like a file that cannot be read: `<img>` fires `error`.
+Both are asked before the picture is parsed (`svg_source` in `components/net/image_cache.rs`). A picture beyond one of them is broken like a file that cannot be read: `<img>` fires `error`. The page's console says why. A third limit is on [what a picture grows to](#what-a-picture-grows-to) by using its own parts, and a fourth on [the work of drawing it](#drawing-a-picture).
 
 | Limit | Size | What counts |
 | --- | --- | --- |
@@ -56,4 +56,131 @@ The highest memory use of a process that only parses one file with `usvg` 0.50, 
 
 - **Elements** need no limit of their own. `usvg` refuses a drawing with more than a million, but only after the whole file has been read, so the memory until then follows the source. The 32 MB bound that at about 650 MB.
 - **Path data** needs none either: 189 MB for the longest path that the limit allows.
-- **A long path that many `<use>` repeat is not bounded by this.** The parser makes a copy of the path for each of them. It needs no entities and the source is small, so neither limit sees it. It needs a limit of its own, on what the `<use>` of a picture add up to.
+- **A long path that many `<use>` repeat is not bounded by this.** The parser makes a copy of the path for each of them. It needs no entities and the source is small, so neither limit sees it. The next section is about the limit for this.
+
+## What a picture grows to
+
+A small file can use a part of itself thousands of times, and `usvg` writes the part out each time. So the work that a picture is for the parser is counted before `usvg` gets it (issue #897, `components/net/svg_work.rs`). The count goes through the picture in the order in which `usvg` does, without making anything, and stops as soon as it is beyond the limit. A drawing with circles of `<use>` elements is counted without them, as `usvg` gets it ([`inline-svg-css.md`](inline-svg-css.md)).
+
+**The limit is 96 × 1024 × 1024 units**, about 101 million. One unit is about one byte of path data: some 20 ns, and at most about 8 bytes of memory. A picture just below the limit takes one to four seconds, the count included. The largest memory use that was measured below it is 615 MB. A picture beyond it is broken like a file that cannot be read, and the page's console says why.
+
+| Part | What is counted |
+| --- | --- |
+| `<use>` | Its content each time, also inside of another `<use>`. |
+| Clip paths, masks, patterns, filters | Once, if `usvg` can share them: their coordinates are those of the picture, and something in them is surely drawn. Otherwise for each shape that has them. |
+| Visits | At its end `usvg` goes through the whole picture several times, and through a shared resource again for each element that has it, with all the resources inside of it. Each element counts 4 units for each such visit. |
+| Markers | For each corner of each line. |
+| Gradients | The stops for each shape. |
+| Text | Each character, again for each style in the same piece of text, and the square of its length. Spaces count one by one if `xml:space` keeps them. |
+| Paint of a text | Once for each path that the text becomes: one for each character with an `x` or `y` of its own, one more for each emoji, and as many again for each line of `text-decoration`, with the paint of the element that asks for the line. `usvg` keeps a text in three forms, so a pattern or a gradient that cannot be shared counts three times for each path. Only one of the three is looked for in the lists at the end. |
+| Style sheets | The matching of each selector, the copies of the declarations for a list of selectors, and the search for the line at the end of each value. |
+| SVG pictures inside | All their own work, each time they are used. |
+| Depth | 500 levels of elements, together with the SVG pictures inside. A mask, pattern, marker, filter or clip path inside of another one counts for ten more, and an SVG picture inside for twenty more. A shared resource counts as deep as each place where it is used. |
+
+Where the count cannot know what `usvg` does, it takes the larger number. So it can refuse a picture that the parser would manage.
+
+Before the XML is read, a file with more than 500 attributes on one element, or more than 500 names of namespaces, is refused: `roxmltree` compares each with all the others.
+
+**This bounds reading a picture, not drawing it.** [Drawing](#drawing-a-picture) has a limit of its own.
+
+### Beyond the limit
+
+A process that only reads one file, `usvg` 0.50, release build, on shared build machines, 23 and 24 December 2026. The times are of the clock, so they are rough: on a busy machine some were twice as long, and the slowest picture below the limit (200,000 `<rect>` and 500 classes) took 7 s, the count included. "Count" is the time until the picture is refused.
+
+| File | Source | Units | Parser: memory | Parser: time | Count |
+| --- | --- | --- | --- | --- | --- |
+| Path with 40,000 lines, used 5,000 times | 234 kB | 801 M | 1.8 GB | 11.0 s | 0.1 s |
+| Clip paths in clip paths, twice each, 17 levels | 2 kB | 1,792 M | 381 MB | 12.9 s | 0.1 s |
+| Masks in masks, twice each, 17 levels | 2 kB | 1,792 M | 381 MB | 13.3 s | 0.1 s |
+| Shared clip paths that use each other, 24 levels | 3 kB | 290 M | 4 MB | 2.1 s | under 0.1 s |
+| The same, 40 levels | 6 kB | - | - | over 40 s | under 0.1 s |
+| Clip path of 20,000 shapes that 5,000 shapes share | 781 kB | 404 M | 17 MB | 3.0 s | under 0.1 s |
+| Masks in masks, 5,000 levels | 344 kB | too deep | **uses up the stack; the process ends** | - | under 0.1 s |
+| 10,000 gradients, each with the stops of the next | 866 kB | 3,206 M | 14 MB | 36.8 s | 0.2 s |
+| Text of 120,000 characters | 117 kB | 731 M | 141 MB | 12.8 s | under 0.1 s |
+| Text of 5,000 letters, each with its place, painted with a pattern of 1,000 shapes | 42 kB | 1,395 M | 2.8 GB | 3.3 s | under 0.1 s |
+| 5,000 selectors with 5,000 declarations | 29 kB | 132 M | 962 MB | 0.8 s | under 0.1 s |
+| Selector with 12 ancestors, for a shape 60 levels deep | under 1 kB | - | - | over 40 s | 2.5 s |
+| Element with 50,000 attributes | 477 kB | - | 10 MB | 3.5 s | under 0.1 s |
+
+### Below the limit
+
+| File | Of the limit | Memory | Count | Parser |
+| --- | --- | --- | --- | --- |
+| 900,000 `<rect>` | 0.8 | 451 MB | 0.4 s | 2.0 s |
+| 500 shapes with a mask of 40,000 lines that cannot be shared | 0.8 | 180 MB | 0.1 s | 1.3 s |
+| Marker with 40,000 lines at 500 corners | 0.8 | 181 MB | under 0.1 s | 1.5 s |
+| 200,000 `<rect>` and 500 classes | 0.9 | 133 MB | 1.7 s | 1.9 s |
+| 4,000 selectors with 4,000 declarations | 0.8 | 615 MB | 0.4 s | 0.4 s |
+| Clip path of 20,000 shapes that 1,000 shapes share | 0.8 | 13 MB | under 0.1 s | 0.6 s |
+| 5,000 labels of ten letters, each letter with its place, painted with a gradient | 0.9 | 158 MB | under 0.1 s | 0.9 s |
+| Text of 300 letters, each with its place, painted with a pattern of 1,000 shapes | 0.8 | 171 MB | under 0.1 s | 0.2 s |
+
+### Real files
+
+The count went over 1,962 SVG files of this repository. (`France.svg` is not among them: it is not UTF-8, so `usvg` cannot read it.) The largest is `SierpinskiCarpet.svg`, symbols that use symbols: 77 million units, 0.8 of the limit. The map `MtSaintHelens.svg` has 2.8 million, the map `WorldIso.svg` (2.4 MB) 2.4 million, and the icons of Font Awesome 0.8 million. `Worldcup.svg` of Illustrator holds whole fonts in its style sheet. The content of such `data:` addresses is left out of the count of values, or that file would be refused. The tests load files of drawing programs, maps and an icon sheet.
+
+## Drawing a picture
+
+A picture that is quick to read can take minutes to draw. `resvg` makes a layer for each group with an opacity, a filter, a mask or a clip path, and draws a pattern, a mask or a clip path again for each shape that has it. It has no limit and no way to stop. So the work is counted before it begins, for each size that a page asks for (issue #978, `components/net/svg_drawing.rs`). A page gets at most 5,000 x 5,000 pixels.
+
+**The limit is 40,000,000,000 units.** One unit is about a tenth of a nanosecond in a release build, so that is about four seconds. The count goes through the picture as `resvg` does, without drawing, and stops as soon as it is beyond the limit. Where it cannot know what `resvg` does, it takes the larger number.
+
+| Part | What is counted |
+| --- | --- |
+| Layers | All their pixels, for each group that needs one. A layer can be five times as wide and as high as the picture. |
+| Clip paths, masks | A layer more, and their content, for each element that has them. |
+| Patterns | The pixels of the tile, and its content, for each shape. A very large tile could otherwise ask for more memory than the machine has. |
+| Shapes | Their lines, their rows and columns, the rows that each line crosses, the lines that may cross each other, and the pixels inside. Gradients count their stops too. |
+| Lines | Their outline, which is made for the count, and their dashes. The list of dashes counts once for each shape and again for each contour, and a curve with dashes counts the pieces that it is cut into, at most 2,097,152. Lines of one pixel or less count by their length. |
+| Filters | The pixels of the region for each part and each input, and what the values of a part ask for: the size of a matrix, the radius of `feMorphology`, the octaves of `feTurbulence`. The names of the parts count too. |
+| Images inside | Their pixels, their bytes and the scans of a JPEG, each time they are used. SVG pictures inside count with all their own work. |
+
+**The count is work too.** It makes the outlines and the dashes, and keeps some numbers for each row and column of a shape. So each of these is charged before it is made. A shape with more than 1,000,000 rows or columns is refused: only the tile of a pattern, or a layer inside of many others, can be that large, and a tile that is one pixel wide would otherwise need gigabytes for the count alone.
+
+### What the page shows
+
+A picture beyond the limit is right, only too much work at this size. So it is not broken: `load` fires, the element keeps its size, and the place of the picture stays empty (transparent). The page's console says why, once for each picture. Each size is counted for itself, so the same picture is shown when the page asks for a smaller one that is below the limit.
+
+The other choices were worse. `load` has fired before the size is known, and another size may be fine, so the picture cannot be called broken. A smaller drawing that is stretched would need a second count, and a picture can be too much work at any size.
+
+### How good the count is
+
+Measured on a shared build machine (release build, 24 December 2026), so the times are rough. "Counted" is the units as seconds. The pictures are 1,000 x 1,000 pixels large if nothing else is said, and each case was made to need one kind of work only.
+
+| Case | Counted | Drawn |
+| --- | --- | --- |
+| 200 half-transparent squares over the whole picture | 0.91 | 0.74 |
+| 30 groups with an opacity | 0.40 | 0.25 |
+| 3 squares with a mask, 5,000 x 5,000 pixels | 1.95 | 1.94 |
+| Clip paths in clip paths, twice each, 5 levels | 1.57 | 1.12 |
+| 30 squares with a gradient | 0.31 | 0.29 |
+| 30 squares with a pattern that is not scaled | 2.81 | 0.25 |
+| 20 images of 50 x 50 pixels over the whole picture | 1.00 | 1.00 |
+| A blur, 5,000 x 5,000 pixels | 5.49 | 4.83 |
+| `feConvolveMatrix` of 20 x 20 | 4.47 | 2.82 |
+| `feTurbulence`, 5,000 x 5,000 pixels | 5.49 | 4.40 |
+| 100,000 round dashes on one line | 40.33 | 4.18 |
+
+- **Too little** was counted for few of the 88 cases, and for the worst of them (30,000 lines across one row of pixels) less than half of the time. The weight of two lines that cross was doubled after this measurement for that reason; the cases were not run again.
+- **Too much** is counted for lines that lie on top of each other (up to a thousand times, for 80,000 tiny lines in one place) and for a pattern that is not scaled (about ten times: a scaled one takes that long). No real drawing was found that this refuses.
+- **Counted since then, and not measured yet:** the columns of a shape, the pieces of curves with dashes, long lists of dashes and the names of the parts of a filter. Their weights are estimates.
+- The count itself takes under 1% of the time of the heavy cases, and 0.2 s for the largest file, `SierpinskiCarpet.svg`.
+
+### Real drawings
+
+The 1,890 SVG files of this repository that `usvg` reads were counted and drawn on the same machine at their own size, with 1,000 pixels on the longer side and with 5,000. The limit was 30,000,000,000 units then, and the weight of two lines that cross was the older one. No file was refused at its own size. At 1,000 pixels it was three test files, with a blur and with tiles far larger than the picture, and at 5,000 pixels sixteen, all tests of filters, masks, clip paths and patterns. The slowest that was drawn took 2.9 s.
+
+These are the slowest of the real drawings, in seconds. The first figure is counted, the second drawn:
+
+| File | Own size | 1,000 pixels | 5,000 pixels |
+| --- | --- | --- | --- |
+| `CrawFishGanson.svg` | 0.04 / 0.02 | 0.11 / 0.11 | 2.41 / 2.21 |
+| `SierpinskiCarpet.svg` (symbols that use symbols) | 0.53 / 0.41 | 0.56 / 0.37 | 2.88 / 2.04 |
+| `DropsOnABlade.svg` | 0.14 / 0.17 | 0.09 / 0.09 | 1.91 / 1.87 |
+| `MtSaintHelens.svg` (a map) | 0.16 / 0.08 | 0.25 / 0.15 | 2.29 / 1.72 |
+| `UnderTheSee.svg` | 0.18 / 0.13 | 0.12 / 0.06 | 2.36 / 1.64 |
+| `Worldcup.svg` | 0.06 / 0.04 | 0.06 / 0.03 | 0.31 / 0.27 |
+| `WorldIso.svg` (a map) | 0.07 / 0.05 | 0.02 / 0.01 | 0.06 / 0.08 |
+
+The limit is higher than three seconds so that the largest of these stay well below it. A test counts two maps, a drawing and a sheet of the 935 icons of Font Awesome at 16, 200 and 2,000 pixels, and each has to stay below half of the limit.
