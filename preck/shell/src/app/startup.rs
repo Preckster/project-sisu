@@ -195,6 +195,7 @@ impl App {
             notifications: Notifications::new(),
             new_document: false,
             question_from: Focus::Page,
+            question_shown: None,
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,

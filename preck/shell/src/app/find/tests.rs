@@ -255,6 +255,8 @@ fn the_question_of_a_site_is_in_the_window() {
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,
+                false,
+                Message::CloseMenu,
             ),
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
