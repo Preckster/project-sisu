@@ -676,6 +676,7 @@ impl Preferences {
             layout_css_masking_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
+            layout_prefers_reduced_motion: false,
             layout_style_sharing_cache_enabled: true,
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,

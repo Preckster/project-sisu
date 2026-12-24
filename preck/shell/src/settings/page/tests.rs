@@ -734,5 +734,7 @@ fn a_private_window_has_the_same_setting() {
     let mut p = Page::open(context, Keymap::model(), profile, facts, OpenAt::Menu);
     assert_eq!(p.value(LESS_MOTION), "on");
     p.choose(LESS_MOTION, "off");
-    assert!(!crate::settings::window::asks_less_motion(&p.profile, &p.context));
+    assert!(!crate::settings::window::asks_less_motion(
+        &p.profile, &p.context
+    ));
 }

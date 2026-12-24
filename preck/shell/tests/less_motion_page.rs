@@ -132,20 +132,40 @@ fn every_page_and_frame_is_told_of_less_motion_only_while_the_setting_is_on() {
         true,
     )
     .expect("the engine starts");
-    all_say(&engine, "true true false 20px 0", "started with the setting on");
+    all_say(
+        &engine,
+        "true true false 20px 0",
+        "started with the setting on",
+    );
 
     engine.set_less_motion(false);
-    all_say(&engine, "true false true 10px 1", "turned off, not loaded again");
+    all_say(
+        &engine,
+        "true false true 10px 1",
+        "turned off, not loaded again",
+    );
     engine.set_less_motion(true);
-    all_say(&engine, "true true false 20px 2", "turned on, not loaded again");
+    all_say(
+        &engine,
+        "true true false 20px 2",
+        "turned on, not loaded again",
+    );
     engine.set_less_motion(false);
     all_say(&engine, "true false true 10px 3", "turned off again");
 
     let second = engine.open_tab(address);
     engine.select_tab(second);
-    all_say(&engine, "false false true 10px 0", "a new tab with the setting off");
+    all_say(
+        &engine,
+        "false false true 10px 0",
+        "a new tab with the setting off",
+    );
     engine.set_less_motion(true);
     all_say(&engine, "false true false 20px 1", "the new tab, turned on");
     engine.select_tab(0);
-    all_say(&engine, "true true false 20px 4", "the first tab, turned on behind");
+    all_say(
+        &engine,
+        "true true false 20px 4",
+        "the first tab, turned on behind",
+    );
 }
