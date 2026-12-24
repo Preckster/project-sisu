@@ -384,7 +384,6 @@ pub fn menu_entry<'a, M: Clone + 'a>(
         paint.menu_row(keyboard),
         true,
     )
-    .into()
 }
 
 /// The menu of a row, round its entries.

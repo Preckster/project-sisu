@@ -545,6 +545,24 @@ mod tests {
     }
 
     #[test]
+    fn the_window_stands_still_when_the_system_or_the_person_asks() {
+        let context = context();
+        let mut profile = Profile::new(&context);
+        assert!(!reduces_motion(&profile, &context, false));
+        assert!(reduces_motion(&profile, &context, true));
+        profile
+            .own
+            .insert("accessibility.motion".to_owned(), "reduce".to_owned());
+        assert!(reduces_motion(&profile, &context, false));
+        // The setting that tells web pages does not change the window.
+        let mut profile = Profile::new(&context);
+        profile
+            .own
+            .insert("accessibility.motion_pages".to_owned(), "on".to_owned());
+        assert!(!reduces_motion(&profile, &context, false));
+    }
+
+    #[test]
     fn every_setting_the_window_shows_is_a_thing_of_the_specification() {
         for id in SHOWN {
             let _ = thing(id);
