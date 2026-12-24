@@ -18,7 +18,7 @@ The roadmap replaces SpiderMonkey, Servo's JavaScript engine (C++), with Boa for
 | | Version | Commit |
 | --- | --- | --- |
 | This repository | branch `dev` | `5889985`. Its engine code is Servo's at the baseline `5118b4a`; nothing under `components/` differs. `dev` has since moved to `713e9dc`; the two commits in between change only documents and workflow files. |
-| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0 | pinned in `Cargo.toml:146` and `Cargo.lock` |
+| SpiderMonkey | `mozjs` 0.28.0, `mozjs_sys` 153.8.0-0; since 23 December 2026 0.29.2 and 153.9.0-1 (#921) | pinned in `Cargo.toml` and `Cargo.lock` |
 | Boa | 0.22.0, released 28 August 2026 | tag [`v0.22`](https://github.com/boa-dev/boa/tree/v0.22), `337a366` |
 | Wasmtime | 51.0.1, released 4 December 2026 | tag [`v51.0.1`](https://github.com/bytecodealliance/wasmtime/tree/v51.0.1), `af88975` |
 
