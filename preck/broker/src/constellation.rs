@@ -36,7 +36,7 @@ use servo_constellation_traits::{
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::record::{ProcessRecord, WRITE_WINDOW};
+use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
 use crate::{Refused, canvas};
 
 /// The channel's name in the log.
@@ -158,7 +158,7 @@ fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
     })
 }
 
-/// **Check 44, what a load of a content process holds.** The constellation hands the headers and
+/// **Check 49, what a load of a content process holds.** The constellation hands the headers and
 /// the crash report of a load to the process of the new page, which sends the headers to the
 /// server and shows the report in place of the page. The engine's script writes the type of a
 /// form's body, or of what a `javascript:` address gave, and nothing else; only the constellation
@@ -294,6 +294,65 @@ fn iframe(
     load_data(record, message, &load.load_data)
 }
 
+/// **Check 44, what the tab shows now**, for the messages that change what a tab shows, open a
+/// window for it or show something with it: whether the tab shows the page that one is sent for,
+/// and how much is needed for it to go on. `None` for every other message.
+///
+/// * `LoadUrl` of a page at the top: the window is asked about it, and shows an address that it
+///   cannot open, before the constellation finds that the page is not shown and drops the load. A
+///   frame's load goes into the frame, wherever that is, and the window lets it be.
+/// * `CreateAuxiliaryWebView`: the window is asked to open one for the tab.
+/// * `TraverseHistory` moves the tab. **A page that was just left may**: `history.back()` twice in a
+///   row sends the second before the page can hear that the first took it away.
+/// * `MediaSessionEvent`: what plays in the tab. **A page that was just left may**: its media are
+///   paused when it is left, and the window would show them playing for good.
+/// * `ForwardKeyboardScroll` and `FocusRemoteBrowsingContext` scroll another page and move the
+///   focus into it. That page may be the one that took the sender's place, so the **sender** is
+///   asked about: the constellation hands both on without looking at it.
+fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown, Shown)> {
+    use ScriptToConstellationMessage as M;
+    let (webview, pipeline, content) = message;
+    match content {
+        M::LoadUrl(..) if record.was_made_as_frame(*pipeline) == Some(false) => {
+            Some((record.shown_page(*pipeline, *webview), Shown::Now))
+        },
+        M::CreateAuxiliaryWebView(request) => Some((
+            record.shown_page(request.opener_pipeline_id, request.opener_webview_id),
+            Shown::Now,
+        )),
+        M::TraverseHistory(request) => Some((record.shown_in(request.webview_id), Shown::Lately)),
+        M::MediaSessionEvent(named, _) => {
+            Some((record.shown_page(*named, *webview), Shown::Lately))
+        },
+        M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
+            Some((record.shown_page(*pipeline, *webview), Shown::Now))
+        },
+        _ => None,
+    }
+}
+
+/// Whether `message`, which [`check`] let by, comes too late to be passed on (check 44): it is
+/// dropped, answered and not counted.
+fn too_late(record: &ProcessRecord, message: &Message) -> bool {
+    shown_and_needed(record, message).is_some_and(|(shown, needed)| shown < needed)
+}
+
+/// Whether the process that `record` stands for may send `message`: checks 13 to 16
+/// ([`check_what_it_names`]) and check 44 ([`shown_and_needed`]).
+pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
+    check_what_it_names(record, message)?;
+    if let Some((Shown::No, _)) = shown_and_needed(record, message) {
+        return Err(Refused::new(
+            variant_name(&message.2),
+            format!(
+                "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
+                message.1, message.0
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -305,7 +364,7 @@ fn iframe(
 ///   network's answer to its navigation named (F10).
 ///
 /// What the message names of another page is [`named`], and the constellation's to check.
-pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
+fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     use ScriptToConstellationMessage as M;
     let (webview, pipeline, content) = message;
     let (webview, pipeline) = (*webview, *pipeline);
@@ -983,6 +1042,10 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
     use ScriptToConstellationMessage as M;
     about_a_page_of_another_process(record, &mut message);
     match check(record, &message) {
+        Ok(()) if too_late(record, &message) => {
+            answer_refusal(message.2);
+            None
+        },
         Ok(()) => {
             the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.
