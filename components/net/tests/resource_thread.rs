@@ -20,6 +20,7 @@ use net::resource_thread::new_core_resource_thread;
 use net::test::parse_hostsfile;
 use net::test_util::{make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
 use net_traits::{FetchChannels, FetchResponseMsg};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
@@ -324,7 +325,8 @@ fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
             .send(CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID))
             .unwrap()
     };
-    let mut request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+    let request_url = UrlWithBlobClaim::new(url.clone(), None);
+    let mut request = RequestBuilder::new(None, request_url, Referrer::NoReferrer)
         .method(Method::GET)
         .origin(url.clone().origin())
         .pipeline_id(Some(TEST_PIPELINE_ID))
