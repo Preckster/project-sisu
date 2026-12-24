@@ -509,6 +509,10 @@ enum Message {
     Scale(f32),
     /// The window was given this width, in logical pixels.
     Width(f32, f32),
+    /// Whether the window is minimised (issue #990).
+    Minimised(bool),
+    /// The window has lost the keyboard: it may have been minimised.
+    WindowUnfocused,
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -887,6 +891,14 @@ impl App {
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
+    }
+
+    /// Hides the page while the window is minimised, and shows it when it comes back.
+    fn set_minimised(&self, minimised: bool) -> Task<Message> {
+        if let Some(engine) = &self.engine {
+            engine.set_minimised(minimised);
+        }
+        Task::none()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -1270,7 +1282,24 @@ impl App {
                 }
                 Task::none()
             },
+            // Windows reports a minimised window as one of no size (issue #990). The size from
+            // before stays, for the window and for the page.
+            Message::Width(width, height) if width <= 0.0 || height <= 0.0 => {
+                self.set_minimised(true)
+            },
+            Message::Minimised(minimised) => self.set_minimised(minimised),
+            // Linux says nothing of the size: the window is asked when it loses the keyboard.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
+            Message::WindowUnfocused => self.window_task(|id| {
+                window::is_minimized(id).then(|minimised| match minimised {
+                    Some(minimised) => Task::done(Message::Minimised(minimised)),
+                    None => Task::none(),
+                })
+            }),
             Message::Width(width, height) => {
+                let _ = self.set_minimised(false);
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 self.window_height = height;

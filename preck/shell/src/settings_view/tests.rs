@@ -76,7 +76,7 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
     let mut page: Element<'_, Act> = column(cards_of(paint, items, widgets, |act| act, None))
         .width(Fill)
         .into();
-    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
     let mut tree = Tree::new(&page);
     let limits = layout::Limits::new(Size::ZERO, Size::new(WIDTH, HEIGHT));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -280,7 +280,7 @@ fn put_back_places_of(id: &str, width: f32, at: Option<Point>) -> (Vec<Act>, [Re
     let mut page: Element<'_, Act> = column(cards_of(paint, &items, widgets, |act| act, None))
         .width(Fill)
         .into();
-    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
     let mut tree = Tree::new(&page);
     let limits = layout::Limits::new(Size::ZERO, Size::new(width, HEIGHT));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);

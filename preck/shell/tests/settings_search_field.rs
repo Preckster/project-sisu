@@ -29,7 +29,7 @@ fn paint() -> Paint {
 }
 
 fn laid<M>(widget: &mut Element<'_, M>, width: f32) -> (Renderer, Tree, Node) {
-    let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let renderer = preck_shell::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let mut tree = Tree::new(&*widget);
     let limits = Limits::new(Size::ZERO, Size::new(width, 1000.0));
     let node = widget.as_widget_mut().layout(&mut tree, &renderer, &limits);

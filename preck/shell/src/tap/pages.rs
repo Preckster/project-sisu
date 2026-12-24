@@ -68,7 +68,7 @@ struct Window<'a> {
 
 impl<'a> Window<'a> {
     fn new(mut page: View<'a>, size: Size) -> Window<'a> {
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&page);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
