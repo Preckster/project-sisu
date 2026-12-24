@@ -156,7 +156,7 @@ fn after_a_click_history_has_a_ring_on_its_field_only() {
     let row = |page: &history_page::Page, wanted: fn(&history_page::Stop) -> bool| {
         page.stops()
             .into_iter()
-            .find(|stop| wanted(stop))
+            .find(&wanted)
             .expect("a row")
     };
     let mut menu = page.clone();
