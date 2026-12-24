@@ -155,9 +155,7 @@ impl resvg::usvg::FontResolver for SvgFontResolver {
             let mut database = self.database.lock();
             database.push(data_and_index.clone());
             let font_key = FontKey((database.len() - 1) as u64);
-            self.font_cache
-                .lock()
-                .insert(font.clone(), font_key);
+            self.font_cache.lock().insert(font.clone(), font_key);
             return Some(font_key);
         }
 
@@ -170,11 +168,7 @@ impl resvg::usvg::FontResolver for SvgFontResolver {
         font: &Font,
         used: &[resvg::usvg::FontKey],
     ) -> Option<resvg::usvg::FontKey> {
-        if let Some(key_set) = self
-            .fallback_cache
-            .lock()
-            .get(&(character, font.clone()))
-        {
+        if let Some(key_set) = self.fallback_cache.lock().get(&(character, font.clone())) {
             let used_hashset = FxHashSet::from_iter(used.iter().cloned());
             if let Some(valid_key) = key_set.difference(&used_hashset).next() {
                 return Some(*valid_key);

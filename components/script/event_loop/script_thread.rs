@@ -5082,15 +5082,19 @@ impl ScriptThread {
         }
     }
 
+    /// The person asked to stop the page: what `window.stop()` does.
+    /// <https://html.spec.whatwg.org/multipage/#nav-stop>
+    fn handle_stop(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+            return;
+        };
+        window.stop_loading(cx);
+        window.send_to_constellation(ScriptToConstellationMessage::Stopped);
+    }
+
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.Location(cx).reload_without_origin_check(cx, &window);
-        }
-    }
-
-    fn handle_stop(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
-        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
-            window.stop_loading(cx);
         }
     }
 

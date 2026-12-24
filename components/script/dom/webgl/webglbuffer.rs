@@ -168,11 +168,7 @@ impl WebGLBuffer {
     }
 
     pub(crate) fn buffer_data(&self, target: u32, data: &[u8], usage: u32) -> WebGLResult<()> {
-        self.buffer_data_with(
-            target,
-            GenericSharedMemory::from_bytes(data),
-            usage,
-        )
+        self.buffer_data_with(target, GenericSharedMemory::from_bytes(data), usage)
     }
 
     pub(crate) fn buffer_data_zeroed(
@@ -181,11 +177,7 @@ impl WebGLBuffer {
         size: usize,
         usage: u32,
     ) -> WebGLResult<()> {
-        self.buffer_data_with(
-            target,
-            GenericSharedMemory::from_byte(0, size),
-            usage,
-        )
+        self.buffer_data_with(target, GenericSharedMemory::from_byte(0, size), usage)
     }
 
     fn buffer_data_with(

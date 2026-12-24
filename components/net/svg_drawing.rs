@@ -955,7 +955,8 @@ impl Work {
                         &transfer.alpha,
                     ] {
                         match function {
-                            TransferFunction::Table(values) | TransferFunction::Discrete(values) => {
+                            TransferFunction::Table(values) |
+                            TransferFunction::Discrete(values) => {
                                 self.take(values.len() as u64, TABLE_VALUE)?
                             },
                             TransferFunction::Gamma { .. } => self.take(1, GAMMA)?,

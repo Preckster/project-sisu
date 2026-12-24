@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
@@ -22,6 +23,7 @@ use paint_api::viewport_description::{
 use paint_api::{PipelineExitSource, SendableFrameTree, WebViewTrait};
 use rustc_hash::FxHashMap;
 use servo_base::id::{PipelineId, WebViewId};
+use servo_config::pref;
 use servo_constellation_traits::{
     EmbedderToConstellationMessage, ScrollStateUpdate, WindowSizeType,
 };
@@ -40,6 +42,7 @@ use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
 use crate::refresh_driver::BaseRefreshDriver;
+use crate::scroll_glide::{GlideRefreshDriverObserver, ScrollGlides};
 use crate::touch::{
     MoveDispatch, PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking,
     TouchMoveAllowed, TouchSequenceState,
@@ -64,6 +67,8 @@ pub(crate) enum ScrollZoomEvent {
     /// A scroll event that scrolls the scroll node at the given location by the
     /// given amount.
     Scroll(ScrollEvent),
+    /// A step of a wheel, which the scroll node at the given location glides to.
+    Glide(ScrollEvent),
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +110,10 @@ pub(crate) struct WebViewRenderer {
     /// but are waiting for processing. When they are handled by script, they may trigger
     /// scroll events depending on whether `preventDefault()` was called on the event.
     pending_wheel_events: FxHashMap<InputEventId, WheelEvent>,
+    /// The scroll nodes that are on their way after a step of a wheel.
+    scroll_glides: ScrollGlides,
+    /// Whether the [`BaseRefreshDriver`] has an observer that moves them on.
+    observing_scroll_glides: bool,
     /// Touch input state machine
     touch_handler: TouchHandler,
     /// "Desktop-style" zoom that resizes the viewport to fit the window.
@@ -164,6 +173,8 @@ impl WebViewRenderer {
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
+            scroll_glides: Default::default(),
+            observing_scroll_glides: false,
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
@@ -560,6 +571,8 @@ impl WebViewRenderer {
         let point = event
             .point
             .as_device_point(self.device_pixels_per_page_pixel());
+        // A finger on the page holds it where it is.
+        self.scroll_glides.clear();
         self.touch_handler.on_touch_down(event.touch_id, point);
         self.send_touch_event(render_api, event, id)
     }
@@ -819,15 +832,15 @@ impl WebViewRenderer {
     /// Process pending scroll events for this [`WebViewRenderer`]. Returns a tuple containing:
     ///
     ///  - A boolean that is true if a zoom occurred.
-    ///  - An optional [`ScrollResult`] if a scroll occurred.
+    ///  - A [`ScrollResult`] for each scroll node that moved.
     ///
     /// It is up to the caller to ensure that these events update the rendering appropriately.
     pub(crate) fn process_pending_scroll_and_pinch_zoom_events(
         &mut self,
         render_api: &RenderApi,
-    ) -> (PinchZoomResult, Option<ScrollResult>) {
+    ) -> (PinchZoomResult, Vec<ScrollResult>) {
         if self.pending_scroll_zoom_events.is_empty() {
-            return (PinchZoomResult::DidNotPinchZoom, None);
+            return (PinchZoomResult::DidNotPinchZoom, Vec::new());
         }
 
         // Batch up all scroll events and changes to pinch zoom into a single change, or
@@ -835,6 +848,7 @@ impl WebViewRenderer {
         let mut combined_scroll_event: Option<ScrollEvent> = None;
         let mut new_pinch_zoom = self.pinch_zoom;
         let device_pixels_per_page_pixel = self.device_pixels_per_page_pixel();
+        let mut glide_steps = Vec::new();
 
         for scroll_event in self.pending_scroll_zoom_events.drain(..) {
             match scroll_event {
@@ -844,6 +858,7 @@ impl WebViewRenderer {
                         .clamp_zoom(self.pinch_zoom.zoom_factor().0 * magnification);
                     new_pinch_zoom.set_zoom(new_factor, center);
                 },
+                ScrollZoomEvent::Glide(step) => glide_steps.push(step),
                 ScrollZoomEvent::Scroll(scroll_event_info) => {
                     let combined_event = match combined_scroll_event.as_mut() {
                         None => {
@@ -862,14 +877,12 @@ impl WebViewRenderer {
                             combined_event.scroll = Scroll::Delta((old_delta + new_delta).into());
                         },
                         (Scroll::Start, _) | (Scroll::End, _) => {
-                            // Once we see Start or End, we shouldn't process any more events.
-                            break;
+                            // Once we see Start or End, we shouldn't process any more scrolls.
                         },
                         (_, Scroll::Start) | (_, Scroll::End) => {
                             // If this is an event which is scrolling to the start or end of the page,
-                            // disregard other pending events and exit the loop.
+                            // disregard other pending scrolls.
                             *combined_event = scroll_event_info;
-                            break;
                         },
                     }
                 },
@@ -884,6 +897,11 @@ impl WebViewRenderer {
                 &mut combined_scroll_event.scroll,
                 self.device_pixels_per_page_pixel(),
             )
+        }
+
+        // What scrolls at once takes the page over from a glide.
+        if combined_scroll_event.is_some() {
+            self.scroll_glides.clear();
         }
 
         let scroll_result = combined_scroll_event.and_then(|combined_event| {
@@ -913,7 +931,121 @@ impl WebViewRenderer {
             self.webview.notify_viewport_updated();
         }
 
-        (pinch_zoom_result, scroll_result)
+        let mut scroll_results: Vec<_> = scroll_result.into_iter().collect();
+        if !glide_steps.is_empty() {
+            let now = Instant::now();
+            for step in glide_steps {
+                self.start_glide(render_api, step, now);
+            }
+            // The first picture moves already.
+            scroll_results.extend(self.advance_scroll_glides(now));
+            self.observe_scroll_glides();
+        }
+
+        (pinch_zoom_result, scroll_results)
+    }
+
+    /// Send the scroll node that a step of a wheel at this point moves on its way. The node is
+    /// chosen as if the glides that are on their way had arrived, so that a step at the end of
+    /// an inner area passes on to the page, as it does without gliding.
+    fn start_glide(&mut self, render_api: &RenderApi, step: ScrollEvent, now: Instant) {
+        let Scroll::Delta(delta) = step.scroll else {
+            return;
+        };
+        let scale = self.device_pixels_per_page_pixel();
+        let delta: LayoutVector2D = (delta.as_device_vector(scale) / scale).cast_unit();
+        self.scroll_glides.turn_back(delta);
+
+        let mut previous_pipeline_id = None;
+        for hit_test_result in self.hit_test(render_api, step.point) {
+            let pipeline_id = hit_test_result.pipeline_id;
+            if previous_pipeline_id.replace(pipeline_id) == Some(pipeline_id) {
+                continue;
+            }
+            let Some(details) = self.pipelines.get(&pipeline_id) else {
+                return;
+            };
+            let target = details.scroll_tree.scroll_target(
+                hit_test_result.external_scroll_id,
+                delta,
+                step.scroll_type,
+                |node| self.scroll_glides.destination(pipeline_id, node),
+            );
+            if let Some((node, destination)) = target &&
+                let Some(offset) = details.scroll_tree.scroll_offset(node)
+            {
+                self.scroll_glides
+                    .go_to(pipeline_id, node, offset, destination, now);
+                return;
+            }
+        }
+    }
+
+    /// Move the scroll nodes that are on their way to where they are at `now`.
+    pub(crate) fn advance_scroll_glides(&mut self, now: Instant) -> Vec<ScrollResult> {
+        let pipelines = &mut self.pipelines;
+        let mut scroll_results = Vec::new();
+        self.scroll_glides
+            .advance(now, |pipeline_id, node, change| {
+                let Some(details) = pipelines.get_mut(&pipeline_id) else {
+                    return false;
+                };
+                let Some(offset) = details.scroll_tree.scroll_offset(node).and_then(|offset| {
+                    details
+                        .scroll_tree
+                        .set_scroll_offset_for_node_with_external_scroll_id(
+                            node,
+                            change.applied_to(offset),
+                            ScrollType::InputEvents,
+                        )
+                }) else {
+                    return false;
+                };
+                scroll_results.push(ScrollResult {
+                    hit_test_result: PaintHitTestResult {
+                        pipeline_id,
+                        point_in_viewport: Default::default(),
+                        external_scroll_id: node,
+                    },
+                    external_scroll_id: node,
+                    offset,
+                });
+                true
+            });
+        for scroll_result in &scroll_results {
+            self.send_scroll_positions_to_layout_for_pipeline(
+                scroll_result.hit_test_result.pipeline_id,
+                scroll_result.external_scroll_id,
+            );
+        }
+        scroll_results
+    }
+
+    fn observe_scroll_glides(&mut self) {
+        if self.observing_scroll_glides || self.scroll_glides.is_empty() {
+            return;
+        }
+        self.observing_scroll_glides = true;
+        self.refresh_driver
+            .add_observer(Rc::new(GlideRefreshDriverObserver {
+                webview_id: self.id,
+            }));
+    }
+
+    /// Whether to go on moving glides at the next frame. Asked by the observer of the
+    /// [`BaseRefreshDriver`], which is removed when the answer is no.
+    pub(crate) fn keep_observing_scroll_glides(&mut self) -> bool {
+        self.observing_scroll_glides = !self.scroll_glides.is_empty();
+        self.observing_scroll_glides
+    }
+
+    pub(crate) fn scroll_glides_running(&self) -> bool {
+        !self.scroll_glides.is_empty()
+    }
+
+    /// Script put this node somewhere: it stays there.
+    pub(crate) fn cancel_scroll_glide(&mut self, pipeline_id: PipelineId, node: ExternalScrollId) {
+        self.scroll_glides.cancel(pipeline_id, node);
     }
 
     /// Perform a hit test at the given [`DevicePoint`] and apply the [`Scroll`]
@@ -986,6 +1118,7 @@ impl WebViewRenderer {
         &mut self,
         delta: LayoutVector2D,
     ) -> (PinchZoomResult, Vec<ScrollResult>) {
+        self.scroll_glides.clear();
         let device_pixels_per_page_pixel = self.device_pixels_per_page_pixel();
         let delta_in_device_pixels = delta.cast_unit() * device_pixels_per_page_pixel;
         let remaining = self.pinch_zoom.pan_with_device_scroll(
@@ -1222,7 +1355,25 @@ impl WebViewRenderer {
             // A scroll delta for a wheel event is the inverse of the wheel delta.
             let scroll_delta =
                 DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
-            self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
+            let scroll = Scroll::Delta(scroll_delta.into());
+            // With less motion the page jumps. So does a page that is zoomed in with two
+            // fingers, where a scroll first moves what of it is looked at.
+            if wheel_event.glide &&
+                !pref!(layout_prefers_reduced_motion) &&
+                self.pinch_zoom.zoom_factor().0 == 1.0
+            {
+                let point = wheel_event
+                    .point
+                    .as_device_point(self.device_pixels_per_page_pixel());
+                self.pending_scroll_zoom_events
+                    .push(ScrollZoomEvent::Glide(ScrollEvent {
+                        scroll,
+                        point,
+                        scroll_type: ScrollType::InputEvents,
+                    }));
+            } else {
+                self.notify_scroll_event(scroll, wheel_event.point);
+            }
         }
     }
 

@@ -18,6 +18,7 @@ use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
     HistoryTraversalSource, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
+use servo_url::ServoUrl;
 
 use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
 use crate::constellation::BrowsingContextGroup;
@@ -50,6 +51,9 @@ pub(crate) struct ConstellationWebView {
     /// document is active. Between starting the load and it activating,
     /// we store a `SessionHistoryChange` object for the navigation in progress.
     pub pending_changes: Vec<SessionHistoryChange>,
+
+    /// The address of the pending top-level page that the embedder was last told of.
+    pub reported_pending_load: Option<ServoUrl>,
 
     /// The [`BrowsingContextGroup`] associated with this [`ConstellationWebView`]. Every
     /// `WebView` has a single [`BrowsingContextGroup`], but that group may be shared amongst
@@ -130,6 +134,7 @@ impl ConstellationWebView {
             active_top_level_pipeline_id: None,
             active_top_level_pipeline_epoch: Epoch::default(),
             pending_changes: Default::default(),
+            reported_pending_load: None,
             browsing_context_group,
             focused_browsing_context_id,
             hovered_browsing_context_id: None,
@@ -453,10 +458,6 @@ impl ConstellationWebView {
                 change.browsing_context_id == browsing_context_id
             })
             .collect()
-    }
-
-    pub(crate) fn remove_all_pending_changes(&mut self) -> Vec<SessionHistoryChange> {
-        std::mem::take(&mut self.pending_changes)
     }
 
     #[servo_tracing::instrument(skip_all)]
