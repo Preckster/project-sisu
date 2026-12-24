@@ -46,14 +46,41 @@ An error of the thread is not known to the script at once. `getError` asks for i
 
 ## The cost
 
-Not measured yet.
+Milliseconds for 10,000 draws in one frame, until a read of a pixel says that all is drawn: the median of 7 rounds, with the lowest and the highest. Release builds without the change and with it took turns, with Mesa's software renderer and triangles that cover no pixel, so that the time is that of the calls. Other work ran on the machine, so the numbers are only for comparing.
+
+| Case | Without the change | With it |
+| --- | --- | --- |
+| `drawArrays`, 3 vertices | 14.1 (10.6 to 17.7) | 11.3 (9.5 to 13.8) |
+| `drawElements`, the same 3 indices | 8.4 (5.9 to 13.0) | 6.3 (4.7 to 7.6) |
+| `drawElements`, 3 other indices each time | 7.0 (5.9 to 9.1) | 6.5 (4.5 to 7.8) |
+| `drawElements`, two uniform blocks | 8.7 (6.3 to 32.6) | 5.8 (4.8 to 8.6) |
+| `useProgram`, `vertexAttribPointer` and `drawElements` | 10.8 (7.2 to 12.6) | 12.5 (10.5 to 13.9) |
+| Only 1,000 draws: an index changed, then 60,000 indices | 359 (333 to 475) | 657 (592 to 825) |
+
+* **Ordinary draws:** the ranges of the two builds overlap in the first five cases. Only the one with `useProgram` and `vertexAttribPointer` has a higher median with the change, by 1.7 ms for 10,000 draws; that may be a small cost or the other work on the machine.
+* **The worst case costs time:** when the index buffer changes before every draw, all indices of the draw are read again. That is about 0.3 ms for 60,000 indices, and the draw takes 1.8 times as long. Without a change of the buffer the highest index is remembered.
+* **The case with uniform blocks** gave `INVALID_OPERATION` without the change, wrongly, because a range whose offset is not below its size was refused. It was drawn all the same, so its time can be compared.
 
 ## Tests
 
 The rules of the thread are tested in `components/webgl/webgl_thread.rs` (on Mesa's software renderer, Linux) and `components/webgl/draws.rs`; what a page sees, in `components/servo/tests/webgl.rs`.
 
-The list of what was taken out is not here yet.
+The page test of the matrix found an older fault, mended here: in WebGL 2 the check of the attributes' types knew no matrix, so every draw with one gave `INVALID_OPERATION`, although it was drawn.
+
+Each of these was taken out or changed once, and a test failed:
+
+* **In the script (16):** a uniform buffer that is missing or too short, the size and the offset of its range, `uniformBlockBinding`, the question before `drawArrays` and before `drawArraysInstanced`; a range of size 0, a negative offset, the multiple of 4 and the binding while transform feedback is active; the columns of a matrix and the instances; the question to the thread for its error, and which error is told first; a program whose link failed.
+* **In the thread, uniform blocks and programs:** a block without a buffer or with too short a one, the size and the offset of a range, what GL refuses (alignment, size, a negative offset, a binding that it does not have), an offset or a size longer than 32 bits, `UniformBlockBinding`, a link that failed, a link of a program that is not in use, a program that GL does not take.
+* **In the thread, vertices and indices:** too few vertices, the last vertex of a buffer, packed types, the columns of a matrix, the instances of a divisor, an attribute that the program does not read, one without a buffer, `BindVertexArray`; the restart index in WebGL 2 and in WebGL 1, an index that is not on a multiple of its size, `MAX_ELEMENT_INDEX`, and each of the four places in the thread that ask before a draw.
+* **In the thread, what it remembers:** the ranges after `BufferData` and `BufferSubData`, how many there are, `CopyBufferSubData`, a write outside of the buffer, a `BufferData` that GL refused, indices and other data in one buffer (bound or copied), a target that WebGL does not have, the number of a buffer, and that a refusal is told once.
 
 ## Conformance tests
 
-Not compared yet.
+Compared with the change and without it: 14 folders of the conformance tests, for WebGL 1 (`attribs`, `buffers`, `extensions`, `misc`, `programs`, `rendering`) and WebGL 2 (the same without `extensions`, and `transform_feedback`, `uniforms`, `vertex_arrays`). They hold 255 pages with 28,529 results; 5 of the pages are skipped, before and after.
+
+**Nothing is lost, and 11 results that failed pass now:**
+
+* `angle-instanced-arrays-out-of-bounds.html`: 7, a draw with instances that are not in the buffer
+* `large-uniform-buffers.html`: 1
+* `switching-objects.html` (transform feedback): 1
+* `program-handling.html` and `program-test.html`: 1 each
