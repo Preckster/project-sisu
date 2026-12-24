@@ -510,6 +510,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
         ),
         named(
             "web-storage",
+            "EndPrivateSession",
+            Message::Web(WebStorageThreadMsg::EndPrivateSession),
+        ),
+        named(
+            "web-storage",
             "CollectMemoryReport",
             Message::Web(WebStorageThreadMsg::CollectMemoryReport(reports())),
         ),
@@ -517,6 +522,11 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             "indexed-db",
             "Exit",
             Message::IndexedDb(IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender()))),
+        ),
+        named(
+            "indexed-db",
+            "EndPrivateSession",
+            Message::IndexedDb(IndexedDBThreadMsg::EndPrivateSession),
         ),
         named(
             "indexed-db",
@@ -537,9 +547,19 @@ fn storage_arms_of_the_first_process() -> Vec<Arm> {
             Message::Client(ClientStorageThreadMessage::Exit(sender())),
         ),
         named(
+            "client-storage",
+            "EndPrivateSession",
+            Message::Client(ClientStorageThreadMessage::EndPrivateSession),
+        ),
+        named(
             "cache-storage",
             "Exit",
             Message::Cache(CacheStorageThreadMessage::Exit(sender())),
+        ),
+        named(
+            "cache-storage",
+            "EndPrivateSession",
+            Message::Cache(CacheStorageThreadMessage::EndPrivateSession),
         ),
     ]
 }
@@ -600,6 +620,11 @@ fn network_arms_of_the_first_process() -> Vec<(&'static str, CoreResourceMsg)> {
         (
             "CollectMemoryReport",
             CoreResourceMsg::CollectMemoryReport(reports()),
+        ),
+        ("EndPrivateSession", CoreResourceMsg::EndPrivateSession),
+        (
+            "RetirePrivateSession",
+            CoreResourceMsg::RetirePrivateSession,
         ),
         (
             "Exit",
@@ -684,8 +709,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     record.grant_bottle(41);
 
     let storage = storage_arms_of_the_first_process();
-    // 4 of web storage, 2 of IndexedDB, 2 of client storage, 1 of the Cache API.
-    assert_eq!(storage.len(), 4 + 2 + 2 + 1);
+    // 5 of web storage, 3 of IndexedDB, 3 of client storage, 2 of the Cache API.
+    assert_eq!(storage.len(), 5 + 3 + 3 + 2);
     for (name, message) in &storage {
         let refused = message
             .check(&record)
@@ -700,8 +725,8 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
     }
 
     let network = network_arms_of_the_first_process();
-    // 15 of the 36 messages of the network.
-    assert_eq!(network.len(), 15);
+    // 17 of the 38 messages of the network.
+    assert_eq!(network.len(), 17);
     for (name, message) in &network {
         let refused = resource::check(&record, message)
             .expect_err(&format!("network::{name} must be refused"));
