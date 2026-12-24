@@ -349,21 +349,15 @@ jobs:
       # content runs in content processes by default (issue #85,
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind.
-      - name: Headless smoke test (preck-headless smoke)
+      # `--sandbox` is the same test with the test lockdown of issue #92 on: a content process
+      # that opens a file or makes a socket gets an error (docs/design/process-lockdown-linux.md).
+      # Fonts reach it through the first process (issue #93), so every page must render as without.
+      # `--single-process` is the same test with every page in the servoshell process. The three
+      # runs are side by side (issue #592); each one's output is printed as one block.
+      - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke
-
-      # The same test with the test lockdown of issue #92 on: a content process that opens a
-      # file or makes a socket gets an error (docs/design/process-lockdown-linux.md). Fonts reach
-      # it through the first process (issue #93), so every page must render as without.
-      - name: Headless smoke test, test lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --sandbox
-
-      # The same test with every page in the servoshell process.
-      - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --single-process
+        timeout-minutes: 25
+        run: python3 etc/ci/smoke_runs.py target/debug/preck-headless default sandbox single-process
 
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
