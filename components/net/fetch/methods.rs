@@ -171,7 +171,7 @@ fn give_up_after_the_limit(listeners: Vec<Arc<CancellationListener>>) {
     spawn_task(async move {
         tokio::time::sleep(limit).await;
         for listener in listeners {
-            listener.give_up();
+            listener.cancel();
         }
     });
 }
@@ -203,9 +203,6 @@ pub type BackpressureListener = watch::Receiver<u64>;
 pub struct CancellationListener {
     cancelled: AtomicBool,
     notify: Arc<Notify>,
-    /// Set for a request that must not go on at all any more, also not by waiting for the
-    /// server: see [`CancellationListener::given_up`].
-    given_up: watch::Sender<bool>,
 }
 
 impl CancellationListener {
@@ -229,23 +226,6 @@ impl CancellationListener {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.notify.notify_waiters();
-    }
-
-    /// Cancel, and end whatever waits for the server.
-    pub(crate) fn give_up(&self) {
-        self.cancel();
-        self.given_up.send_replace(true);
-    }
-
-    /// Completes once the request was given up. An ordinary [`cancel`](Self::cancel) does not
-    /// complete it.
-    pub(crate) async fn given_up(&self) {
-        // The sender is ours, so the channel cannot close while we wait.
-        let _ = self
-            .given_up
-            .subscribe()
-            .wait_for(|given_up| *given_up)
-            .await;
     }
 }
 

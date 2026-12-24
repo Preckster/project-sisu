@@ -845,12 +845,7 @@ async fn obtain_response(
 
     #[cfg(feature = "tracing")]
     let client_future = client_future.instrument(trace_span!("HyperRequest"));
-    // A `keepalive` request whose time without its page is over is dropped here, which closes
-    // its connection, also while the server says nothing.
-    let result = tokio::select! {
-        result = client_future => result,
-        _ = context.cancellation_listener.given_up() => return Err(NetworkError::LoadCancelled),
-    };
+    let result = client_future.await;
 
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
     // is not built.
@@ -2630,9 +2625,16 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
-    let listener = cancellation_listener.clone();
-    let reading = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
+    let _ = async move {
+        // A server that sends nothing for now gives no chunk after which the flag would be seen,
+        // so wait for the cancellation too.
+        let mut cancelled = std::pin::pin!(cancellation_listener.clone().cancellation_notified());
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                chunk = body_stream.try_next() => Some(chunk?),
+            };
             if cancellation_listener.cancelled() {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
@@ -2641,6 +2643,7 @@ async fn handle_response_stream(
                     "Fetch aborted",
                 ));
             }
+            let Some(Some(chunk)) = next else { break };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
@@ -2648,7 +2651,9 @@ async fn handle_response_stream(
 
             if let ResponseBody::Receiving(ref mut body) = *response_body2.lock() {
                 body.extend_from_slice(&chunk);
-                let guard = backpressure_state.as_mut().and_then(|s| s.guard.take());
+                let guard = backpressure_state
+                    .as_mut()
+                    .and_then(|s| s.guard.take());
                 let _ = done_sender2.send(Data::Payload(chunk, guard));
             }
 
@@ -2695,81 +2700,69 @@ async fn handle_response_stream(
             }
         }
         Ok(())
-    };
-    let result = tokio::select! {
-        result = reading => result,
-        // The server may send nothing more for a long time: do not wait for the next chunk.
-        _ = listener.given_up() => {
+    }.await.map(|_| {
+        debug!("successfully finished response for {:?}", url);
+        let mut body = response_body.lock();
+        let mut completed_body = match *body {
+            ResponseBody::Receiving(ref mut body) => std::mem::take(body),
+            _ => vec![],
+        };
+        // This allocation may be retained by the http-cache.
+        completed_body.shrink_to_fit();
+        // If devtools is disabled avoid cloning, since the result would
+        // be unused anyway.
+        #[cfg(feature = "devtools")]
+        let devtools_response_body = if devtools_context.devtools_chan.is_some() {
+            let (data, truncated, content_size) = body_for_devtools(&completed_body);
+            Some(DevtoolsHttpResponseBody {
+                data: data.into(),
+                truncated,
+                content_size,
+            })
+        } else {
+            None
+        };
+        *body = ResponseBody::Done(completed_body);
+        #[cfg(feature = "devtools")]
+        send_response_values_to_devtools(
+            Some(devtools_context.headers),
+            devtools_context.status,
+            devtools_response_body,
+            CacheState::None,
+            &devtools_context.request,
+            devtools_context.devtools_chan,
+        );
+        timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
+        let _ = done_sender.send(Data::Done);
+    }).map_err(|error| {
+        // What a change of the proxy configuration cut off is not the whole answer: it fails,
+        // and the cache does not keep it.
+        if gate.is_some_and(|gate| gate.is_closed()) {
+            aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
-            let _ = done_sender.send(Data::Cancelled);
-            Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Fetch given up"))
-        },
-    };
-    let _ = result
-        .map(|_| {
-            debug!("successfully finished response for {:?}", url);
-            let mut body = response_body.lock();
-            let mut completed_body = match *body {
-                ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-                _ => vec![],
-            };
-            // This allocation may be retained by the http-cache.
-            completed_body.shrink_to_fit();
-            // If devtools is disabled avoid cloning, since the result would
-            // be unused anyway.
-            #[cfg(feature = "devtools")]
-            let devtools_response_body = if devtools_context.devtools_chan.is_some() {
-                let (data, truncated, content_size) = body_for_devtools(&completed_body);
-                Some(DevtoolsHttpResponseBody {
-                    data: data.into(),
-                    truncated,
-                    content_size,
-                })
-            } else {
-                None
-            };
-            *body = ResponseBody::Done(completed_body);
-            #[cfg(feature = "devtools")]
-            send_response_values_to_devtools(
-                Some(devtools_context.headers),
-                devtools_context.status,
-                devtools_response_body,
-                CacheState::None,
-                &devtools_context.request,
-                devtools_context.devtools_chan,
-            );
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-            let _ = done_sender.send(Data::Done);
-        })
-        .map_err(|error| {
-            // What a change of the proxy configuration cut off is not the whole answer: it fails,
-            // and the cache does not keep it.
-            if gate.is_some_and(|gate| gate.is_closed()) {
-                aborted.store(true, Ordering::Release);
-                *response_body.lock() = ResponseBody::Done(vec![]);
-                timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-                let _ = done_sender.send(Data::Error(NetworkError::HttpError(
-                    Refusal::Changed.to_string(),
-                )));
-                return;
-            }
-            if let std::io::ErrorKind::InvalidData = error.kind() {
-                debug!("Content decompression error for {:?}", url);
-                let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));
-                let mut body = response_body.lock();
+            let _ = done_sender.send(Data::Error(NetworkError::HttpError(
+                Refusal::Changed.to_string(),
+            )));
+            return;
+        }
+        if let std::io::ErrorKind::InvalidData = error.kind() {
+            debug!("Content decompression error for {:?}", url);
+            let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));
+            let mut body = response_body.lock();
 
-                *body = ResponseBody::Done(vec![]);
-            }
-            debug!("finished response for {:?}", url);
-            let mut body = response_body.lock();
-            let completed_body = match *body {
-                ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-                _ => vec![],
-            };
-            *body = ResponseBody::Done(completed_body);
-            timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-            let _ = done_sender.send(Data::Done);
-        });
+            *body = ResponseBody::Done(vec![]);
+        }
+        debug!("finished response for {:?}", url);
+        let mut body = response_body.lock();
+        let completed_body = match *body {
+            ResponseBody::Receiving(ref mut body) => std::mem::take(body),
+            _ => vec![],
+        };
+        *body = ResponseBody::Done(completed_body);
+        timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
+        let _ = done_sender.send(Data::Done);
+    });
 }
 
 struct BackpressureState {

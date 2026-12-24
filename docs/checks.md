@@ -973,6 +973,7 @@ A page sends a beacon, a `keepalive` request, both kinds of policy report (`repo
 A download that the window asks for itself is not stopped.
 Then a tab is closed with a beacon on the way, which the server then sends on to the other host, with a beacon each of a frame of another site and of a sandboxed frame on the way, and with a shared worker that a second tab goes on using: the beacons and the worker's next request are stopped with the closed page as their source, which is also the page the switch is asked about, and counted for no other tab, and arrive where blocking is off;
 when the history is cleared after the tab was closed, the frames' beacons are stopped with no known page as their source.
+The `keepalive` requests of issue #876 are among them: one under way when the tab is closed and one sent from `pagehide` as the tab closes are stopped with the closed page as their source, and arrive where blocking is off; one sent from `pagehide` as a page is left for another arrives (with blocking off).
 It needs no display and runs on Linux only, like the test below.
 
 #### `cargo test -p preck-shell --test blocker_page`
