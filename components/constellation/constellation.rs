@@ -5174,6 +5174,7 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
+    #[expect(clippy::too_many_arguments)]
     fn load_url(
         &mut self,
         webview_id: WebViewId,
