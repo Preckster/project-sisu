@@ -1800,6 +1800,9 @@ async fn http_network_or_cache_fetch(
                     .await;
             }
 
+            // The stored answer that a 304 confirms may still be arriving.
+            let mut revalidated_is_arriving = false;
+
             // Step 10.4 If the revalidatingFlag is set and forwardResponse’s status is 304, then:
             if revalidating_flag && forward_response.status == StatusCode::NOT_MODIFIED {
                 // Ensure done_chan is None,
@@ -1807,6 +1810,7 @@ async fn http_network_or_cache_fetch(
                 *done_chan = None;
                 if let Some(guard) = cache_guard.try_as_mut() {
                     response = refresh(http_request, forward_response.clone(), done_chan, guard);
+                    revalidated_is_arriving = done_chan.is_some();
                 }
 
                 match &mut response {
@@ -1834,7 +1838,7 @@ async fn http_network_or_cache_fetch(
                     cache_guard.insert(http_request, forward_response);
                 }
             }
-            false
+            revalidated_is_arriving
         } else {
             true
         }
@@ -2674,6 +2678,7 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
+    let aborted2 = aborted.clone();
     let end = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
@@ -2696,7 +2701,7 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
-                *response_body2.lock() = ResponseBody::Done(vec![]);
+                drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
@@ -2748,7 +2753,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
+                        drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::Interrupted,
@@ -2795,10 +2800,11 @@ async fn handle_response_stream(
         let _ = done_sender.send(Data::Done);
         Data::Done
     }).map_err(|error| {
-        // What a change of the proxy configuration cut off is not the whole answer: it fails,
-        // and the cache does not keep it.
+        // Whatever ended the body early, what has arrived is not the whole answer: the cache
+        // must not give it out. The mark is set before the body counts as done.
+        aborted.store(true, Ordering::Release);
+        // What a change of the proxy configuration cut off fails.
         if gate.is_some_and(|gate| gate.is_closed()) {
-            aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
             let changed = Data::Error(NetworkError::HttpError(Refusal::Changed.to_string()));
@@ -2823,17 +2829,32 @@ async fn handle_response_stream(
         let _ = done_sender.send(Data::Done);
         match error.kind() {
             std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
-            // Cancelled, which only the loop above reports like this. The cache must not give
-            // the body out to those who are woken now.
-            std::io::ErrorKind::Interrupted => {
-                aborted.store(true, Ordering::Release);
-                Data::Cancelled
-            },
+            // Cancelled, which only the loop above reports like this.
+            std::io::ErrorKind::Interrupted => Data::Cancelled,
+            // A broken connection: who waits gets what has arrived, as the first request does.
             _ => Data::Done,
         }
     }).unwrap_or_else(|end| end);
     // The body is complete by now.
     wake_waiting(&response_body, end);
+}
+
+/// Throw away the body of a cancelled load. The cache shares the body and the mark: both change
+/// while the body is locked, so that nobody takes the empty body for the whole one.
+fn drop_cancelled_body(
+    body: &Mutex<ResponseBody>,
+    aborted: &AtomicBool,
+    cancellation_listener: &CancellationListener,
+) {
+    {
+        let mut body = body.lock();
+        aborted.store(true, Ordering::Release);
+        *body = ResponseBody::Done(vec![]);
+    }
+    #[cfg(feature = "test-util")]
+    cancellation_listener.hold_after_dropping_the_body();
+    #[cfg(not(feature = "test-util"))]
+    let _ = cancellation_listener;
 }
 
 struct BackpressureState {

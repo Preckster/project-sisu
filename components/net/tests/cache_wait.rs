@@ -19,7 +19,9 @@ use content_security_policy as csp;
 use net::async_runtime::{spawn_blocking_task, spawn_task};
 use net::fetch::methods::{self, FetchContext};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Destination, Referrer, Request, RequestBuilder, RequestMode};
+use net_traits::request::{
+    BackpressureMode, CacheMode, Destination, Referrer, Request, RequestBuilder, RequestMode,
+};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{FetchTaskTarget, NetworkError};
 use servo_base::id::TEST_PIPELINE_ID;
@@ -78,7 +80,11 @@ fn server(answer: Answer) -> Server {
                 let Some(head) = read_head(&mut stream) else {
                     return;
                 };
-                if head.starts_with("GET /end ") {
+                if head.to_ascii_lowercase().contains("if-none-match:") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 304 Not Modified\r\nETag: \"one\"\r\nConnection: close\r\n\r\n",
+                    );
+                } else if head.starts_with("GET /end ") {
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nend",
                     );
@@ -118,31 +124,45 @@ fn request(url: &ServoUrl) -> RequestBuilder {
     .policy_container(Default::default())
 }
 
-struct Target(Sender<Response>);
+/// The answer at its end, and the bytes that were handed over on the way.
+struct Target {
+    end: Sender<(Response, Vec<u8>)>,
+    chunks: Vec<u8>,
+}
 
 impl FetchTaskTarget for Target {
     fn process_request_body(&mut self, _: &Request) {}
     fn process_response(&mut self, _: &Request, _: &Response) {}
-    fn process_response_chunk(&mut self, _: &Request, _: bytes::Bytes) {}
+    fn process_response_chunk(&mut self, _: &Request, chunk: bytes::Bytes) {
+        self.chunks.extend_from_slice(&chunk);
+    }
     fn process_response_eof(&mut self, _: &Request, response: &Response) {
-        let _ = self.0.send(response.clone());
+        let _ = self
+            .end
+            .send((response.clone(), std::mem::take(&mut self.chunks)));
     }
     fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
     fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
 }
 
-fn start(request: Request, context: &FetchContext) -> Receiver<Response> {
+type Load = Receiver<(Response, Vec<u8>)>;
+
+fn start(request: Request, context: &FetchContext) -> Load {
     let (sender, receiver) = channel();
     let context = context.clone();
     spawn_task(async move {
-        methods::fetch(request, &mut Target(sender), &context).await;
+        let mut target = Target {
+            end: sender,
+            chunks: Vec::new(),
+        };
+        methods::fetch(request, &mut target, &context).await;
     });
     receiver
 }
 
 /// The body of a successful answer, or the error.
-fn end(load: &Receiver<Response>) -> Result<Vec<u8>, NetworkError> {
-    let response = load.recv_timeout(WAIT).expect("the request was not woken");
+fn end(load: &Load) -> Result<Vec<u8>, NetworkError> {
+    let (response, _) = load.recv_timeout(WAIT).expect("the request was not woken");
     if let Some(error) = response.get_network_error() {
         return Err(error.clone());
     }
@@ -174,7 +194,7 @@ fn first_and_waiting(
     server: &Server,
     first: Request,
     context: &FetchContext,
-) -> (Receiver<Response>, Receiver<Response>) {
+) -> (Load, Load) {
     let first = start(first, context);
     // The answer is in the cache once its head has arrived.
     let deadline = Instant::now() + WAIT;
@@ -310,10 +330,11 @@ fn test_a_load_that_fails_to_decompress_fails_who_waits_for_it() {
     server.release.send(()).unwrap();
     assert_eq!(end(&first), Err(NetworkError::DecompressionError));
     assert_eq!(end(&waiting), Err(NetworkError::DecompressionError));
+    assert_the_server_is_asked_again(&server, &context);
 }
 
 /// The server closes the connection before the length it gave. The first request gets what has
-/// arrived, and so does the one that waits.
+/// arrived, and so does the one that waits. The cache does not keep it as the whole answer.
 #[test]
 fn test_a_load_whose_connection_is_cut_wakes_who_waits_for_it() {
     let server = server(Answer { rest: b"", ..PLAIN });
@@ -322,4 +343,117 @@ fn test_a_load_whose_connection_is_cut_wakes_who_waits_for_it() {
     server.release.send(()).unwrap();
     assert_eq!(end(&first), Ok(b"some".to_vec()));
     assert_eq!(end(&waiting), Ok(b"some".to_vec()));
+    assert_the_server_is_asked_again(&server, &context);
+}
+
+/// A new request does not get what is stored for the address: the server answers it.
+fn assert_the_server_is_asked_again(server: &Server, context: &FetchContext) {
+    let later = start(request(&server.url).build(), context);
+    assert_eq!(end(&later), Ok(b"again".to_vec()));
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+}
+
+/// Cancel `first`, hold it right after it has thrown its body away, and ask for the same
+/// address in that moment.
+fn ask_while_the_cancelled_load_is_held(
+    server: &Server,
+    first: Request,
+    context: &FetchContext,
+    arrive: impl FnOnce(),
+) {
+    // The first request alone can be cancelled.
+    let mut cancellable = context.clone();
+    cancellable.cancellation_listener = Arc::new(Default::default());
+    let (reached, is_held) = channel();
+    let (go_on, may_go_on) = channel();
+    *cancellable.cancellation_listener.hold.lock().unwrap() = Some((reached, may_go_on));
+
+    let first = start(first, &cancellable);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let state = context.state.clone();
+        let cached = request(&server.url).build();
+        if spawn_blocking_task(async move { state.http_cache.holds(&cached).await }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the answer was not stored");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    arrive();
+    cancellable.cancellation_listener.cancel();
+    is_held
+        .recv_timeout(WAIT)
+        .expect("the load did not throw its body away");
+
+    let between = start(request(&server.url).build(), context);
+    assert_eq!(end(&between), Ok(b"again".to_vec()));
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+
+    go_on.send(()).unwrap();
+    let _ = first
+        .recv_timeout(WAIT)
+        .expect("the first load did not end");
+}
+
+/// The load is cancelled while it waits for the server.
+#[test]
+fn test_a_request_during_a_cancel_does_not_get_an_empty_body() {
+    let server = server(PLAIN);
+    let context = new_fetch_context(None, None, None);
+    let first = request(&server.url).build();
+    ask_while_the_cancelled_load_is_held(&server, first, &context, || {});
+}
+
+/// The load is cancelled while it waits for its reader to ask for more.
+#[test]
+fn test_a_request_during_a_cancel_under_backpressure_does_not_get_an_empty_body() {
+    let server = server(PLAIN);
+    let (_limit, listener) = tokio::sync::watch::channel(1);
+    let context = new_fetch_context(None, None, Some(listener));
+    let first = request(&server.url)
+        .backpressure_mode(BackpressureMode::Controlled { initial_bytes: 1 })
+        .build();
+    // The first four bytes are over the limit: the load stops reading and waits.
+    ask_while_the_cancelled_load_is_held(&server, first, &context, || {
+        std::thread::sleep(Duration::from_millis(500));
+    });
+}
+
+/// A request that revalidated a stored answer waits for its body like any other: when that
+/// load is cancelled it asks again, and is not handed the empty body.
+#[test]
+fn test_a_cancelled_load_makes_a_revalidated_request_ask_again() {
+    let server = server(Answer {
+        head: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"one\"\r\n",
+        ..PLAIN
+    });
+    let context = new_fetch_context(None, None, None);
+    let mut cancellable = context.clone();
+    cancellable.cancellation_listener = Arc::new(Default::default());
+    let first = start(request(&server.url).build(), &cancellable);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let state = context.state.clone();
+        let cached = request(&server.url).build();
+        if spawn_blocking_task(async move { state.http_cache.holds(&cached).await }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the answer was not stored");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let revalidating = start(
+        request(&server.url).cache_mode(CacheMode::NoCache).build(),
+        &context,
+    );
+    wait_for_waiting(&context, &server.url, 1);
+
+    cancellable.cancellation_listener.cancel();
+    let _ = first
+        .recv_timeout(WAIT)
+        .expect("the first load did not end");
+    let (response, chunks) = revalidating
+        .recv_timeout(WAIT)
+        .expect("the request was not woken");
+    assert_eq!(response.get_network_error(), None);
+    assert_eq!(chunks, b"again".to_vec());
 }

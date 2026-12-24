@@ -653,19 +653,29 @@ fn body_address(body: &Arc<ParkingLotMutex<ResponseBody>>) -> usize {
 }
 
 /// A channel that gets a message when `body` ends, if it is still arriving.
-fn wait_for_body(body: &Arc<ParkingLotMutex<ResponseBody>>) -> DoneChannel {
+///
+/// `None` if `aborted` is set: then `body` is not the answer. The mark is read while the body
+/// is locked, and whoever cuts a body short sets it no later than that.
+fn wait_for_body(
+    body: &Arc<ParkingLotMutex<ResponseBody>>,
+    aborted: &AtomicBool,
+) -> Option<DoneChannel> {
     // The list is locked before the body is looked at: a body that ends meanwhile is seen as
     // ended here, or `wake_waiting` comes after and finds this request in the list.
     let mut waiting = WAITING.lock();
-    if !matches!(*body.lock(), ResponseBody::Receiving(_)) {
+    let body_now = body.lock();
+    if aborted.load(Ordering::Acquire) {
         return None;
+    }
+    if !matches!(*body_now, ResponseBody::Receiving(_)) {
+        return Some(None);
     }
     let (done_sender, done_receiver) = unbounded();
     waiting
         .entry(body_address(body))
         .or_default()
         .push(done_sender.clone());
-    Some((done_sender, done_receiver))
+    Some(Some((done_sender, done_receiver)))
 }
 
 /// Tell those who wait for `body` how it ended. The body has to be complete already.
@@ -684,14 +694,12 @@ fn create_cached_response(
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
     debug!("creating a cached response for {:?}", request.url());
-    if cached_resource.aborted.load(Ordering::Acquire) {
-        return None;
-    }
+    let channel = wait_for_body(&cached_resource.body, &cached_resource.aborted)?;
     let resource_timing = ResourceFetchTiming::new(request.timing_type());
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
     response.body = cached_resource.body.clone();
-    if let Some(channel) = wait_for_body(&cached_resource.body) {
+    if let Some(channel) = channel {
         debug!("existing body is in progress");
         *done_chan = Some(channel);
     }
@@ -824,6 +832,10 @@ fn handle_range_request(
         let ResponseBody::Done(ref body) = *body else {
             return None;
         };
+        // The load may have been cut short since the candidates were chosen.
+        if complete_resource.aborted.load(Ordering::Acquire) {
+            return None;
+        }
         let total = body.len() as u64;
         let (first, last) = range.within(total)?;
         let bytes = body.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
@@ -855,6 +867,9 @@ fn handle_range_request(
             let ResponseBody::Done(ref body) = *body else {
                 return None;
             };
+            if partial_resource.aborted.load(Ordering::Acquire) {
+                return None;
+            }
             let from = usize::try_from(first - stored_first).ok()?;
             let to = usize::try_from(last - stored_first).ok()?;
             let bytes = body.get(from..=to)?;
@@ -943,7 +958,7 @@ pub fn refresh(
         // Otherwise, create a new dedicated channel to update the consumer.
         // The response constructed here will replace the 304 one from the network.
         let cached_resource = &mut cached_resources[cached_resource_index];
-        *done_chan = wait_for_body(&cached_resource.body);
+        *done_chan = wait_for_body(&cached_resource.body, &cached_resource.aborted)?;
         // Received a response with 304 status code, in response to a request that matches a cached resource.
         // 1. update the headers of the cached resource.
         // 2. return a response, constructed from the cached resource.
@@ -1231,6 +1246,83 @@ impl<'a> CachedResourcesOrGuard<'a> {
                 Some(owned_rw_lock_write_guard.as_mut())
             },
             CachedResourcesOrGuard::Guard(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use net_traits::blob_url_store::UrlWithBlobClaim;
+    use net_traits::request::{Referrer, RequestBuilder};
+
+    use super::*;
+
+    /// A stored answer whose load was cut short after the cache had chosen it for a request.
+    fn cut_short(url: &ServoUrl, status: StatusCode, body: &[u8]) -> CachedResource {
+        let mut headers = HeaderMap::new();
+        if status == StatusCode::PARTIAL_CONTENT {
+            headers.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_static("bytes 0-3/8"),
+            );
+        }
+        CachedResource {
+            request_headers: Serde(HeaderMap::new()),
+            body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(body.to_vec()))),
+            aborted: Arc::new(AtomicBool::new(true)),
+            metadata: CachedMetadata {
+                headers: Arc::new(ParkingLotRwLock::new(Serde(headers))),
+                final_url: url.clone(),
+                content_type: None,
+                charset: None,
+                status: status.into(),
+            },
+            location_url: None,
+            status: status.into(),
+            url_list: vec![],
+            expires: ApproxDuration::from_secs(60),
+            stale_while_revalidate: ApproxDuration::zero(),
+            revalidating: StdArc::new(AtomicBool::new(false)),
+            last_validated: SystemTime::now(),
+        }
+    }
+
+    fn request(url: &ServoUrl, range: Option<&'static str>) -> Request {
+        let mut request = RequestBuilder::new(
+            None,
+            UrlWithBlobClaim::new(url.clone(), None),
+            Referrer::NoReferrer,
+        )
+        .build();
+        if let Some(range) = range {
+            request
+                .headers
+                .insert(header::RANGE, HeaderValue::from_static(range));
+        }
+        request
+    }
+
+    #[test]
+    fn a_body_cut_short_after_it_was_chosen_is_not_the_answer() {
+        let url = ServoUrl::parse("https://example.org/").unwrap();
+        let resource = cut_short(&url, StatusCode::OK, b"");
+        let headers = HeaderMap::new();
+        assert!(
+            create_cached_response(&request(&url, None), &resource, &headers, &mut None).is_none()
+        );
+    }
+
+    #[test]
+    fn a_range_of_a_body_cut_short_after_it_was_chosen_is_not_served() {
+        let url = ServoUrl::parse("https://example.org/").unwrap();
+        let ranged = request(&url, Some("bytes=1-2"));
+        for status in [StatusCode::OK, StatusCode::PARTIAL_CONTENT] {
+            // Bytes that could be cut from, so that only the mark keeps them back.
+            let resource = cut_short(&url, status, b"some");
+            assert!(
+                handle_range_request(&ranged, &[&resource], &mut None).is_none(),
+                "{status}"
+            );
         }
     }
 }
