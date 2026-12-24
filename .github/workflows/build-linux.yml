@@ -188,7 +188,7 @@ jobs:
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
             # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
+            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 

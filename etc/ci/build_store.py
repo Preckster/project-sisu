@@ -190,7 +190,7 @@ def self_test() -> int:
     def artifact(number: int, expired: bool = False, store: str = "linux-boa") -> dict:
         return {"id": number, "name": artifact_name(store), "size_in_bytes": 1, "expired": expired}
 
-    def api_of(runs, artifacts, calls, download_code=0, list_code=0, cut_off=False):
+    def api_of(runs, artifacts, calls, download_code=0, list_code=0, cut_off=False, delete_error=""):
         def api(arguments):
             calls.append(arguments)
             if arguments[0] == "run":
@@ -218,7 +218,7 @@ def self_test() -> int:
             if list_code:
                 return list_code, "", "HTTP 500"
             if "--method" in arguments:
-                return 0, "", ""
+                return int(bool(delete_error)), "", delete_error
             if "/workflows/" in url:
                 per_page = int(url.rsplit("per_page=", 1)[1])
                 return 0, json.dumps({"workflow_runs": runs[:per_page]}), ""
@@ -317,14 +317,18 @@ def self_test() -> int:
         finally:
             os.environ["PATH"], GH_TIMEOUT = path, limit
 
-    def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux"):
+    def pruned(runs, artifacts, event="push", ref="refs/heads/dev", system="linux", delete_error=""):
         environment = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_REPOSITORY": repository}
         calls = []
-        code = prune(system, environment, api_of(runs, artifacts, calls))
+        code = prune(system, environment, api_of(runs, artifacts, calls, delete_error=delete_error))
         return code, [int(c[-1].rsplit("/", 1)[1]) for c in calls if "--method" in c]
 
     three = {1: [artifact(10)], 2: [artifact(20)], 3: [artifact(30)]}
     expect("the older stores go", pruned([run(2), run(1)], three), (0, [10]))
+    refused = pruned([run(2), run(1)], three, delete_error="HTTP 403")
+    expect("a delete that is refused", refused, (1, [10]))
+    gone = pruned([run(2), run(1)], three, delete_error="HTTP 404")
+    expect("a store that is gone already", gone, (0, [10]))
     of_build = {
         1: [artifact(10), artifact(11, store="linux-build")],
         2: [artifact(20), artifact(21, store="linux-build")],
