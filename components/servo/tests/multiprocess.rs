@@ -61,6 +61,11 @@ const TESTS: &[(&str, fn())] = &[
         "test_media_process_that_does_not_answer",
         test_media_process_that_does_not_answer,
     ),
+    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+    (
+        "test_media_process_of_the_other_page",
+        test_media_process_of_the_other_page,
+    ),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -281,6 +286,8 @@ struct MediaPage {
     webview: WebView,
     delegate: Rc<WebViewDelegateImpl>,
     server: Server,
+    /// The address of the page.
+    url: Url,
     /// Where the content processes write down their process ids.
     list: PathBuf,
 }
@@ -339,9 +346,10 @@ fn media_page() -> MediaPage {
             *response.body_mut() = make_body(body);
         },
     );
+    let url = url.url().into_url();
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(url.url().into_url())
+        .url(url.clone())
         .delegate(delegate.clone())
         .build();
     assert!(wait_for_title(&servo_test, &webview, "media"));
@@ -351,8 +359,31 @@ fn media_page() -> MediaPage {
         webview,
         delegate,
         server,
+        url,
         list,
     }
+}
+
+/// The plug-ins of the media library that this process has in its memory.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn mapped_plugins() -> Vec<String> {
+    std::fs::read_to_string("/proc/self/maps")
+        .expect("The memory maps of this process should be readable")
+        .lines()
+        .filter(|line| line.contains("/gstreamer-1.0/") && line.ends_with(".so"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a process is gone within 3 seconds.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
+    let process = PathBuf::from(format!("/proc/{process}"));
+    let start = Instant::now();
+    while process.exists() && start.elapsed() < Duration::from_secs(3) {
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
+    }
+    !process.exists()
 }
 
 /// Issue #460: with the preference, the players of a locked-down content process run in a media
@@ -367,6 +398,7 @@ fn test_media_process() {
         delegate,
         server,
         list,
+        ..
     } = media_page();
 
     let can_play = evaluate_javascript(
@@ -375,6 +407,8 @@ fn test_media_process() {
         r#"document.createElement("video").canPlayType('video/webm; codecs="vp8, vorbis"')"#,
     );
     assert_eq!(can_play, Ok(JSValue::String("probably".into())));
+    // The table it is answered from was made without loading a plug-in.
+    assert_eq!(mapped_plugins(), Vec::<String>::new());
     let before = content_processes(&list);
 
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
@@ -454,6 +488,7 @@ fn test_media_process_that_does_not_answer() {
         delegate: _delegate,
         server,
         list,
+        ..
     } = media_page();
     let before = content_processes(&list);
 
@@ -469,15 +504,66 @@ fn test_media_process_that_does_not_answer() {
         comes_true(&servo_test, &webview, "video.error !== null"),
         "The element should get an error when its media process does not answer"
     );
-    let process = PathBuf::from(format!("/proc/{media}"));
-    let start = Instant::now();
-    while process.exists() && start.elapsed() < Duration::from_secs(3) {
-        spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
-    }
     assert!(
-        !process.exists(),
+        goes_away(&servo_test, media),
         "The first process should end a media process that is reported lost"
     );
+    server.close();
+}
+
+/// Issue #460: a report ends the media process of the content process that made it, and no
+/// other.
+#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
+fn test_media_process_of_the_other_page() {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate,
+        server,
+        url,
+        list,
+    } = media_page();
+    // A second tab has an event loop, and so a content process, of its own.
+    let other = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &other, "media"));
+
+    let start_playing = |webview: &WebView| {
+        let before = content_processes(&list);
+        let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+        assert!(comes_true(&servo_test, webview, "video.currentTime > 0.5"));
+        let started: Vec<u32> = content_processes(&list)
+            .into_iter()
+            .filter(|process| !before.contains(process))
+            .collect();
+        assert_eq!(started.len(), 1, "Each page should get a media process");
+        started[0]
+    };
+    let media = start_playing(&webview);
+    let other_media = start_playing(&other);
+    // The clip is short: the other one waits while the first is found not to answer.
+    let _ = evaluate_javascript(
+        &servo_test,
+        other.clone(),
+        "video.pause(); window.paused = video.currentTime",
+    );
+
+    signal(media, "-STOP");
+    assert!(comes_true(&servo_test, &webview, "video.error !== null"));
+    assert!(goes_away(&servo_test, media));
+
+    let _ = evaluate_javascript(&servo_test, other.clone(), "video.play()");
+    assert!(
+        comes_true(&servo_test, &other, "video.currentTime > window.paused + 0.5"),
+        "The other page should play on in its own media process"
+    );
+    assert_eq!(
+        evaluate_javascript(&servo_test, other, "video.error === null"),
+        Ok(JSValue::Boolean(true))
+    );
+    assert!(PathBuf::from(format!("/proc/{other_media}")).exists());
     server.close();
 }
 

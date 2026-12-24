@@ -77,6 +77,8 @@ pub fn load_for_media_process() -> Result<(), String> {
 /// its content processes. It is not to be used in a process that makes players.
 pub fn type_table_without_loading() -> Result<(Vec<String>, Vec<String>), String> {
     gstreamer::init().map_err(|error| error.to_string())?;
+    // A media process has no device plug-in, so their decoders are not in the table.
+    allowed_plugins::remove_devices();
     allowed_plugins::remove_all_others_without_loading();
     Ok(registry_scanner::GSTREAMER_REGISTRY_SCANNER.supported_types())
 }

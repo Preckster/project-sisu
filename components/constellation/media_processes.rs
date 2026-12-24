@@ -79,13 +79,19 @@ impl MediaProcesses {
         let spawned = thread::Builder::new()
             .name("MediaProcess".to_owned())
             .spawn(move || {
-                run(registry, reply, ended);
+                // The end of a start that failed is recorded before it is answered: the content
+                // process may ask again as soon as it has the answer.
+                let failed = |reply: &GenericSender<preck_media::MediaChannels>| {
+                    record.media_ended(number);
+                    let _ = reply.send(None);
+                };
+                run(registry, reply, ended, failed);
                 record.media_ended(number);
             });
         if let Err(error) = spawned {
             warn!("No thread to start a media process with: {error}");
-            let _ = failed_reply.send(None);
             failed_record.media_ended(number);
+            let _ = failed_reply.send(None);
         }
     }
 
@@ -94,7 +100,12 @@ impl MediaProcesses {
     }
 }
 
-fn run(registry: PathBuf, reply: GenericSender<preck_media::MediaChannels>, ended: Receiver<()>) {
+fn run(
+    registry: PathBuf,
+    reply: GenericSender<preck_media::MediaChannels>,
+    ended: Receiver<()>,
+    failed: impl Fn(&GenericSender<preck_media::MediaChannels>),
+) {
     let channels = (|| {
         let (to_media, from_content) = ipc::channel::<ToMedia>().ok()?;
         let (to_content, from_media) = ipc::channel::<FromMedia>().ok()?;
@@ -110,7 +121,7 @@ fn run(registry: PathBuf, reply: GenericSender<preck_media::MediaChannels>, ende
     })();
     let Some((to_media, from_media, content, lifeline)) = channels else {
         warn!("No channels for a media process");
-        let _ = reply.send(None);
+        failed(&reply);
         return;
     };
 
@@ -125,7 +136,7 @@ fn run(registry: PathBuf, reply: GenericSender<preck_media::MediaChannels>, ende
         Ok(process) => process,
         Err(error) => {
             warn!("{error}");
-            let _ = reply.send(None);
+            failed(&reply);
             return;
         },
     };

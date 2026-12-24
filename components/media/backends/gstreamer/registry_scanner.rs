@@ -18,7 +18,7 @@ pub struct GStreamerRegistryScanner {
 }
 
 impl GStreamerRegistryScanner {
-    fn new() -> GStreamerRegistryScanner {
+    pub(crate) fn new() -> GStreamerRegistryScanner {
         let mut registry_scanner = GStreamerRegistryScanner {
             supported_mime_types: HashSet::new(),
             supported_codecs: HashSet::new(),

@@ -1658,7 +1658,12 @@ impl Starter for FirstProcessStarter {
 #[cfg(feature = "multiprocess")]
 fn media_process_setup() -> Option<MediaProcessSetup> {
     let opts = opts::get();
-    if !(opts.multiprocess && opts.sandbox && pref!(media_process_enabled)) {
+    // The systems that `media_lockdown` in the constellation has a lockdown for.
+    let has_lockdown = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if !(has_lockdown && opts.multiprocess && opts.sandbox && pref!(media_process_enabled)) {
         return None;
     }
     let setup = media_platform::media_process_setup();

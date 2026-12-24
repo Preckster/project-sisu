@@ -269,6 +269,24 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
     }
 
+    /// The table of `canPlayType` that the first process makes (issue #460) is what a media
+    /// process, which has loaded its plug-ins, can play.
+    #[test]
+    fn the_table_made_without_loading_is_that_of_a_media_process() {
+        let table = crate::type_table_without_loading().unwrap();
+        let devices: Vec<_> = gstreamer::Registry::get()
+            .plugins()
+            .into_iter()
+            .map(|plugin| plugin.plugin_name().to_string())
+            .filter(|name| DEVICE_PLUGINS.contains(&name.as_str()))
+            .collect();
+        assert!(devices.is_empty(), "a media process has none of {devices:?}");
+        load_all();
+        let loaded = crate::registry_scanner::GStreamerRegistryScanner::new().supported_types();
+        assert!(!loaded.0.is_empty() && !loaded.1.is_empty());
+        assert_eq!(table, loaded);
+    }
+
     /// Windows and macOS builds ship the plugins on these lists. One that the list above refuses
     /// would be shipped and never loaded, and code that is not there cannot be attacked.
     #[test]
