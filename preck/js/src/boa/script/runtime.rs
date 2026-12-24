@@ -212,8 +212,10 @@ pub mod rust {
     /// worker that is being closed and the service worker manager ask it to interrupt the script that runs on the
     /// runtime's thread. `request_interrupt_callback` is the one thing it can do.
     ///
-    /// **On Boa it records the request and nothing interrupts yet.** Interrupting script is milestone 7's (the fork's
-    /// topic `interrupt`); the flag is what that milestone's interrupt check will read.
+    /// **On Boa the request ends the script** (issue 855): the engine reads the flag on loops, calls and in long
+    /// built-ins, and no `catch` or `finally` runs. It asks nobody whether to go on, as SpiderMonkey asks the
+    /// interrupt callback: every request of the browser means stop. The flag stays set until it is taken, so
+    /// script that is run later on the thread ends at once too.
     #[derive(Clone, Debug)]
     pub struct ThreadSafeJSContext {
         interrupt: Arc<AtomicBool>,
@@ -316,6 +318,11 @@ pub mod limits {
 thread_local! {
     /// Whether another thread has asked for this thread's script to be interrupted.
     static INTERRUPT: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+}
+
+/// This thread's flag, which `Runtime::new` gives to the engine.
+pub(crate) fn interrupt_flag() -> Arc<AtomicBool> {
+    INTERRUPT.with(Arc::clone)
 }
 
 fn this_threads_interrupt_context() -> rust::ThreadSafeJSContext {
@@ -453,6 +460,7 @@ mod tests {
 
     use super::super::super::context::{JSContext, RawJSContext};
     use super::super::super::dom::testing;
+    use super::super::super::jobs;
     use super::super::super::jsapi::{JSObject, OnNewGlobalHookOption};
     use super::super::super::jsval::{JSVal, UndefinedValue};
     use super::super::super::realm::{AutoRealm, CurrentRealm};
@@ -573,6 +581,50 @@ mod tests {
             microtasks::run_jobs(cx, |_| panic!("no job throws"));
             check(cx, global.handle(), "log.join() === 'p1,t1,p2,t2'");
             assert_eq!(microtasks::pending(cx), 0);
+        });
+    }
+
+    thread_local! {
+        /// What `surround_promise_jobs_with` was told: whether a job began or ended, and the address of the global
+        /// object.
+        static SURROUNDED: RefCell<Vec<(bool, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn job_begins(_: &mut JSContext, global: *mut JSObject) {
+        SURROUNDED.with_borrow_mut(|seen| seen.push((true, global as usize)));
+    }
+
+    fn job_ends(_: &mut JSContext, global: *mut JSObject) {
+        SURROUNDED.with_borrow_mut(|seen| seen.push((false, global as usize)));
+    }
+
+    #[test]
+    fn each_promise_job_runs_between_the_hosts_two_calls_with_the_global_of_its_realm() {
+        with_runtime(|cx| {
+            jobs::surround_promise_jobs_with(cx, job_begins, job_ends);
+            rooted!(in(raw(cx)) let first = new_global(cx));
+            rooted!(in(raw(cx)) let second = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, second.handle());
+            let cx = &mut *realm;
+            for global in [first.handle(), second.handle()] {
+                check(cx, global, "Promise.resolve().then(() => 1); true");
+            }
+            // A task is not a promise job.
+            microtasks::enqueue(cx, Box::new(|_| {}));
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            let first = first.get() as usize;
+            let second = second.get() as usize;
+            SURROUNDED.with_borrow(|seen| {
+                assert_eq!(
+                    *seen,
+                    [
+                        (true, first),
+                        (false, first),
+                        (true, second),
+                        (false, second)
+                    ]
+                );
+            });
         });
     }
 
@@ -849,7 +901,60 @@ mod tests {
     }
 
     #[test]
-    fn the_interrupt_that_another_thread_asks_for_is_recorded_for_milestone_7() {
+    fn a_request_from_another_thread_ends_the_script_that_runs() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let context = rust::ThreadSafeJSContext::current();
+            let sent = context.clone();
+            let asking = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                sent.request_interrupt_callback();
+            });
+            // Without the request this never ends; `catch` and `finally` do not see it.
+            let ended = run(
+                cx,
+                global.handle(),
+                "var seen = false; try { for (;;) {} } catch (e) { seen = true; } finally { seen = true; }",
+            );
+            assert!(ended.is_err());
+            asking.join().expect("the thread ends");
+            assert!(context.take_interrupt_request());
+            // The runtime goes on.
+            check(cx, global.handle(), "seen === false");
+        });
+    }
+
+    #[test]
+    fn a_request_from_another_thread_ends_a_checkpoint_of_native_jobs() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            // Each job makes the next one, and none of them runs a line of script.
+            check(
+                cx,
+                global.handle(),
+                "var v = {}; var p = Promise.resolve(v); v.then = Promise.prototype.then.bind(p); \
+                 Promise.resolve(v); true",
+            );
+            let context = rust::ThreadSafeJSContext::current();
+            let sent = context.clone();
+            let asking = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                sent.request_interrupt_callback();
+            });
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            asking.join().expect("the thread ends");
+            assert!(
+                context.take_interrupt_request(),
+                "the checkpoint ended by itself"
+            );
+            assert_eq!(microtasks::pending(cx), 0);
+        });
+    }
+
+    #[test]
+    fn the_interrupt_that_another_thread_asks_for_is_recorded() {
         with_runtime(|_| {
             let context = rust::ThreadSafeJSContext::current();
             assert!(!context.interrupt_requested());

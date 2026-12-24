@@ -60,7 +60,7 @@ The highest memory use of a process that only parses one file with `usvg` 0.50, 
 
 ## What a picture grows to
 
-A small file can use a part of itself thousands of times, and `usvg` writes the part out each time. So the work that a picture is for the parser is counted before `usvg` gets it (issue #897, `components/net/svg_work.rs`). The count goes through the picture in the order in which `usvg` does, without making anything, and stops as soon as it is beyond the limit.
+A small file can use a part of itself thousands of times, and `usvg` writes the part out each time. So the work that a picture is for the parser is counted before `usvg` gets it (issue #897, `components/net/svg_work.rs`). The count goes through the picture in the order in which `usvg` does, without making anything, and stops as soon as it is beyond the limit. A drawing with circles of `<use>` elements is counted without them, as `usvg` gets it ([`inline-svg-css.md`](inline-svg-css.md)).
 
 **The limit is 96 × 1024 × 1024 units**, about 101 million. One unit is about one byte of path data: some 20 ns, and at most about 8 bytes of memory. A picture just below the limit takes one to four seconds, the count included. The largest memory use that was measured below it is 615 MB. A picture beyond it is broken like a file that cannot be read, and the page's console says why.
 

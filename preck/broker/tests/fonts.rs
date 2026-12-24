@@ -26,12 +26,14 @@ use fonts_traits::{
     FontDataAndIndex, FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage,
     SystemFontServiceProxySender,
 };
+use paint_api::PaintMessage;
 use preck_broker::fonts::{check, rule};
 use preck_broker::{
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, admit_font_service,
+    paint,
 };
 use profile_traits::mem::{ProcessReports, ReportsChan};
-use servo_base::generic_channel::{GenericSender, channel};
+use servo_base::generic_channel::{GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -351,7 +353,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
     assert_eq!(answered(&answers), Some(FontKey::new(IdNamespace(77), 1)));
 
     // What is not goes nowhere, and what waits gets the key that `Paint` gives for a painter that
-    // it does not know: the number 0 of that painter's namespace.
+    // it does not know: a key of that painter's namespace that no font has.
     let (reply, answers) = channel::<FontKey>().expect("a channel");
     gated
         .send(SystemFontServiceMessage::GetFontKey(
@@ -361,7 +363,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
         .expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontKey::new(world.foreign_painter.into(), 0)),
+        Some(FontKey::new(world.foreign_painter.into(), u32::MAX)),
         "a refused key is answered with a dummy"
     );
     let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
@@ -373,7 +375,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
         .expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(world.foreign_painter.into(), 0))
+        Some(FontInstanceKey::new(world.foreign_painter.into(), u32::MAX))
     );
     let (message, answers) = instance(
         world.foreign_painter,
@@ -384,7 +386,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
     gated.send(message).expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(world.foreign_painter.into(), 0)),
+        Some(FontInstanceKey::new(world.foreign_painter.into(), u32::MAX)),
         "a refused instance is answered with a dummy"
     );
     let (exit, exited) = channel::<()>().expect("a channel");
@@ -445,7 +447,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     );
     assert_eq!(
         answered(&answers),
-        Some(FontKey::new(painter.into(), 0)),
+        Some(FontKey::new(painter.into(), u32::MAX)),
         "a dummy"
     );
     assert_eq!(world.record.refused(), 1);
@@ -472,7 +474,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     );
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(painter.into(), 0))
+        Some(FontInstanceKey::new(painter.into(), u32::MAX))
     );
 
     // Instances: the same instance asked for again is not counted, and `MOST_FONT_INSTANCES`
@@ -498,7 +500,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     assert!(!passed, "one different instance too many");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(painter.into(), 0))
+        Some(FontInstanceKey::new(painter.into(), u32::MAX))
     );
     assert!(
         asks(&world.record, Au::from_px(16)).0,
@@ -520,4 +522,93 @@ fn world_with_the_same_window(world: &World) -> Arc<ProcessRecord> {
         &own(),
     );
     record
+}
+
+#[test]
+fn check_32_a_key_that_the_service_gives_through_the_gate_is_the_processs_to_add() {
+    // `fonts::note_given_key` and `paint::check` (#1028): the keys of a web font, through the
+    // font gate as a page asks for them.
+    let world = world();
+    let painter = world.own_painter;
+    let (service, port) = channel::<SystemFontServiceMessage>().expect("a channel");
+    thread::spawn(move || {
+        let mut number = 0;
+        while let Ok(message) = port.recv() {
+            number += 1;
+            match message {
+                SystemFontServiceMessage::GetFontKey(painter, reply) => {
+                    let _ = reply.send(FontKey::new(painter.into(), number));
+                },
+                SystemFontServiceMessage::GetFontInstanceKey(painter, reply) |
+                SystemFontServiceMessage::GetFontInstance(painter, .., reply) => {
+                    let _ = reply.send(FontInstanceKey::new(painter.into(), number));
+                },
+                _ => {},
+            }
+        }
+    });
+    let gated = admit_font_service(&world.record, &SystemFontServiceProxySender(service)).0;
+    let other = world_with_the_same_window(&world);
+    let add_font = |font| {
+        PaintMessage::AddFont(
+            painter,
+            font,
+            Arc::new(GenericSharedMemory::from_bytes(b"a font")),
+            0,
+        )
+    };
+    let add_instance = |instance, font| {
+        PaintMessage::AddFontInstance(
+            painter,
+            instance,
+            font,
+            16.0,
+            FontInstanceOptions::default(),
+            FontInstancePlatformOptions::default(),
+            Vec::new(),
+        )
+    };
+    let passes = |record: &Arc<ProcessRecord>, message| paint::rule(record, message).is_some();
+
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    gated
+        .send(SystemFontServiceMessage::GetFontKey(painter, reply))
+        .expect("the gate takes it");
+    let font = answered(&answers).expect("a key");
+    let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
+    gated
+        .send(SystemFontServiceMessage::GetFontInstanceKey(painter, reply))
+        .expect("the gate takes it");
+    let web_instance = answered(&answers).expect("a key");
+
+    // They are the process's that asked, and no other's.
+    assert!(!passes(&other, add_font(font)));
+    assert!(passes(&world.record, add_font(font)));
+    assert!(passes(&world.record, add_instance(web_instance, font)));
+    assert!(!passes(&other, add_instance(web_instance, font)));
+    assert_eq!(world.record.refused(), 0);
+
+    // The instance of a system font is the service's own: the process is given no right to it.
+    let (message, answers) = instance(
+        painter,
+        local("/usr/share/fonts/a.ttf"),
+        Au(960),
+        Vec::new(),
+    );
+    gated.send(message).expect("the gate takes it");
+    let system = answered(&answers).expect("a key");
+    assert!(!passes(&world.record, add_instance(system, font)));
+
+    // What the record holds goes with the process: nothing keeps it once its senders are gone.
+    let record = Arc::downgrade(&world.record);
+    drop(gated);
+    drop(world);
+    let began = std::time::Instant::now();
+    while record.strong_count() > 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the record stays"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
 }
