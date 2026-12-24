@@ -33,6 +33,7 @@ use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
+use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
@@ -1860,6 +1861,17 @@ impl ProcessRecord {
             held.namespaces_given.push_back(now);
         }
         Ok(())
+    }
+
+    /// The font service gave the process the font key `key`: it may add a font under it
+    /// (checks 18 and 32, #1028).
+    pub fn hold_font_key(&self, key: FontKey) {
+        self.fonts().given_fonts.insert(key);
+    }
+
+    /// As [`ProcessRecord::hold_font_key`], for a font instance key.
+    pub fn hold_font_instance_key(&self, key: FontInstanceKey) {
+        self.fonts().given_instances.insert(key);
     }
 
     /// **Check 32.** Say that the font service gave the process a font key, if it has been given

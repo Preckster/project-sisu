@@ -35,6 +35,7 @@
 use std::sync::Arc;
 
 use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PainterId;
 use webrender_api::{FontInstanceKey, FontKey};
 
@@ -199,4 +200,46 @@ pub fn rule(
             None
         },
     }
+}
+
+/// Ask `service` for what a `message` that [`rule`] passed asks for, if that is a key under which
+/// the process may then add a font or an instance (`GetFontKey`, `GetFontInstanceKey`): the key is
+/// noted on the record **before** the process has it, so that painting's rule knows it when the
+/// process names it (check 18, #1028). Any other message is given back, to be passed on as it is.
+///
+/// It waits for the service, on the gate's own thread: the service answers one request at a time
+/// in any case, and a thread for each request would need a bound that an honest page could reach.
+///
+/// The instance of a system font (`GetFontInstance`) is not noted: the service adds it to
+/// painting itself, and the process adds and deletes nothing under it.
+pub(crate) fn note_given_key(
+    record: &ProcessRecord,
+    service: &GenericSender<SystemFontServiceMessage>,
+    message: SystemFontServiceMessage,
+) -> Option<SystemFontServiceMessage> {
+    match message {
+        SystemFontServiceMessage::GetFontKey(painter, reply) => {
+            let (sender, receiver) = generic_channel::channel().expect("a channel for a font key");
+            service
+                .send(SystemFontServiceMessage::GetFontKey(painter, sender))
+                .ok()?;
+            // No answer: the service is gone, and dropping `reply` says so.
+            let key = receiver.recv().ok()?;
+            record.hold_font_key(key);
+            let _ = reply.send(key);
+        },
+        SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
+            let (sender, receiver) =
+                generic_channel::channel().expect("a channel for a font instance key");
+            service
+                .send(SystemFontServiceMessage::GetFontInstanceKey(painter, sender))
+                .ok()?;
+            let key = receiver.recv().ok()?;
+            record.hold_font_instance_key(key);
+            let _ = reply.send(key);
+        },
+        message => return Some(message),
+    }
+    record.note_passed(CHANNEL);
+    None
 }
