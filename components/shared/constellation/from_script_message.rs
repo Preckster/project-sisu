@@ -177,6 +177,11 @@ pub struct LoadData {
     pub has_trustworthy_ancestor_origin: bool,
     /// Servo internal: if crash details are present, trigger a crash error page with these details.
     pub crash: Option<String>,
+    /// Servo internal: on the page shown for a crash, the load that a reload of it makes: that of
+    /// the page that crashed. Only the constellation sets and reads it, so it is never sent to
+    /// another process.
+    #[serde(skip)]
+    pub before_crash: Option<Box<LoadData>>,
     /// Destination, used for CSP checks
     pub destination: Destination,
     /// The "creation sandboxing flag set" that this Pipeline should use when it is created.
@@ -224,6 +229,7 @@ impl LoadData {
             srcdoc: String::new(),
             inherited_secure_context,
             crash: None,
+            before_crash: None,
             inherited_insecure_requests_policy,
             inherited_upgrade_insecure_navigations_set,
             has_trustworthy_ancestor_origin,
@@ -233,6 +239,21 @@ impl LoadData {
             is_initial_about_blank: false,
             has_transient_activation: false,
         }
+    }
+
+    /// The load that brings this page back after a crash: the page as it was asked for, with its
+    /// own limits. A page that came from a form is asked for with GET, and what the form sent is
+    /// not kept. Nor is what a `javascript:` address gave: the address of the page is asked for.
+    pub fn for_reload_after_crash(&self) -> Self {
+        let mut load_data = self.clone();
+        load_data.method = Method::GET;
+        load_data.data = None;
+        load_data.headers.remove(http::header::CONTENT_TYPE);
+        load_data.js_eval_result = None;
+        load_data.is_initial_about_blank = false;
+        load_data.history_navigation = false;
+        load_data.reload_navigation = true;
+        load_data
     }
 
     /// Create a new [`LoadData`] for a completely new top-level `WebView` that isn't created
@@ -255,7 +276,7 @@ impl LoadData {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigation-supporting-concepts:navigationhistorybehavior>
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub enum NavigationHistoryBehavior {
     /// The default value, which will be converted very early in the navigate algorithm into "push"
     /// or "replace". Usually it becomes "push", but under certain circumstances it becomes
@@ -552,6 +573,11 @@ pub struct IFrameLoadInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub name: Option<String>,
+    /// Set when this load is the answer to a `NavigateIframe` of the constellation for a
+    /// navigation that the frame asked for from another event loop: the number that came with
+    /// it. The constellation then loads what the frame asked for, and nothing that this message
+    /// says about the load.
+    pub frame_request: Option<u64>,
 }
 
 /// Specifies the information required to load a URL in an iframe.
@@ -561,8 +587,6 @@ pub struct IFrameLoadInfoWithData {
     pub info: IFrameLoadInfo,
     /// Load data containing the url to load
     pub load_data: LoadData,
-    /// The old pipeline ID for this iframe, if a page was previously loaded.
-    pub old_pipeline_id: Option<PipelineId>,
     /// The initial viewport size for this iframe.
     pub viewport_details: ViewportDetails,
 }
@@ -594,6 +618,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// Whether the chain of those who started the worker ends at a window. If it does not (a
+    /// worker of a shared worker), the worker can outlive the page of `pipeline_id`.
+    pub owned_by_a_page: bool,
     /// The address of the tab's page that the worker was started for, for the requests of the
     /// worker (`RequestClient::top_level_url`).
     pub top_level_url: Option<ServoUrl>,
@@ -831,6 +858,9 @@ pub enum ScriptToConstellationMessage {
     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
     /// Abort loading after sending a LoadUrl message.
     AbortLoadUrl,
+    /// The answer to `ScriptThreadMessage::Stop`: every navigation that the page asked for
+    /// before it was stopped has been sent.
+    Stopped,
     /// Post a message to the currently active window of a given browsing context.
     PostMessage {
         /// The target of the posted message.
@@ -855,9 +885,9 @@ pub enum ScriptToConstellationMessage {
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.
     JointSessionHistoryLength(GenericSender<u32>),
-    /// Notification that this iframe should be removed.
-    /// Returns a list of pipelines which were closed.
-    RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
+    /// Notification that this iframe should be removed. The answer says that it was, and no more:
+    /// the pages in it and below it may be of other processes.
+    RemoveIFrame(BrowsingContextId, GenericSender<()>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
     /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps
@@ -876,8 +906,9 @@ pub enum ScriptToConstellationMessage {
     /// Discard the document.
     DiscardDocument,
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
-    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
-    /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
+    /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of
+    /// the sender, if that page is still away, so that it is loaded again when it is shown, with
+    /// the frames of other sites in it.
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,

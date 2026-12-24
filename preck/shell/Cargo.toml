@@ -35,8 +35,10 @@ window = [
     "dep:dpi",
     "dep:euclid",
     "dep:iced",
+    "dep:iced_renderer",
     "dep:iced_tiny_skia",
     "dep:image",
+    "dep:preck-process",
     "dep:rfd",
     "dep:rustls",
     "dep:servo",
@@ -62,16 +64,21 @@ accesskit = { workspace = true }
 accesskit_consumer = { workspace = true }
 dpi = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
-# Only the software renderer (`tiny-skia`) is turned on. The GPU renderer (`wgpu`) is left out
-# for now: see docs/shell.md, "How the page gets into the window".
+# Both renderers: the GPU one (`wgpu`), and the software one (`tiny-skia`) for where that cannot
+# start and for `--software` (`src/drawing.rs`; docs/shell.md, "What draws the window").
+# `web-colors` blends as `tiny-skia` does, so that both draw the same colours.
 iced = { version = "0.14", optional = true, default-features = false, features = [
     "advanced",
     "image-without-codecs",
     "thread-pool",
     "tiny-skia",
     "wayland",
+    "web-colors",
+    "wgpu",
     "x11",
 ] }
+# Iced's two renderers by name, so that the window can say which one draws. Already in `iced`.
+iced_renderer = { version = "0.14", optional = true, default-features = false }
 # Iced's software renderer by name, for `tests/check_box.rs`, which asks it what changed between
 # two frames. Already the renderer of `iced`. Not a dev-dependency: those are built also without
 # the window, where `softbuffer` has no backend and does not compile.
@@ -85,6 +92,9 @@ jiff = { workspace = true }
 # types are also the site button's (issue #278): what a stop is, and why it was made. The part that
 # joins it to the engine is only built with the window.
 preck-blocker = { workspace = true }
+# How the file manager is started for a download (`src/download_manager.rs`, issue #1066). The
+# engine already holds it, so the lock file gains no new package.
+preck-process = { workspace = true, optional = true }
 # The Public Suffix List, which gives the site name of a host (rule D7 of the address field, and
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.
@@ -149,6 +159,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
+    "Win32_System_Registry",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
@@ -260,6 +272,12 @@ required-features = ["window"]
 # `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
 [[test]]
 name = "location_page"
+required-features = ["window"]
+
+# The page test of a minimised window (issue #990): the page is told that it is hidden and keeps
+# its size, no tab is shown meanwhile, and it is shown again when the window comes back.
+[[test]]
+name = "minimised_page"
 required-features = ["window"]
 
 # The page test of the question for the location (issue #375): a page asks for the position after a

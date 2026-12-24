@@ -34,6 +34,8 @@ pub(crate) type Rules = BTreeMap<i64, Vec<SeccompRule>>;
 
 /// The system calls of the common base that are allowed whatever their arguments.
 fn common_calls() -> Vec<c_long> {
+    // Only x86-64 adds to the list below.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut calls = vec![
         // Rust's standard library, glibc and the engines: reading what may be read, and writing
         // to descriptors that there are (the log, the channels).
@@ -150,7 +152,6 @@ fn common_calls() -> Vec<c_long> {
         libc::SYS_epoll_wait,
         libc::SYS_pipe,
         libc::SYS_time,
-        libc::SYS_arch_prctl,
     ]);
     calls
 }
@@ -205,7 +206,10 @@ pub(crate) const NAMESPACE_FLAGS: [c_int; 7] = [
 /// Not in it, among others: `kill` and `tkill`, `unshare`, `setns`, `fallocate`, `connect`,
 /// `bind`, `listen`, `accept`, `socket`, `execve`, `ptrace`, `io_uring_setup`, and every call
 /// that changes a file by its name or its metadata.
-pub(crate) fn common_rules() -> std::io::Result<Rules> {
+///
+/// A kernel that does not know `MFD_NOEXEC_SEAL` (before Linux 6.3, `knows_noexec_seal`) gets
+/// `memfd_create` without it too.
+fn common_rules(knows_noexec_seal: bool) -> std::io::Result<Rules> {
     let mut rules: Rules = common_calls()
         .into_iter()
         .map(|call| (call, Vec::new()))
@@ -231,6 +235,14 @@ pub(crate) fn common_rules() -> std::io::Result<Rules> {
             libc::MFD_NOEXEC_SEAL as u64,
         )?])?],
     );
+    // `ipc-channel` asks again without the flag where the kernel does not know it.
+    if !knows_noexec_seal && let Some(memory) = rules.get_mut(&libc::SYS_memfd_create) {
+        memory.push(rule(vec![masked(
+            1,
+            (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
+            0,
+        )?])?);
+    }
     // `ipc-channel`: sending and receiving on those sockets, never out-of-band data. Each call
     // is given with the place of its flags.
     for (call, flags) in [
@@ -328,7 +340,13 @@ fn reads_a_limit() -> std::io::Result<SeccompCondition> {
 /// The list of a media process: the common base, and opening what the rule over paths leaves it,
 /// to read.
 pub(crate) fn media_rules() -> std::io::Result<Rules> {
-    let mut rules = common_rules()?;
+    // Asked here, before the filter is on.
+    media_rules_for(kernel_knows_noexec_seal())
+}
+
+/// [`media_rules`] for a kernel that knows `MFD_NOEXEC_SEAL`, or does not.
+fn media_rules_for(knows_noexec_seal: bool) -> std::io::Result<Rules> {
+    let mut rules = common_rules(knows_noexec_seal)?;
     // GStreamer loads its registry and its tables.
     rules.insert(
         libc::SYS_openat,
@@ -358,8 +376,6 @@ pub(crate) fn media_rules() -> std::io::Result<Rules> {
 ///   files that describe the machine; every other open is trapped, and the handler answers it;
 /// * where the engine makes machine code (SpiderMonkey's JIT), memory of no file that is mapped
 ///   executable and not writable;
-/// * on a kernel that does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), `memfd_create`
-///   without it;
 /// * what Servo itself asks for: a higher limit on its own descriptors, and its threads pinned
 ///   to the larger cores.
 pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::Result<Rules> {
@@ -387,15 +403,7 @@ fn content_rules_for(
     makes_machine_code: bool,
     knows_noexec_seal: bool,
 ) -> std::io::Result<Rules> {
-    let mut rules = common_rules()?;
-    // `ipc-channel` asks again without the flag where the kernel does not know it.
-    if !knows_noexec_seal && let Some(memory) = rules.get_mut(&libc::SYS_memfd_create) {
-        memory.push(rule(vec![masked(
-            1,
-            (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
-            0,
-        )?])?);
-    }
+    let mut rules = common_rules(knows_noexec_seal)?;
     // The lockdown's handler (`linux::open_through_root`).
     rules.insert(
         libc::SYS_openat,
@@ -500,7 +508,7 @@ mod tests {
 
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
 
-    use super::{Rules, content_rules_for};
+    use super::{Rules, content_rules_for, media_rules_for};
     use crate::linux;
 
     /// Whether `rules` let through `memfd_create` with `flags`, as the kernel reads them: in a
@@ -535,13 +543,22 @@ mod tests {
 
     #[test]
     fn memory_without_the_seal_is_listed_only_for_a_kernel_that_has_none() {
-        let new = content_rules_for(0, false, true).unwrap();
-        let old = content_rules_for(0, false, false).unwrap();
-        for rules in [&new, &old] {
-            assert!(lets_memory_be_made(rules, libc::MFD_NOEXEC_SEAL));
-            assert!(!lets_memory_be_made(rules, libc::MFD_EXEC));
+        for (new, old) in [
+            (
+                content_rules_for(0, false, true).unwrap(),
+                content_rules_for(0, false, false).unwrap(),
+            ),
+            (
+                media_rules_for(true).unwrap(),
+                media_rules_for(false).unwrap(),
+            ),
+        ] {
+            for rules in [&new, &old] {
+                assert!(lets_memory_be_made(rules, libc::MFD_NOEXEC_SEAL));
+                assert!(!lets_memory_be_made(rules, libc::MFD_EXEC));
+            }
+            assert!(!lets_memory_be_made(&new, 0));
+            assert!(lets_memory_be_made(&old, libc::MFD_CLOEXEC));
         }
-        assert!(!lets_memory_be_made(&new, 0));
-        assert!(lets_memory_be_made(&old, libc::MFD_CLOEXEC));
     }
 }

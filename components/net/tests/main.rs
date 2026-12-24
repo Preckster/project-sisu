@@ -5,8 +5,11 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod blob;
+mod broken_uploads;
 mod cache_wait;
 mod certificates;
+mod connections;
 mod cookie;
 mod cookie_http_state;
 mod data_loader;
@@ -28,6 +31,7 @@ mod proxy;
 mod request_details;
 mod resource_thread;
 mod subresource_integrity;
+mod websocket_ends;
 use std::path::PathBuf;
 use std::sync::Arc;
 

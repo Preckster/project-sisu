@@ -65,12 +65,12 @@ pub struct Pipeline {
     /// The Load Data used to create this pipeline.
     pub load_data: LoadData,
 
-    /// The sandboxing flags that the constellation made this page with: its active document
-    /// has at least these, and so has every frame in it.
-    pub sandboxing_flags: SandboxingFlagSet,
-
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
+
+    /// The sandbox flags that the constellation knows this page to be limited by: those it was
+    /// made with. A window or nested frame that it makes gets no fewer (`sandbox_limits.rs`).
+    pub sandboxing_flags: SandboxingFlagSet,
 
     /// Has this pipeline received a notification that it is completely loaded?
     pub completely_loaded: bool,
@@ -167,8 +167,8 @@ impl Pipeline {
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
             load_data,
-            sandboxing_flags: SandboxingFlagSet::empty(),
             history_state_id: None,
+            sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
             load_finished: false,
             title: String::new(),
