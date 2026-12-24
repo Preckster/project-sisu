@@ -69,7 +69,10 @@ serve() {
 
 render() {
     local mode="${1}" program="${2}" output="${3}" page="${4:-build-check.html}"
-    local options=(--headless --exit --output "${output}" "${@:5}")
+    # A storage of its own for each run (issue #1288). The port of an `http:` page can come again, and the origin with
+    # it, so a run would find what an earlier one stored. build-check-stubs.html waits for `upgradeneeded`, which a
+    # database that is already there does not send, so that run never ends.
+    local options=(--temporary-storage --headless --exit --output "${output}" "${@:5}")
     if [[ "${mode}" != plain ]]; then
         options=(--multiprocess --sandbox "${options[@]}")
     fi
