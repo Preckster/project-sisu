@@ -18,9 +18,8 @@ fn test_cors_safelisted_content_type_refuses_every_unsafe_byte() {
     use net_traits::request::is_cors_safelisted_request_content_type;
 
     for byte in 0..=u8::MAX {
-        let unsafe_byte = (byte < 0x20 && byte != b'\t') ||
-            b"\"():<>?@[\\]{}".contains(&byte) ||
-            byte == 0x7f;
+        let unsafe_byte =
+            (byte < 0x20 && byte != b'\t') || b"\"():<>?@[\\]{}".contains(&byte) || byte == 0x7f;
         let mut value = b"text/plain;a=b".to_vec();
         value.push(byte);
         assert_eq!(
@@ -109,5 +108,8 @@ fn test_cors_safelisted_content_type_is_at_most_128_bytes() {
     let too_long = format!("{longest}s");
 
     assert!(is_cors_safelisted_request_header(&"content-type", &longest));
-    assert!(!is_cors_safelisted_request_header(&"content-type", &too_long));
+    assert!(!is_cors_safelisted_request_header(
+        &"content-type",
+        &too_long
+    ));
 }
