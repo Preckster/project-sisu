@@ -80,11 +80,14 @@ fn server() -> (Server, Url, Seen) {
                     .get(name)
                     .map(|value| value.to_str().unwrap().to_owned())
             };
-            record.lock().unwrap().push((
-                format!("{} {}", request.method(), request.uri().path()),
-                header(CONTENT_TYPE),
-                header(CONTENT_LENGTH),
-            ));
+            // The icon is asked for at a time of its own, also after the list was cleared.
+            if request.uri().path() != "/favicon.ico" {
+                record.lock().unwrap().push((
+                    format!("{} {}", request.method(), request.uri().path()),
+                    header(CONTENT_TYPE),
+                    header(CONTENT_LENGTH),
+                ));
+            }
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
