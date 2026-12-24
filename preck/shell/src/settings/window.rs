@@ -49,6 +49,7 @@ pub const SHOWN: &[&str] = &[
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion",
     "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
@@ -319,6 +320,12 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
         .parse()
         .unwrap_or(100.0);
     (percent / 100.0).clamp(1.0, 2.0)
+}
+
+/// Whether the window's own parts stand still: the system asks for less motion (`system`), or the
+/// person does with the setting `accessibility.motion` (rule EY1).
+pub fn reduces_motion(profile: &Profile, context: &Context, system: bool) -> bool {
+    system || profile.in_force(context, "accessibility.motion") == "reduce"
 }
 
 /// Whether web pages are told that the person wants less motion (the setting

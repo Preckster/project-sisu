@@ -231,11 +231,10 @@ pub fn page<'a, M: Clone + 'a>(
                 let mut line = row![stop(
                     paint,
                     index,
-                    button(text(label).size(look::TEXT))
+                    crate::animate::button(paint, button(text(label).size(look::TEXT))
                         .height(look::TARGET)
                         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
-                        .on_press(press(index)),
+                        .on_press(press(index)), paint.button(), true),
                     focus,
                 )]
                 .spacing(look::GAP)

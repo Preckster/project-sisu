@@ -145,7 +145,7 @@ pub fn button_of<'a, M: Clone + 'static>(
             .center_y(Fill)
             .into(),
     };
-    let face = button(face)
+    let face = crate::animate::button(paint, button(face)
         .height(look::TARGET)
         .padding(iced::Padding {
             left: look::DOWNLOADS_PADDING,
@@ -153,8 +153,7 @@ pub fn button_of<'a, M: Clone + 'static>(
             bottom: line_room(bar),
             top: 0.0,
         })
-        .style(paint.button())
-        .on_press(press);
+        .on_press(press), paint.button(), true);
     let mut stack = Stack::new().push(face);
     if bar.running {
         stack = stack.push(
@@ -189,11 +188,10 @@ fn row_buttons<'a, M: Clone + 'static>(
         ring(
             paint,
             container(
-                button(text(action.label()).size(look::SMALL_TEXT))
+                crate::animate::button(paint, button(text(action.label()).size(look::SMALL_TEXT))
                     .height(look::TARGET)
                     .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(stop)),
+                    .on_press(press(stop)), paint.button(), true),
             )
             .id(id_of(stop)),
             focus == Some(stop),
@@ -241,7 +239,7 @@ fn list<'a, M: Clone + 'static>(
         foot.push(Element::from(ring(
             paint,
             container(
-                button(
+                crate::animate::button(paint, button(
                     text(match stop {
                         Stop::ShowAll => words::SHOW_ALL,
                         _ => words::CLEAR,
@@ -250,8 +248,7 @@ fn list<'a, M: Clone + 'static>(
                 )
                 .height(look::TARGET)
                 .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press(at)),
+                .on_press(press(at)), paint.button(), true),
             )
             .id(id_of(at)),
             focus == Some(at),

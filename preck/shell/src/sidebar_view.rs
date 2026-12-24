@@ -7,9 +7,13 @@
 //! Draws the sidebar of `sidebar.rs`, in a column at the left of the page or, in a narrow
 //! window, as rows above it. Sizes and colours are the palette's (`look.rs`).
 
+use std::time::Duration;
+
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Padding};
 
+use crate::animate::{self, Origin};
+use crate::surfaces;
 use crate::icons::Picture;
 use crate::paint::Paint;
 use crate::repaint::repainted;
@@ -80,9 +84,9 @@ pub fn face<'a, M: Clone + 'static>(
     let face = button(line)
         .height(height)
         .padding([0.0, pad])
-        .style(paint.category(selected))
         .on_press(press);
-    if narrow { face } else { face.width(Fill) }.into()
+    let face = if narrow { face } else { face.width(Fill) };
+    crate::animate::button(paint, face, paint.category(selected), true)
 }
 
 /// A row with its ring, which is there, transparent, when the row has not the keyboard. The
@@ -221,11 +225,13 @@ pub fn beside<'a, M: Clone + 'static>(
     scale: f32,
     send: fn(Entry) -> M,
     page: Element<'a, M>,
+    coming: Duration,
 ) -> Element<'a, M> {
     let mut rows = library(paint, sidebar, focused, false, scale, send);
     rows.push(heading(paint, words::SETTINGS, false));
     rows.extend(categories(paint, sidebar, focused, false, scale, send));
-    row![column_of(paint, rows), page]
+    let column = animate::come(column_of(paint, rows), Origin::Left, surfaces::SIDEBAR, coming);
+    row![column, page]
         .width(Fill)
         .height(Fill)
         .into()
@@ -244,6 +250,19 @@ fn categories<'a, M: Clone + 'static>(
         .into_iter()
         .skip(LIBRARY.len())
         .map(move |which| entry(paint, sidebar, which, focused, narrow, scale, send))
+}
+
+/// The sidebar with no page beside it, as it is seen going.
+pub fn alone<'a, M: Clone + 'static>(
+    paint: Paint,
+    sidebar: &Sidebar,
+    scale: f32,
+    send: fn(Entry) -> M,
+) -> Element<'a, M> {
+    let mut rows = library(paint, sidebar, None, false, scale, send);
+    rows.push(heading(paint, words::SETTINGS, false));
+    rows.extend(categories(paint, sidebar, None, false, scale, send));
+    column_of(paint, rows)
 }
 
 /// The same sidebar as rows over the page, in a narrow window, with the line under them. The

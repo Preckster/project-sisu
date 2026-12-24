@@ -17,10 +17,9 @@
 //! loads (NG1), and "Loading stopped" is not said (`load_stop`, `load_stopped`): the engine has no
 //! call that stops a load (section 16 of the specification), and a button of that name that did
 //! not stop anything would be a promise that is not kept (NV3). A page that is busy after it has
-//! loaded (NG4) waits for the engine, as the specification says. The setting
-//! `accessibility.motion` does not exist
-//! yet (#79), so only the system's own setting is read, where there is one to read
-//! (`appearance::reduced_motion`).
+//! loaded (NG4) waits for the engine, as the specification says. Less motion is
+//! what the system asks for, where there is one to read (`appearance::reduced_motion`), or the
+//! setting `accessibility.motion`.
 //!
 //! This file is plain data and rules with no window in it, so its tests need neither Iced nor the
 //! engine.
@@ -31,9 +30,8 @@ use crate::strings::broken as words;
 /// How long the moving line is, as a part of the toolbar's width. It is not how much is left.
 pub const BAR: f32 = 0.25;
 
-/// How far the line moves in one step of the animation, as a part of the toolbar's width, and how
-/// long a step is, in milliseconds. About two seconds from one end to the other.
-pub const STEP: f32 = 0.03;
+/// How often the window looks whether the load has ended and the line can be taken away, in
+/// milliseconds. How the line moves is the line's own affair (`animate.rs`, by the clock).
 pub const STEP_MILLIS: u64 = 60;
 
 /// How a load stands, as a person who cannot see the line is told of it (NG3).
@@ -80,13 +78,6 @@ impl Load {
     pub fn shows_the_line(self) -> bool {
         self == Load::Loading
     }
-}
-
-/// Where the animation is after one more step: from 0.0 at the start of a trip to 1.0 at the end
-/// of it, and round again.
-pub fn advance(phase: f32) -> f32 {
-    let next = phase + STEP;
-    if next >= 1.0 { 0.0 } else { next }
 }
 
 /// The line, as three parts of the toolbar's width that make up the whole: before the line, the
@@ -177,9 +168,9 @@ mod tests {
     /// where it is partly out of the toolbar.
     #[test]
     fn the_line_moves_from_one_end_to_the_other_and_does_not_fill_up() {
-        let mut phase = 0.0;
         let mut starts = Vec::new();
-        for _ in 0..40 {
+        for step in 0..40 {
+            let phase = (step % 34) as f32 * 0.03;
             let [before, line, after] = portions(phase, false);
             assert_eq!(
                 u32::from(before) + u32::from(line) + u32::from(after),
@@ -188,7 +179,6 @@ mod tests {
             );
             assert!(line <= 251, "the line grew to {line} at {phase}");
             starts.push(before);
-            phase = advance(phase);
         }
         let middle = &starts[10..25];
         assert!(
@@ -204,17 +194,9 @@ mod tests {
     fn with_less_motion_the_line_is_shown_and_stands_still() {
         let first = portions(0.0, true);
         for step in 0..30 {
-            assert_eq!(portions(step as f32 * STEP, true), first);
+            assert_eq!(portions(step as f32 * 0.03, true), first);
         }
         assert!(first[1] > 1, "the line is shown");
     }
 
-    #[test]
-    fn the_phase_stays_between_the_ends_of_a_trip() {
-        let mut phase = 0.0;
-        for _ in 0..200 {
-            phase = advance(phase);
-            assert!((0.0..1.0).contains(&phase));
-        }
-    }
 }

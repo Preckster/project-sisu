@@ -88,6 +88,7 @@ use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
+use crate::surfaces::Surfaces;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::group::GroupId;
 use crate::tab::saved::SavedTabs;
@@ -112,6 +113,7 @@ mod focus_keys;
 mod history_page;
 mod location;
 mod menu;
+mod motion;
 mod notices;
 mod page_area;
 mod page_input;
@@ -601,6 +603,8 @@ enum Message {
     TabMenuPressed(crate::tab_menu::Stop),
     /// A click outside the menu of a tab, which closes it.
     CloseTabMenu,
+    /// What was closed, and kept under this number to be seen going, has gone.
+    Gone(u64),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -672,9 +676,10 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
-    load_phase: f32,
     loaded_at: Option<Instant>,
     less_motion: bool,
+    /// What hangs in the window, and what of it is still going (`surfaces.rs`).
+    surfaces: Surfaces,
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
@@ -906,6 +911,8 @@ impl App {
         if self.tab_menu.is_some() && self.tab_menu_data().is_none() {
             self.tab_menu = None;
         }
+        // What was opened comes, and what was closed goes (`app/motion.rs`).
+        self.follow_surfaces();
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -967,13 +974,16 @@ impl App {
 
     fn act(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Gone(serial) => {
+                self.surfaces.done(serial);
+                Task::none()
+            },
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
                 self.pump()
             },
             Message::LoadStep => {
-                self.load_phase = loading::advance(self.load_phase);
                 if self.load == Load::Loaded &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {

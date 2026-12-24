@@ -355,6 +355,7 @@ fn a_row_of_the_sidebar_beside_a_page_acts_at_the_lift() {
             1.0,
             |entry| format!("side {entry:?}"),
             Space::new().into(),
+            std::time::Duration::ZERO,
         )
     };
     check(make, WIDE, of_the_sidebar);

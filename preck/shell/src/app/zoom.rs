@@ -203,7 +203,7 @@ impl App {
     /// The zoom button in the address field, left of the star (rule PZ5).
     pub(super) fn zoom_button(&self, indicator: Indicator, focused: bool) -> Element<'_, Message> {
         let paint = self.paint;
-        let face = button(
+        let face = crate::animate::button(paint, button(
             text(indicator.shown())
                 .size(look::SMALL_TEXT)
                 .height(Fill)
@@ -211,8 +211,7 @@ impl App {
         )
         .height(look::ZOOM_BUTTON)
         .padding([0.0, look::ZOOM_PADDING])
-        .style(paint.small_button())
-        .on_press(Message::Pressed(Command::ZoomReset));
+        .on_press(Message::Pressed(Command::ZoomReset)), paint.small_button(), true);
         let tip = container(text(indicator.description()).size(look::SMALL_TEXT))
             .padding(look::GAP)
             .style(paint.panel());

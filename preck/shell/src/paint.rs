@@ -33,6 +33,8 @@ pub struct Paint {
     colours: Colours,
     /// Whether the ring of the keyboard is drawn (`focus::led_by_keyboard`).
     rings: bool,
+    /// Whether the window's parts move (`docs/design/ux/motion.md`).
+    motion: bool,
 }
 
 impl Paint {
@@ -40,7 +42,25 @@ impl Paint {
         Paint {
             colours,
             rings: true,
+            motion: true,
         }
+    }
+
+    /// The same colours, with movement or with none (less motion).
+    #[must_use]
+    pub fn with_motion(self, motion: bool) -> Paint {
+        Paint { motion, ..self }
+    }
+
+    /// Whether things slide.
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
+    /// Whether colours fade under the pointer: not in high contrast, where the two colours of
+    /// a change can be turned round and a mix of them hard to read.
+    pub fn fades(&self) -> bool {
+        self.motion && !self.colours.high_contrast()
     }
 
     /// The same colours, with the ring of the keyboard drawn or not.
@@ -140,6 +160,15 @@ impl Paint {
                 style.border.width = look::RING_WIDTH;
             }
             style
+        }
+    }
+
+    /// The window's own ground, under what slides over the page.
+    pub fn ground(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            ..container::Style::default()
         }
     }
 

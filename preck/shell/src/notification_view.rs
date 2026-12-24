@@ -68,11 +68,10 @@ pub fn card<'a, M: Clone + 'a>(
     }
     let close = container(
         container(
-            button(text(words::N_CLOSE).size(look::TEXT))
+            crate::animate::button(paint, button(text(words::N_CLOSE).size(look::TEXT))
                 .height(look::TARGET)
                 .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(close),
+                .on_press(close), paint.button(), true),
         )
         .id(Id::new(CLOSE_ID)),
     )

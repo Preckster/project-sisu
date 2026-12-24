@@ -76,11 +76,10 @@ pub fn site_button<'a, M: Clone + 'a>(
     ring(
         paint,
         container(tooltip(
-            button(face)
+            crate::animate::button(paint, button(face)
                 .height(look::FIELD_BUTTON)
                 .padding([0.0, look::SITE_PADDING])
-                .style(paint.small_button())
-                .on_press(press),
+                .on_press(press), paint.small_button(), true),
             container(text(site.description.clone()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .max_width(PANEL_WIDTH)
@@ -109,11 +108,10 @@ fn control<'a, M: Clone + 'a>(
     ring(
         paint,
         container(
-            button(face)
+            crate::animate::button(paint, button(face)
                 .height(look::TARGET)
                 .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press(which)),
+                .on_press(press(which)), paint.button(), true),
         )
         .id(control_id(which)),
         focus == Focus::Panel(which),

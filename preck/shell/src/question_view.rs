@@ -76,7 +76,7 @@ pub fn label<'a, M: Clone + 'a>(
     ring(
         paint,
         container(
-            button(
+            crate::animate::button(paint, button(
                 text(words.to_owned())
                     .size(look::SMALL_TEXT)
                     .height(Fill)
@@ -84,8 +84,7 @@ pub fn label<'a, M: Clone + 'a>(
             )
             .height(look::FIELD_BUTTON)
             .padding([0.0, look::ZOOM_PADDING])
-            .style(paint.button())
-            .on_press(press),
+            .on_press(press), paint.button(), true),
         )
         .id(Id::new(id)),
         focused,
@@ -125,12 +124,11 @@ pub fn card<'a, M: Clone + 'a>(
             ring(
                 paint,
                 container(tooltip(
-                    button(face)
+                    crate::animate::button(paint, button(face)
                         .width(Fill)
                         .height(look::TARGET)
                         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
-                        .on_press(press(answer)),
+                        .on_press(press(answer)), paint.button(), true),
                     container(text(question.tip(answer)).size(look::SMALL_TEXT))
                         .padding(look::GAP)
                         .max_width(WIDTH)

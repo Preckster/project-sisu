@@ -25,12 +25,14 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Length, Point};
 
+use crate::animate::{Faded, Place, Shares, Slots, mix};
 use crate::commands::Command;
 use crate::group_row::{Entry, Strip};
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::paint::Paint;
 use crate::site_icon::SiteIcon;
+use crate::tab::TabId;
 use crate::tab::group::GroupId;
 use crate::tab_row::{has_close, line_before};
 use crate::{ellipsis, fonts, group_view, look};
@@ -90,9 +92,25 @@ pub struct Mark {
     pub camera: bool,
 }
 
+/// What a thing of the row is, from one picture to the next.
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    /// The band of an open group.
+    Band(GroupId),
+    Label(GroupId),
+    Tab(TabId),
+    /// The row that scrolls, and after it the button that opens a tab.
+    Row,
+    NewTab,
+}
+
 /// What the row shows: the words of each tab, which is shown, and which has the keyboard.
 pub struct Tabs<'a> {
     pub labels: &'a [String],
+    /// Which tab each is.
+    pub ids: &'a [TabId],
+    /// How wide the row has room to be: when that changes, nothing slides.
+    pub room: f32,
     pub shown: usize,
     /// The tab that has the keyboard, if one has.
     pub keyboard: Option<usize>,
@@ -215,14 +233,16 @@ fn tab<'a, M: Clone + 'a>(
         } else {
             Box::new(paint.band_button(Role::Background))
         };
-        parts = parts.push(
+        parts = parts.push(crate::animate::button(
+            paint,
             button(center(cross))
                 .width(look::SMALL_TARGET)
                 .height(look::SMALL_TARGET)
                 .padding(0)
-                .style(style)
                 .on_press(close(index)),
-        );
+            style,
+            true,
+        ));
     }
     let padding = iced::Padding {
         top: 0.0,
@@ -234,6 +254,8 @@ fn tab<'a, M: Clone + 'a>(
             look::TAB_PADDING
         },
     };
+    let shares: Shares = Shares::default();
+    let read = shares.clone();
     let face = container(
         column![
             container(Space::new())
@@ -251,11 +273,30 @@ fn tab<'a, M: Clone + 'a>(
     .width(width)
     .height(look::TAB_HEIGHT)
     .clip(true)
-    .style(paint.tab(shown, pointed));
+    .style(move |theme: &iced::Theme| {
+        let mut style = paint.tab(shown, false)(theme);
+        let under = paint.tab(shown, true)(theme);
+        if style.background != under.background {
+            let colour = |background| match background {
+                Some(iced::Background::Color(colour)) => colour,
+                _ => iced::Color::TRANSPARENT,
+            };
+            style.background = Some(iced::Background::Color(mix(
+                read.get(),
+                [
+                    colour(style.background),
+                    colour(under.background),
+                    iced::Color::TRANSPARENT,
+                ],
+            )));
+        }
+        style
+    });
+    let face = Faded::told(face, shares, pointed, paint.fades(), 0);
     // A title that is cut is whole in the tooltip.
     let face: Element<'a, M> = if is_cut && tabs.hints {
         tooltip(
-            face,
+            Element::new(face),
             container(text(label.clone()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
@@ -263,7 +304,7 @@ fn tab<'a, M: Clone + 'a>(
         )
         .into()
     } else {
-        face.into()
+        Element::new(face)
     };
     let cell = ring(paint, face, keyboard);
     if !line {
@@ -281,7 +322,7 @@ fn tab<'a, M: Clone + 'a>(
 }
 
 /// What stands in the row, each thing where `strip` says: the bands behind, the labels and the
-/// tabs on them.
+/// tabs on them. Each slides to its new place when the row changes.
 fn list<'a, M: Clone + 'a>(
     paint: Paint,
     tabs: &Tabs<'_>,
@@ -290,48 +331,69 @@ fn list<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let height = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
     let label_of = |group| tabs.groups.iter().find(|label| label.group == group);
-    let mut layers: Vec<Element<'a, M>> = vec![
-        Space::new()
-            .width(strip.content_width())
-            .height(height)
-            .into(),
-    ];
+    let mut slots: Vec<(Place<Key>, Element<'a, M>)> = Vec::new();
     for band in &strip.bands {
         if let Some(label) = label_of(band.group) {
             let width = band.right - band.left;
-            layers.push(
-                pin(group_view::band(paint, label.colour, width))
-                    .x(band.left)
-                    .y(look::RING_WIDTH - look::GROUP_PAD)
-                    .into(),
-            );
+            slots.push((
+                Place {
+                    key: Key::Band(band.group),
+                    x: band.left,
+                    y: look::RING_WIDTH - look::GROUP_PAD,
+                    width,
+                    height: look::TAB_HEIGHT + 2.0 * look::GROUP_PAD,
+                    clips: true,
+                },
+                group_view::band(paint, label.colour, width),
+            ));
         }
     }
     // The tab in no group that stands right before, which a thin line can part from the next.
     let mut before = None;
     for placed in &strip.items {
-        let cell: Element<'a, M> = match placed.entry {
+        let (key, cell): (Key, Element<'a, M>) = match placed.entry {
             Entry::Label { group, .. } => {
                 before = None;
                 let Some(label) = label_of(group) else {
                     continue;
                 };
-                group_view::label(paint, label, tabs.label_keyboard == Some(group))
+                (
+                    Key::Label(group),
+                    group_view::label(paint, label, tabs.label_keyboard == Some(group)),
+                )
             },
             Entry::Tab { index, group } => {
                 let flat = group.is_none().then_some(index);
                 let line = flat.is_some() && line_before(before, index, tabs.shown, tabs.pointed);
                 before = flat;
-                tab(paint, tabs, index, placed.width, line, close)
+                (
+                    Key::Tab(tabs.ids[index]),
+                    tab(paint, tabs, index, placed.width, line, close),
+                )
             },
         };
-        layers.push(
-            pin(container(cell).width(placed.width + 2.0 * look::RING_WIDTH))
-                .x(placed.x - look::RING_WIDTH)
-                .into(),
-        );
+        let width = placed.width + 2.0 * look::RING_WIDTH;
+        slots.push((
+            Place {
+                key,
+                x: placed.x - look::RING_WIDTH,
+                y: 0.0,
+                width,
+                height,
+                clips: true,
+            },
+            cell,
+        ));
     }
-    stack(layers).into()
+    Slots::new(
+        slots,
+        Length::Fixed(strip.content_width()),
+        height,
+        tabs.room,
+        paint.motion(),
+    )
+    .ghost(paint.colour(Role::ButtonPressed), look::BUTTON_RADIUS)
+    .into()
 }
 
 /// The row of tabs, and at its end the button that opens one. `strip` is where everything in the
@@ -367,16 +429,20 @@ pub fn tab_row<'a, M: Clone + 'a>(
     let open = ring(
         paint,
         container(tooltip(
-            button(center(Picture::new(
-                Icon::NewTab,
-                look::ICON_NEW_TAB,
-                tabs.scale,
-            )))
-            .width(look::NEW_TAB_TARGET)
-            .height(look::NEW_TAB_TARGET)
-            .padding(0)
-            .style(paint.band_button(Role::ButtonPressed))
-            .on_press(handlers.open.clone()),
+            crate::animate::button(
+                paint,
+                button(center(Picture::new(
+                    Icon::NewTab,
+                    look::ICON_NEW_TAB,
+                    tabs.scale,
+                )))
+                .width(look::NEW_TAB_TARGET)
+                .height(look::NEW_TAB_TARGET)
+                .padding(0)
+                .on_press(handlers.open.clone()),
+                paint.band_button(Role::ButtonPressed),
+                true,
+            ),
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
@@ -388,11 +454,41 @@ pub fn tab_row<'a, M: Clone + 'a>(
         tabs.button_keyboard,
     );
     let open = mouse_area(open).on_right_press(handlers.context.clone());
-    // The button follows the last tab until the tabs fill the row (rule TB1).
-    row![container(scrolling).width(strip.seen_width()), open]
-        .width(Length::Fill)
-        .align_y(iced::Center)
-        .into()
+    // The button follows the last tab until the tabs fill the row (rule TB1). It slides there.
+    let height = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+    let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
+    let button_height = button.max(height);
+    Slots::new(
+        vec![
+            (
+                Place {
+                    key: Key::Row,
+                    x: 0.0,
+                    y: (button_height - height) / 2.0,
+                    width: strip.seen_width(),
+                    height,
+                    clips: false,
+                },
+                scrolling.into(),
+            ),
+            (
+                Place {
+                    key: Key::NewTab,
+                    x: strip.seen_width(),
+                    y: 0.0,
+                    width: button,
+                    height: button_height,
+                    clips: false,
+                },
+                open.into(),
+            ),
+        ],
+        Length::Fill,
+        button_height,
+        tabs.room,
+        paint.motion(),
+    )
+    .into()
 }
 
 #[cfg(test)]
@@ -410,6 +506,7 @@ mod tests {
             &System::default(),
         ));
         let labels = [title.to_owned()];
+        let ids = [1];
         let marks = [Mark {
             icon: Icon::NewTab,
             site: None,
@@ -417,6 +514,8 @@ mod tests {
         }];
         let tabs = Tabs {
             labels: &labels,
+            ids: &ids,
+            room: 500.0,
             shown: 0,
             keyboard: None,
             button_keyboard: false,

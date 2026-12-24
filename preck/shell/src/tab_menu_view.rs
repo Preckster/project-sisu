@@ -57,7 +57,7 @@ pub fn menu<'a, M: Clone + 'static>(
         for item in section {
             body = body.push(
                 container(
-                    button(
+                    crate::animate::button(paint, button(
                         container(
                             text(item.label.clone())
                                 .size(look::TEXT)
@@ -69,8 +69,7 @@ pub fn menu<'a, M: Clone + 'static>(
                     .width(Fill)
                     .height(look::MENU_ROW)
                     .padding([0.0, look::MENU_ROW_SIDE])
-                    .style(paint.menu_row(keyboard == Some(item.stop)))
-                    .on_press(press(item.stop)),
+                    .on_press(press(item.stop)), paint.menu_row(keyboard == Some(item.stop)), true),
                 )
                 .id(stop_id(item.stop)),
             );
