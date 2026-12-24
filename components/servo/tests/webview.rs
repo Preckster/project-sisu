@@ -3593,6 +3593,14 @@ fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
         let _ = stream.write_all(font);
     });
 
+    // Built before the server, which would otherwise start the network runtime first and leave
+    // none for Servo to start.
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_fontface_enabled = true;
+        builder.preferences(preferences)
+    });
     let (loaded, has_loaded) = channel();
     let loaded = Mutex::new(loaded);
     let (_server, url) = make_server(move |request, response| {
@@ -3628,12 +3636,6 @@ fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
     });
     let url = url.url().into_url();
 
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut preferences = Preferences::default();
-        preferences.network_proxy_mode = "none".into();
-        preferences.dom_fontface_enabled = true;
-        builder.preferences(preferences)
-    });
     let open = || {
         WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .delegate(Rc::new(WebViewDelegateImpl::default()))
