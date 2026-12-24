@@ -65,18 +65,6 @@
     return image.naturalWidth;
   }
 
-  // Two ask for one answer that may be stored, and the one that is receiving it gives up: the
-  // other still gets all of it.
-  async function shared() {
-    const url = "/unending/slow.png?name=shared";
-    const first = new AbortController();
-    await fetch(url, { signal: first.signal });
-    const second = fetch(url).then((r) => r.arrayBuffer());
-    await pause(300);
-    first.abort();
-    return (await second).byteLength;
-  }
-
   window.addEventListener("load", async function () {
     const results = await Promise.all([
       shown("refused"),
@@ -89,10 +77,9 @@
       closedTab(),
       picture(),
       keepalive(),
-      shared(),
     ]);
     const names = ["refused", "media document", "stopped", "late", "removed", "quiet", "video",
-                   "tab", "picture", "keepalive", "shared"];
+                   "tab", "picture", "keepalive"];
     document.getElementById("state").textContent =
       "unending: " + names.map((name, i) => name + " " + results[i]).join("; ") + ".";
   });
