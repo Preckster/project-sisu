@@ -564,8 +564,8 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
 }
 
 /// The origin that a page says is its own, which the constellation tells to the pages below it,
-/// is of a site that the process holds, or opaque, or the one that the constellation named as
-/// the initiator of that page (an `about:blank` page that another process's page navigated).
+/// is of a site that the process holds, or opaque, or, for an `about:blank` page, the one that
+/// the constellation named as its initiator (a page of another process navigated it).
 #[test]
 fn check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_holds() {
     let world = world();
@@ -577,13 +577,22 @@ fn check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_hold
     assert_eq!(says(&world, said(ImmutableOrigin::new_opaque())), Ok(()));
     assert!(says(&world, said(origin(&other()))).is_err());
 
+    let blank = url("about:blank");
     // Named for another page: still not this one's.
     world
         .record
-        .name_initiator(pipeline(1, 2), &origin(&other()));
+        .name_initiator(pipeline(1, 2), &blank, &origin(&other()));
     assert!(says(&world, said(origin(&other()))).is_err());
 
-    world.record.name_initiator(world.page, &origin(&other()));
+    // Named for this page, which is not at `about:blank`.
+    world
+        .record
+        .name_initiator(world.page, &own(), &origin(&other()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    world
+        .record
+        .name_initiator(world.page, &blank, &origin(&other()));
     assert_eq!(says(&world, said(origin(&other()))), Ok(()));
 }
 

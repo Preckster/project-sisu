@@ -444,9 +444,10 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // Check 15: the constellation answers other pages' processes from this, so the origin is
         // one that the process may have: of a site that it holds, or opaque. An `about:blank`
         // page that a page of another process navigated has the origin of that one, which the
-        // constellation named for it.
+        // constellation named for it. The list of the origins above is the constellation's to
+        // check, against its own tree.
         M::SetDocumentOriginDetails(origin, _) => {
-            if record.is_initiator_of(pipeline, origin.immutable()) {
+            if record.is_initiator_of_blank_page(pipeline, origin.immutable()) {
                 return Ok(());
             }
             origin_of_a_held_site(record, "SetDocumentOriginDetails", origin.immutable())

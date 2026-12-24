@@ -8,14 +8,19 @@
 
 A frame needs the origin of the page above it, and that page's internal ancestor origin objects list, for `location.ancestorOrigins`. The constellation used to pass the question (`GetDocumentOriginDetails`) on to the script thread of that page, and the asking thread stood still until the answer came. Two script threads that asked each other at the same moment waited for good: pages of two sites that hold frames of each other could stop answering, in one process and in several.
 
-**Now** a script thread tells the constellation both when it makes the document of a page (`SetDocumentOriginDetails`), and the constellation answers from its own records (`Pipeline::document_origin_details`). `GetDocumentOrigin` is answered from the same record. The two messages that carried the questions to a script thread are gone. A page is told of before any frame below it can exist: its script thread sends the record before the messages that make the frame, on the same channel.
+**Now** a script thread tells the constellation both when it makes the document of a page (`SetDocumentOriginDetails`), and the constellation answers from its own records (`Pipeline::document_origin_details`). `GetDocumentOrigin` is answered from the same record. A page that the constellation knows and that has said nothing is answered with an opaque origin. The two messages that carried the questions to a script thread are gone. A page is told of before any frame below it can exist: its script thread sends the record before the messages that make the frame, on the same channel.
 
-**The rule for the message (check 15 of [the broker](../process-broker.md)).** `SetDocumentOriginDetails` is about the sender's own page. The origin that it says is of a site that the process holds, or opaque, or the one that the constellation named as the initiator of that page's load (an `about:blank` page that a page of another process navigated). Anything else is refused and not kept. The list of the origins above is not checked. Check 17 still says who may ask.
+**The rule for the message (check 15 of [the broker](../process-broker.md)).** `SetDocumentOriginDetails` is about the sender's own page. The origin that it says is of a site that the process holds, or opaque, or, for a page at `about:blank`, the one that the constellation named as the initiator of its load (a page of another process navigated it). Anything else is refused and not kept. The constellation keeps the list of the origins above only if it is no longer than the pages above in its own tree and each entry is opaque or the recorded origin of the page at that place (`ancestors::list_fits`). Check 17 still says who may ask.
 
 | Piece taken out or changed | Caught by |
 | --- | --- |
 | Any origin is passed on | `check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_holds` |
+| The initiator counts also for a page that is not at `about:blank` | `check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_holds` |
+| A list longer than the pages above is kept; an entry is not compared with its page | `check_15_a_list_of_the_origins_above_is_kept_as_far_as_it_is_of_the_pages_above` |
+| A page that has said nothing is told of as no page | `check_15_a_page_that_has_said_nothing_is_told_of_as_one_of_an_opaque_origin` |
 | A worker's manager may send the message | `check_37_a_worker_manager_sends_what_a_worker_sends_and_no_page_message` |
+
+No unit test covers the constellation's own part (which tree it reads, and that it asks `list_fits`), as for check 17.
 
 The smoke test's check "frames: two sites that hold frames of each other answer" loads `each-other.html` 25 times, in one process and in several.
 
