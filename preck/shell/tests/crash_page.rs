@@ -43,7 +43,12 @@ fn answer(mut stream: TcpStream) {
             break;
         }
     }
-    let body = format!("<!doctype html><title>{title}</title><p>page {title}</p>");
+    // The script in the head shows that scripts run: after a reload of the crash page too
+    // (issue #1030).
+    let body = format!(
+        "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
+         <p>page {title}</p>"
+    );
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
