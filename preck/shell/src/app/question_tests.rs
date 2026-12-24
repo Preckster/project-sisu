@@ -276,7 +276,10 @@ fn the_wheel_and_a_click_give_the_last_answer_in_the_lowest_window() {
         let mut laid = asking(&question, window, true);
         let (view, content, _) = laid.places().scroll.expect("the part that scrolls");
         // At 100% the whole question may fit, as the system's fonts have it.
-        assert!(size < 1.5 || content > view.height, "{size}: nothing to scroll");
+        assert!(
+            size < 1.5 || content > view.height,
+            "{size}: nothing to scroll"
+        );
         let middle = Point::new(view.center_x(), view.center_y());
         let wheel = mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -5000.0 },
