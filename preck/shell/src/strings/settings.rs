@@ -319,7 +319,8 @@ pub const SERVER_HTTP: &str = "HTTP";
 pub const SERVER_SOCKS: &str = "SOCKS5";
 pub const SERVER_HOST: &str = "Server";
 pub const SERVER_PORT: &str = "Port";
-pub const SERVER_INCOMPLETE: &str = "Pages will not load until the server and the port are filled in.";
+pub const SERVER_INCOMPLETE: &str =
+    "Pages will not load until the server and the port are filled in.";
 pub const SET_BYPASS_NAME: &str = "Sites that do not use the proxy";
 pub const SET_BYPASS_SAYS: &str = "These sites are contacted directly, so they see your internet address and your system looks up their names.";
 pub const SYSTEM_USES: &str = "Your system names {server}.";
@@ -334,7 +335,8 @@ pub const PROXY_OFF_QUESTION: &str = "Stop using the proxy?";
 pub const PROXY_OFF_SAYS: &str =
     "Sites will see your internet address, and your system will look up their names.";
 pub const PROXY_OFF_YES: &str = "Stop using the proxy";
-pub const PROXY_DOWN: &str = "The proxy did not answer. The page was not loaded, and nothing was sent around the proxy.";
+pub const PROXY_DOWN: &str =
+    "The proxy did not answer. The page was not loaded, and nothing was sent around the proxy.";
 pub const PROXY_REFUSED: &str =
     "The proxy refused the user name or password. Nothing was sent around the proxy.";
 pub const PROXY_BAD: &str = "The proxy cannot be used as it is set. Nothing was sent around it.";

@@ -234,10 +234,21 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The new tab page's switch is the stop before "Put all settings back", which ends General.
+    // The new tab page's switch is two stops before "Put all settings back", which ends General: the
+    // proxy's choice stands between them.
     keys(
         &mut p,
-        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
+        &[
+            "Enter",
+            "Tab",
+            "Enter",
+            "Shift+Tab",
+            "Shift+Tab",
+            "Space",
+            "Tab",
+            "Tab",
+            "Tab",
+        ],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
@@ -259,6 +270,7 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::Thing("network.proxy"),
             Stop::PutAllBack,
         ]
     );
@@ -327,9 +339,9 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
     p.type_search("ip");
     assert_eq!(
         p.said.first().map(String::as_str),
-        Some("4 settings match \"ip\".")
+        Some("5 settings match \"ip\".")
     );
-    assert_eq!(p.shown().len(), 4);
+    assert_eq!(p.shown().len(), 5);
     p.type_search("language");
     assert_eq!(
         p.said,
@@ -341,13 +353,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_eighteen() {
+fn the_button_that_shows_what_can_send_something_shows_nineteen() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 18);
+    assert_eq!(p.shown().len(), 19);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 18);
+    assert_ne!(p.shown().len(), 19);
 }
 
 #[test]

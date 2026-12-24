@@ -32,10 +32,10 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
+    Preferences, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -45,9 +45,9 @@ use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
 use crate::notification::Incoming;
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
-use crate::settings::proxy;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
@@ -1300,10 +1300,7 @@ impl Engine {
         self.servo.set_preferences(vec![
             ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
             ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
-            (
-                "network_proxy_bypass",
-                PrefValue::Str(proxy.bypass.clone()),
-            ),
+            ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
         ]);
     }
 

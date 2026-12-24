@@ -193,7 +193,10 @@ pub static THINGS: [Thing; 48] = [
         extra: &[],
         always: &[],
         folded: &[],
-        values: &[("http", words::SERVER_HTTP), ("socks5", words::SERVER_SOCKS)],
+        values: &[
+            ("http", words::SERVER_HTTP),
+            ("socks5", words::SERVER_SOCKS),
+        ],
         usual: Usual::None,
         no_usual: true,
         free: false,

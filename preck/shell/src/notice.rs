@@ -31,8 +31,7 @@ use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
-use crate::strings::settings as settings_words;
-use crate::strings::broken as words;
+use crate::strings::{broken as words, settings as settings_words};
 
 /// The kind of window this one is. There are no private windows yet.
 pub const WINDOW: WindowKind = WindowKind::Ordinary;
@@ -635,11 +634,7 @@ mod tests {
                 ProxyChoice::Other,
                 Some(settings_words::ONION_NO_PROXY),
             ),
-            (
-                "a file on another computer",
-                ProxyChoice::Other,
-                None,
-            ),
+            ("a file on another computer", ProxyChoice::Other, None),
         ] {
             assert!(door.contains(words_of_door), "{words_of_door}");
             let failure = LoadFailure {

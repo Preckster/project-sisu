@@ -13,11 +13,10 @@
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
 use super::profile::{Context, Profile, change, choose_mode};
-use super::proxy;
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
-use super::{place, towns};
+use super::{place, proxy, towns};
 use crate::strings::settings as words;
 
 #[cfg(test)]
@@ -472,7 +471,8 @@ impl Page {
             },
             _ => {},
         }
-        let proxied = choice == proxy::MANUAL || (choice == proxy::SYSTEM && system.named.is_some());
+        let proxied =
+            choice == proxy::MANUAL || (choice == proxy::SYSTEM && system.named.is_some());
         if system.windows && proxied {
             lines.push(words::PROXY_CERTIFICATES.to_owned());
         }

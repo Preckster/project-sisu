@@ -11,9 +11,8 @@
 
 use std::collections::BTreeMap;
 
-use super::place;
-use super::proxy;
 use super::tree::{Back, Build, Control, MODE_SETTINGS, Mode, Thing, Usual, thing};
+use super::{place, proxy};
 use crate::strings::settings as words;
 
 /// A search engine of the list of engines (section 5.3 of the address field's specification).
@@ -312,9 +311,7 @@ impl Profile {
         match thing.id {
             "check now" => !(context.build.packaged || managed),
             "updates.automatic" => !context.build.packaged,
-            proxy::SERVER | proxy::BYPASS => {
-                self.in_force(context, proxy::CHOICE) == proxy::MANUAL
-            },
+            proxy::SERVER | proxy::BYPASS => self.in_force(context, proxy::CHOICE) == proxy::MANUAL,
             _ => true,
         }
     }
@@ -483,7 +480,11 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
         value == "on" &&
         profile.in_force(context, id) != "on"
     {
-        Some((words::Q_CLOSE_HEADING, words::Q_CLOSE_YES, words::Q_CLOSE_BODY))
+        Some((
+            words::Q_CLOSE_HEADING,
+            words::Q_CLOSE_YES,
+            words::Q_CLOSE_BODY,
+        ))
     } else if id == proxy::CHOICE &&
         value == proxy::NONE &&
         profile.in_force(context, id) != proxy::NONE

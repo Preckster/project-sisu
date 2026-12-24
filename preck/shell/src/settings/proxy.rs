@@ -318,8 +318,8 @@ mod tests {
         let typed = Server::read("socks5://proxy.exam:");
         assert_eq!(typed.stored(), "socks5://proxy.exam:");
         let context = context();
-        let profile = Profile::new(&context)
-            .with_own(&[(CHOICE, MANUAL), (SERVER, "http://proxy.example:")]);
+        let profile =
+            Profile::new(&context).with_own(&[(CHOICE, MANUAL), (SERVER, "http://proxy.example:")]);
         let told = preferences(&context, &profile);
         assert_eq!((told.mode, told.url.as_str()), ("manual", ""));
     }

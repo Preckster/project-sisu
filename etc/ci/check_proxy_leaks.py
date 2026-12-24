@@ -603,9 +603,9 @@ UNREADABLE_WORDS = "preck-shell: Your settings cannot be read, so the browser do
 DOWN_WORDS = "preck-shell: The proxy did not answer."
 
 
-def run_window(binary: str, folder: str, case: str, settings: str, env: dict[str, str], words: str) -> tuple[
-    Trace, str, list[str]
-]:
+def run_window(
+    binary: str, folder: str, case: str, settings: str, env: dict[str, str], words: str
+) -> tuple[Trace, str, list[str]]:
     """Run the window with a profile whose settings file holds `settings`, until it prints `words` or for a fixed
     time. An empty `words` waits for the fixed time."""
     profile = os.path.join(folder, case)
