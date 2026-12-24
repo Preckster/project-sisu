@@ -1394,20 +1394,7 @@ impl WebGLImpl {
                 state.draws.enable_attribute(gl, attrib_id, true)
             },
             WebGLCommand::Hint(name, val) => unsafe { gl.hint(name, val) },
-            WebGLCommand::LineWidth(width) => {
-                // In OpenGL Core Profile >3.2, any non-1.0 value will generate INVALID_VALUE. That one
-                // is expected, and an older error is not.
-                if width == 1.0 {
-                    unsafe { gl.line_width(width) };
-                } else {
-                    Self::clear_errors(gl, "LineWidth");
-                    unsafe { gl.line_width(width) };
-                    let error = unsafe { gl.get_error() };
-                    if !matches!(error, gl::NO_ERROR | gl::INVALID_VALUE) {
-                        warn!("LineWidth: discarding the GL error {error:#x}");
-                    }
-                }
-            },
+            WebGLCommand::LineWidth(width) => Self::line_width(gl, width),
             WebGLCommand::PixelStorei(name, val) => unsafe { gl.pixel_store_i32(name, val) },
             WebGLCommand::PolygonOffset(factor, units) => unsafe {
                 gl.polygon_offset(factor, units)
@@ -2913,6 +2900,21 @@ impl WebGLImpl {
             pixels.to_mut().resize(wanted as usize, 0);
         }
         Some(pixels)
+    }
+
+    fn line_width(gl: &Gl, width: f32) {
+        // In OpenGL Core Profile >3.2, any non-1.0 value will generate INVALID_VALUE. That one is
+        // expected, and an older error is not.
+        if width == 1.0 {
+            unsafe { gl.line_width(width) };
+            return;
+        }
+        Self::clear_errors(gl, "LineWidth");
+        unsafe { gl.line_width(width) };
+        let error = unsafe { gl.get_error() };
+        if !matches!(error, gl::NO_ERROR | gl::INVALID_VALUE) {
+            warn!("LineWidth: discarding the GL error {error:#x}");
+        }
     }
 
     /// `TexStorage2D` (`dimensions` is 2) or `TexStorage3D` (3): makes the texture and fills it
@@ -7377,26 +7379,41 @@ mod tests {
         }
 
         /// An error of the driver that a command clears before it calls GL is in the log. The
-        /// error is made past `WebGLImpl::apply`, which would read it at its end.
+        /// commands are called past `WebGLImpl::apply`, which allows no error at its start.
         #[test]
         fn an_error_that_is_cleared_on_the_way_is_logged() {
             let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
             texture(&mut context, gl::TEXTURE_2D);
-            for clears in ["TexStorage", "LineWidth"] {
+            let line_width =
+                |context: &mut SoftwareContext| WebGLImpl::line_width(&context.gl, 2.0);
+            let tex_storage = |context: &mut SoftwareContext| {
+                WebGLImpl::tex_storage(
+                    &context.gl,
+                    &mut context.state,
+                    2,
+                    gl::TEXTURE_2D,
+                    1,
+                    TexFormat::RGBA8,
+                    (4, 4, 1),
+                )
+            };
+            let commands: [(&str, &dyn Fn(&mut SoftwareContext)); 2] =
+                [("LineWidth", &line_width), ("TexStorage", &tex_storage)];
+            for (name, command) in commands {
                 warnings::start();
                 unsafe { context.gl.enable(0x1234) };
-                WebGLImpl::clear_errors(&context.gl, clears);
+                command(&mut context);
                 let said = warnings::take();
                 assert_eq!(said.len(), 1, "{said:?}");
                 assert!(
-                    said[0].contains("0x500") && said[0].contains(clears),
+                    said[0].contains("0x500") && said[0].contains(name),
                     "{said:?}"
                 );
-                WebGLImpl::clear_errors(&context.gl, clears);
-                assert_eq!(warnings::take(), [""; 0], "there is no error left");
+                assert_eq!(context.error(), gl::NO_ERROR, "there is no error left");
             }
 
             // A filling that failed is there as well, with the texture that is not used.
+            texture(&mut context, gl::TEXTURE_2D);
             context.state.most_filling_time = Duration::ZERO;
             context.apply(WebGLCommand::TexStorage2D(
                 gl::TEXTURE_2D,

@@ -16,6 +16,15 @@ A page can make a texture and give no data for some or all of it. WebGL then ask
 
 `copyTexSubImage2D` is clipped in the same way. The texels that it has no pixels for keep what they hold.
 
+## What a page reads from a framebuffer
+
+`copyTexImage2D`, `copyTexSubImage2D` and `readPixels` need the size of the framebuffer, and a renderbuffer that nothing was drawn to has to be read as zeros. The script answers both from its own books, so these have to say what GL has:
+
+* Before each read the script looks at the attachments again (`validate_read_framebuffer`). A texture and a renderbuffer tell only one of their framebuffers when they get another size. A side of a cube map counts with its own size and format.
+* In WebGL 2 this is the framebuffer that is bound for reading, not the one for drawing.
+* Whether a renderbuffer has been cleared is known to the renderbuffer alone. With new storage it counts as empty in every framebuffer that holds it.
+* An attachment goes to the target that the page names; a deleted framebuffer is unbound from both targets; a canvas that gets another size leaves both bound; and only a 2D texture can be attached as one.
+
 ## A texture that could not be filled
 
 The thread asks the driver for its error after the filling. If there is one, or the filling took too long, the page does not get to use the texture (`withdraw_texture` in `components/webgl/webgl_thread.rs`):
@@ -38,6 +47,8 @@ Measured with Mesa's software renderer in a debug build, on a busy machine:
 | 8192 × 8192, `RGBA32F` (1 GiB) | 0.56 to 0.88 s |
 | 16384 × 16384, `RGBA8` (1 GiB) | 0.55 to 0.80 s |
 
+With all its levels the last one is a third larger, so on a slow machine it can go over the 1 second and stay black.
+
 ## Errors that are cleared
 
 GL keeps an error until it is asked. A command that wants to know its own error (`TexStorage…`, `LineWidth`) clears the older ones first, and each is now written to the log.
@@ -45,7 +56,7 @@ GL keeps an error until it is asked. A command that wants to know its own error 
 ## Tests
 
 * `components/webgl/webgl_thread.rs`: every format that a page can ask for, in all four kinds of texture, is filled with something else and then with zeros, and each level is read back. The software renderer clears new memory itself, so a test that only looks at a new texture would pass without us. Others look at a filling that fails, one that has no time, what the page can still do with the texture, and the log.
-* `components/servo/tests/webgl_copy.rs`: a page copies over the edges of the framebuffer and from beside it, in WebGL 1 and 2. On Linux it chooses the renderer of Mesa that does not clear new memory.
+* `components/servo/tests/webgl_copy.rs`: a page copies over the edges of the framebuffer and from beside it, in WebGL 1 and 2, and reads and copies from cube maps, from images that got another size, and from renderbuffers that nothing was drawn to. On Linux it chooses the renderer of Mesa that does not clear new memory.
 
 ## What is left
 
