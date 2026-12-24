@@ -410,7 +410,10 @@ fn test_frame_apart_turned_edge_on_shows_nothing() {
            await apart(`left:${{left}}px;top:${{top}}px;width:300px;height:600px`, \
              `perspective(${{distance}}px) rotateX(90deg)`, hidden);"
     ));
-    assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0");
+    assert_eq!(
+        told,
+        "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0"
+    );
 }
 
 /// As [`test_frame_that_passes_the_viewer_is_seen_in_front_of_it`], for a frame that runs
