@@ -35,8 +35,8 @@ use servo::{
     EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult, InputMethodType,
     JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PixelFormat, PrefValue, RefreshDriver, RenderingContext, Servo, ServoBuilder,
-    ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
+    PermissionRequest, PixelFormat, PrefValue, RefreshDriver, RenderingContext, Servo,
+    ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
     WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
     WheelMode,
 };

@@ -255,12 +255,10 @@ impl Gather {
     }
 
     fn keep(&mut self, mut input: Input) {
-        let same = self.kept.iter().position(|kept| {
-            match (kept, &input) {
-                (Input::Moved { .. }, Input::Moved { .. }) => true,
-                (Input::Wheel { lines: kept, .. }, Input::Wheel { lines, .. }) => kept == lines,
-                _ => false,
-            }
+        let same = self.kept.iter().position(|kept| match (kept, &input) {
+            (Input::Moved { .. }, Input::Moved { .. }) => true,
+            (Input::Wheel { lines: kept, .. }, Input::Wheel { lines, .. }) => kept == lines,
+            _ => false,
         });
         if let Some(at) = same &&
             let Input::Wheel { dx, dy, .. } = self.kept.remove(at) &&

@@ -601,7 +601,10 @@ mod tests {
             ..Facts::default()
         };
         let text = report(&facts, &record);
-        assert!(text.contains("started by: a timer of the program"), "{text}");
+        assert!(
+            text.contains("started by: a timer of the program"),
+            "{text}"
+        );
         assert!(
             text.contains("the window is drawn by: the processor"),
             "{text}"

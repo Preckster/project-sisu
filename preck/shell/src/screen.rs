@@ -25,9 +25,9 @@ use crate::pace::Screen;
 #[cfg(windows)]
 pub fn of(window: &dyn Window) -> Option<Arc<dyn Screen>> {
     match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(Arc::new(windows_screen::Monitor::of(
-            handle.hwnd.get(),
-        ))),
+        RawWindowHandle::Win32(handle) => {
+            Some(Arc::new(windows_screen::Monitor::of(handle.hwnd.get())))
+        },
         _ => None,
     }
 }
@@ -141,8 +141,7 @@ mod windows_screen {
             )
         };
         // 0 and 1 stand for "the hardware's own", which is no figure.
-        (asked.as_bool() && mode.dmDisplayFrequency > 1)
-            .then(|| f64::from(mode.dmDisplayFrequency))
+        (asked.as_bool() && mode.dmDisplayFrequency > 1).then(|| f64::from(mode.dmDisplayFrequency))
     }
 
     /// The output of the graphics card that shows `monitor`.
@@ -169,7 +168,9 @@ mod windows_screen {
 
         fn hidden(&self) -> bool {
             // SAFETY (both): they only read the window's state.
-            unsafe { IsIconic(self.window()).as_bool() || !IsWindowVisible(self.window()).as_bool() }
+            unsafe {
+                IsIconic(self.window()).as_bool() || !IsWindowVisible(self.window()).as_bool()
+            }
         }
 
         fn wait(&self) -> bool {
