@@ -6,8 +6,8 @@
 
 //! A picture that cannot be decoded is a broken picture, however its decoder says so.
 //!
-//! The decoders are written by others. They return an error for most files that they cannot read, and
-//! may panic for the rest. Whoever asked for the picture should see no difference.
+//! The decoders are written by others. They return an error for most files that they cannot read,
+//! and may panic for the rest. Whoever asked for the picture should see no difference.
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,8 +18,8 @@ thread_local! {
     static IS_CATCHING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether this thread is in [`catch_decoder_panic`]. A panic hook that ends the process must not do
-/// so then.
+/// Whether this thread is in [`catch_decoder_panic`]. A panic hook that ends the process must not
+/// do so then.
 pub fn is_catching_decoder_panic() -> bool {
     IS_CATCHING.get()
 }
