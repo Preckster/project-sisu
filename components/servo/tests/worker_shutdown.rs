@@ -335,6 +335,25 @@ fn test_shutdown_while_a_service_worker_imports_a_script() {
     );
 }
 
+/// The service worker manager joins the thread of the worker it ends. The network is still there,
+/// unlike at shutdown, so only the flag ends the wait.
+#[test]
+fn test_unregister_a_service_worker_that_imports_a_script() {
+    let browser = Browser::new(&[("/worker.js", "importScripts('/never.js')")], 20);
+    browser.run(
+        &browser.webview,
+        "navigator.serviceWorker.register('/worker.js')\
+             .then(registration => window.registration = registration); 'started'",
+    );
+    browser.wait_until_a_worker_asks();
+    browser.spin_until("the registration did not arrive", || {
+        browser.run(&browser.webview, "!!window.registration") == JSValue::Boolean(true)
+    });
+    browser.run(&browser.webview, "window.registration.unregister(); 'ended'");
+    browser.wait_until_the_request_is_cancelled();
+    browser.shut_down();
+}
+
 #[test]
 fn test_shutdown_while_a_worker_imports_a_script() {
     shut_down_while_a_worker_loads(WORKERS, &start("/import.js"));
