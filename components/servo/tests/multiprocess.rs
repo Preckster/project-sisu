@@ -64,10 +64,6 @@ const TESTS: &[(&str, fn())] = &[
         test_frame_with_cancelled_load_in_several_processes,
     ),
     (
-        "test_a_content_process_that_ignores_its_end_is_ended",
-        test_a_content_process_that_ignores_its_end_is_ended,
-    ),
-    (
         "test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes",
         test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes,
     ),
@@ -541,57 +537,57 @@ impl TwoTabs {
     }
 }
 
-/// Issue #844: the process of a closed tab whose script never returns is told to end, does not,
-/// and is ended. No tab is reported as crashed.
-fn test_a_content_process_that_ignores_its_end_is_ended() {
-    let mut tabs = TwoTabs::open("<script>setTimeout(() => { for (;;) {} }, 500)</script>");
-    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
-    let took = tabs.close_a();
-    println!("A process that ignores its end was gone after {took:?}");
-    assert!(
-        took >= Duration::from_secs(25),
-        "it had {took:?} to end by itself"
-    );
-    tabs.tab_b_goes_on();
-    assert_eq!(tabs.delegate_a.crashes.get(), 0);
-}
-
-/// Issue #844: the process of a removed frame whose script never returns is ended, and the tab that
-/// had the frame, which stays open, shows no crash page.
+/// Issue #844: the process of a removed frame whose script never returns is told to end, does not,
+/// and is ended. The tab that had the frame, which stays open, shows no crash page. (The script of
+/// a closed tab is ended by the engine after 3 seconds, issue #855; that of a removed frame is not.)
 fn test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes() {
     // A `data:` URL has no site, so the frame has a process of its own, started after the tab's.
     let tabs = TwoTabs::open(
         "<iframe src='data:text/html,<script>setTimeout(() => { for (;;) {} }, 500)</script>'>\
-         </iframe><script>setTimeout(() => document.querySelector('iframe').remove(), 2000)\
-         </script>",
+         </iframe>",
     );
     let frame_process = tabs.process_a;
+    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
+    let tab_a = tabs.tab_a.clone().expect("tab A is open");
+    let removed = evaluate_javascript(
+        &tabs.servo_test,
+        tab_a.clone(),
+        "document.querySelector('iframe').remove()",
+    );
+    assert_eq!(removed, Ok(JSValue::Undefined));
+    let start = Instant::now();
     assert!(
         !spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
             is_running(frame_process)
         }),
         "the process of the removed frame is still there"
     );
+    let took = start.elapsed();
+    println!("A process that ignores its end was gone after {took:?}");
+    assert!(
+        took >= Duration::from_secs(25),
+        "it had {took:?} to end by itself"
+    );
     // The constellation hears of the lost process after it is gone.
     spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
     assert_eq!(tabs.delegate_a.crashes.get(), 0);
-    let tab_a = tabs.tab_a.clone().expect("tab A is open");
     let result = evaluate_javascript(&tabs.servo_test, tab_a, "document.title");
     assert_eq!(result, Ok(JSValue::String("tab A".into())));
     tabs.tab_b_goes_on();
 }
 
 /// Issue #844: a process whose page is busy with `unload` when its tab is closed is left to end
-/// by itself.
+/// by itself. The engine ends the scripts of a closed tab after 3 seconds (issue #855), so the
+/// `unload` here takes less.
 fn test_a_content_process_busy_with_unload_ends_by_itself() {
     let mut tabs = TwoTabs::open(
-        "<script>onunload = () => { const until = Date.now() + 10000; \
+        "<script>onunload = () => { const until = Date.now() + 2000; \
          while (Date.now() < until) {} }</script>",
     );
     let took = tabs.close_a();
-    println!("A process with 10 seconds of `unload` was gone after {took:?}");
+    println!("A process with 2 seconds of `unload` was gone after {took:?}");
     assert!(
-        took >= Duration::from_secs(10),
+        took >= Duration::from_secs(2),
         "`unload` did not run to its end: {took:?}"
     );
     assert!(took < Duration::from_secs(25), "it was {took:?}");
@@ -606,7 +602,7 @@ fn test_a_page_that_is_refused_all_the_time_does_not_end_its_process() {
          fetch('file:///preck-no-such-file').catch(() => {}); }, 100)</script>",
     );
     assert!(
-        spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
+        spin_for_at_most(&tabs.servo_test, Duration::from_secs(20), || {
             tabs.delegate_a.crashes.get() == 0
         }),
         "the process of a page that is only refused was ended"

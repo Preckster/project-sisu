@@ -23,6 +23,8 @@ So **a page that is being closed makes no new page**, or a process could keep it
 
 Why 30 seconds: the `unload` of an honest page runs in this time, and a slow machine that is swapping must not lose a page's last storage writes. A process that does not end costs memory and a core, not data of another page, so there is no reason to be quick.
 
+For a tab that is closed the engine has a shorter limit of its own: after 3 seconds it ends the scripts that still run, `unload` included ([#855](https://github.com/preck-dev/project-sisu/issues/855)). That happens inside the content process, so a process that was taken over need not do it, and this check does not rely on it.
+
 A process that holds another page that was not asked to close is **not** ended, however long one page takes: it is still needed.
 
 A tab does not show the crash page for a process that held only pages that were being closed (the tab may show another page, of another process, by then). Those pages are only forgotten.
@@ -50,7 +52,7 @@ The tab of a process that was ended shows the page for a crashed tab and can be 
 
 ## Measured (24 December 2026)
 
-* **How long an honest process takes to end.** In the web platform tests `workers`, `webstorage`, `html/browsers/history` and `html/browsers/browsing-the-web/unloading-documents`, run with `--multiprocess` on Linux, 1,314 processes ended after they were told to: median 0.038 s, 99th percentile 0.080 s, longest 0.100 s. None was ended by the first process. These pages do little in `unload`; a page with 10 seconds of it is the engine test below. The results of the tests were not compared with a run without this check.
+* **How long an honest process takes to end.** In the web platform tests `workers`, `webstorage`, `html/browsers/history` and `html/browsers/browsing-the-web/unloading-documents`, run with `--multiprocess` on Linux, 1,314 processes ended after they were told to: median 0.038 s, 99th percentile 0.080 s, longest 0.100 s. None was ended by the first process. These pages do little in `unload`; the engine test below has 2 seconds of it. The results of the tests were not compared with a run without this check.
 * **Refusals in the same web platform tests:** 12, at most 3 of one process.
     * 2 `resource::Fetch`: a content process asked for `file:///static-import-worker.js` and holds no `file:` page. The refusal is right.
     * 8 `RemoveMessagePortRouter` and 2 `RemoveBroadcastChannelRouter`, all of a shared worker's manager: it spoke for a page that the first process had not put in it. These are of an honest manager: the constellation takes a closed page out of the manager's record, and the worker goes on to speak in that page's name. A worker that ends removes its routers like this; a worker that other pages still use sends much more (see "Not counted" above). When these tests ran, such refusals still counted.
@@ -72,7 +74,7 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | The count and its window; which pages make a process told to end | the unit tests `check_50_…` of `preck/broker/src/record.rs` |
 | A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_50_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
 | What a page's script can ask for too often is refused and does not end the process, one test for each kind | `check_50_a_page_…` and the tests of the limits (`preck/broker/tests/`), with 2,000 refusals each |
-| In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused all the time, whose process is left to run | `test_a_content_process_…`, `test_a_page_that_is_refused_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
+| In the engine: a removed frame whose script never returns; a closed tab with 2 seconds of `unload`; a page that is refused all the time, whose process is left to run | `test_a_content_process_…`, `test_a_page_that_is_refused_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
 
 ## What is left
 
