@@ -26,6 +26,9 @@ With `--window` it runs the browser window instead, which needs a display: the c
 has (its settings file in the profile, and the words of its page for a load that failed), with a control that a window
 without a proxy looks the page's name up.
 
+On a system that asks its resolver over a local socket (systemd-resolved, for one) a trace shows no names, so no run
+can prove anything. The control finds this out, and the test ends there with `NOT_POSSIBLE_HERE`, which is a failure.
+
 It needs `strace` and a build with GStreamer on a system with its HLS plugin. `OUT` names a folder that keeps the traces
 and the browser's output; without it a temporary one is used.
 """
@@ -436,6 +439,22 @@ def control_failures(trace: Trace, rows: list[Row]) -> list[str]:
     return failures
 
 
+# The exit status of a test that could not be made on this system. It is not 0: nothing was shown.
+NOT_POSSIBLE_HERE = 2
+
+
+def not_possible_here(trace: Trace, names: list[str]) -> bool:
+    """Whether the control could not see its own lookups: a resolver was asked over a local socket, and none of `names`
+    was in a DNS query."""
+    return bool(trace.resolvers) and not any(asked_name(trace.names, name) for name in names)
+
+
+def report_not_possible(trace: Trace) -> int:
+    print(f"not possible here: this system resolves names over a local socket ({', '.join(sorted(trace.resolvers))}),")
+    print("    so a trace shows no lookup and no run could fail. Nothing was tested.", flush=True)
+    return NOT_POSSIBLE_HERE
+
+
 def proxy_failures(asked: set[str], rows: list[Row]) -> list[str]:
     """Each row reached the proxy, and each row that makes no request did not."""
     failures = [f"the proxy was not asked for {row.name}" for row in rows if row.asked and row.name not in asked]
@@ -524,6 +543,8 @@ def check(binary: str, folder: str) -> int:
     trace, output, problems = run(
         binary, folder, "control", f"http://page.invalid:{site.port}/page", {"HOST_FILE": hosts}, [], True
     )
+    if not_possible_here(trace, [row.name for row in ROWS if row.looked_up]):
+        return report_not_possible(trace)
     problems += control_failures(trace, ROWS)
     if not any(path == "/first.m3u8" for _, path in site.requests):
         problems.append("the video did not fetch the HLS playlist, so its second one was not tried")
@@ -669,6 +690,8 @@ def check_window(binary: str, folder: str) -> int:
     trace, output, problems = run_window(
         binary, folder, "window-control", settings_file('"network.proxy": "none"'), {}, ""
     )
+    if not_possible_here(trace, ["page.invalid"]):
+        return report_not_possible(trace)
     if not asked_name(trace.names, "page.invalid"):
         problems.append("the window without a proxy did not look the page's name up")
     failed |= report("window, control without a proxy", problems, output)
@@ -749,6 +772,12 @@ def self_test() -> int:
         ("a silent run has no leak", leaks(nothing, set()) == []),
         ("a silent row and an .onion lookup fail the control", len(control_failures(trace, rows)) == 3),
         ("a control with no lookup fails", len(control_failures(nothing, rows)) == 3),
+        (
+            "lookups over a local socket only make the test impossible here",
+            not_possible_here(Trace(set(), set(), trace.resolvers), ["one.invalid"]),
+        ),
+        ("a lookup that was seen does not", not not_possible_here(trace, ["one.invalid"])),
+        ("a control that asked no resolver at all does not", not not_possible_here(nothing, ["one.invalid"])),
         (
             "a row that does not reach the proxy, and one that should not, fail",
             len(proxy_failures({"one.invalid", "no.invalid"}, [Row("one.invalid", asked=False), Row("two.invalid")]))
