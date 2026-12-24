@@ -45,7 +45,9 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, CallbackSetter, GenericCallback};
 use servo_base::id::{PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
-use servo_constellation_traits::{LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage};
+use servo_constellation_traits::{
+    LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
+};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -171,6 +173,12 @@ fn request(own: &ServoUrl, url: ServoUrl) -> RequestBuilder {
     .policy_container(Default::default())
 }
 
+/// The process holds a page of this address in the tab that its requests name.
+fn hold_page(record: &ProcessRecord, url: &ServoUrl) {
+    record.hold_url(url);
+    record.hold_pipeline(pipeline(1), TEST_WEBVIEW_ID, url);
+}
+
 /// The process's request goes through the rule for it to the network.
 fn ask(record: &Arc<ProcessRecord>, message: CoreResourceMsg) {
     let message = resource::rule(record, message).unwrap_or_else(|| {
@@ -197,7 +205,7 @@ fn a_request_body_that_cannot_be_read(source: BodySource) {
     let collected = !matches!(source, BodySource::Null);
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("body");
-    record.hold_url(&own);
+    hold_page(&record, &own);
 
     let (stream, asked) = ipc::channel::<BodyChunkRequest>().expect("a channel");
     let mut builder = request(&own, url.url()).body(Some(RequestBody::new(stream, source, None)));
@@ -296,7 +304,7 @@ fn a_websocket_action_that_cannot_be_read(handshake: bool) {
 
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let record = ProcessRecord::quiet("websocket");
-    record.hold_url(&own);
+    hold_page(&record, &own);
     let url = ServoUrl::parse(&format!("ws://{address}/")).expect("an address");
     let builder = request(&own, url.clone()).mode(RequestMode::WebSocket {
         protocols: vec![],
@@ -352,7 +360,7 @@ fn a_process_cannot_say_whom_the_network_tells() {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     let other = ProcessRecord::quiet("another");
     let record = ProcessRecord::quiet("writer");
-    record.hold_url(&own);
+    hold_page(&record, &own);
 
     let mut builder = request(&own, own.clone());
     builder.unreadable_report = other.unreadable_report();
