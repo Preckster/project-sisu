@@ -4,7 +4,7 @@
 
 <p align="center">
   A general-use web browser on an independent engine, with every part of the stack moving to Rust.<br>
-  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0">0.4.0</a>: if you have an older one, replace it.</strong>
+  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1">0.4.1</a>, a security update: if you have 0.4.0 or older, replace it.</strong>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype, and some of phase 2's work has begun.**
 
-**Releases.** The newest is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0). It brings the new look of the window, search with Qwant from the address field, and corrections for security and against crashes. **If you have an older release, download 0.4.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
+**Releases.** The newest is [0.4.1](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1). It is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0), which brought the new look of the window and search with Qwant from the address field, with corrections for the security of WebGL, and nothing else is new. **If you have an older release, download 0.4.1 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
 
 **On the `dev` branch** (the window is also in the release; the headless program is built from source):
 
