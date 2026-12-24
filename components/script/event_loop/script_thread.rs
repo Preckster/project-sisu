@@ -131,14 +131,17 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
+use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{LivePromiseReferences, Trusted};
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::csp::{CspReporting, GlobalCspReporting, Violation};
 use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
@@ -156,6 +159,7 @@ use crate::dom::servoparser::{ParserContext, ServoParser};
 use crate::dom::types::DebuggerGlobalScope;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::webrtc::rtcpeerconnection::RTCPeerConnection;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 #[cfg(feature = "devtools")]
@@ -459,7 +463,10 @@ pub struct ScriptThread {
     privileged_urls: Vec<ServoUrl>,
 
     /// Whether no proxy is set (XP12).
-    connection_is_direct: bool,
+    connection_is_direct: Cell<bool>,
+
+    /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
+    peer_connections: DOMTracker<RTCPeerConnection>,
 
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
@@ -1079,7 +1086,8 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
-                    connection_is_direct: state.connection_is_direct,
+                    connection_is_direct: Cell::new(state.connection_is_direct),
+                    peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -2230,6 +2238,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::RefreshCursor(pipeline_id) => {
                 self.handle_refresh_cursor(cx, pipeline_id);
+            },
+            ScriptThreadMessage::SetConnectionIsDirect(direct) => {
+                self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
                 let mut current_preferences = prefs::get().clone();
@@ -4994,7 +5005,28 @@ impl ScriptThread {
 
     /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
     pub(crate) fn connection_is_direct() -> bool {
-        with_script_thread(|script_thread| script_thread.connection_is_direct)
+        with_script_thread(|script_thread| script_thread.connection_is_direct.get())
+    }
+
+    pub(crate) fn track_peer_connection(connection: &RTCPeerConnection) {
+        with_script_thread(|script_thread| script_thread.peer_connections.track(connection))
+    }
+
+    /// Rule XP12 of `docs/design/proxy.md`, for a change while pages are open.
+    fn set_connection_is_direct(&self, cx: &mut JSContext, direct: bool) {
+        self.connection_is_direct.set(direct);
+        if direct {
+            return;
+        }
+        // Collected first: closing runs script, which may look at the list.
+        let mut connections = vec![];
+        self.peer_connections
+            .for_each(|connection| connections.push(connection));
+        for connection in connections {
+            let global = connection.global();
+            let mut realm = enter_auto_realm(cx, &*global);
+            connection.Close(&mut realm.current_realm());
+        }
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {
