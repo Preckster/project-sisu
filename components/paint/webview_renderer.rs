@@ -1856,13 +1856,8 @@ mod tests {
     fn a_key_by_a_number_that_is_not_finite_does_nothing() {
         for delta in NOT_FINITE {
             let mut renderer = renderer();
-            let results = renderer.scroll_node_by_key(
-                page(1),
-                node(page(1)),
-                delta,
-                false,
-                Instant::now(),
-            );
+            let results =
+                renderer.scroll_node_by_key(page(1), node(page(1)), delta, false, Instant::now());
             assert_nothing_happened(&renderer, results);
         }
     }

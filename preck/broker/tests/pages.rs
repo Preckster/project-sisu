@@ -2057,9 +2057,8 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
 
     // A node of another page than the one that the message names.
     let (page, other) = (world.page, node(world.foreign_page));
-    let by_delta = |node| {
-        PaintMessage::ScrollNodeByDelta(world.webview, numbered(page), delta, node)
-    };
+    let by_delta =
+        |node| PaintMessage::ScrollNodeByDelta(world.webview, numbered(page), delta, node);
     assert_eq!(painting(&world, by_delta(node(page))), Ok(()));
     assert!(painting(&world, by_delta(other)).is_err());
     for foreign in [
