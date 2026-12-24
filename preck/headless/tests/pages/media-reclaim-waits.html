@@ -182,8 +182,11 @@
         var done = false;
         first.addEventListener("seeked", function () { done = true; });
         first.currentTime = 5;
-        await until("seeked", function () { return done; });
-        expect("seeking", first.seeking, false);
+        // The new player may tell the shorter length after that seek is done. The element
+        // then seeks to the new end, so `seeking` can be true again for a moment.
+        await until("seeked, and no seek left open", function () {
+          return done && !first.seeking;
+        });
       }
       clear();
     }
