@@ -208,6 +208,7 @@ use crate::left_page::left_page_to_discard;
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
+use crate::sandbox_limits;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
@@ -1168,7 +1169,7 @@ where
         // https://github.com/servo/ipc-channel/issues/138
         load_data: LoadData,
         is_private: bool,
-        target_snapshot_params: TargetSnapshotParams,
+        mut target_snapshot_params: TargetSnapshotParams,
         name: Option<String>,
     ) {
         if self.shutting_down {
@@ -1223,6 +1224,20 @@ where
             .get(&webview_id)
             .and_then(|webview| webview.user_content_manager_id);
 
+        // A frame's page has no fewer limits than the page that embeds the frame, whatever
+        // that page's process states. Which page that is, the frame's context says.
+        if let Some(parent) = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|context| context.parent_pipeline_id)
+        {
+            target_snapshot_params.sandboxing_flags = sandbox_limits::of_nested_page(
+                self.sandboxing_flags_of(parent),
+                target_snapshot_params.sandboxing_flags,
+            );
+        }
+        let sandboxing_flags = target_snapshot_params.sandboxing_flags;
+
         let new_pipeline_info = NewPipelineInfo {
             webview_state,
             parent_info: parent_pipeline_id,
@@ -1237,7 +1252,7 @@ where
             frame_name: name,
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
-        let pipeline = match Pipeline::spawn(
+        let mut pipeline = match Pipeline::spawn(
             new_pipeline_info,
             event_loop,
             self,
@@ -1247,6 +1262,7 @@ where
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
+        pipeline.sandboxing_flags = sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -4865,7 +4881,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
-        let pipeline = Pipeline::new_already_spawned(
+        let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
             webview_id,
@@ -4877,6 +4893,10 @@ where
             // An iframe that a page of the process made.
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
+        );
+        pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
+            self.sandboxing_flags_of(parent_pipeline_id),
+            target_snapshot_params.sandboxing_flags,
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -4896,6 +4916,15 @@ where
             parent_upgrade_insecure_navigations_set,
         );
         self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+    }
+
+    /// The sandbox flags that are stored for a page: none for a page that is gone.
+    fn sandboxing_flags_of(&self, pipeline_id: PipelineId) -> SandboxingFlagSet {
+        self.pipelines
+            .get(&pipeline_id)
+            .map_or(SandboxingFlagSet::empty(), |pipeline| {
+                pipeline.sandboxing_flags
+            })
     }
 
     fn set_target_snapshot_params(
@@ -4983,9 +5012,13 @@ where
             new_webview_id,
             new_pipeline_id,
         );
-        // The window's popup sandboxing flag set, which it keeps whatever it loads.
-        let popup_sandboxing_flags = load_data.creation_sandboxing_flag_set;
-        let pipeline = Pipeline::new_already_spawned(
+        // The window's popup sandboxing flag set, which it keeps whatever it loads. The
+        // opener's process states it, and cannot state less than the opener passes on.
+        let popup_sandboxing_flags = sandbox_limits::of_auxiliary_window(
+            self.sandboxing_flags_of(opener_pipeline_id),
+            load_data.creation_sandboxing_flag_set,
+        );
+        let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
@@ -5001,6 +5034,7 @@ where
             false,
             true,
         );
+        pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
             new_pipeline_id,

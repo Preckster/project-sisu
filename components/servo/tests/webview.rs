@@ -547,6 +547,112 @@ fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
     let _ = server.close();
 }
 
+/// What `self.origin` says in the page `/inner`, below the sandboxed frame of `/top`: in a
+/// frame inside that frame, or in a window that the frame's page opens (`middle`). The page
+/// puts it in its title, which the embedder reads from a window, and a frame also tells the
+/// top page.
+fn origin_below_a_sandboxed_frame(sandbox: &'static str, middle: &'static str) -> String {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => format!(
+                    "<script>onmessage = (event) => document.title = event.data</script>\
+                     <iframe sandbox='{sandbox}' src='/middle'></iframe>"
+                ),
+                "/middle" => middle.to_owned(),
+                _ => "<script>document.title = self.origin;\
+                      if (top !== window) top.postMessage(self.origin, '*')</script>"
+                    .to_owned(),
+            };
+            response
+                .headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+
+    struct PopupDelegate {
+        rendering_context: Rc<dyn RenderingContext>,
+        popups: RefCell<Vec<WebView>>,
+    }
+
+    impl WebViewDelegate for PopupDelegate {
+        fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+            let webview = request
+                .builder(self.rendering_context.clone())
+                .delegate(parent_webview.delegate())
+                .build();
+            self.popups.borrow_mut().push(webview);
+        }
+    }
+
+    let delegate = Rc::new(PopupDelegate {
+        rendering_context: servo_test.rendering_context.clone(),
+        popups: Default::default(),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().join("/top").unwrap())
+        .build();
+
+    let title = |webview: &WebView| webview.page_title().filter(|title| !title.is_empty());
+    let (top, waiting) = (webview.clone(), delegate.clone());
+    let answer = move || {
+        title(&top).or_else(|| waiting.popups.borrow().iter().find_map(title))
+    };
+    let waiting = answer.clone();
+    servo_test.spin(move || waiting().is_none());
+    let origin = answer().unwrap();
+
+    // Ensure that the popup WebViews are released before the end of the test.
+    delegate.popups.borrow_mut().clear();
+    let _ = server.close();
+    origin
+}
+
+/// A frame inside a sandboxed frame is sandboxed too.
+#[test]
+fn test_a_frame_inside_a_sandboxed_frame_is_sandboxed() {
+    let origin = origin_below_a_sandboxed_frame("allow-scripts", "<iframe src='/inner'></iframe>");
+    assert_eq!(origin, "null");
+}
+
+/// A window that is opened from the empty page of a frame inside a sandboxed frame is sandboxed.
+#[test]
+fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
+    let origin = origin_below_a_sandboxed_frame(
+        "allow-scripts allow-popups",
+        "<body><script>\
+            const frame = document.body.appendChild(document.createElement('iframe'));\
+            frame.contentWindow.open('/inner');\
+        </script>",
+    );
+    assert_eq!(origin, "null");
+}
+
+/// A window that is opened from the empty page of a window that a sandboxed frame opened is
+/// sandboxed too.
+#[test]
+fn test_a_window_of_a_window_of_a_sandboxed_frame_is_sandboxed() {
+    let origin = origin_below_a_sandboxed_frame(
+        "allow-scripts allow-popups",
+        "<script>window.open('').open('/inner')</script>",
+    );
+    assert_eq!(origin, "null");
+}
+
+/// `allow-popups-to-escape-sandbox` still lets the windows of a sandboxed frame go free.
+#[test]
+fn test_a_window_that_escapes_the_sandbox_is_not_sandboxed() {
+    let origin = origin_below_a_sandboxed_frame(
+        "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+        "<script>window.open('/inner')</script>",
+    );
+    assert!(origin.starts_with("http://"), "{origin}");
+}
+
 /// A test that ensure that negative resize requests do not get passed to the embedder.
 #[test]
 fn test_negative_resize_to_request() {
