@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
-use paint_api::PaintMessage;
+use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
@@ -33,8 +33,10 @@ use servo_constellation_traits::{
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use webrender_api::{
-    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
-    IdNamespace, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    ExternalImageData, ExternalImageId, ExternalImageType, FontInstanceKey, FontInstanceOptions,
+    FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace, ImageBufferKind,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, NativeFontHandle,
+    PipelineId as WebRenderPipelineId,
 };
 
 /// The namespace of the numbers that the content process makes for itself.
@@ -1238,6 +1240,97 @@ fn check_18_a_system_font_is_added_by_the_first_process_only() {
         },
     );
     assert!(painting(&world, message).is_err());
+}
+
+/// An `UpdateImages` of the process's own window.
+fn update_images(world: &World, updates: Vec<ImageUpdate>) -> Result<(), String> {
+    painting(
+        world,
+        PaintMessage::UpdateImages(PainterId::from(world.webview), updates.into()),
+    )
+}
+
+/// 4 by 3 pixels of 4 bytes: 48 bytes.
+fn small_image() -> ImageDescriptor {
+    ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
+}
+
+/// Each update that carries the data of an image, with `data` made for each.
+fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, ImageUpdate); 2] {
+    let key = ImageKey::new(IdNamespace(3), 1);
+    [
+        (
+            "AddImage",
+            ImageUpdate::AddImage(key, small_image(), data(), false),
+        ),
+        (
+            "UpdateImage",
+            ImageUpdate::UpdateImage(key, small_image(), data(), None),
+        ),
+    ]
+}
+
+#[test]
+fn check_18_an_external_image_is_the_first_processs_own() {
+    // `paint::image`.
+    let world = world();
+    for image_type in [
+        ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
+        ExternalImageType::Buffer,
+    ] {
+        let external = || {
+            SerializableImageData::External(ExternalImageData {
+                id: ExternalImageId(1),
+                channel_index: 0,
+                image_type,
+                normalized_uvs: false,
+            })
+        };
+        for (name, update) in updates_with(external) {
+            // After an update that may be sent: each one is looked at.
+            let delete = ImageUpdate::DeleteImage(ImageKey::new(IdNamespace(3), 2));
+            let refused = update_images(&world, vec![delete, update]).expect_err(name);
+            assert!(refused.contains("external image"), "{name}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn check_18_an_image_lies_within_its_data() {
+    // `paint::image_of`. What it asks of a descriptor is `check_image_descriptor`, which has tests
+    // of its own beside it.
+    let world = world();
+    let pixels =
+        |length| move || SerializableImageData::Raw(GenericSharedMemory::from_byte(0, length));
+    for (name, update) in updates_with(pixels(48)) {
+        assert_eq!(update_images(&world, vec![update]), Ok(()), "{name}");
+    }
+    for (name, update) in updates_with(pixels(47)) {
+        assert!(update_images(&world, vec![update]).is_err(), "{name}");
+    }
+
+    // A bundle: each of its images.
+    let bundle = |lengths: [usize; 2]| {
+        let images = lengths.iter().zip(1..).map(|(length, key)| {
+            (
+                ImageKey::new(IdNamespace(3), key),
+                small_image(),
+                vec![0; *length],
+            )
+        });
+        vec![ImageUpdate::AddImages(ImageBundle::new(images.collect()))]
+    };
+    assert_eq!(update_images(&world, bundle([48, 48])), Ok(()));
+    assert!(update_images(&world, bundle([47, 48])).is_err());
+    assert!(update_images(&world, bundle([48, 47])).is_err());
+
+    // What carries no data. The painter looks at where the frame of an animation is.
+    let key = ImageKey::new(IdNamespace(3), 1);
+    let without_data = vec![
+        ImageUpdate::UpdateImageForAnimation(key, small_image()),
+        ImageUpdate::DeleteImage(key),
+    ];
+    assert_eq!(update_images(&world, without_data), Ok(()));
 }
 
 #[test]
