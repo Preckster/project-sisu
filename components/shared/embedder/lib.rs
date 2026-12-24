@@ -543,8 +543,9 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
-    /// The [`LoadStatus`] of the Given `WebView` has changed.
-    NotifyLoadStatusChanged(WebViewId, LoadStatus),
+    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where a page that
+    /// has become the page of the `WebView` again only repeats its status.
+    NotifyLoadStatusChanged(WebViewId, LoadStatus, bool),
     /// Open dialog to select bluetooth device.
     GetSelectedBluetoothDevice(
         WebViewId,
@@ -917,7 +918,7 @@ pub enum MediaSessionActionType {
 
 /// The status of the load in this `WebView`.
 #[repr(i32)]
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
 pub enum LoadStatus {
     /// The load has started, but the headers have not yet been parsed.
     Started,

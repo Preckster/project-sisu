@@ -466,6 +466,16 @@ impl EventLoop {
         let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
     }
 
+    /// The address of the tab that `pipeline` is in, by which its requests are judged
+    /// (docs/design/process-broker.md, check 45). After [`hold_pipeline`](Self::hold_pipeline),
+    /// and before the pipeline is sent.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn set_page_of(&self, pipeline: PipelineId, page: preck_broker::PageAddress) {
+        if let Some(record) = &self.process_record {
+            record.set_page_of(pipeline, page);
+        }
+    }
+
     /// The constellation put `pipeline` into another event loop: if this process made the number
     /// itself, it may no longer speak for it.
     pub(crate) fn give_away_pipeline(&self, pipeline: PipelineId) {
@@ -649,6 +659,11 @@ impl EventLoop {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
             record.name_navigation(pipeline, load_data);
+            record.note_load(
+                pipeline,
+                &load_data.headers,
+                load_data.has_transient_activation,
+            );
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
@@ -775,10 +790,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
-                record.note_load("SpawnPipeline", &info.load_data);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
             },
             ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
-                record.note_load("NavigateIframe", load_data);
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
