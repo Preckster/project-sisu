@@ -111,6 +111,8 @@ Options:
                        took.
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
+  --lose-card          With --check: take the graphics device away under the window, which must
+                       go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are not locked down.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
@@ -211,6 +213,9 @@ pub struct Options {
     pub multiprocess: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
+    /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
+    /// must go on with a new one.
+    pub lose_card: bool,
 }
 
 impl Default for Options {
@@ -247,6 +252,7 @@ impl Default for Options {
             check_stop: false,
             multiprocess: false,
             software: false,
+            lose_card: false,
         }
     }
 }
@@ -311,6 +317,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             },
             "--multiprocess" => options.multiprocess = true,
             "--software" => options.software = true,
+            "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
             "--after-notification" => options.after_notification = true,
@@ -363,6 +370,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.address = Some(arg);
             },
         }
+    }
+    if options.lose_card && (!options.check || options.software) {
+        return Err(
+            "--lose-card tries the graphics card during --check: give --check, without --software"
+                .to_string(),
+        );
     }
     if options.no_profile && options.profile.is_some() {
         return Err(
@@ -636,6 +649,16 @@ mod tests {
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(options.stats);
         assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn losing_the_card_is_part_of_the_check() {
+        let Ok(Command::Run(options)) = parse_all(&["--check", "--lose-card"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.lose_card);
+        assert!(parse_all(&["--lose-card"]).is_err());
+        assert!(parse_all(&["--check", "--lose-card", "--software"]).is_err());
     }
 
     #[test]
