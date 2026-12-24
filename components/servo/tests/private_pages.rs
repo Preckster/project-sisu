@@ -1293,7 +1293,7 @@ fn test_downloads_of_a_private_session() {
     let private = Page::open(&servo_test, &url, PRIVATE);
     private.run("document.cookie = 'kind=private; max-age=1000'");
 
-    let download = |private| {
+    let download = |private: bool| {
         let events = servo_test
             .servo()
             .network_manager()
