@@ -243,6 +243,85 @@ fn an_exception_goes_by_the_file_that_threw_it() {
     });
 }
 
+/// Whether the error is reported as muted that `kept` throws when the host calls it for the script that set it.
+fn timer_throws_muted(cx: &mut JSContext, kept: &Kept) -> bool {
+    js::jobs::run_for(cx, &kept.initiator, |cx| {
+        assert!(!call_and_keep_the_exception(cx, kept));
+        rooted!(&in(cx) let mut value = UndefinedValue());
+        error_info_from_exception_stack(cx, value.handle_mut())
+            .expect("an exception is pending")
+            .muted_errors
+    })
+}
+
+#[test]
+fn an_exception_of_code_from_a_string_goes_by_the_script_that_made_it() {
+    in_a_realm(|cx| {
+        mute_rejections_of(cx, MUTED);
+        let made = |name: &str| {
+            format!(
+                "eval('globalThis.{name}Eval = function () {{ null.secret; }}'); \
+                 globalThis.{name}New = new Function('null.secret'); \
+                 globalThis.{name}Indirect = (0, eval)('(function () {{ null.secret; }})'); \
+                 globalThis.{name}Throws = new Function('throw 1');"
+            )
+        };
+        run(cx, &made("muted"), MUTED);
+        run(cx, &made("own"), OWN);
+        for kind in ["Eval", "New", "Indirect", "Throws"] {
+            // Called by the other script, whose file must not decide.
+            assert!(throws_muted(cx, &format!("muted{kind}();"), OWN), "{kind}");
+            assert!(!throws_muted(cx, &format!("own{kind}();"), MUTED), "{kind}");
+            // Called by the host, as a timer or a listener is: no file is on the stack at all.
+            run(cx, &format!("keep(muted{kind}, 0);"), OWN);
+            run(cx, &format!("keep(own{kind}, 0);"), OWN);
+            let kept = KEPT.take();
+            assert!(timer_throws_muted(cx, &kept[0]), "{kind}");
+            assert!(!timer_throws_muted(cx, &kept[1]), "{kind}");
+        }
+        // A string that the host compiles belongs to the script that set the timer.
+        run(cx, "keep(eval, 'null.secret');", MUTED);
+        run(cx, "keep(eval, 'null.x');", OWN);
+        let kept = KEPT.take();
+        assert!(timer_throws_muted(cx, &kept[0]));
+        assert!(!timer_throws_muted(cx, &kept[1]));
+        // With no script named it may be a muted one's.
+        let unnamed = Kept {
+            initiator: Default::default(),
+            function: Heap::boxed(kept[1].function.get()),
+            text: Heap::boxed(kept[1].text.get()),
+        };
+        assert!(timer_throws_muted(cx, &unnamed));
+        // The page still hears of its own.
+        for code in [
+            "eval('null.x');",
+            "(0, eval)('null.x');",
+            "new Function('null.x')();",
+        ] {
+            assert!(!throws_muted(cx, code, OWN), "{code}");
+        }
+    });
+}
+
+#[test]
+fn an_exception_of_code_that_belongs_to_no_script_may_be_a_muted_one_s() {
+    in_a_realm(|cx| {
+        run(
+            cx,
+            "keep(eval, 'globalThis.nobodys = () => { null.x; }');",
+            OWN,
+        );
+        let kept = KEPT.take();
+        // The host names no script, and there is no muted one yet to stand in.
+        js::jobs::run_for(cx, &Default::default(), |cx| assert!(call(cx, &kept[0])));
+        run(cx, "keep(nobodys, 0);", OWN);
+        let kept = KEPT.take();
+        assert!(!timer_throws_muted(cx, &kept[0]));
+        mute_rejections_of(cx, MUTED);
+        assert!(timer_throws_muted(cx, &kept[0]));
+    });
+}
+
 #[test]
 fn the_page_hears_of_its_own_eval_beside_a_muted_script() {
     in_a_realm(|cx| {
@@ -336,6 +415,16 @@ fn keep(cx: &mut JSContext, args: CallArgs) -> bool {
 
 /// Calls the function with its text, with no script running. Returns whether it returned.
 fn call(cx: &mut JSContext, kept: &Kept) -> bool {
+    let returned = call_and_keep_the_exception(cx, kept);
+    if !returned {
+        // SAFETY: the context is this thread's.
+        unsafe { JS_ClearPendingException(cx) };
+    }
+    returned
+}
+
+/// The same; an exception stays pending.
+fn call_and_keep_the_exception(cx: &mut JSContext, kept: &Kept) -> bool {
     rooted!(&in(cx) let this = UndefinedValue());
     rooted!(&in(cx) let function = kept.function.get());
     rooted!(&in(cx) let text = kept.text.get());
@@ -345,7 +434,7 @@ fn call(cx: &mut JSContext, kept: &Kept) -> bool {
         elements_: &*text,
     };
     // SAFETY: the handles and the one value of `args` are rooted.
-    let returned = unsafe {
+    unsafe {
         Call(
             cx,
             this.handle(),
@@ -353,12 +442,7 @@ fn call(cx: &mut JSContext, kept: &Kept) -> bool {
             &args,
             rval.handle_mut(),
         )
-    };
-    if !returned {
-        // SAFETY: the context is this thread's.
-        unsafe { JS_ClearPendingException(cx) };
     }
-    returned
 }
 
 /// What the hook tells of when `code` of the page runs.
