@@ -28,7 +28,7 @@ use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThrea
 use pixels::SharedSnapshot;
 use preck_broker::constellation::Message;
 use preck_broker::{
-    AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_memory_profiler,
+    AnswerBounds, MOST_REFUSALS_IN_WINDOW, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_memory_profiler,
     admit_namespace_requests, admit_resource_threads, admit_script_to_constellation,
     admit_storage_threads, admit_webgl, admit_worker_script_to_constellation, constellation,
     profilers, webxr,
@@ -433,6 +433,23 @@ fn a_late_keepalive_fetch_is_passed_on() {
     }
     assert_eq!(passed, sent[..64]);
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+}
+
+/// What was ended for breaking the rules (check 50) gets nothing more passed on.
+#[test]
+fn a_late_keepalive_fetch_of_a_process_that_broke_the_rules_is_dropped() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        record.refuse("CoreResourceMsg", "Fetch", "on purpose".to_owned());
+    }
+    record.close();
+
+    let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(own().origin());
+    builder.keep_alive = true;
+    send_fetch(&gate, builder);
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
 }
 
 fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> RequestId {

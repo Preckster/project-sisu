@@ -562,44 +562,13 @@ struct BodyWriter {
     report: UnreadableReport,
 }
 
-/// A load that the constellation sent to this process for one of its iframes, which the process
-/// sends back (`ScriptLoadedURLInIFrame`). The page that asked for it can be in another process
-/// (a frame that goes elsewhere by itself), so what the load says of that page is remembered.
+/// A body that the constellation sent to this process inside a load for one of its iframes, which
+/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
 #[derive(Debug)]
-struct CarriedLoad {
+struct CarriedBody {
     context: BrowsingContextId,
     address: String,
-    creator: Option<PipelineId>,
-    initiator: Option<ImmutableOrigin>,
-    method: String,
-    /// Who wrote the body, if there is one.
-    report: Option<UnreadableReport>,
-}
-
-impl CarriedLoad {
-    fn new(context: BrowsingContextId, load: &LoadData) -> Self {
-        Self {
-            context,
-            address: navigation_key(&load.url),
-            creator: load.creator_pipeline_id,
-            initiator: match &load.load_origin {
-                LoadOrigin::Script(initiator) => Some(initiator.immutable().clone()),
-                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
-            },
-            method: load.method.to_string(),
-            report: load.data.as_ref().map(|body| body.unreadable_report()),
-        }
-    }
-
-    /// Whether `other` says the same of who asked for the load, and of what is asked for.
-    fn is_the_same_load(&self, other: &Self) -> bool {
-        self.context == other.context &&
-            self.address == other.address &&
-            self.creator == other.creator &&
-            self.initiator == other.initiator &&
-            self.method == other.method &&
-            self.report.is_some() == other.report.is_some()
-    }
+    report: UnreadableReport,
 }
 
 /// A redirect that the network answered a navigation of the process with, which the process may
@@ -757,8 +726,8 @@ struct Held {
     initiators: VecDeque<Initiator>,
     /// Who wrote the bodies of those navigations (issue #835).
     body_writers: VecDeque<BodyWriter>,
-    /// The loads that the process was sent for its iframes and has not sent back yet.
-    carried_loads: VecDeque<CarriedLoad>,
+    /// The bodies that the process was sent for its iframes and has not sent back yet.
+    carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -1063,55 +1032,46 @@ impl ProcessRecord {
     }
 
     /// The constellation sends `load` to this process, for the iframe `context` of one of its
-    /// pages. When the process sends it back, it may name the page that asked for it and that
-    /// page's origin, though it holds neither ([`was_carried`](ProcessRecord::was_carried)), and
-    /// a body in it keeps its writer ([`stamp_body`](ProcessRecord::stamp_body)).
-    pub fn carry_load(&self, context: BrowsingContextId, load: &LoadData) {
+    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
+    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
+    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+        let Some(body) = &load.data else {
+            return;
+        };
         keep_newest(
-            &mut self.held().carried_loads,
+            &mut self.held().carried_bodies,
             MOST_NAMED_PAGES,
-            CarriedLoad::new(context, load),
+            CarriedBody {
+                context,
+                address: navigation_key(&load.url),
+                report: body.unreadable_report(),
+            },
         );
-    }
-
-    /// Whether `load` is one that the constellation sent to this process for the iframe
-    /// `context` and that has not come back yet.
-    pub(crate) fn was_carried(&self, context: BrowsingContextId, load: &LoadData) -> bool {
-        let back = CarriedLoad::new(context, load);
-        self.held()
-            .carried_loads
-            .iter()
-            .any(|carried| carried.is_the_same_load(&back))
     }
 
     /// Write into the body of a load that the process sent who wrote it: whoever the
     /// constellation sent it from, if it is the body that the process was sent for the iframe
-    /// `context` ([`carry_load`](ProcessRecord::carry_load)), and the process itself otherwise.
-    /// What the process put there is written over. A carried load is used up by this.
+    /// `context` ([`carry_body`](ProcessRecord::carry_body)), and the process itself otherwise.
+    /// What the process put there is written over.
     pub(crate) fn stamp_body(
         self: &Arc<Self>,
         context: Option<BrowsingContextId>,
         load: &mut LoadData,
     ) {
-        let carried = context.and_then(|context| {
-            let back = CarriedLoad::new(context, load);
-            let mut held = self.held();
-            let loads = &mut held.carried_loads;
-            let position = loads
-                .iter()
-                .position(|carried| carried.is_the_same_load(&back))
-                .or_else(|| {
-                    loads.iter().position(|carried| {
-                        carried.context == back.context && carried.address == back.address
-                    })
-                })?;
-            loads.remove(position)
-        });
         let Some(body) = &mut load.data else {
             return;
         };
-        let report = match carried.and_then(|carried| carried.report) {
-            Some(report) => report,
+        let carried = context.and_then(|context| {
+            let address = navigation_key(&load.url);
+            let mut held = self.held();
+            let position = held
+                .carried_bodies
+                .iter()
+                .position(|carried| carried.context == context && carried.address == address)?;
+            held.carried_bodies.remove(position)
+        });
+        let report = match carried {
+            Some(carried) => carried.report,
             None => self.unreadable_report(),
         };
         body.set_unreadable_report(report);
@@ -2312,6 +2272,11 @@ impl ProcessRecord {
         }
         *told = Some(now);
         true
+    }
+
+    /// Whether the process has been ended for breaking the rules (check 50).
+    pub(crate) fn broke_the_rules(&self) -> bool {
+        self.held().broke_the_rules
     }
 
     /// The person's read of the clipboard: whether a page of `webview` was given a paste command

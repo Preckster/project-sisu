@@ -1162,7 +1162,9 @@ pub(crate) fn late_keeping_alive(
         let CoreResourceMsg::Fetch(builder, _) = message else {
             return true;
         };
-        if !builder.keep_alive ||
+        // Nothing is passed on for a process that was ended for breaking the rules (check 50).
+        if record.broke_the_rules() ||
+            !builder.keep_alive ||
             builder.mode == RequestMode::Navigate ||
             builder
                 .body

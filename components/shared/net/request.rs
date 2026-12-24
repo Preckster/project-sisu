@@ -497,7 +497,10 @@ mod kept_body {
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Arc<OnceLock<Vec<u8>>>, D::Error> {
-        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?;
+        // The sender may be a content process that does not keep to the limit: what is longer
+        // was not kept.
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?
+            .filter(|bytes| bytes.len() <= super::KEPT_BODY_LIMIT);
         Ok(Arc::new(bytes.map(OnceLock::from).unwrap_or_default()))
     }
 }
@@ -1546,4 +1549,27 @@ pub fn create_request_body_with_content(content: String) -> RequestBody {
     );
 
     RequestBody::new(chunk_request_sender, BodySource::Object, Some(content_len))
+}
+
+#[cfg(test)]
+mod kept_body_tests {
+    use ipc_channel::ipc;
+
+    use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
+
+    #[test]
+    fn a_kept_body_over_the_limit_is_not_kept_when_read_from_a_message() {
+        for (length, is_kept) in [(KEPT_BODY_LIMIT, true), (KEPT_BODY_LIMIT + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            // Not through `keep`, which a process that was taken over need not call.
+            body.kept.set(vec![0; length]).unwrap();
+            let (sender, receiver) = ipc::channel::<RequestBody>().unwrap();
+            // Sent from another thread: a long message can be more than the channel buffers.
+            let sending = std::thread::spawn(move || sender.send(body).unwrap());
+            let read = receiver.recv().unwrap();
+            sending.join().unwrap();
+            assert_eq!(read.kept().is_some(), is_kept, "{length} bytes");
+        }
+    }
 }

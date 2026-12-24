@@ -140,19 +140,11 @@ fn origin_of_a_held_site(
 /// that runs the new page, which may make the navigation's request for it (check 7), so it is not
 /// the sender's to choose: a process that holds one site could otherwise name another, and have
 /// the new page's request made for it, with that site's `Sec-Fetch-Site` and `Origin`.
-///
-/// The one exception is a load that the constellation itself sent to the sender, for the iframe
-/// `carried_for` of one of its pages: there the creator and the initiator are the framed page's,
-/// which can be in another process (issue #1061).
 fn load_data(
     record: &ProcessRecord,
     message: &'static str,
     load: &LoadData,
-    carried_for: Option<BrowsingContextId>,
 ) -> Result<(), Refused> {
-    if carried_for.is_some_and(|context| record.was_carried(context, load)) {
-        return Ok(());
-    }
     if let LoadOrigin::Script(initiator) = &load.load_origin {
         origin_of_a_held_site(record, message, initiator.immutable())?;
     }
@@ -213,9 +205,7 @@ fn iframe(
             ),
         ));
     }
-    // Only a load into an iframe that is already there can be one that the sender was sent.
-    let carried_for = (!new_browsing_context).then_some(load.info.browsing_context_id);
-    load_data(record, message, &load.load_data, carried_for)
+    load_data(record, message, &load.load_data)
 }
 
 /// **Check 44, what the tab shows now**, for the messages that change what a tab shows, open a
@@ -412,7 +402,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it gave a visible part that is not a rectangle".to_owned(),
             ))
         },
-        M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load, None),
+        M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
         },
@@ -420,7 +410,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::CreateAuxiliaryWebView(request) => {
             own_pipeline(record, "CreateAuxiliaryWebView", request.opener_pipeline_id)?;
             own_webview(record, "CreateAuxiliaryWebView", request.opener_webview_id)?;
-            load_data(record, "CreateAuxiliaryWebView", &request.load_data, None)
+            load_data(record, "CreateAuxiliaryWebView", &request.load_data)
         },
         M::PostMessage {
             source,
