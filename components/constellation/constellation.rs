@@ -4182,7 +4182,16 @@ where
                     .map(|backtrace| format!("{reason}\n{backtrace}"))
                     .unwrap_or_else(|| reason.clone()),
             ),
-            creation_sandboxing_flag_set: SandboxingFlagSet::all(),
+            // Its own script may run, so that its button can reload. Nothing that the crashed
+            // page wrote is in it as markup.
+            creation_sandboxing_flag_set: SandboxingFlagSet::all() -
+                SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG,
+            before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
+            // An initial `about:blank` is not parsed, and the crash page has to be.
+            is_initial_about_blank: false,
+            // What the crashed page's load carried is not sent to the crash page's process.
+            js_eval_result: None,
+            data: None,
             ..old_load_data.clone()
         };
 
@@ -5762,6 +5771,22 @@ where
                 return None;
             },
         };
+
+        // A reload of the page shown for a crash (its button, or the embedder's) brings back the
+        // page that crashed. What the crash page's own document says about it is not used.
+        if load_data.reload_navigation &&
+            let Some(before_crash) = self
+                .pipelines
+                .get(&source_id)
+                .and_then(|pipeline| pipeline.load_data.before_crash.as_deref())
+        {
+            // Whether a person asked is a matter of this load, not of the one that is kept.
+            let has_transient_activation = load_data.has_transient_activation;
+            load_data = before_crash.clone();
+            load_data.has_transient_activation = has_transient_activation;
+            // The window's popup flags are added below, as for every load.
+            target_snapshot_params = TargetSnapshotParams::default();
+        }
 
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
 
