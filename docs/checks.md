@@ -111,11 +111,12 @@ no workflow of the checks uses a secret;
 every checkout has `persist-credentials: false`;
 `actions: write` is given only to the jobs that delete older caches, and only for a push to `dev`;
 and the sccache that the three workflows download has a SHA-256 sum that is checked;
-a part's store is uploaded only for a push to `dev`, no workflow takes an artefact of another run itself, and `etc/ci/build_store.py` chooses only the store of a push run of the build workflow on `dev` of this repository ([The parts' own stores](#the-parts-own-stores-issue-592)).
-`--self-test` changes the workflows and that script in memory in thirty-four ways (the fourteen of the stores: an upload with no test of the event, with no test of the branch or also for a pull request;
+a part's store is uploaded only for a push to `dev`, no workflow takes an artefact of another run itself, and `etc/ci/build_store.py` chooses only the store of a push run of the build workflow on `dev` of this repository ([The parts' own stores](#the-parts-own-stores-issue-592));
+and every restore of the cache is followed by a second try.
+`--self-test` changes the workflows and that script in memory in thirty-nine ways (the fourteen of the stores: an upload with no test of the event, with no test of the branch or also for a pull request;
 an artefact of another run taken by its number, with `gh` or by the API;
 the script taking a store of any event, any branch, any repository, any workflow or without asking about the run;
-and, older, a save that also runs for a pull request, a save with no test of the branch, a save for a pull request by name, a save with `|| true` in its condition, the combined cache action, an action pinned to a tag, a cache in the release build, `sccache` switched on in the release build, a secret given to a step, no sum for sccache, `actions: write` for every job of a build, `actions: write` for the job that saves, `actions: write` for a job with a comment after its id, a job that deletes caches with no test of the branch, with no test of the event, also for a pull request, or in the release build, `write-all` in the release build, a save in `job.yml`, and the combined cache action in `job.yml`) and fails unless the check fails each time.
+and, older, a save that also runs for a pull request, a save with no test of the branch, a save for a pull request by name, a save with `|| true` in its condition, the combined cache action, an action pinned to a tag, a cache in the release build, `sccache` switched on in the release build, a secret given to a step, no sum for sccache, `actions: write` for every job of a build, `actions: write` for the job that saves, `actions: write` for a job with a comment after its id, a job that deletes caches with no test of the branch, with no test of the event, also for a pull request, or in the release build, `write-all` in the release build, a save in `job.yml`, and the combined cache action in `job.yml`; and the five of the second try: none, one that asks another step, one without the first one's condition, one that is not a restore and one with another key) and fails unless the check fails each time.
 [The build cache](#the-build-cache) says why each rule is there.
 **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_build_cache.py`.
 The same step runs `python3 etc/ci/prune_build_caches.py --self-test` and `python3 etc/ci/build_store.py --self-test`, which try the scripts that delete older caches and that fetch and delete stores on made-up lists.
@@ -1327,7 +1328,7 @@ Read from the runs of `dev` and of pull requests from 22 December 2026, 05:35, t
 
 So GitHub does not always keep the cache that was saved last. The time between a save and the deleting was 8 to 68 minutes for the 13 saves before 09:30 on 23 December whose older caches were deleted, and 31 seconds to 5 minutes for the 7 saves after, as the wait for a runner shrank. A short time makes a loss less likely but does not rule it out. For two caches of each system to fit in 10 GB, one Linux and one Windows cache together would have to stay under 5 GB, against 8.8 GB now; a higher limit costs money. Neither was done.
 
-Two other kinds of miss have nothing to do with the deleting. On 23 December between 08:30 and 09:30, 11 Linux jobs found the cache, gave up downloading it (`Failed to restore: The operation was aborted`) and compiled without one, while other jobs restored it. And one Windows job on 22 December at 07:06 found none, although others did around that time. Why was not looked into.
+Two other kinds of miss have nothing to do with the deleting. On 23 December between 08:30 and 09:30, 11 Linux jobs found the cache, gave up downloading it (`Failed to restore: The operation was aborted`) and compiled without one, while other jobs restored it. And one Windows job on 22 December at 07:06 found none, although others did around that time. Why was not looked into. Since then every restore is tried once more when it found no key: a download that is given up only warns, so the next step, "Restore the build cache, second try", asks again before the job compiles without a cache. It also runs when there is no cache at all, which then costs a few seconds. The `Style` check fails if a restore has no second try.
 
 **Five pull requests before and after jobs stopped waiting.** From about 10:00 on 23 December jobs started almost at once (median wait for a runner 22 seconds in that hour, against 10 to 52 minutes in each of the seven hours before). The rows are the last five pull requests whose runs of both systems started before 09:00 and passed, and the first five that started after 10:00 and passed. The rates are `sccache`'s "Cache hits rate (Rust)" in percent. "Longest part" is the time of the slowest part of a run, without waiting; "result" is from the start of the run to the end of its last job; both are in minutes. The Boa parts are left out of the rates (nothing of a Boa build is saved; 0% on Linux, 3% on Windows). "-" is a part that could not download the cache.
 
@@ -1410,6 +1411,37 @@ The store was 1.75 GB when made and 2.25 GB after the newer commit was built wit
 **The space.** At their limits the three stores are about 7.5 GB together, twice that for the minutes between an upload and the deleting, under the 40 GB that issue #592 allows them. The Enterprise plan that includes 50 GB of artefact storage ends about 22 January 2027. GitHub's billing page (read on 24 December 2026) gives 500 MB of artefact storage, shared with GitHub Packages, to the Free plans for persons and organisations, and a price of $0.25 per GB and month above the allowance. It describes the allowances under private repositories and says nothing definite about public ones. Look at the first runs after that date. If an upload of a store is refused, its step warns without failing the part, the store expires after 14 days and the part is as slow as before. Other uploads do not forgive this: a refused upload of `windows-programs-staged` fails the Windows build part on `dev`.
 
 The other parts still share the one cache.
+
+### The longest part, before and after (issue #592)
+
+Five pull requests each; the longest part of a run, without waiting, in minutes. **Before** is 23 December, shortly after 10:00 UTC (the pull requests 715, 739, 731, 685 and 686 of [the table above](#the-caches-in-real-runs-issue-592)). **After** is 24 December, with the stores of Windows Boa and of the Linux build part (#975).
+
+| System | Before | Median | After (runs) | Median |
+| --- | --- | --- | --- | --- |
+| Linux | 19.5, 20.6, 18.2, 20.5, 16.8 | 19.5 | 22.0, 20.4, 24.5, 23.5, 29.5 (51515592360, 51515819580, 51516080538, 51516625491, 51517118462) | 23.5 |
+| Windows | 22.9, 19.9, 22.4, 21.6, 23.8 | 22.4 | 31.3, 31.2, 31.0, 27.9, 29.2 (51518785773, 51519277852, 51519813465, 51520998524, 51521682890) | 31.0 |
+
+The longest part did not get shorter: more was added to it than the stores took away. On Linux the steps of `build, smoke tests, window` show this. The columns are medians in seconds of five pull requests of 23 December, 20:30 to 21:10 UTC (runs 51430435334, 51427013716, 51426911167, 51425962981, 51424981515), of the 38 that passed between 22:00 and 03:45 UTC without a store, and of the five after (the first four Linux runs above and 51517118462).
+
+| Step | 23 December evening | Without a store, later | With the store |
+| --- | --- | --- | --- |
+| Getting the compiled crates | 54 | 53 | 33 |
+| `./mach build` | 408 | 367 | 336 |
+| `./mach build -p preck-shell` | 197 | 178 | 198 |
+| The three smoke runs together | 209 | 434 | 452 |
+| `preck-shell --check-typing` under `strace` | not there yet | 44 | 46 |
+| The part | 1,194 | 1,429 | 1,403 |
+
+- **The smoke test takes twice as long.** #839 added three cases to the four checks "Back over a frame": each went from 8 to 24 seconds (#971), and they run in all three smoke runs, which is over 3 minutes. Five more checks came too. The typing step (#551) is another 45 seconds.
+- **The store saves less here than it did in the trial.** The Rust hits went from 63 to 70% (five of the runs without a store) to 88.5 to 88.6%, but the two builds together took about as long as before: 367 and 178 seconds against 336 and 198. The same build takes from 4.5 to 6 minutes on different runners, more than what the store saves. Why the 3 minutes of the trial do not show was not found out.
+
+**The three largest steps** of that part, with the store: `./mach build` (336 s), `./mach build -p preck-shell` (198 s) and the headless smoke test (159 s; with `--sandbox` and `--single-process`, which follow it, 452 s).
+
+**What could take five minutes off** (not tried):
+
+- Run the three smoke runs side by side in one step. They take 452 s one after another, and the longest is about 160 s, so at most 4.9 minutes less. Most of a check is waiting, and each run looks only for the content processes of its own engine; whether four cores are enough for all three at once has to be measured.
+- Or give the browser window a part of its own (its build, 198 s, and the steps that run it). That needs no change to any test but one more runner for each push.
+- Either way the whole check gets shorter by less than the part does when another part becomes the longest. In the five runs after, the unit tests took 16 to 29.5 minutes, the engine tests 14 to 18 and the page tests 14 to 21.
 
 ## How long they take
 

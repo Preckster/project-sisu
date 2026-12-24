@@ -218,6 +218,7 @@ jobs:
       # Restore only: this workflow has no step that saves (etc/ci/check_build_cache.py). The paths are
       # written as the build workflows write them, or the cache is not found.
       - name: Restore the build cache of the checks (Linux)
+        id: cache-linux
         if: ${{ runner.os == 'Linux' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -227,8 +228,29 @@ jobs:
             sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
             sccache-linux-
 
+      - name: Restore the build cache of the checks (Linux), second try
+        if: ${{ (runner.os == 'Linux') && steps.cache-linux.outputs.cache-matched-key == '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
+
       - name: Restore the build cache of the checks (Windows)
+        id: cache-windows
         if: ${{ runner.os == 'Windows' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      - name: Restore the build cache of the checks (Windows), second try
+        if: ${{ (runner.os == 'Windows') && steps.cache-windows.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache

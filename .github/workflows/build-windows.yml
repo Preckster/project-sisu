@@ -200,7 +200,19 @@ jobs:
       # put anything into the cache that dev and its pull requests read. The Boa part reads it only
       # in a pull request that found no store: on dev its store holds what the part itself compiled.
       - name: Restore the build cache
+        id: cache
         if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
+      - name: Restore the build cache, second try
+        if: ${{ (matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
@@ -1684,6 +1696,17 @@ jobs:
           persist-credentials: false
 
       - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      - name: Restore the build cache, second try
+        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
