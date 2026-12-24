@@ -610,13 +610,15 @@ mod tests {
             panic!("--check-tabs-again with a profile is a run");
         };
         assert!(again.check_tabs_again && !again.check_tabs);
-        let Ok(Command::Run(third)) =
-            parse_all(&["--check-tabs-restarted", "--profile", "folder"])
+        let Ok(Command::Run(third)) = parse_all(&["--check-tabs-restarted", "--profile", "folder"])
         else {
             panic!("--check-tabs-restarted with a profile is a run");
         };
         assert!(third.check_tabs_restarted && !third.check_tabs_again);
-        assert!(parse_all(&["--check-tabs-restarted"]).is_err(), "no profile");
+        assert!(
+            parse_all(&["--check-tabs-restarted"]).is_err(),
+            "no profile"
+        );
         assert!(
             parse_all(&[
                 "--check-tabs-again",
