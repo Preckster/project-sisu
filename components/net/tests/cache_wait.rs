@@ -20,7 +20,8 @@ use net::async_runtime::{spawn_blocking_task, spawn_task};
 use net::fetch::methods::{self, FetchContext};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    BackpressureMode, CacheMode, Destination, Referrer, Request, RequestBuilder, RequestMode,
+    BackpressureMode, CacheMode, Destination, RedirectMode, Referrer, Request, RequestBuilder,
+    RequestMode, TraversableForUserPrompts,
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{FetchTaskTarget, NetworkError};
@@ -34,7 +35,8 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// The answer to the first request. Its head and `first` are sent at once, `rest` when the test
 /// says so, and then the connection is closed. A conditional request gets a 304 when the test
-/// says so. Each other later request gets a whole answer, "again".
+/// says so, and a whole answer, "again", once the test can no longer say so. Each other later
+/// request gets that answer too.
 struct Answer {
     head: &'static str,
     first: &'static [u8],
@@ -89,9 +91,11 @@ fn server(answer: Answer) -> Server {
                 let Some(head) = read_head(&mut stream) else {
                     return;
                 };
-                if head.to_ascii_lowercase().contains("if-none-match:") {
+                let is_conditional = head.to_ascii_lowercase().contains("if-none-match:");
+                if is_conditional {
                     conditional.fetch_add(1, Ordering::SeqCst);
-                    let _ = confirmed.lock().unwrap().recv();
+                }
+                if is_conditional && confirmed.lock().unwrap().recv().is_ok() {
                     let _ = stream.write_all(
                         b"HTTP/1.1 304 Not Modified\r\nETag: \"one\"\r\nConnection: close\r\n\r\n",
                     );
@@ -430,7 +434,10 @@ fn test_a_request_during_a_cancel_under_backpressure_does_not_get_an_empty_body(
 
 /// Cancel a load whose answer a second request is revalidating: before the server has confirmed
 /// the answer with a 304, or once that request waits for the body.
-fn cancel_while_revalidating(confirm_first: bool) {
+///
+/// `not_copied`: the fetch works on the second request itself instead of on a copy, so what the
+/// cache adds to revalidate stays on it unless it is taken off again.
+fn cancel_while_revalidating(confirm_first: bool, not_copied: bool) {
     let server = server(Answer {
         head: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"one\"\r\n",
         ..PLAIN
@@ -449,10 +456,12 @@ fn cancel_while_revalidating(confirm_first: bool) {
         assert!(Instant::now() < deadline, "the answer was not stored");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let revalidating = start(
-        request(&server.url).cache_mode(CacheMode::NoCache).build(),
-        &context,
-    );
+    let mut second = request(&server.url).cache_mode(CacheMode::NoCache).build();
+    if not_copied {
+        second.traversable_for_user_prompts = TraversableForUserPrompts::NoTraversable;
+        second.redirect_mode = RedirectMode::Error;
+    }
+    let revalidating = start(second, &context);
     while server.conditional.load(Ordering::SeqCst) == 0 {
         assert!(Instant::now() < deadline, "no conditional request");
         std::thread::sleep(Duration::from_millis(10));
@@ -471,11 +480,14 @@ fn cancel_while_revalidating(confirm_first: bool) {
     if !confirm_first {
         server.confirm.send(()).unwrap();
     }
+    // For a second conditional request, which must not be made.
+    server.confirm.send(()).unwrap();
     let (response, chunks) = revalidating
         .recv_timeout(WAIT)
         .expect("the request was not woken");
     assert_eq!(response.get_network_error(), None);
     assert_eq!(chunks, b"again".to_vec());
+    assert_eq!(server.conditional.load(Ordering::SeqCst), 1);
     assert_eq!(server.asked.load(Ordering::SeqCst), 2);
 }
 
@@ -483,11 +495,49 @@ fn cancel_while_revalidating(confirm_first: bool) {
 /// load is cancelled it asks again, and is not handed the empty body.
 #[test]
 fn test_a_cancelled_load_makes_a_revalidated_request_ask_again() {
-    cancel_while_revalidating(true);
+    cancel_while_revalidating(true, false);
 }
 
 /// The 304 confirms an answer that is no longer there to be handed out.
 #[test]
 fn test_a_load_cancelled_before_the_304_makes_the_revalidating_request_ask_again() {
-    cancel_while_revalidating(false);
+    cancel_while_revalidating(false, false);
+}
+
+#[test]
+fn test_a_cancelled_load_makes_a_revalidated_request_that_was_not_copied_ask_again() {
+    cancel_while_revalidating(true, true);
+}
+
+#[test]
+fn test_a_load_cancelled_before_the_304_makes_a_request_that_was_not_copied_ask_again() {
+    cancel_while_revalidating(false, true);
+}
+
+/// A stored answer that varies on the header that revalidates it cannot be used once a 304 has
+/// confirmed it. The request then asks once for the whole answer, and does not revalidate again.
+#[test]
+fn test_a_304_for_an_answer_that_varies_on_the_condition_asks_once_for_all_of_it() {
+    let server = server(Answer {
+        head: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"one\"\r\n\
+               Vary: If-None-Match\r\n",
+        ..PLAIN
+    });
+    let context = new_fetch_context(None, None, None);
+    server.release.send(()).unwrap();
+    let first = start(request(&server.url).build(), &context);
+    assert_eq!(end(&first), Ok(b"somebody".to_vec()));
+
+    // A few confirmations, then none: a request that goes on revalidating ends all the same.
+    for _ in 0..3 {
+        server.confirm.send(()).unwrap();
+    }
+    drop(server.confirm);
+    let second = start(
+        request(&server.url).cache_mode(CacheMode::NoCache).build(),
+        &context,
+    );
+    assert_eq!(end(&second), Ok(b"again".to_vec()));
+    assert_eq!(server.conditional.load(Ordering::SeqCst), 1);
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
 }

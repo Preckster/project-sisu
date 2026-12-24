@@ -1751,6 +1751,11 @@ async fn http_network_or_cache_fetch(
     }
 
     // TODO(#33616) Step 8.22 If there’s a proxy-authentication entry, use it as appropriate.
+    // The caller's own conditions, if any: the cache may replace them with its own to revalidate.
+    let own_conditions = [header::IF_MODIFIED_SINCE, header::IF_NONE_MATCH].map(|name| {
+        let values = http_request.headers.get_all(&name).iter().cloned();
+        (name, values.collect())
+    });
     let should_wait = {
         // Enter critical section on cache entry.
         let mut cache_guard = block_for_cache_ready(
@@ -1822,6 +1827,11 @@ async fn http_network_or_cache_fetch(
                     None => {
                         *done_chan = None;
                         drop(cache_guard);
+                        // The cache's conditions are on `request` too when it is `httpRequest`.
+                        restore_headers(&mut http_request.headers, own_conditions);
+                        // Do not revalidate a second time: a stored answer that varies on the
+                        // conditions stays unusable, and this would repeat without end.
+                        fetch_params.request.cache_mode = CacheMode::Reload;
                         return http_network_or_cache_fetch(
                             fetch_params,
                             authentication_fetch_flag,
@@ -1862,6 +1872,7 @@ async fn http_network_or_cache_fetch(
     {
         // The load was cancelled, so what is stored is not the answer, and the cache no longer
         // gives it out. Ask again.
+        restore_headers(&mut http_fetch_params.request.headers, own_conditions);
         return http_network_or_cache_fetch(
             fetch_params,
             authentication_fetch_flag,
@@ -2085,6 +2096,19 @@ async fn block_for_cache_ready<'a>(
         },
     }
     guard_result
+}
+
+/// Give each of these headers the values listed for it again, or none.
+fn restore_headers<const N: usize>(
+    headers: &mut HeaderMap,
+    saved: [(HeaderName, Vec<HeaderValue>); N],
+) {
+    for (name, values) in saved {
+        headers.remove(&name);
+        for value in values {
+            headers.append(name.clone(), value);
+        }
+    }
 }
 
 /// The cached (stale) response has already been returned to the caller; here we
