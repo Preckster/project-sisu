@@ -90,15 +90,15 @@ impl StorageThreads {
         time_profiler: ProfilerChan,
     ) -> Option<u64> {
         let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
-        let _ = self.idb_thread.send(IndexedDBThreadMsg::Sync(
-            SyncOperation::CreateTransaction {
+        let _ = self
+            .idb_thread
+            .send(IndexedDBThreadMsg::Sync(SyncOperation::CreateTransaction {
                 sender,
                 origin,
                 db_name,
                 mode,
                 scope,
-            },
-        ));
+            }));
         receiver.recv().ok()?.ok()
     }
 

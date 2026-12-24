@@ -658,12 +658,7 @@ impl ResourceThreads {
         matches!(receiver.recv(), Ok(Ok(())))
     }
 
-    pub fn revoke_blob_url(
-        &self,
-        id: Uuid,
-        origin: ImmutableOrigin,
-        time_profiler: ProfilerChan,
-    ) {
+    pub fn revoke_blob_url(&self, id: Uuid, origin: ImmutableOrigin, time_profiler: ProfilerChan) {
         let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
             FileManagerThreadMsg::RevokeBlobURL(id, origin, sender),
@@ -672,6 +667,7 @@ impl ResourceThreads {
     }
 
     /// The bytes of the file `id`. An error if it cannot be read, or if no answer comes.
+    #[expect(clippy::result_unit_err)]
     pub fn read_blob_file(
         &self,
         id: Uuid,
@@ -679,7 +675,8 @@ impl ResourceThreads {
         time_profiler: ProfilerChan,
     ) -> Result<Vec<u8>, ()> {
         let (callback, receiver) =
-            profile_generic_callback::GenericCallback::new_blocking(time_profiler).map_err(|_| ())?;
+            profile_generic_callback::GenericCallback::new_blocking(time_profiler)
+                .map_err(|_| ())?;
         let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
             FileManagerThreadMsg::ReadFile(callback, id, origin),
         ));

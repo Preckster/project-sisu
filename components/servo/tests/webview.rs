@@ -3784,7 +3784,11 @@ fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
     );
     // The shared worker ends a few seconds after its last page.
     drop(webview);
-    wait_for_signal(&servo_test, &own_ended, "the end of the shared worker's font load");
+    wait_for_signal(
+        &servo_test,
+        &own_ended,
+        "the end of the shared worker's font load",
+    );
     wait_for_signal(
         &servo_test,
         &its_workers_ended,
