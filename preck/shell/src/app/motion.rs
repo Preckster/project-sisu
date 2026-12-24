@@ -218,9 +218,12 @@ impl App {
             Surface::Panel(open) => container(self.risen(
                 way,
                 kind,
-                site_view::panel(paint, open, focus, Message::PanelPressed),
+                site_view::panel(paint, open, scale, focus, Message::PanelPressed),
             ))
-            .padding(look::GAP)
+            .padding(iced::Padding {
+                left: page_area::under_the_button(self.window_width, look::SITE_PANEL_WIDTH),
+                ..iced::Padding::new(look::GAP)
+            })
             .align_left(Fill)
             .align_top(Fill),
             // The question hangs from the site button, under the toolbar, and does not stop the
@@ -231,12 +234,16 @@ impl App {
                 question_view::card(
                     paint,
                     question,
+                    scale,
                     focus,
                     Message::QuestionAnswer,
                     crate::toolbar::rows_are_stacked(self.window_width),
                 ),
             ))
-            .padding(look::GAP)
+            .padding(iced::Padding {
+                left: page_area::under_the_button(self.window_width, look::QUESTION_WIDTH),
+                ..iced::Padding::new(look::GAP)
+            })
             .align_left(Fill)
             .align_top(Fill),
             // The card that shows a notification stands over the lower right corner of the page,

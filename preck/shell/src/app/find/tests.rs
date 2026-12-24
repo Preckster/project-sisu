@@ -252,6 +252,7 @@ fn the_question_of_a_site_is_in_the_window() {
             question_view::card(
                 paint(),
                 &question,
+                1.0,
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,

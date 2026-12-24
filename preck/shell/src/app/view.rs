@@ -325,6 +325,7 @@ impl App {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
+                    .autoscroll(self.autoscroll_sign())
                     .into(),
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
@@ -679,7 +680,11 @@ impl App {
                 layers = layers.extend(self.tab_menu_layer(menu, Focus::Page, way));
             }
         }
-        self.with_edges(layers.into())
+        let window = self.with_edges(layers.into());
+        match &self.smooth {
+            Some(run) => crate::smooth_probe::probed(window, &run.drawn),
+            None => window,
+        }
     }
 
     /// The menu of a tab over the whole window, below the row and where its tab is. A click
