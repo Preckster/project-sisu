@@ -4573,7 +4573,7 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if url_str == "about:srcdoc" {
+        if !is_crash_page && url_str == "about:srcdoc" {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);

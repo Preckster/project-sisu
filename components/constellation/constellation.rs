@@ -4123,6 +4123,9 @@ where
             before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
             // An initial `about:blank` is not parsed, and the crash page has to be.
             is_initial_about_blank: false,
+            // What the crashed page's load carried is not sent to the crash page's process.
+            js_eval_result: None,
+            data: None,
             ..old_load_data.clone()
         };
 
@@ -5589,7 +5592,10 @@ where
                 .get(&source_id)
                 .and_then(|pipeline| pipeline.load_data.before_crash.as_deref())
         {
+            // Whether a person asked is a matter of this load, not of the one that is kept.
+            let has_transient_activation = load_data.has_transient_activation;
             load_data = before_crash.clone();
+            load_data.has_transient_activation = has_transient_activation;
             // The window's popup flags are added below, as for every load.
             target_snapshot_params = TargetSnapshotParams::default();
         }

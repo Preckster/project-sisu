@@ -294,7 +294,10 @@ fn test_reload_of_a_crashed_page_from_a_javascript_url() {
     webview.reload();
     until_says(&servo_test, &webview, "document.title", "ran");
     assert_eq!(
-        seen.lock().unwrap().first().map(|request| request.0.clone()),
+        seen.lock()
+            .unwrap()
+            .first()
+            .map(|request| request.0.clone()),
         Some("GET /plain".to_owned())
     );
 }
@@ -306,7 +309,8 @@ fn test_reload_of_a_crashed_blank_window() {
     let (_server, url, _seen) = server();
     let delegate = Rc::new(OpenerDelegate::default());
     *delegate.rendering_context.borrow_mut() = Some(servo_test.rendering_context.clone());
-    // The frame is sandboxed, so that the window has an event loop of its own.
+    // The window shares the event loop of the sandboxed frame that opened it, so the first crash
+    // ends both: the case where the opener is gone too.
     let _opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .delegate(delegate.clone())
         .url(url.join("blank-opener").unwrap())
@@ -317,13 +321,37 @@ fn test_reload_of_a_crashed_blank_window() {
     let (popup, popup_delegate) = delegate.opened.borrow()[0].clone();
     until_says(&servo_test, &popup, "location.href", "about:blank");
 
+    let empty = "location.href + ' [' + document.body?.textContent + ']'";
     crash(&servo_test, &popup, &popup_delegate);
     popup.reload();
+    until_says(&servo_test, &popup, empty, "about:blank []");
+
+    crash(&servo_test, &popup, &popup_delegate);
+    press_button(&servo_test, &popup);
+    until_says(&servo_test, &popup, empty, "about:blank []");
+}
+
+/// The crash page of a page at `about:srcdoc` is the fetched one too.
+#[test]
+fn test_reload_of_a_crashed_srcdoc_page() {
+    let servo_test = crashing_servo_test();
+    let (_server, url, _seen) = server();
+    let (webview, delegate) = open(&servo_test, url.join("plain").unwrap());
+    until_says(&servo_test, &webview, "document.title", "ran");
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "location.href = 'about:srcdoc'; null",
+    );
+    until_says(&servo_test, &webview, "location.href", "about:srcdoc");
+
+    crash(&servo_test, &webview, &delegate);
+    webview.reload();
     until_says(
         &servo_test,
-        &popup,
+        &webview,
         "location.href + ' [' + document.body?.textContent + ']'",
-        "about:blank []",
+        "about:srcdoc []",
     );
 }
 
