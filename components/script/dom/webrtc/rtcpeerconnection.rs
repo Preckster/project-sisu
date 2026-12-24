@@ -217,6 +217,7 @@ impl RTCPeerConnection {
         let signaller = peer_connection.make_signaller();
         *peer_connection.controller.safe_borrow_mut(cx) =
             Some(ServoMedia::get().create_webrtc(signaller));
+        ScriptThread::track_peer_connection(&peer_connection);
         peer_connection
     }
 

@@ -56,6 +56,20 @@ impl Engine {
         self.closed.borrow_mut().clear();
     }
 
+    /// Forgets the pages of the closed tabs whose address is `gone`: what
+    /// [`Engine::forget_closed_tabs`] does, for a page or a site that was deleted from the
+    /// history.
+    pub fn forget_closed_tabs_at(&self, gone: impl Fn(&str) -> bool) {
+        self.closed.borrow_mut().forget(gone);
+    }
+
+    /// The addresses of closed tabs that are remembered.
+    #[cfg(test)]
+    pub(crate) fn closed_tab_pages(&self) -> Vec<String> {
+        let closed = self.closed.borrow();
+        closed.pages().into_iter().map(str::to_owned).collect()
+    }
+
     /// Clears the cache of the network layer (rule CL2).
     pub fn clear_cache(&self) {
         self.servo.network_manager().clear_cache();

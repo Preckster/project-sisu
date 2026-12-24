@@ -192,7 +192,7 @@ impl App {
     pub(super) fn find_row<'a>(&'a self, state: &access::State) -> Option<Element<'a, Message>> {
         let facts = state.find.as_ref()?;
         let paint = self.paint;
-        let field = ring(
+        let field = field_ring(
             paint,
             text_input(strings::find::PLACEHOLDER, &facts.query)
                 .id(widget::Id::new(FIELD_ID))

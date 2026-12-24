@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{Result, ResultExt};
 
@@ -45,6 +45,14 @@ const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// A page that plays a video of another site, and the video: ten seconds of white, one of the
+/// web platform tests' files (`tests/wpt/tests/LICENSE.md`).
+const CROSS_SITE_VIDEO_PAGE: &str = include_str!("../tests/broker/cross-site-video.html");
+const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/white.webm");
+/// The address of that video.
+pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
+/// The same video, which the HTTP cache may keep.
+pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -59,6 +67,11 @@ const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-ch
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
 const LEFT_AWAY_PAGE: &str = include_str!("../tests/broker/left-away.html");
+/// The pages of the check of the scripts of frames that arrive while their page is away (issue
+/// #736).
+const LEFT_SCRIPTS_PAGE: &str = include_str!("../tests/broker/left-scripts.html");
+const LEFT_SCRIPTS_FRAME: &str = include_str!("../tests/broker/left-scripts-frame.html");
+const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
@@ -117,6 +130,8 @@ pub struct Hit {
     /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
     /// `If-Modified-Since`). That means the client kept a copy from before.
     pub conditional: bool,
+    /// Where the part that was asked for begins, for a request with `Range: bytes=START-`.
+    pub part_from: Option<usize>,
 }
 
 pub struct Server {
@@ -227,6 +242,7 @@ fn handle(
     let mut conditional = false;
     let mut content_length = 0usize;
     let mut sec_fetch_site = None;
+    let mut part_from = None;
     let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
@@ -241,6 +257,13 @@ fn handle(
             "if-modified-since" => conditional = true,
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
             "sec-fetch-site" => sec_fetch_site = Some(value.trim().to_owned()),
+            "range" => {
+                part_from = value
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .and_then(|range| range.strip_suffix('-'))
+                    .and_then(|start| start.parse::<usize>().ok())
+            },
             _ => {},
         }
     }
@@ -249,6 +272,7 @@ fn handle(
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
             conditional,
+            part_from,
         });
     }
 
@@ -348,6 +372,38 @@ fn handle(
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
         ),
+        "/cross-site-video.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_VIDEO_PAGE.as_bytes(),
+        ),
+        // A video that can be asked for in parts, as a media element does: the whole file from
+        // `START` on (`Range: bytes=START-`).
+        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
+            let length = CROSS_SITE_VIDEO.len();
+            let type_ = "video/webm";
+            let caching = if path == CROSS_SITE_VIDEO_PATH {
+                ("Cache-Control", "no-store")
+            } else {
+                ("Cache-Control", "max-age=3600")
+            };
+            match part_from.filter(|&start| start < length) {
+                Some(start) => {
+                    let range = format!("bytes {start}-{}/{length}", length - 1);
+                    let headers = [caching, ("Content-Range", range.as_str())];
+                    respond(
+                        &mut stream,
+                        206,
+                        type_,
+                        &headers,
+                        &CROSS_SITE_VIDEO[start..],
+                    )
+                },
+                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
+            }
+        },
         "/cross-site-answers.html" => respond(
             &mut stream,
             200,
@@ -456,6 +512,74 @@ fn handle(
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
         ),
+        "/left-scripts.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_PAGE.as_bytes(),
+        ),
+        "/left-big.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_BIG_PAGE.as_bytes(),
+        ),
+        "/left-scripts-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEFT_SCRIPTS_FRAME.as_bytes(),
+        ),
+        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-big.html" => respond_left_big(&mut stream),
+        "/left-big-dropped" => {
+            // The page that the left page went to asks for this. It says that the left page is
+            // away now, and is answered when the engine has closed the connection of the frame's
+            // response (issue #736).
+            LEFT_BIG_AWAY.store(true, Ordering::SeqCst);
+            let dropped = wait_for(&LEFT_BIG_DROPPED);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                dropped.to_string().as_bytes(),
+            )
+        },
+        "/left-refused.html" => {
+            REFUSED_REQUESTS.fetch_add(1, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store"), ("X-Frame-Options", "DENY")],
+                " ".repeat(LARGER_THAN_KEPT).as_bytes(),
+            )
+        },
+        "/left-refused-count" => respond(
+            &mut stream,
+            200,
+            "text/plain",
+            &[("Cache-Control", "no-store")],
+            REFUSED_REQUESTS
+                .load(Ordering::SeqCst)
+                .to_string()
+                .as_bytes(),
+        ),
+        "/left-scripts.js" => {
+            // A script of that frame: it says its name, which the address gives, and the time.
+            let name = target.split_once("name=").map_or("", |(_, name)| name);
+            respond(
+                &mut stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                format!("(window.ran = window.ran || []).push([{name:?}, Date.now()]);").as_bytes(),
+            )
+        },
         "/left-frame.html" => respond(
             &mut stream,
             200,
@@ -599,6 +723,93 @@ fn handle(
     }
 }
 
+/// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
+const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
+
+/// The requests for `/left-refused.html`.
+static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the page of the check of a large frame has been left, and whether the engine has closed
+/// the connection of the frame's response.
+static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
+static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// The longest the check of a large frame waits for either of the two.
+const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
+
+/// Waits until `flag` is set, and says whether it was set in time.
+fn wait_for(flag: &AtomicBool) -> bool {
+    let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+    while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    flag.load(Ordering::SeqCst)
+}
+
+/// The frame's page, made larger than what is kept of a response for a document, with the count of
+/// the requests for it. The first answer begins when the page that holds the frame has been left,
+/// and does not end before the engine closes the connection. So the page does not go Back before
+/// the limit is passed, however slowly the bytes go.
+fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    let request = REQUESTS.fetch_add(1, Ordering::SeqCst) + 1;
+    let (first, rest) = LEFT_SCRIPTS_FRAME
+        .split_once("<!-- cut -->")
+        .unwrap_or((LEFT_SCRIPTS_FRAME, ""));
+    let first = format!(
+        "{first}<script>window.request = {request};</script><!--{}",
+        "x".repeat(LARGER_THAN_KEPT)
+    );
+    if request > 1 {
+        return respond(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            format!("{first}-->{rest}").as_bytes(),
+        );
+    }
+    wait_for(&LEFT_BIG_AWAY);
+    // No length: the response ends when the connection does.
+    let mut send = || -> std::io::Result<()> {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Cache-Control: no-store\r\nConnection: close\r\n\r\n{first}"
+        )?;
+        // A byte now and then: the engine sees that it has cancelled the fetch when more
+        // arrives, and a write fails once it has closed the connection.
+        let deadline = Instant::now() + LEFT_BIG_PATIENCE;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            stream.write_all(b"x")?;
+        }
+        write!(stream, "-->{rest}")
+    };
+    if send().is_err() {
+        LEFT_BIG_DROPPED.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
+/// second and a half.
+fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+    let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
+    // The engine reads this much of a response before it parses any of it.
+    let padding = " ".repeat(2000);
+    let length = first.len() + padding.len() + rest.len();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
+    )?;
+    stream.flush()?;
+    thread::sleep(Duration::from_millis(1500));
+    stream.write_all(rest.as_bytes())?;
+    stream.flush()
+}
+
 /// The longest pause a request may ask for with `?delay=`.
 const LONGEST_DELAY: Duration = Duration::from_secs(5);
 
@@ -655,6 +866,7 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        206 => "Partial Content",
         302 => "Found",
         304 => "Not Modified",
         307 => "Temporary Redirect",

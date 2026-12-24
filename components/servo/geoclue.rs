@@ -21,11 +21,12 @@ use futures::{FutureExt, StreamExt, select};
 use log::{debug, error};
 use net::async_runtime;
 use servo_config::pref;
+use servo_config::prefs::{self, PrefValue, PreferencesObserver};
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, proxy};
 
-use crate::geolocation_delegate::{PositionRequest, PositionWatch};
+use crate::geolocation_delegate::{PositionRequest, PositionWatch, unless_proxied};
 
 /// <https://www.freedesktop.org/software/geoclue/docs/geoclue-gclue-enums.html>
 #[derive(Clone, Copy, PartialEq)]
@@ -152,7 +153,25 @@ enum Request {
     Acquire(PositionRequest),
     StartWatch(PositionWatch),
     StopWatch(GeolocationWatchId),
+    /// The proxy preferences have changed.
+    ProxyChanged,
 }
+
+/// Tells the task when the proxy preferences change (XP15).
+struct ProxyObserver(UnboundedSender<Request>);
+
+impl PreferencesObserver for ProxyObserver {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        if changes
+            .iter()
+            .any(|(name, _)| name.starts_with("network_proxy_"))
+        {
+            let _ = self.0.unbounded_send(Request::ProxyChanged);
+        }
+    }
+}
+
+const ENDED_BY_PROXY: &str = "The system is not asked for a position while a proxy is set.";
 
 /// A handle to the task that owns Servo's connection to GeoClue.
 pub(crate) struct Geoclue(UnboundedSender<Request>);
@@ -175,7 +194,13 @@ impl Geoclue {
         }
         let (sender, receiver) = unbounded();
         async_runtime::spawn_task(GeoclueTaskState::default().run(receiver));
+        prefs::add_observer(Box::new(ProxyObserver(sender.clone())));
         Some(Self(sender))
+    }
+
+    /// The task, if something has started it.
+    pub(crate) fn running() -> Option<&'static Self> {
+        GEOCLUE.get().and_then(Option::as_ref)
     }
 
     pub(crate) fn request_position(&self, request: PositionRequest) {
@@ -273,6 +298,9 @@ impl GeoclueTaskState {
             Request::Acquire(request) => {
                 let wants_high_accuracy = request.options().high_accuracy;
                 self.pending.push(request);
+                if self.end_if_proxied().await {
+                    return;
+                }
                 if let Err(error) = self.open_or_update_session(wants_high_accuracy).await {
                     self.handle_failure(error);
                     return;
@@ -284,6 +312,9 @@ impl GeoclueTaskState {
             Request::StartWatch(watch) => {
                 let wants_high_accuracy = watch.options().high_accuracy;
                 self.watches.insert(watch.id(), watch);
+                if self.end_if_proxied().await {
+                    return;
+                }
                 if let Err(error) = self.open_or_update_session(wants_high_accuracy).await {
                     self.handle_failure(error);
                     return;
@@ -295,6 +326,9 @@ impl GeoclueTaskState {
                 if self.is_idle() {
                     self.close_session().await;
                 }
+            },
+            Request::ProxyChanged => {
+                self.end_if_proxied().await;
             },
         }
     }
@@ -310,7 +344,12 @@ impl GeoclueTaskState {
         else {
             return;
         };
-        match read_position(&connection, args.current().clone()).await {
+        let position = read_position(&connection, args.current().clone()).await;
+        // The proxy may have been set while D-Bus answered (XP15).
+        if self.end_if_proxied().await {
+            return;
+        }
+        match position {
             Ok(position) => self.report(Ok(position)).await,
             Err(error) => self.handle_failure(error),
         }
@@ -319,6 +358,10 @@ impl GeoclueTaskState {
     /// Deliver the position the client is already holding, if it has one. GeoClue points the
     /// client's `Location` property at `/` until the first fix.
     async fn report_current_position(&mut self) {
+        // The proxy may have been set while the session was being opened.
+        if self.end_if_proxied().await {
+            return;
+        }
         let Some((connection, client)) = self
             .session
             .as_ref()
@@ -332,10 +375,32 @@ impl GeoclueTaskState {
             Ok(_) => return,
             Err(error) => return self.handle_failure(error),
         };
-        match read_position(&connection, path).await {
+        let position = read_position(&connection, path).await;
+        // And while D-Bus answered.
+        if self.end_if_proxied().await {
+            return;
+        }
+        match position {
             Ok(position) => self.report(Ok(position)).await,
             Err(error) => self.handle_failure(error),
         }
+    }
+
+    /// While a proxy is set, end every request and watch that is under way (XP15), and say
+    /// whether one is set.
+    async fn end_if_proxied(&mut self) -> bool {
+        if unless_proxied(|| ()).is_some() {
+            return false;
+        }
+        let error = GeolocationError::position_unavailable(ENDED_BY_PROXY);
+        for request in self.pending.drain(..) {
+            request.failure(error.clone());
+        }
+        for (_, watch) in self.watches.drain() {
+            watch.error(error.clone());
+        }
+        self.close_session().await;
+        true
     }
 
     /// Hand a result to everyone waiting for a position.
@@ -459,5 +524,95 @@ impl GeoclueTaskState {
         if let Err(error) = session.client.stop().await {
             error!("Could not stop the GeoClue client ({error}).");
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use embedder_traits::{GeolocationRequestOptions, GeolocationResult, GeolocationWatchId};
+    use servo_base::generic_channel::GenericCallback;
+    use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+
+    use super::*;
+
+    fn watch_id(index: u32) -> GeolocationWatchId {
+        GeolocationWatchId {
+            webview_id: TEST_WEBVIEW_ID,
+            pipeline_id: TEST_PIPELINE_ID,
+            index,
+        }
+    }
+
+    fn answers() -> (
+        GenericCallback<GeolocationResult>,
+        std::sync::mpsc::Receiver<GeolocationResult>,
+    ) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let callback = GenericCallback::new(move |result| {
+            let _ = sender.send(result.unwrap());
+        })
+        .unwrap();
+        (callback, receiver)
+    }
+
+    fn ended(answers: &std::sync::mpsc::Receiver<GeolocationResult>) {
+        let answer = answers
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("an answer");
+        assert_eq!(answer.err().expect("an error").message, ENDED_BY_PROXY);
+    }
+
+    /// Run by the test of the delegate, which holds the preferences. Called while a proxy is set.
+    pub(crate) fn a_proxy_ends_what_is_under_way() {
+        let options = GeolocationRequestOptions {
+            high_accuracy: false,
+        };
+        let mut state = GeoclueTaskState::default();
+
+        // What was under way when the proxy was set.
+        let (sender, pending) = answers();
+        state
+            .pending
+            .push(PositionRequest::new(sender, options.clone()));
+        let (sender, watched) = answers();
+        let id = watch_id(1);
+        state
+            .watches
+            .insert(id.clone(), PositionWatch::new(id, sender, options.clone()));
+        state
+            .handle_request(Request::ProxyChanged)
+            .now_or_never()
+            .expect("nothing to wait for");
+        ended(&pending);
+        ended(&watched);
+        assert!(state.is_idle());
+
+        // What was on its way to the task then.
+        let (sender, late) = answers();
+        state
+            .handle_request(Request::Acquire(PositionRequest::new(
+                sender,
+                options.clone(),
+            )))
+            .now_or_never()
+            .expect("nothing to wait for");
+        ended(&late);
+        let (sender, late_watch) = answers();
+        state
+            .handle_request(Request::StartWatch(PositionWatch::new(
+                watch_id(2),
+                sender,
+                options,
+            )))
+            .now_or_never()
+            .expect("nothing to wait for");
+        ended(&late_watch);
+        assert!(state.is_idle());
+
+        // The task hears of a change.
+        let (sender, mut received) = unbounded();
+        let observer = ProxyObserver(sender);
+        observer.prefs_changed(&[("network_proxy_mode", PrefValue::Str("manual".into()))]);
+        assert!(matches!(received.try_recv(), Ok(Request::ProxyChanged)));
     }
 }
