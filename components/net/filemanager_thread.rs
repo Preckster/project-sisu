@@ -36,8 +36,8 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::async_runtime::spawn_task;
-use crate::embedder::NetToEmbedderMsg;
 use crate::byte_range::ByteRange;
+use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::methods::{CancellationListener, Data};
 
 pub const FILE_CHUNK_SIZE: usize = 32768; // 32 KB
@@ -408,7 +408,10 @@ fn requested_part(range: Option<ByteRange>, size: u64) -> Result<RelativePos, Bl
         return Ok(RelativePos::full_range());
     };
     let (first, last) = range.within(size).ok_or(BlobURLStoreError::InvalidRange)?;
-    Ok(RelativePos::from_opts(Some(first as i64), Some(last as i64)))
+    Ok(RelativePos::from_opts(
+        Some(first as i64),
+        Some(last as i64),
+    ))
 }
 
 /// File manager's data store. It maintains a thread-safe mapping
