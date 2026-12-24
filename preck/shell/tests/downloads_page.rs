@@ -17,7 +17,7 @@
 //! --check-downloads` (`docs/checks.md`).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -212,6 +212,10 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
         },
     }
     let _ = stream.flush();
+    // Say that this is all, and do not leave it to the drop: the engine is in this process, and
+    // on Windows a content process that starts meanwhile may hold the socket open as well. The
+    // download that dies in the middle would then never be seen to die.
+    let _ = stream.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let _ = reader.read_to_end(&mut rest);
