@@ -161,15 +161,39 @@ fn a_click_on_a_link_is_told_of_and_is_not_left_for_scrolling() {
     let page = Page::open();
     page.middle_click(ON_LINK);
     assert_eq!(page.delegate.middle_presses.get(), 0);
-    assert_eq!(
-        *page.delegate.middle_links.borrow(),
-        [Url::parse("https://example.org/a").unwrap()]
-    );
+    let links: Vec<String> = page
+        .delegate
+        .middle_links
+        .borrow()
+        .iter()
+        .map(|(link, _)| link.to_string())
+        .collect();
+    assert_eq!(links, ["https://example.org/a"]);
 
     // The page that prevents the click keeps the link from opening.
     page.run("window.prevent = 'auxclick'");
     page.middle_click(ON_LINK);
     assert_eq!(page.delegate.middle_links.borrow().len(), 1);
+}
+
+#[test]
+fn a_link_in_a_frame_is_told_of_with_the_address_of_the_frame() {
+    let page = Page::open_document(
+        r#"<!DOCTYPE html>
+<style>body { margin: 0; } iframe { border: 0; width: 500px; height: 500px; }</style>
+<iframe src="data:text/html,<a href='https://example.org/a' style='position: fixed; inset: 0'>a</a>"></iframe>"#,
+    );
+    page.middle_click(ON_PAGE);
+    let links = page.delegate.middle_links.borrow();
+    let [(link, document)] = links.as_slice() else {
+        panic!("{links:?}");
+    };
+    assert_eq!(link.as_str(), "https://example.org/a");
+    assert!(
+        document.as_str().starts_with("data:text/html,<a") ||
+            document.as_str().starts_with("data:text/html,%3Ca"),
+        "{document}"
+    );
 }
 
 #[test]

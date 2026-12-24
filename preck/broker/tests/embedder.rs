@@ -280,7 +280,9 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             "MiddleClickedLink",
             EmbedderMsg::MiddleClickedLink(
                 webview,
+                page,
                 url("http://www.own.example/next.html").into_url(),
+                url("http://www.own.example/page.html").into_url(),
             ),
         ),
         (
@@ -674,6 +676,43 @@ fn a_middle_clicked_link_takes_an_act_of_the_person() {
     assert_eq!(fate(), Ok(Timing::TooLate));
     world.record.note_input(world.page, click());
     assert_eq!(fate(), Ok(Timing::InTime));
+}
+
+/// One act of the person opens at most one tab. Two clicks that a busy page says afterwards
+/// open two, and a link leaves the page its read of the clipboard.
+#[test]
+fn one_act_of_the_person_passes_one_middle_clicked_link() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    assert!(
+        world
+            .record
+            .use_activation(world.page, world.webview, WRITE_WINDOW)
+    );
+
+    world.record.note_input(world.page, click());
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+}
+
+/// A document is believed to be a file only at an address that it was put at.
+#[test]
+fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("file:///tmp/page.html").into_url(),
+    );
+    assert!(embedder::check(&world.record, &link).is_err());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.

@@ -3547,7 +3547,9 @@ impl DocumentEventHandler {
         };
         self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
             self.window.webview_id(),
+            self.window.pipeline_id(),
             url.clone().into_url(),
+            self.window.get_url().into_url(),
         ));
         self.open_url_in_new_webview(cx, url);
     }

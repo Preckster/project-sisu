@@ -1015,8 +1015,9 @@ pub trait WebViewDelegate {
     fn notify_unused_middle_press(&self, _webview: WebView) {}
     /// A person clicked a link with the middle button, and the page did not prevent it. The
     /// engine also asks [`Self::request_create_new`] for a `WebView` for it; an embedder that
-    /// opens the address itself does not answer that.
-    fn notify_middle_clicked_link(&self, _webview: WebView, _url: Url) {}
+    /// opens the address itself does not answer that. `document_url` is the address of the
+    /// document that holds the link, which in a frame is not the address of the page.
+    fn notify_middle_clicked_link(&self, _webview: WebView, _url: Url, _document_url: Url) {}
     /// A pipeline in the webview panicked. First string is the reason, second one is the backtrace.
     fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {}
     /// Notifies the embedder about media session events

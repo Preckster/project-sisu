@@ -749,9 +749,11 @@ impl ServoInner {
                     webview.delegate().notify_unused_middle_press(webview);
                 }
             },
-            EmbedderMsg::MiddleClickedLink(webview_id, url) => {
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.delegate().notify_middle_clicked_link(webview, url);
+                    webview
+                        .delegate()
+                        .notify_middle_clicked_link(webview, url, document_url);
                 }
             },
             EmbedderMsg::SetFavicon(webview_id, image) => {

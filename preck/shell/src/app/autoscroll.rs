@@ -94,7 +94,7 @@ impl App {
         Task::batch(
             links
                 .into_iter()
-                .filter(|(url, from)| opens_behind(url, from.as_ref()))
+                .filter(|(url, from)| opens_behind(url, from))
                 .map(|(url, _)| self.open_tab(Some(url), false))
                 .collect::<Vec<_>>(),
         )
@@ -171,11 +171,11 @@ impl App {
 }
 
 /// Whether a link clicked with the middle button is opened: a page of the web, and a file only
-/// from a page that is a file itself.
-fn opens_behind(url: &Url, from: Option<&Url>) -> bool {
+/// from a document that is a file itself (`from`: the frame that holds the link, not the tab).
+fn opens_behind(url: &Url, from: &Url) -> bool {
     match url.scheme() {
         "http" | "https" => true,
-        "file" => from.is_some_and(|from| from.scheme() == "file"),
+        "file" => from.scheme() == "file",
         _ => false,
     }
 }
@@ -189,13 +189,12 @@ mod tests {
         let url = |address: &str| Url::parse(address).expect("an address");
         let web = url("https://example.org/");
         let file = url("file:///tmp/a.html");
-        assert!(opens_behind(&url("http://example.org/a"), Some(&web)));
-        assert!(opens_behind(&web, None));
-        assert!(opens_behind(&file, Some(&file)));
-        assert!(!opens_behind(&file, Some(&web)));
-        assert!(!opens_behind(&file, None));
-        assert!(!opens_behind(&url("javascript:alert(1)"), Some(&web)));
-        assert!(!opens_behind(&url("data:text/html,a"), Some(&web)));
+        assert!(opens_behind(&url("http://example.org/a"), &web));
+        assert!(opens_behind(&web, &file));
+        assert!(opens_behind(&file, &file));
+        assert!(!opens_behind(&file, &web));
+        assert!(!opens_behind(&url("javascript:alert(1)"), &web));
+        assert!(!opens_behind(&url("data:text/html,a"), &web));
     }
 
     /// A window with no engine.

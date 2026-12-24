@@ -125,7 +125,8 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
     pub(crate) middle_presses: Cell<usize>,
-    pub(crate) middle_links: RefCell<Vec<url::Url>>,
+    /// Each link with the address of the document that holds it.
+    pub(crate) middle_links: RefCell<Vec<(url::Url, url::Url)>>,
 }
 
 #[allow(dead_code)] // Used by some tests and not others
@@ -174,8 +175,13 @@ impl WebViewDelegate for WebViewDelegateImpl {
         self.middle_presses.set(self.middle_presses.get() + 1);
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url) {
-        self.middle_links.borrow_mut().push(url);
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: url::Url,
+        document_url: url::Url,
+    ) {
+        self.middle_links.borrow_mut().push((url, document_url));
     }
 
     fn notify_url_changed(&self, _webview: servo::WebView, _url: url::Url) {

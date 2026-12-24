@@ -502,7 +502,14 @@ struct Inputs {
     activation: Option<Stamp>,
     paste: Option<Stamp>,
     command: Option<Instant>,
+    /// The activations that no middle-clicked link has used, oldest first. Kept apart from
+    /// `activation`: a link must not take the page's read of the clipboard, nor the reverse, and
+    /// a busy page says two links after both clicks.
+    link_acts: VecDeque<Instant>,
 }
+
+/// How many activations of one page are kept for middle-clicked links.
+const MOST_LINK_ACTS: usize = 8;
 
 /// What the constellation says the user did to a page: the kinds of act that one input event is.
 /// One event can be several (Ctrl+V is a key going down and a paste).
@@ -2168,6 +2175,7 @@ impl ProcessRecord {
         // A new act is a new activation: one that a read used up is not used up again.
         if input.activation {
             inputs.activation = Some(Stamp::new(when));
+            keep_newest(&mut inputs.link_acts, MOST_LINK_ACTS, when);
         }
         if input.paste {
             inputs.paste = Some(Stamp::new(when));
@@ -2216,6 +2224,30 @@ impl ProcessRecord {
                     .activation
                     .is_some_and(|stamp| stamp.is_within(window, now))
             })
+    }
+
+    /// A link clicked with the middle button: whether a page of `webview` that the process holds
+    /// was activated within `window` before now by an act that no link has used yet, and then
+    /// uses that act up, the oldest one first (issue #1227).
+    pub fn use_link_act(&self, webview: WebViewId, window: Duration) -> bool {
+        let mut held = self.held();
+        let now = Instant::now();
+        let Held {
+            pipelines, inputs, ..
+        } = &mut *held;
+        for inputs in inputs.values_mut() {
+            inputs
+                .link_acts
+                .retain(|at| now.saturating_duration_since(*at) <= window);
+        }
+        let oldest = pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .filter_map(|(id, _)| Some((*id, *inputs.get(id)?.link_acts.front()?)))
+            .min_by_key(|(_, at)| *at);
+        oldest
+            .and_then(|(id, _)| inputs.get_mut(&id)?.link_acts.pop_front())
+            .is_some()
     }
 
     /// A page's read of the clipboard: whether `pipeline`, a page of `webview` that the process

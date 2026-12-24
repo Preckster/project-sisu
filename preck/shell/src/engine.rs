@@ -186,8 +186,9 @@ struct Shared {
     failure_read_done: Cell<Option<u64>>,
     /// The middle button was pressed where the page leaves it to the window.
     middle_press: Cell<bool>,
-    /// The links that were clicked with the middle button and that the window has not opened.
-    middle_links: RefCell<Vec<Url>>,
+    /// The links that were clicked with the middle button and that the window has not opened,
+    /// each with the address of the document that holds it.
+    middle_links: RefCell<Vec<(Url, Url)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -652,8 +653,8 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url) {
-        self.0.middle_links.borrow_mut().push(url);
+    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
+        self.0.middle_links.borrow_mut().push((url, document_url));
         self.0.changed();
     }
 
@@ -1541,18 +1542,11 @@ impl Engine {
     }
 
     /// The links that were clicked with the middle button, in any tab, each with the address
-    /// of the page that it was in.
-    pub fn take_middle_links(&self) -> Vec<(Url, Option<Url>)> {
+    /// of the document that it was in.
+    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
         self.views
             .iter()
-            .flat_map(|view| {
-                let from = view.shared.url.borrow().clone();
-                view.shared
-                    .middle_links
-                    .take()
-                    .into_iter()
-                    .map(move |link| (link, from.clone()))
-            })
+            .flat_map(|view| view.shared.middle_links.take())
             .collect()
     }
 

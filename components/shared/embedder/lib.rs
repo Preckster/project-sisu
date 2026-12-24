@@ -542,8 +542,9 @@ pub enum EmbedderMsg {
     /// The middle button was pressed on a part of the page that has no use of its own for it:
     /// not a link, and the page did not prevent the press (issue #1227).
     UnusedMiddlePress(WebViewId),
-    /// A link was clicked with the middle button, and the page did not prevent it.
-    MiddleClickedLink(WebViewId, Url),
+    /// A link was clicked with the middle button, and the page did not prevent it: the document
+    /// that holds the link (its pipeline, and its address last) and the address of the link.
+    MiddleClickedLink(WebViewId, PipelineId, Url, Url),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
     /// that there is no favicon, `None` is sent.
     SetFavicon(WebViewId, Option<Image>),

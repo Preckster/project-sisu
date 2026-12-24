@@ -270,7 +270,12 @@ fn all_that_show(
             "MiddleClickedLink",
             AnyPage,
             false,
-            Embedder(EmbedderMsg::MiddleClickedLink(tab, url(OWN).into_url())),
+            Embedder(EmbedderMsg::MiddleClickedLink(
+                tab,
+                page,
+                url(OWN).into_url(),
+                url(OWN).into_url(),
+            )),
         ),
         (
             "NotifyFullscreenStateChanged, into it",
