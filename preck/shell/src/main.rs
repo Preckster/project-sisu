@@ -198,6 +198,7 @@ fn run() -> ExitCode {
     // Two frames are shown first, so that the loss is one of a window that was being drawn.
     let lose_card = options.lose_card;
     if lose_card {
+        preck_shell::panics::card_is_lost_on_purpose();
         iced_wgpu::loss::lose_after(2);
     }
 
