@@ -128,6 +128,28 @@ fn emphasis<'a>(sentence: &'a str, host: &str, name: Option<&str>) -> Vec<(&'a s
     }
 }
 
+/// The sentence as it is drawn, with the site's name in the heavier weight.
+///
+/// The text library shapes a word of plain ASCII in the font of its first letter, and a host is
+/// one word. The word joiner (U+2060), which is not seen and breaks no line, makes the word one
+/// that is shaped part by part.
+fn sentence_spans<'a>(sentence: &str, host: &str, name: Option<&str>) -> Vec<Span<'a, ()>> {
+    emphasis(sentence, host, name)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (part, strong))| {
+            // The part after the name starts with the joiner.
+            if index == 2 {
+                span(format!("\u{2060}{part}"))
+            } else if strong {
+                span(part.to_owned()).font(fonts::BOLD)
+            } else {
+                span(part.to_owned())
+            }
+        })
+        .collect()
+}
+
 /// The question: its sentence, the lines that follow, the three answers and the last line.
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
@@ -141,13 +163,7 @@ pub fn card<'a, M: Clone + 'a>(
     let mut lines = column![].spacing(look::GAP).width(Fill);
     for (index, words) in question.lines.iter().enumerate() {
         lines = lines.push(if index == 0 {
-            let spans: Vec<Span<'a, ()>> = emphasis(words, &question.host, name.as_deref())
-                .into_iter()
-                .map(|(part, strong)| {
-                    let part = span(part.to_owned());
-                    if strong { part.font(fonts::BOLD) } else { part }
-                })
-                .collect();
+            let spans = sentence_spans(words, &question.host, name.as_deref());
             let sentence = row![
                 Picture::new(icon(question.form), look::ICON_QUESTION, scale),
                 rich_text(spans).size(look::TEXT).width(Fill),
@@ -247,6 +263,40 @@ mod tests {
                 emphasis("a.test wants it.", "a.test", name),
                 [("a.test wants it.", false)]
             );
+        }
+    }
+
+    /// How wide the text library draws the spans on one line, in the window's own typeface.
+    fn width(spans: &[Span<'_, ()>]) -> f32 {
+        use iced::advanced::text::{self as core_text, Paragraph as _};
+        type Paragraph = <iced::Renderer as core_text::Renderer>::Paragraph;
+        Paragraph::with_spans(core_text::Text {
+            content: spans,
+            bounds: iced::Size::INFINITE,
+            size: look::TEXT.into(),
+            line_height: iced::widget::text::LineHeight::default(),
+            font: fonts::REGULAR,
+            align_x: iced::widget::text::Alignment::Default,
+            align_y: alignment::Vertical::Top,
+            shaping: iced::widget::text::Shaping::Advanced,
+            wrapping: iced::widget::text::Wrapping::None,
+        })
+        .min_width()
+    }
+
+    #[test]
+    fn the_name_is_drawn_heavier_although_it_is_part_of_a_word() {
+        for bytes in [fonts::REGULAR_BYTES, fonts::BOLD_BYTES] {
+            iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the font system")
+                .load_font(std::borrow::Cow::Borrowed(bytes));
+        }
+        for host in ["www.example.org", "example.org:8080", "www.example.org:8080"] {
+            let sentence = format!("{host} wants to know your location.");
+            let marked = sentence_spans(&sentence, host, Some("example.org"));
+            let plain = sentence_spans(&sentence, host, None);
+            assert!(width(&marked) > width(&plain) + 1.0, "{host}");
         }
     }
 
