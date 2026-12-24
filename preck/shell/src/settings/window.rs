@@ -413,7 +413,10 @@ mod tests {
         );
         page.show_category(Cat::Accessibility);
         let switch = Stop::Thing("accessibility.motion_pages");
-        assert!(page.stops().contains(&switch), "Accessibility does not show the switch");
+        assert!(
+            page.stops().contains(&switch),
+            "Accessibility does not show the switch"
+        );
         assert!(!asks_less_motion(&page.profile, &context));
         page.click(switch);
         assert!(asks_less_motion(&page.profile, &context));
