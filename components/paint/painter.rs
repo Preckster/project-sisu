@@ -1863,3 +1863,32 @@ impl SceneBuilderHooks for SceneBuilderThreadHooks {
 
     fn deregister(&self) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use embedder_traits::EventLoopWaker;
+
+    use super::*;
+
+    struct NoWake;
+
+    impl EventLoopWaker for NoWake {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(NoWake)
+        }
+
+        fn wake(&self) {}
+    }
+
+    #[test]
+    fn a_scene_builder_that_panics_ends_drawing() {
+        let drawing = DrawingWatch::new(Box::new(NoWake));
+        let hooks = SceneBuilderThreadHooks(drawing.clone());
+        let thread = std::thread::spawn(move || {
+            let _hooks = hooks;
+            panic!("the scene builder ends");
+        });
+        assert!(thread.join().is_err());
+        assert!(drawing.has_ended());
+    }
+}

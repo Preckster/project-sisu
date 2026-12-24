@@ -17,7 +17,7 @@ use std::thread;
 use embedder_traits::{AnimationState, ViewportDetails};
 use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
+use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -1193,6 +1193,35 @@ fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
         instance_of(elsewhere, 2),
         font_of(painter, 1)
     )));
+}
+
+#[test]
+fn check_18_a_process_adds_a_bounded_number_of_fonts_and_instances() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    let most = MOST_FONT_KEYS as u32;
+    for number in 0..most {
+        assert!(passes(add_font(painter, font_of(painter, number))));
+    }
+    assert!(!passes(add_font(painter, font_of(painter, most))));
+    // One that it has already is not one more.
+    assert!(passes(add_font(painter, font_of(painter, 0))));
+    let font = font_of(painter, 0);
+    for number in 0..most {
+        assert!(passes(add_instance(
+            painter,
+            instance_of(painter, number),
+            font
+        )));
+    }
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(painter, most),
+        font
+    )));
+    assert!(passes(add_instance(painter, instance_of(painter, 0), font)));
 }
 
 #[test]
