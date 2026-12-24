@@ -127,6 +127,7 @@ mod number_tests {
                 history_handling: NavigationHistoryBehavior::Push,
                 target_snapshot_params: Default::default(),
                 name: None,
+                frame_request: None,
             },
             load_data: LoadData::new_for_new_unrelated_webview(url),
             viewport_details: ViewportDetails::default(),

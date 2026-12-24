@@ -342,7 +342,7 @@ impl Answers {
     }
 
     /// The scope of `channel`, for a sender that is replaced by a rule and not by a read (the body
-    /// of a request, the font keys of painting).
+    /// of a request).
     pub fn scope_of(self: &Arc<Self>, channel: &'static str) -> Arc<dyn AnswerScope> {
         Arc::clone(&self.channel(channel).0) as Arc<dyn AnswerScope>
     }
@@ -476,7 +476,7 @@ impl ChannelAnswers {
                 .answers
                 .submit(answer, servo_base::generic_channel::ANSWER_OVERHEAD);
         }
-        record.refuse(self.0.channel, message, why.to_owned());
+        record.refuse_asked(self.0.channel, message, why.to_owned());
     }
 }
 

@@ -68,7 +68,14 @@ pub struct SmokeOptions {
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
 /// that is proposed for Windows.
 #[cfg(windows)]
-const TEXT_PAGES: [&str; 5] = ["fonts", "hello", "layout", "text", "variable-font"];
+const TEXT_PAGES: [&str; 6] = [
+    "fonts",
+    "hello",
+    "layout",
+    "scripts",
+    "text",
+    "variable-font",
+];
 
 /// The outcome of one check.
 #[derive(Debug)]
@@ -109,6 +116,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    // A frame of the page's own site is `a`, of another site `b`; the outermost first.
+    for chain in ["b", "a,b", "b,a"] {
+        report(check_frame_navigates_itself(&server, chain, &options.load));
+    }
     report(check_frame_of_another_site_hears_unasked(
         &server,
         &options.load,
@@ -1147,6 +1158,64 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame reloads itself, follows a link in itself, sends a form with `GET` and with `POST`, sets
+/// `location` to a page of its site and to one of another, and Back shows the page before (issue
+/// #843). With page content in several processes a frame of another site is in a process of its
+/// own, and the parent's process, which makes the number of the new page, must not be the one
+/// that says what is loaded: it does not hold the frame's site. `chain` names the sites of the
+/// frames from the outside in. It is run in one process too, where it must give the same text.
+fn check_frame_navigates_itself(
+    server: &Server,
+    chain: &str,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("frames: a frame navigates itself, sites {chain}"),
+        problems: Vec::new(),
+    };
+    let url = server.url(&format!("/self-navigation.html?chain={chain}"));
+    // The history is 2 long at the start: the tab showed `about:blank` before this page.
+    let wanted = format!(
+        "frame {}: first: first GET - length 2 events 1; reload: first GET - length 2 events 2; \
+         link: link GET - length 3 events 3; get: form GET - length 4 events 4; post: post POST \
+         q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
+         7 events 7; back: loc GET - length 7 events 7{}.",
+        chain.replace(',', " in "),
+        // Two loads asked for in a row: the second alone is shown. Then one that the frame has
+        // gone Back from before it was answered: nothing loads, and the next load works.
+        if chain == "b" {
+            "; twice: two GET - length 7 events 8; left: loc GET - length 7 events 8; \
+             link: link GET - length 7 events 9"
+        } else {
+            ""
+        }
+    );
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, 6 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
 /// A frame of another site hears that it came into view although nothing asks the browser for
 /// anything meanwhile (issue #711): being told so is reason enough for it to update its
 /// rendering. Only the server is watched, as every question to the browser over WebDriver updates
@@ -1439,7 +1508,7 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
         .push("session_history_max_length=1".to_owned());
     let sandboxed = "null under own";
     let free = "own under own";
-    let mut cases = vec![
+    let cases = vec![
         ("no-scripts", "first nothing; back nothing".to_owned()),
         ("scripts", format!("first {sandboxed}; back {sandboxed}")),
         // The attribute is changed after the last load, before Back.
@@ -1465,15 +1534,13 @@ fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResu
             "popup-escape",
             "first own under none; back own under none".to_owned(),
         ),
-    ];
-    // A frame of another site does not see its own `<iframe>`, so only its parent's page knows
-    // the flags. In content processes such a frame cannot reload itself yet (issue #843).
-    if !options.shell.multiprocess {
-        cases.push((
+        // A frame of another site does not see its own `<iframe>`, so only its parent's page
+        // knows the flags, also when the frame asks for itself from another process.
+        (
             "reload-other",
             "first other under own; reloaded null under own".to_owned(),
-        ));
-    }
+        ),
+    ];
     let (outcome, refusals) = refusals_caused_by(|| {
         let mut run = Run::start(&options)?;
         for (case, wanted) in &cases {

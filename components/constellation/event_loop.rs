@@ -477,6 +477,29 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The constellation asks this event loop to close `pipeline`. A process of its own whose
+    /// pages are all asked to close, and that does not end, is ended
+    /// (docs/design/process-broker.md, check 50).
+    pub(crate) fn closing_pipeline(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.close_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// Whether `pipeline`, of a process of its own, was asked to close and has not said that it
+    /// has: losing the process then loses nothing that a tab shows.
+    pub(crate) fn is_closing_pipeline(&self, pipeline: PipelineId) -> bool {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            return record.is_closing_pipeline(pipeline);
+        }
+        let _ = pipeline;
+        false
+    }
+
     /// The constellation makes the page `page` in a frame of `parent`, a page of this event loop:
     /// the display lists of `parent` may embed it (docs/design/process-broker.md, check 18).
     fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
@@ -629,6 +652,19 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation is about to ask this event loop for a new page for the iframe
+    /// `browsing_context`, whose frame asked for a load from elsewhere: the answer with the number
+    /// `request` is passed on once (docs/design/process-broker.md). This must happen before the
+    /// question is sent.
+    pub(crate) fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.expect_frame_load(browsing_context, request);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (browsing_context, request);
     }
 
     /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
