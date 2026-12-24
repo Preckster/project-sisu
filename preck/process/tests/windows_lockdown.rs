@@ -1454,19 +1454,18 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
 ];
 
 /// What a child may hold that the first process holds too: the object itself, and not one like
-/// it. The directories are Windows' own, which every process opens, and the files that cannot
-/// be named are standard output and standard error. No pipe of the launcher is among them: each
-/// end of a channel is an object of its own, and the launcher keeps none of the ends that it
-/// puts into the child. Everything else on the list above has to be the child's own: an entry
-/// there is a type and a name, which an object of the first process can have as well.
+/// it: the two directories, which are Windows' own and which every process opens. A child's
+/// standard output and standard error are pipes that the launcher makes for it (issue #936). No
+/// pipe of the launcher is among what may be shared: each end of a pipe is an object of its own,
+/// and the launcher keeps none of the ends that it puts into the child. Everything else on the
+/// list above has to be the child's own: an entry there is a type and a name, which an object of
+/// the first process can have as well.
 const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
     ("Directory", r"\KnownDlls"),
     ("Directory", r"\Sessions\N\BaseNamedObjects"),
-    ("File", "(cannot be asked)"),
-    ("File", "(no answer)"),
 ];
 
-/// Standard output and standard error, which are pipes of the test's own: the question for
+/// Standard output and standard error, which are pipes of the child's own: the question for
 /// their names is not answered. Such an answer says nothing about the file, so these are
 /// counted, and a child holds no more than the two.
 const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
@@ -1631,8 +1630,8 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 }
             );
         }
-        // The question after the same object works: the child has the standard output of this
-        // process, or a directory that both have open.
+        // The question after the same object works: the child has a directory of Windows that
+        // this process has open too.
         assert!(
             held.iter().any(|handle| !handle.shared_with.is_empty()),
             "no handle under {description} is of an object that this process holds too"

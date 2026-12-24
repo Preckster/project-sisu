@@ -12,7 +12,7 @@ have to fail: a content process that inherits the write end of one more pipe, on
 the first process, `--sandbox` without `job-ui`, under which a child gets back to the user's desktop, a launcher
 that keeps a copy of the end of the control pipe that it puts into the child, and a content process that inherits
 a copy of the first process's handle of the directory of the session's names. The output
-of the tests goes through pipes, as in the checks: with the output in a file, a child holds that file.
+of the tests goes through pipes, as in the checks: with the output in a file, a child held that file (before #936).
 """
 
 import os
