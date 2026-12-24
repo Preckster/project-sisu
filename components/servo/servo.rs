@@ -1156,6 +1156,7 @@ impl Servo {
             public_storage_threads.clone(),
             private_storage_threads.clone(),
             builder.image_decoder,
+            builder.wake_lock_delegate,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
@@ -1414,6 +1415,7 @@ fn create_constellation(
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
     image_codec: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1456,7 +1458,7 @@ fn create_constellation(
         async_runtime,
         privileged_urls,
         connection_is_direct: net::door::configured_as_direct(),
-        wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        wake_lock_provider: wake_lock_delegate,
         image_codec,
     };
 
@@ -1648,6 +1650,7 @@ pub struct ServoBuilder {
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
     image_decoder: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 }
 
 impl Default for ServoBuilder {
@@ -1658,6 +1661,7 @@ impl Default for ServoBuilder {
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
             image_decoder: Arc::new(DefaultImageCodec),
+            wake_lock_delegate: Box::new(DefaultWakeLockDelegate),
         }
     }
 }
@@ -1691,6 +1695,13 @@ impl ServoBuilder {
     /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
     pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
         self.image_decoder = image_decoder;
+        self
+    }
+
+    /// Set what keeps the system awake while a page holds a screen wake lock. The default
+    /// does nothing.
+    pub fn wake_lock_delegate(mut self, wake_lock_delegate: Box<dyn WakeLockDelegate>) -> Self {
+        self.wake_lock_delegate = wake_lock_delegate;
         self
     }
 }
