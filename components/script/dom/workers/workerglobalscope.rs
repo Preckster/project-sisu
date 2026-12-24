@@ -1293,13 +1293,20 @@ impl WorkerGlobalScope {
     ) -> bool {
         // This waits while the worker is suspended. Its `false` means that the worker is closing.
         self.wait_until_resumed();
-        // Ending the worker interrupts its script once. A handler run from here would take that
-        // interrupt, and the script that waits for it would go on.
-        if self.is_told_to_end() {
-            return false;
+        // No handler is started for a worker that is told to end.
+        if !self.is_told_to_end() {
+            self.run_event(msg, cx);
         }
-        self.run_event(msg, cx);
-        true
+        if !self.is_told_to_end() {
+            return true;
+        }
+        // Ending the worker interrupts its script once. A handler run from here may have taken
+        // that interrupt, also one that was running when the worker was told to end, and then
+        // only the handler was aborted. Ask again, for the script that waits for it.
+        if let Some(runtime) = self.runtime.borrow().as_ref() {
+            runtime.thread_safe_js_context().request_interrupt_callback();
+        }
+        false
     }
 
     fn run_event(&self, msg: CommonScriptMsg, cx: &mut JSContext) {

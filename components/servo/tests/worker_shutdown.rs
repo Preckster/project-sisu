@@ -739,27 +739,33 @@ fn test_terminate_a_closed_worker_after_an_answered_request() {
 const POLLS: Files = &[
     (
         "/polls.js",
-        "postMessage(0); for (;;) { try { const request = new XMLHttpRequest();\
+        "const channel = new BroadcastChannel('went-on'); let refused = 0;\
+         postMessage(0); for (;;) { try { const request = new XMLHttpRequest();\
          request.onload = () => { for (let i = 0; i < 20; i++) {} };\
-         request.open('GET', '/quick', false); request.send() } catch (error) {} }",
+         request.open('GET', '/quick', false); request.send() } catch (error) {\
+         if (error.name == 'AbortError' && ++refused == 100) channel.postMessage('went on') } }",
     ),
     (
         "/closes-polls.js",
-        "postMessage(0); close(); for (;;) { try { const request = new XMLHttpRequest();\
+        "const channel = new BroadcastChannel('went-on'); let refused = 0;\
+         postMessage(0); close(); for (;;) { try { const request = new XMLHttpRequest();\
          request.onload = () => { for (let i = 0; i < 20; i++) {} };\
-         request.open('GET', '/quick', false); request.send() } catch (error) {} }",
+         request.open('GET', '/quick', false); request.send() } catch (error) {\
+         if (error.name == 'AbortError' && ++refused == 100) channel.postMessage('went on') } }",
     ),
 ];
 
-/// `terminate()` comes while answers are on their way. None of them may run a handler any more, or
-/// the handler takes the interrupt and the worker's script goes on for ever. Several workers, so
-/// that this is so for one of them at least.
+/// `terminate()` comes while answers are on their way. A handler run for one of them takes the
+/// interrupt, and the worker's script must not go on for ever for that, every further request
+/// refused. Shutting down would interrupt it once more, so this is looked at before. Several
+/// workers, so that an answer is on its way for one of them at least.
 fn terminate_workers_that_poll(worker: &str) {
     let browser = Browser::new(POLLS, 20);
     browser.run(
         &browser.webview,
         &format!(
-            "window.begun = 0; window.workers = Array.from({{length: 12}}, () => {{\
+            "new BroadcastChannel('went-on').onmessage = event => document.title = event.data;\
+             window.begun = 0; window.workers = Array.from({{length: 12}}, () => {{\
              const worker = new Worker('{worker}'); worker.onmessage = () => begun++;\
              return worker }}); 'started'"
         ),
@@ -772,7 +778,14 @@ fn terminate_workers_that_poll(worker: &str) {
         &browser.webview,
         "for (const worker of workers) worker.terminate(); 'ended'",
     );
-    thread::sleep(Duration::from_millis(200));
+    let ended = Instant::now();
+    while ended.elapsed() < Duration::from_secs(2) {
+        assert_eq!(
+            browser.run(&browser.webview, "document.title"),
+            JSValue::String("page".into()),
+            "the script of a worker went on"
+        );
+    }
     // A worker that did not end keeps this from returning.
     browser.shut_down();
 }
