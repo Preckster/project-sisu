@@ -12,11 +12,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use image::RgbaImage;
 use servo::WebViewBuilder;
 use url::Url;
 
-use crate::common::ServoTest;
+use crate::common::{ServoTest, WebViewDelegateImpl};
 
 /// The colors of the gradient.
 const COLORS: usize = 20;
@@ -72,20 +71,25 @@ fn check_gradient(function: &str, shape: &str, end: f32, unit: &str) {
          <div style='left: {SECOND_BOX}px; background: {layers}'></div>"
     ))
     .unwrap();
+    // The delegate paints each new frame: a picture is only taken when the page is painted.
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
         .url(url)
         .build();
 
-    let screenshot: Rc<RefCell<Option<RgbaImage>>> = Rc::default();
+    let screenshot = Rc::new(RefCell::new(None));
     let callback_screenshot = screenshot.clone();
     webview.take_screenshot(None, move |result| {
-        *callback_screenshot.borrow_mut() = Some(result.expect("Should get a picture"));
+        *callback_screenshot.borrow_mut() = Some(result);
     });
     servo_test.spin_for(
         || "the picture of the page".to_owned(),
         || screenshot.borrow().is_none(),
     );
-    let screenshot = screenshot.take().unwrap();
+    let screenshot = screenshot
+        .take()
+        .unwrap()
+        .expect("Should get a picture of the page");
 
     let mut colors = HashSet::new();
     let mut worst: (u8, u32, u32) = (0, 0, 0);
