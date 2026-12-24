@@ -794,6 +794,13 @@ impl ProcessRecord {
         self.fonts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the text of the process's display lists may name `instance` (#1238). The lock is
+    /// taken for this one question and not for the walk of a list: the thread that serves every
+    /// process takes it for the process's font messages, and a list can be very long.
+    pub(crate) fn may_draw_with(&self, instance: &FontInstanceKey) -> bool {
+        self.fonts().drawable.contains(instance)
+    }
+
     /// A record for the content process that `label` names. It holds nothing yet.
     pub fn new(label: impl Into<String>) -> Arc<ProcessRecord> {
         let label = label.into();

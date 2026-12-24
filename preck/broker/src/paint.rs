@@ -641,7 +641,6 @@ fn read_list(
         let mut has_snapshot = false;
         // Where in the data the text items are that are to be taken out, in their order.
         let mut left_out = Vec::new();
-        let fonts = record.fonts();
         let start_of_data = list.items_data().as_ptr() as usize;
         let mut items = list.iter();
         while let Some(item) = items.next_raw() {
@@ -654,7 +653,7 @@ fn read_list(
                 },
                 DisplayItem::Text(text)
                     if text.font_key.1 != UNUSED_KEY_NUMBER &&
-                        !fonts.drawable.contains(&text.font_key) =>
+                        !record.may_draw_with(&text.font_key) =>
                 {
                     // In the data: the item, the length of its glyphs in bytes, the glyphs.
                     let glyphs = item.glyphs();
