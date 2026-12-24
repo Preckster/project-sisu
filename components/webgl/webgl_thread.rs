@@ -137,7 +137,7 @@ struct FillingBudget {
 
 impl FillingBudget {
     /// For the tests: a budget that gets no time back.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn fixed(left: Duration) -> FillingBudget {
         FillingBudget {
             left,
