@@ -220,7 +220,7 @@ mod tests {
     /// whole ones, down to the window's last row, and the engine is told exactly that size.
     #[test]
     fn a_page_of_the_web_is_on_whole_physical_pixels() {
-        for scale in [1.25_f32, 1.5, 1.75] {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 3.0] {
             for (width, height) in [(1500.0_f32, 900.0_f32), (1001.0, 701.0)] {
                 for rows in [false, true] {
                     for above in [91.0, 117.0] {
@@ -297,6 +297,11 @@ mod tests {
                         let picture = drawn.pictures[0];
                         let cut = (picture.y / (picture.height / rows_high as f32)) as i32;
                         assert_eq!(cut, top as i32, "{case}");
+                        // Where nothing falls short, the picture has exactly its place, so
+                        // that the renderer copies it and does not filter it.
+                        if scale == 1.0 || scale == 2.0 {
+                            assert_eq!(picture, drawn.quads[0], "{case}");
+                        }
                     }
                 }
             }
