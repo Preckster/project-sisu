@@ -3317,9 +3317,10 @@ fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
                     .to_owned(),
             ),
         };
-        response
-            .headers_mut()
-            .insert(http::header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type),
+        );
         *response.body_mut() = make_body(body.into_bytes());
     });
     let url = url.url().into_url();
