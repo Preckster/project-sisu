@@ -37,7 +37,8 @@ const MAX_WAY_ELEMENTS: usize = 1_000_000;
 const MAX_INSIDE_ELEMENTS: usize = 1_000_000;
 
 /// The source of `document` without circles, or `None` if there is none in it, or if it would take
-/// too much memory. `usvg` then gets the document as it is, and refuses it if it has a long circle.
+/// too much memory. The document is then taken as it is. If it has a long circle it is refused,
+/// because the count of its work (`svg_work.rs`) goes round in the circle until it is too deep.
 pub(crate) fn without_circles(document: &Document, max_depth: u32) -> Option<String> {
     const END: &str = "</svg>";
     let root = document.root_element();

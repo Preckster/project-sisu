@@ -7,13 +7,11 @@ use std::cell::{Cell, OnceCell};
 use std::cmp::min;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::{mem, thread_local};
 
 use embedder_traits::resources::ResourceBytes;
-use flate2::read::GzDecoder;
 use imsz::imsz_from_reader;
 use log::{debug, error, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf as MallocSizeOfTrait, MallocSizeOfOps};
@@ -48,6 +46,9 @@ use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
 use crate::svg_circles::without_circles;
+use crate::svg_work::{
+    GZIP_MAGIC_NUMBER, MAX_SVG_WORK, is_svg_source_simple, is_svg_type, take_svg_work, unpack_svg,
+};
 
 const MAX_SVG_DEPTH: u32 = 500;
 
@@ -105,58 +106,59 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 // Helper functions.
 // ======================================================================
 
+/// Why an SVG document is not shown.
+enum SvgError {
+    /// It cannot be read.
+    Invalid(String),
+    /// It is beyond one of our limits. The page is told so in its console.
+    Refused(&'static str),
+}
+
+const SVG_TOO_LARGE: SvgError = SvgError::Refused("it is too large");
+
 /// Parse an SVG document, and find out which natural dimensions it has.
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<(usvg::Tree, VectorImageNaturalSize), &'static str> {
+) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
     SVG_SOURCE_LEFT.set(Some(MAX_SVG_SOURCE));
     let source = svg_source(bytes)?;
-    let result = parse_svg_tree(&source, &usvg_options)
-        .inspect_err(|error| {
-            warn!("Error when parsing SVG data: {error}");
-        })
-        .map_err(|_| "Not a valid SVG document");
+    let result = parse_svg_tree(&source, &usvg_options);
     // `usvg` leaves out a picture inside of this one that is refused, and goes on.
     if SVG_SOURCE_LEFT.get().is_none() {
-        return Err("An SVG picture inside of the SVG document is too large");
+        return Err(SvgError::Refused(
+            "an SVG picture inside of it is too large",
+        ));
     }
     result
 }
 
 /// Unpack the source of an SVG document if it is compressed, and refuse it if it is too large or its
 /// entities could make it so. To be asked before the document is parsed.
-fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
-    const TOO_LARGE: &str = "The SVG document is too large";
-    const GZIP_MAGIC_NUMBER: &[u8] = &[0x1f, 0x8b];
-
-    let left = SVG_SOURCE_LEFT.take().ok_or(TOO_LARGE)?;
-    let source = if bytes.starts_with(GZIP_MAGIC_NUMBER) {
-        let mut unpacked = Vec::new();
-        let result = GzDecoder::new(bytes)
-            .take(left as u64 + 1)
-            .read_to_end(&mut unpacked);
-        if result.is_err() {
-            SVG_SOURCE_LEFT.set(Some(left));
-            return Err("Cannot unpack the SVG document");
-        }
-        // `usvg` would unpack this again, without a limit.
-        if unpacked.starts_with(GZIP_MAGIC_NUMBER) {
-            return Err("The SVG document is compressed twice");
-        }
-        Cow::Owned(unpacked)
-    } else {
-        Cow::Borrowed(bytes)
-    };
+fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, SvgError> {
+    let left = SVG_SOURCE_LEFT.take().ok_or(SVG_TOO_LARGE)?;
+    let source = unpack_svg(bytes, left).map_err(|length| {
+        // What was unpacked for nothing counts too, or a picture could have that done many times.
+        SVG_SOURCE_LEFT.set(left.checked_sub(length));
+        SvgError::Invalid("it cannot be unpacked".into())
+    })?;
+    // `usvg` would unpack this again, without a limit.
+    if matches!(source, Cow::Owned(_)) && source.starts_with(GZIP_MAGIC_NUMBER) {
+        return Err(SvgError::Refused("it is compressed twice"));
+    }
 
     if !svg_entities_are_within_limit(&source) {
-        warn!("The entities of an SVG document are too large");
-        return Err(TOO_LARGE);
+        return Err(SvgError::Refused("its entities are too large"));
     }
-    let Some(left) = left.checked_sub(source.len() + svg_entity_growth(&source)) else {
-        warn!("An SVG document is too large");
-        return Err(TOO_LARGE);
-    };
+    let growth = svg_entity_growth(&source);
+    let left = left
+        .checked_sub(source.len() + growth)
+        .ok_or(SVG_TOO_LARGE)?;
+    if !is_svg_source_simple(&source, growth) {
+        return Err(SvgError::Refused(
+            "it has too many attributes or namespaces",
+        ));
+    }
     SVG_SOURCE_LEFT.set(Some(left));
     Ok(source)
 }
@@ -165,8 +167,10 @@ fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
 fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
     let resolve = usvg::ImageHrefResolver::default_data_resolver();
     Box::new(move |mime, data, options| {
-        // `usvg` reads `text/plain` as SVG if it is no other picture.
-        if !matches!(mime, "image/svg+xml" | "text/plain") {
+        if !mime
+            .split_once('/')
+            .is_some_and(|(main, sub)| is_svg_type(main, sub))
+        {
             return resolve(mime, data, options);
         }
         let unpacked = match svg_source(&data).ok()? {
@@ -177,22 +181,36 @@ fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
     })
 }
 
-fn parse_svg_tree(
-    bytes: &[u8],
-    usvg_options: &usvg::Options,
-) -> Result<(usvg::Tree, VectorImageNaturalSize), usvg::Error> {
-    // This is what `usvg::Tree::from_data` does as well.
-    let text = std::str::from_utf8(bytes).map_err(|_| usvg::Error::NotAnUtf8Str)?;
+fn parse_svg_xml(text: &str) -> Result<usvg::roxmltree::Document<'_>, usvg::Error> {
     let parsing_options = usvg::roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
     };
-    let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
-        .map_err(usvg::Error::ParsingFailed)?;
-    let svg_tree = match without_circles(&document, usvg_options.max_depth) {
-        Some(text) => usvg::Tree::from_str(&text, usvg_options)?,
-        None => usvg::Tree::from_xmltree(&document, usvg_options)?,
-    };
+    usvg::roxmltree::Document::parse_with_options(text, parsing_options)
+        .map_err(usvg::Error::ParsingFailed)
+}
+
+fn parse_svg_tree(
+    bytes: &[u8],
+    usvg_options: &usvg::Options,
+) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
+    let invalid = |error: usvg::Error| SvgError::Invalid(error.to_string());
+    // This is what `usvg::Tree::from_data` does as well.
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid(usvg::Error::NotAnUtf8Str))?;
+    let document = parse_svg_xml(text).map_err(invalid)?;
+    let new_source = without_circles(&document, usvg_options.max_depth);
+    let new_document = new_source
+        .as_deref()
+        .map(parse_svg_xml)
+        .transpose()
+        .map_err(invalid)?;
+    // The work has to be counted on the document that `usvg` gets. In the original, the count would
+    // go round in a circle until it is too deep.
+    let drawn = new_document.as_ref().unwrap_or(&document);
+    take_svg_work(drawn, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
+        SvgError::Refused("it is too large, or it uses its parts too often or too deeply")
+    })?;
+    let svg_tree = usvg::Tree::from_xmltree(drawn, usvg_options).map_err(invalid)?;
     let natural_size = natural_size_of_svg_document(&document, &svg_tree);
     Ok((svg_tree, natural_size))
 }
@@ -262,17 +280,22 @@ fn decode_bytes_sync(
     });
 
     let image = if is_svg_document {
-        parse_svg_document_in_memory(bytes, usvg_options)
-            .ok()
-            .map(|(svg_tree, natural_size)| {
-                RasterOrVectorImage::Vector(VectorImageData {
-                    natural_size,
-                    svg_tree: Arc::new(svg_tree),
-                    cors_status: cors,
-                })
-            })
+        match parse_svg_document_in_memory(bytes, usvg_options) {
+            Ok((svg_tree, natural_size)) => Ok(RasterOrVectorImage::Vector(VectorImageData {
+                natural_size,
+                svg_tree: Arc::new(svg_tree),
+                cors_status: cors,
+            })),
+            Err(SvgError::Invalid(error)) => {
+                warn!("Error when parsing SVG data: {error}");
+                Err(None)
+            },
+            Err(SvgError::Refused(reason)) => Err(Some(reason)),
+        }
     } else {
-        load_from_memory(image_decoder, bytes, cors).map(RasterOrVectorImage::Raster)
+        load_from_memory(image_decoder, bytes, cors)
+            .map(RasterOrVectorImage::Raster)
+            .ok_or(None)
     };
 
     DecoderMsg { key, image }
@@ -421,7 +444,8 @@ enum RasterOrVectorImage {
 /// Message that the decoder worker threads send to the image cache.
 struct DecoderMsg {
     key: LoadKey,
-    image: Option<RasterOrVectorImage>,
+    /// If there is no image, the error says why if one of our limits is the reason.
+    image: Result<RasterOrVectorImage, Option<&'static str>>,
 }
 
 #[derive(MallocSizeOf)]
@@ -490,6 +514,8 @@ enum LoadResult {
     LoadedRasterImage(RasterImage),
     LoadedVectorImage(VectorImageData),
     FailedToLoadOrDecode,
+    /// The image is beyond one of our limits, and why.
+    Refused(&'static str),
 }
 
 /// Represents an image that is either being loaded
@@ -838,6 +864,16 @@ impl ImageCacheStore {
             None => return,
         };
         let url = pending_load.final_url;
+        let refusal = match load_result {
+            LoadResult::Refused(reason) => {
+                // The address of an inline SVG holds the whole picture.
+                let address: String = pending_load.url.as_str().chars().take(200).collect();
+                let message = format!("The SVG picture {address} is not shown: {reason}.");
+                warn!("{message}");
+                Some(message)
+            },
+            _ => None,
+        };
         let image_response = match load_result {
             LoadResult::LoadedRasterImage(mut raster_image) => {
                 assert!(raster_image.id.is_some());
@@ -862,7 +898,9 @@ impl ImageCacheStore {
                 };
                 ImageResponse::Loaded(Image::Vector(vector_image), url.unwrap())
             },
-            LoadResult::FailedToLoadOrDecode => ImageResponse::FailedToLoadOrDecode,
+            LoadResult::FailedToLoadOrDecode | LoadResult::Refused(_) => {
+                ImageResponse::FailedToLoadOrDecode
+            },
         };
 
         let completed_load = CompletedLoad::new(image_response.clone(), key);
@@ -876,7 +914,7 @@ impl ImageCacheStore {
         );
 
         for listener in pending_load.listeners {
-            listener.respond(image_response.clone());
+            listener.respond_with_refusal(image_response.clone(), refusal.clone());
         }
     }
 
@@ -935,12 +973,13 @@ impl ImageCacheStore {
     /// decoding operation.
     fn handle_decoder(&mut self, msg: DecoderMsg) {
         let image = match msg.image {
-            None => LoadResult::FailedToLoadOrDecode,
-            Some(RasterOrVectorImage::Raster(raster_image)) => {
+            Err(None) => LoadResult::FailedToLoadOrDecode,
+            Err(Some(reason)) => LoadResult::Refused(reason),
+            Ok(RasterOrVectorImage::Raster(raster_image)) => {
                 self.load_image_with_keycache(PendingKey::RasterImage((msg.key, raster_image)));
                 return;
             },
-            Some(RasterOrVectorImage::Vector(vector_image_data)) => {
+            Ok(RasterOrVectorImage::Vector(vector_image_data)) => {
                 LoadResult::LoadedVectorImage(vector_image_data)
             },
         };
