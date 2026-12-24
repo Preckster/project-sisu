@@ -37,8 +37,17 @@ case "${JOB_PARTS:-1}-${JOB_PART:-1}" in
     *) parts=(time input memory tabs sites) ;;
 esac
 
-# A short try first: if the script itself is at fault, the log says so within minutes.
-"${python}" "${here}/measure.py" "${results}/try" time input --rounds 1 --modes split
+# A short try first: if the script itself is at fault, the job ends here and not after hours. A site that
+# cannot be reached is no fault of the script, so only one of the three has to answer.
+"${python}" "${here}/measure.py" "${results}/try" time memory input --rounds 1 --modes split || exit 1
+if grep -h '"failed"' "${results}/try/time.jsonl" "${results}/try/memory.jsonl"; then
+    echo "job: the short try failed (the lines above)"
+    exit 1
+fi
+if ! grep -q '"action_ms"' "${results}/try/input.jsonl"; then
+    echo "job: no site could be scrolled in the short try"
+    exit 1
+fi
 
 status=0
 for part in "${parts[@]}"; do

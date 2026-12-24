@@ -43,6 +43,7 @@ import os
 import platform
 import re
 import shutil
+import socketserver
 import statistics
 import subprocess
 import sys
@@ -116,6 +117,11 @@ class Pages:
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True
             request_queue_size = 64
+
+            def server_bind(self) -> None:
+                # Without the question for the host's name, which can take seconds for each address on Windows.
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
 
         first = Server(("127.0.0.1", 0), Handler)
         self.port = first.server_port
