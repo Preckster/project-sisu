@@ -155,7 +155,9 @@ impl JobExecutor for Jobs {
                     let polled = pin!(job.call(&context))
                         .poll(&mut task::Context::from_waker(Waker::noop()));
                     match polled {
-                        Poll::Ready(result) => result?,
+                        Poll::Ready(result) => {
+                            result?;
+                        },
                         Poll::Pending => {
                             panic!("the job executor of js::jobs runs no job that has to wait")
                         },
