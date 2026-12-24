@@ -63,7 +63,7 @@ const PICTURE_LEVELS: u32 = 20;
 /// several times, and through a resource again for each element that has it, also if they share it.
 const VISIT: u64 = 4;
 /// `usvg` keeps a text three times: as it was read, laid out, and as paths. Each has its own copy of a
-/// paint whose coordinates are those of the box of the text.
+/// paint whose coordinates are those of the box of the text, but only the paths are visited at the end.
 const TEXT_COPIES: u64 = 3;
 /// The lines that `text-decoration` can draw. Each is a path of its own, with a paint.
 const TEXT_LINES: [&str; 3] = ["underline", "overline", "line-through"];
@@ -990,7 +990,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         self.take(ELEMENT)?;
         self.resource(marker, marker, state, depth)?;
         // It has been counted once. Counting it twice would double it with each marker in a marker.
-        self.repeat(before, count - 1)
+        self.repeat(before, count, count)
     }
 
     /// To be called before a part that is to be repeated.
@@ -998,13 +998,14 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         (self.budget.left.get(), self.searches)
     }
 
-    /// Take everything since `before` again, `more` times.
-    fn repeat(&mut self, before: (u64, Searches), more: u64) -> Result<()> {
+    /// Make everything since `before` as much as `times` such parts, which is at least one. Only
+    /// `visited` of them are in the picture when `usvg` goes through it at its end.
+    fn repeat(&mut self, before: (u64, Searches), times: u64, visited: u64) -> Result<()> {
         let (left, searches) = before;
         let work = left - self.budget.left.get();
-        self.take(work.saturating_mul(more))?;
+        self.take(work.saturating_mul(times - 1))?;
         self.searches.combine(&searches, |now, before| {
-            now.saturating_add((now - before).saturating_mul(more))
+            before.saturating_add((now - before).saturating_mul(visited))
         });
         Ok(())
     }
@@ -1196,6 +1197,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         state: &State<'a>,
         depth: u32,
     ) -> Result<()> {
+        let times = paths.saturating_mul(copies);
         for value in paints.into_iter().flatten() {
             // `usvg` makes a new copy for each shape that takes the paint of its context.
             let (value, is_context) = match value.trim() {
@@ -1205,28 +1207,24 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             };
             for id in references(value.unwrap_or_default()) {
                 for pattern in self.linked(Some(id), &["pattern"]) {
-                    let mut before = self.taken();
+                    let before = self.taken();
                     self.pattern(pattern, is_context, state, depth)?;
-                    let mut more = paths.saturating_mul(copies) - 1;
-                    if !is_context && self.shared.contains_key(&pattern.id()) {
+                    if is_context || !self.shared.contains_key(&pattern.id()) {
+                        self.repeat(before, times, paths)?;
+                    } else if paths > 1 {
                         // It is made only once. The other paths only visit it.
-                        more = paths - 1;
-                        if more > 0 {
-                            before = self.taken();
-                            self.pattern(pattern, is_context, state, depth)?;
-                            more -= 1;
-                        }
+                        let before = self.taken();
+                        self.pattern(pattern, is_context, state, depth)?;
+                        self.repeat(before, paths - 1, paths - 1)?;
                     }
-                    self.repeat(before, more)?;
                 }
                 for gradient in self.linked(Some(id), &["linearGradient", "radialGradient"]) {
                     self.gradient(gradient, is_context)?;
-                    let more = paths.saturating_mul(copies) - 1;
-                    if more > 0 {
+                    if times > 1 {
                         // The first time is more work than the others.
                         let before = self.taken();
                         self.gradient(gradient, is_context)?;
-                        self.repeat(before, more - 1)?;
+                        self.repeat(before, times - 1, paths - 1)?;
                     }
                 }
             }
@@ -1288,8 +1286,7 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
             // Stops at the same place are taken out one by one.
             self.take(16 * stops + stops * stops / 32)?;
             let has_radius = chain.iter().all(|link| {
-                attribute(*link, "r")
-                    .is_none_or(|radius| is_simple_number(radius, true))
+                attribute(*link, "r").is_none_or(|radius| is_simple_number(radius, true))
             });
             if used_stops >= 2 && has_radius {
                 self.shared.insert(node.id(), Made::default());
@@ -1478,7 +1475,10 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         // It is a path of its own too, and so is what stands between two pictures.
         let paths = placed.max(1) + pictures;
         if !text.state.in_clip_path {
-            for paints in [style.paints()].into_iter().chain(style.lines.into_iter().flatten()) {
+            for paints in [style.paints()]
+                .into_iter()
+                .chain(style.lines.into_iter().flatten())
+            {
                 self.paint(paints, paths, TEXT_COPIES, text.state, depth)?;
             }
         }
@@ -1816,8 +1816,7 @@ fn count_numbers(value: &str) -> u64 {
 /// How many corners the path of a shape has, at most.
 fn corners(node: Node) -> u64 {
     if node.tag_name().name() != "path" {
-        return attribute(node, "points")
-            .map_or(16, |points| 1 + count_numbers(points) / 2);
+        return attribute(node, "points").map_or(16, |points| 1 + count_numbers(points) / 2);
     }
     let data = attribute(node, "d").unwrap_or_default();
     let is_command = |byte: &u8| byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E');
@@ -2386,11 +2385,13 @@ mod test {
             r#"<tspan><textPath path="M0 0h1">a</textPath></tspan>"#,
         ] {
             let content = format!(r#"{left_out}<tspan fill="url(#a)">bcde</tspan>"#);
-            let content =
-                format!(r#"<foo id="b">a</foo><text x="1 2 3 4">{content}</text>"#);
+            let content = format!(r#"<foo id="b">a</foo><text x="1 2 3 4">{content}</text>"#);
             assert_eq!(times_painted(&content), 12, "{left_out}");
         }
-        assert_eq!(times_painted(r#"<text stroke="url(#a)" x="1 2">ab</text>"#), 6);
+        assert_eq!(
+            times_painted(r#"<text stroke="url(#a)" x="1 2">ab</text>"#),
+            6
+        );
     }
 
     #[test]
@@ -2445,13 +2446,24 @@ mod test {
         let paint = r#"fill="url(#a)""#;
         for (content, expected) in [
             (format!(r#"<text {paint}>a</text>"#), 1),
-            (format!(r#"<text {paint} text-decoration="none">a</text>"#), 1),
-            (format!(r#"<text {paint} text-decoration="underline">a</text>"#), 2),
             (
-                format!(r#"<text {paint} text-decoration="underline overline line-through">a</text>"#),
+                format!(r#"<text {paint} text-decoration="none">a</text>"#),
+                1,
+            ),
+            (
+                format!(r#"<text {paint} text-decoration="underline">a</text>"#),
+                2,
+            ),
+            (
+                format!(
+                    r#"<text {paint} text-decoration="underline overline line-through">a</text>"#
+                ),
                 4,
             ),
-            (format!(r#"<text {paint} style="text-decoration:overline">a</text>"#), 2),
+            (
+                format!(r#"<text {paint} style="text-decoration:overline">a</text>"#),
+                2,
+            ),
             // Only the line has the pattern.
             (
                 format!(
@@ -2478,9 +2490,7 @@ mod test {
                 1,
             ),
             (
-                format!(
-                    r#"<g {paint} text-decoration="underline"><text fill="red">a</text></g>"#
-                ),
+                format!(r#"<g {paint} text-decoration="underline"><text fill="red">a</text></g>"#),
                 0,
             ),
         ] {
@@ -2496,9 +2506,8 @@ mod test {
 
     #[test]
     fn a_picture_in_a_text_divides_it() {
-        let text = |content: &str| {
-            times_painted(&format!(r#"<text fill="url(#a)">{content}</text>"#))
-        };
+        let text =
+            |content: &str| times_painted(&format!(r#"<text fill="url(#a)">{content}</text>"#));
         assert_eq!(text("a\u{1f600}b\u{1f600}c"), 3 * 3);
         assert_eq!(text("a\u{4e00}b\u{4e00}c"), 3);
     }
@@ -2519,6 +2528,12 @@ mod test {
         let painted = |places| work(&defs, &text(places)) - work("", &text(places));
         assert!(painted(100) > painted(1) + 99 * 3 * 2_000);
         assert!(painted(100) < painted(1) + 100 * 3 * 2_500);
+        // The labels of a map. `usvg` makes three copies of the gradient for each letter, but looks
+        // for only one of them in its lists.
+        let gradient = r#"<linearGradient id="a"><stop/><stop offset="1"/></linearGradient>"#;
+        let label = r#"<text fill="url(#a)" x="1 2 3 4 5 6 7 8 9 10">Copenhagen</text>"#;
+        assert!(!is_refused(gradient, &label.repeat(3_000)));
+        assert!(is_refused(gradient, &label.repeat(20_000)));
     }
 
     #[test]

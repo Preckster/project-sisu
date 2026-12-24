@@ -72,7 +72,7 @@ A small file can use a part of itself thousands of times, and `usvg` writes the 
 | Markers | For each corner of each line. |
 | Gradients | The stops for each shape. |
 | Text | Each character, again for each style in the same piece of text, and the square of its length. Spaces count one by one if `xml:space` keeps them. |
-| Paint of a text | Once for each path that the text becomes: one for each character with an `x` or `y` of its own, one more for each emoji, and as many again for each line of `text-decoration`, with the paint of the element that asks for the line. `usvg` keeps a text in three forms, so a pattern or a gradient that cannot be shared counts three times for each path. |
+| Paint of a text | Once for each path that the text becomes: one for each character with an `x` or `y` of its own, one more for each emoji, and as many again for each line of `text-decoration`, with the paint of the element that asks for the line. `usvg` keeps a text in three forms, so a pattern or a gradient that cannot be shared counts three times for each path. Only one of the three is looked for in the lists at the end. |
 | Style sheets | The matching of each selector, the copies of the declarations for a list of selectors, and the search for the line at the end of each value. |
 | SVG pictures inside | All their own work, each time they are used. |
 | Depth | 500 levels of elements, together with the SVG pictures inside. A mask, pattern, marker, filter or clip path inside of another one counts for ten more, and an SVG picture inside for twenty more. A shared resource counts as deep as each place where it is used. |
@@ -98,6 +98,7 @@ A process that only reads one file, `usvg` 0.50, release build, on shared build 
 | Masks in masks, 5,000 levels | 344 kB | too deep | **uses up the stack; the process ends** | - | under 0.1 s |
 | 10,000 gradients, each with the stops of the next | 866 kB | 3,206 M | 14 MB | 36.8 s | 0.2 s |
 | Text of 120,000 characters | 117 kB | 731 M | 141 MB | 12.8 s | under 0.1 s |
+| Text of 5,000 letters, each with its place, painted with a pattern of 1,000 shapes | 42 kB | 1,395 M | 2.8 GB | 3.3 s | under 0.1 s |
 | 5,000 selectors with 5,000 declarations | 29 kB | 132 M | 962 MB | 0.8 s | under 0.1 s |
 | Selector with 12 ancestors, for a shape 60 levels deep | under 1 kB | - | - | over 40 s | 2.5 s |
 | Element with 50,000 attributes | 477 kB | - | 10 MB | 3.5 s | under 0.1 s |
@@ -112,6 +113,8 @@ A process that only reads one file, `usvg` 0.50, release build, on shared build 
 | 200,000 `<rect>` and 500 classes | 0.9 | 133 MB | 1.7 s | 1.9 s |
 | 4,000 selectors with 4,000 declarations | 0.8 | 615 MB | 0.4 s | 0.4 s |
 | Clip path of 20,000 shapes that 1,000 shapes share | 0.8 | 13 MB | under 0.1 s | 0.6 s |
+| 5,000 labels of ten letters, each letter with its place, painted with a gradient | 0.9 | 158 MB | under 0.1 s | 0.9 s |
+| Text of 300 letters, each with its place, painted with a pattern of 1,000 shapes | 0.8 | 171 MB | under 0.1 s | 0.2 s |
 
 ### Real files
 
