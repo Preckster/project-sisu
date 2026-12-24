@@ -53,6 +53,11 @@ const PAGE_PATIENCE: Duration = Duration::from_secs(30);
 const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
     servo_constellation::constellation=debug";
 
+/// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
+/// far the load got (issue #1067).
+const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
+    servo_constellation::constellation=debug";
+
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
 pub struct SmokeOptions {
