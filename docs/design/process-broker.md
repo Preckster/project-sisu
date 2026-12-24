@@ -1055,7 +1055,7 @@ Each piece was changed alone:
 | --- | --- | --- |
 | Is shown, or is on its way there (section 4.1t says which are) | `Now` | Passed on |
 | Was left or closed 10 seconds ago or less | `Lately` | Dropped, answered as when the person says no, and not counted. Three kinds are passed on, see below |
-| Is a frame that was made in a page that had been left | `MadeOutOfTab` | Dropped, answered and not counted, however late: such a frame may take a minute to load, and its process hears that it is not shown only when the load has ended |
+| Is a frame that was made in a page that had been left | `MadeOutOfTab` | Dropped, answered and not counted, however late: such a frame may take a minute to load, and its process hears that it is not shown only when the answer to its request comes |
 | Was left longer ago | `No` | Refused, answered and counted |
 
 **What "on its way there" leaves open:** a page at the top that is still loading counts as shown while the tab still shows the page before it. So a process that the tab was sent to can show a dialog or a file picker, or ask for a permission, over the site that is still there, for as long as it does not end its load and no other navigation takes its place. For the question for a password section 4.1t says the same.
@@ -1100,6 +1100,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 - `GetWindowRect`, `GetScreenMetrics`, `ShowConsoleApiMessage`: nothing appears in the tab.
 - `RequestSession` of WebXR, inline: it shows nothing in a window (38). An immersive session that was granted while the page was shown is not ended when the page is left: it is a channel of its own (F42).
 - `AcquireWakeLock`: it shows nothing. **A page in the session history can keep the screen on.**
+- `DiscardLeftPage` (#736): it is only for a frame in a page that was left, and the constellation looks at that itself (`left_page.rs`).
 - `ShowNotification`, `RequestGeolocationPosition`, `StartGeolocationWatch`: they follow an "allow" that was given (29), and show nothing in the tab. **A page in the session history can still be told where the person is, if the tab allowed it.** The same for `SetClipboardText`, `ClearClipboard` and a paste, which need an act of the person in the last 5 seconds (5, 28).
 - `PushHistoryState`, `ReplaceHistoryState`, `NavigatedToFragment`: they change the page's own entries. **The first and the last add one to the tab's list, also for a page that was left.** The address that the window shows is the shown page's.
 
