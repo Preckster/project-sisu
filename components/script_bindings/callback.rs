@@ -170,7 +170,9 @@ pub(crate) unsafe fn create_callback_rooted<D: DomTypes, T: HasCallbackHolder<D 
 ) -> RootedCallback<T> {
     unsafe {
         RootedCallback::from_parts(cx, obj, callback, |obj| {
-            obj.callback_holder_mut().init_callback(callback)
+            obj.callback_holder_mut().init_callback(callback);
+            #[cfg(not(feature = "spidermonkey"))]
+            obj.callback_holder_mut().set_giver_of_window_proxy(cx);
         })
     }
 }
@@ -257,6 +259,43 @@ impl<D: DomTypes> CallbackObject<D> {
 
     pub fn get(&self) -> *mut JSObject {
         self.callback.get()
+    }
+
+    /// The object whose realm the callback is called in, and whose global is told of its exceptions: the callback
+    /// itself.
+    #[cfg(feature = "spidermonkey")]
+    pub fn realm_object(&self) -> *mut JSObject {
+        self.callback.get()
+    }
+
+    /// The object whose realm the callback is called in, and whose global is told of its exceptions: the callback
+    /// itself, but for a window proxy the global of whoever gave it. Boa has no wrapper in that page's realm, and
+    /// the realm of the proxy's own window would be allowed to read it (the boundary between origins).
+    #[cfg(not(feature = "spidermonkey"))]
+    pub fn realm_object(&self) -> *mut JSObject {
+        match self.incumbent.as_deref() {
+            Some(incumbent) if js::dom::is_window_proxy(self.callback.get()) => {
+                incumbent.reflector().get_jsobject().get()
+            },
+            _ => self.callback.get(),
+        }
+    }
+
+    /// Makes the page whose member is converting a window proxy to a callback the one that gave it: the current
+    /// realm, where SpiderMonkey makes its wrapper. The stack of settings objects does not say it in every case.
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    fn set_giver_of_window_proxy(&mut self, cx: &JSContext) {
+        if !js::dom::is_window_proxy(self.callback.get()) {
+            return;
+        }
+        // SAFETY: nothing else uses the thread's context here.
+        let global = unsafe { js::rust::wrappers2::CurrentGlobalOrNull(cx) };
+        if !global.is_null() {
+            // SAFETY: the global of the current realm is alive.
+            let global = unsafe { D::GlobalScope::from_object(global) };
+            self.incumbent = Some(Dom::from_ref(&*global));
+        }
     }
 
     #[expect(unsafe_code)]
@@ -470,7 +509,8 @@ pub(crate) fn call_setup<D: DomTypes, T: HasCallbackHolder<D = D>, R>(
 
     // The global for reporting exceptions. This is the global object of the
     // (possibly wrapped) callback object.
-    let global = unsafe { D::GlobalScope::from_object(callback.callback()) };
+    let realm_object = callback.callback_holder().realm_object();
+    let global = unsafe { D::GlobalScope::from_object(realm_object) };
     let global = &global;
 
     // Step 8: Prepare to run script with relevant settings.
@@ -480,7 +520,7 @@ pub(crate) fn call_setup<D: DomTypes, T: HasCallbackHolder<D = D>, R>(
             unsafe {
                 in_callback_realm(
                     cx,
-                    callback.callback(),
+                    realm_object,
                     handling,
                     |cx| {
                         let mut realm = enter_auto_realm::<D>(cx, &**global);

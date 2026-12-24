@@ -30,21 +30,22 @@ use net::resource_thread::new_resource_threads;
 use net::test_util::make_server;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    BodyChunkRequest, BodyChunkResponse, BodySource, Referrer, RequestBody, RequestBuilder,
-    RequestMode,
+    BodyChunkRequest, BodyChunkResponse, BodySource, RedirectMode, Referrer, RequestBody,
+    RequestBuilder, RequestMode,
 };
 use net_traits::{
     CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError, ResourceThreads,
     WebSocketDomAction, WebSocketNetworkEvent,
 };
-use preck_broker::{ProcessRecord, resource};
+use preck_broker::{ProcessRecord, constellation, resource};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, CallbackSetter, GenericCallback};
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
+use servo_constellation_traits::{LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -354,7 +355,7 @@ fn a_process_cannot_say_whom_the_network_tells() {
     record.hold_url(&own);
 
     let mut builder = request(&own, own.clone());
-    builder.unreadable_report = other.unreadable_report("resource");
+    builder.unreadable_report = other.unreadable_report();
     let passed = resource::rule(
         &record,
         CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
@@ -366,4 +367,87 @@ fn a_process_cannot_say_whom_the_network_tells() {
 
     refused_as_unreadable(&record);
     assert!(other.refusals().is_empty(), "{:?}", other.refusals());
+}
+
+/// A form's `POST` navigation: the page of one process writes the body, and the process that runs
+/// the new page makes the request with it. A chunk that cannot be read is counted against the
+/// writer, not against the process that carried the body to the network.
+#[test]
+fn an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer() {
+    let _ = network();
+    let (_server, url) = make_server(move |_, _| {});
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let tab = TEST_WEBVIEW_ID;
+
+    let writer = ProcessRecord::quiet("writer of the form");
+    let form = pipeline(1);
+    writer.hold_url(&own);
+    writer.hold_pipeline(form, tab, &own);
+
+    let (stream, asked) = ipc::channel::<BodyChunkRequest>().expect("a channel");
+    let mut load = LoadData::new_for_new_unrelated_webview(url.url());
+    load.method = http::Method::POST;
+    load.data = Some(RequestBody::new(stream, BodySource::Object, None));
+    let said = ScriptToConstellationMessage::LoadUrl(
+        load,
+        NavigationHistoryBehavior::Push,
+        Default::default(),
+    );
+    let Some((_, _, ScriptToConstellationMessage::LoadUrl(load, ..))) =
+        constellation::rule(&writer, (tab, form, said))
+    else {
+        panic!("the load was refused: {:?}", writer.refusals());
+    };
+
+    // The constellation puts the new page into another process.
+    let carrier = ProcessRecord::quiet("process of the new page");
+    let page = pipeline(2);
+    carrier.hold_url(&url);
+    carrier.hold_pipeline(page, tab, &url);
+    carrier.name_navigation(page, &load);
+
+    let mut builder = RequestBuilder::new(
+        Some(tab),
+        UrlWithBlobClaim::new(url.url(), None),
+        Referrer::NoReferrer,
+    )
+    .policy_container(Default::default())
+    .origin(url.origin())
+    .mode(RequestMode::Navigate)
+    .redirect_mode(RedirectMode::Manual)
+    .pipeline_id(Some(page))
+    .body(load.data.clone());
+    builder.method = http::Method::POST;
+    let (sender, answers) = unbounded();
+    let callback = GenericCallback::new(move |message| {
+        let _ = sender.send(message.expect("an answer of the network"));
+    })
+    .expect("a callback");
+    ask(
+        &carrier,
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+    );
+
+    write_unreadable(next_body_stream(&asked));
+
+    loop {
+        match answers.recv_timeout(WAIT) {
+            Ok(FetchResponseMsg::ProcessResponse(_, response)) => {
+                assert_eq!(response.err(), Some(NetworkError::ConnectionFailure));
+                break;
+            },
+            Ok(_) => {},
+            Err(error) => panic!("the request was not answered: {error}"),
+        }
+    }
+    refused_as_unreadable(&writer);
+    assert!(carrier.refusals().is_empty(), "{:?}", carrier.refusals());
+}
+
+/// A page of the content process.
+fn pipeline(index: u32) -> PipelineId {
+    PipelineId {
+        namespace_id: PipelineNamespaceId(7),
+        index: servo_base::id::Index::new(index).expect("an index"),
+    }
 }

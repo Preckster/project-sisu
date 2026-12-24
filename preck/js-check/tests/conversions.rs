@@ -143,7 +143,7 @@ fn numbers(cx: &mut JSContext) {
         enforce.clone()
     ));
     assert!(throws::<i32>(cx, DoubleValue(f64::NAN), enforce.clone()));
-    assert!(!throws::<i32>(cx, Int32Value(4), enforce.clone()));
+    assert!(!throws::<i32>(cx, Int32Value(4), enforce));
 
     // `Clamp` takes the nearest value, halves to even.
     let clamp = ConversionBehavior::Clamp;
@@ -155,7 +155,7 @@ fn numbers(cx: &mut JSContext) {
         from_js::<i16>(cx, DoubleValue(-40000.0), clamp.clone()),
         i16::MIN
     );
-    assert_eq!(from_js::<i32>(cx, DoubleValue(f64::NAN), clamp.clone()), 0);
+    assert_eq!(from_js::<i32>(cx, DoubleValue(f64::NAN), clamp), 0);
 
     // Other kinds of value are made numbers first.
     assert_eq!(from_js::<f64>(cx, NullValue(), ()), 0.0);

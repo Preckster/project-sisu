@@ -118,6 +118,7 @@ hyper-util = { workspace = true, features = ["server-graceful"] }
 net = { package = "servo-net", path = ".", features = ["devtools", "test-util", "aws-lc-rs"] }
 # The tests of what a content process may write into a channel go through its rule (issue #835).
 preck-broker = { workspace = true }
+servo-constellation-traits = { workspace = true }
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 servo-default-resources = { workspace = true }
 fonts = { workspace = true }

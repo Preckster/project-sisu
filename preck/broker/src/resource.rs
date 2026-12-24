@@ -1282,12 +1282,18 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 /// The network reads the body of a request and the actions of a WebSocket from the process itself,
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
-/// another.
+/// another. The one exception is a navigation with a body that the constellation put into the
+/// process: the body was written by whoever submitted the form, and it is that process that is
+/// told of.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        builder.unreadable_report = record.unreadable_report(CHANNEL);
+        let writer = match builder.pipeline_id {
+            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+            _ => None,
+        };
+        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
     }
 }
 

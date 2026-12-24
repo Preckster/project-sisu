@@ -757,6 +757,25 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     None
 }
 
+/// Say in the body of a load who wrote it, so that the process that later makes the request with
+/// it is not blamed for it (issue #835).
+fn stamp_bodies(
+    record: &std::sync::Arc<ProcessRecord>,
+    message: &mut ScriptToConstellationMessage,
+) {
+    use ScriptToConstellationMessage as M;
+    match message {
+        M::LoadUrl(load, ..) => record.stamp_body(None, load),
+        // A load for an iframe of the sender's page, which the constellation may have sent it.
+        M::ScriptLoadedURLInIFrame(load) => {
+            record.stamp_body(Some(load.info.browsing_context_id), &mut load.load_data)
+        },
+        M::ScriptNewIFrame(load) => record.stamp_body(None, &mut load.load_data),
+        M::CreateAuxiliaryWebView(request) => record.stamp_body(None, &mut request.load_data),
+        _ => {},
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
@@ -771,7 +790,8 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).
-            let (webview, pipeline, content) = message;
+            let (webview, pipeline, mut content) = message;
+            stamp_bodies(record, &mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(

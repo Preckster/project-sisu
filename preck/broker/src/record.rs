@@ -31,6 +31,7 @@ use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
 use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::resource;
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -426,6 +428,23 @@ struct Initiator {
     origin: ImmutableOrigin,
 }
 
+/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
+/// it put the page into the process.
+#[derive(Clone, Copy, Debug)]
+struct BodyWriter {
+    pipeline: PipelineId,
+    report: UnreadableReport,
+}
+
+/// A body that the constellation sent to this process inside a load for one of its iframes, which
+/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+#[derive(Debug)]
+struct CarriedBody {
+    context: BrowsingContextId,
+    address: String,
+    report: UnreadableReport,
+}
+
 /// A redirect that the network answered a navigation of the process with, which the process may
 /// follow once: the address that answered and the address that it redirects to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -563,6 +582,10 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// Who wrote the bodies of those navigations (issue #835).
+    body_writers: VecDeque<BodyWriter>,
+    /// The bodies that the process was sent for its iframes and has not sent back yet.
+    carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -781,6 +804,86 @@ impl ProcessRecord {
                 origin: origin.clone(),
             },
         );
+    }
+
+    /// The constellation puts the page of `pipeline` into this process with `load`: it names the
+    /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
+    /// it.
+    pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
+        self.name_page(pipeline, &load.url);
+        if let LoadOrigin::Script(initiator) = &load.load_origin {
+            self.name_initiator(pipeline, initiator.immutable());
+        }
+        let mut held = self.held();
+        held.body_writers
+            .retain(|writer| writer.pipeline != pipeline);
+        if let Some(body) = &load.data {
+            keep_newest(
+                &mut held.body_writers,
+                MOST_NAMED_PAGES,
+                BodyWriter {
+                    pipeline,
+                    report: body.unreadable_report(),
+                },
+            );
+        }
+    }
+
+    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
+    /// page into this process with a body.
+    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+        self.held()
+            .body_writers
+            .iter()
+            .find(|writer| writer.pipeline == pipeline)
+            .map(|writer| writer.report)
+    }
+
+    /// The constellation sends `load` to this process, for the iframe `context` of one of its
+    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
+    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
+    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+        let Some(body) = &load.data else {
+            return;
+        };
+        keep_newest(
+            &mut self.held().carried_bodies,
+            MOST_NAMED_PAGES,
+            CarriedBody {
+                context,
+                address: navigation_key(&load.url),
+                report: body.unreadable_report(),
+            },
+        );
+    }
+
+    /// Write into the body of a load that the process sent who wrote it: whoever the
+    /// constellation sent it from, if it is the body that the process was sent for the iframe
+    /// `context` ([`carry_body`](ProcessRecord::carry_body)), and the process itself otherwise.
+    /// What the process put there is written over.
+    pub(crate) fn stamp_body(
+        self: &Arc<Self>,
+        context: Option<BrowsingContextId>,
+        load: &mut LoadData,
+    ) {
+        let Some(body) = &mut load.data else {
+            return;
+        };
+        let carried = context.and_then(|context| {
+            let address = navigation_key(&load.url);
+            let mut held = self.held();
+            let position = held
+                .carried_bodies
+                .iter()
+                .position(|carried| carried.context == context && carried.address == address)?;
+            held.carried_bodies.remove(position)
+        });
+        let report = match carried {
+            Some(carried) => carried.report,
+            None => self.unreadable_report(),
+        };
+        body.set_unreadable_report(report);
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
@@ -2136,14 +2239,14 @@ impl ProcessRecord {
     /// What goes into a request of this process that is passed on, so that the network can have a
     /// message of the request's own channels counted against the process (issue #835): the body's
     /// chunks and a WebSocket's actions are written by the process and read past the gates.
-    pub fn unreadable_report(self: &Arc<Self>, channel: &'static str) -> UnreadableReport {
+    pub fn unreadable_report(self: &Arc<Self>) -> UnreadableReport {
         self.unreadable
             .get_or_init(|| {
                 // Not the record itself: a listener must not keep a lost process's record.
                 let record = Arc::downgrade(self);
                 UnreadableListener::new(move |error| {
                     if let Some(record) = record.upgrade() {
-                        record.refuse(channel, "(unreadable)", error.to_owned());
+                        record.refuse(resource::CHANNEL, "(unreadable)", error.to_owned());
                     }
                 })
             })

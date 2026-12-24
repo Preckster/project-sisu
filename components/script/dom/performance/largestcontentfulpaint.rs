@@ -17,8 +17,9 @@ use crate::dom::bindings::codegen::Bindings::LargestContentfulPaintBinding::Larg
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeStamp;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{Dom, DomRoot};
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::WeakRef;
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::node::Node;
@@ -32,7 +33,9 @@ pub(crate) struct LargestContentfulPaint {
     render_time: CrossProcessInstant,
     size: usize,
     url: TracedDOMString,
-    element: Option<Dom<Element>>,
+    /// Weak, so that the entry, which stays in the performance buffer, does not keep a removed
+    /// element alive. The page only ever sees the element while it is connected.
+    element: Option<WeakRef<Element>>,
     /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
     #[no_trace]
     paint_timing_info: PaintTimingInfo,
@@ -66,7 +69,7 @@ impl LargestContentfulPaint {
                 .map(|url| DOMString::from(url.as_str()))
                 .unwrap_or_default()
                 .traced(),
-            element: element.map(Dom::from_ref),
+            element: element.map(WeakRef::new),
             paint_timing_info,
         }
     }
@@ -128,12 +131,12 @@ impl LargestContentfulPaintMethods<crate::DomTypeHolder> for LargestContentfulPa
     fn GetElement(&self, no_gc: &NoGC) -> Option<DomRoot<Element>> {
         self.element
             .as_ref()
+            .and_then(|element| element.root())
             .filter(|element| {
                 element
                     .upcast::<Node>()
                     .is_connected_with_browsing_context(no_gc)
             })
-            .map(|element| element.as_rooted())
     }
 
     /// <https://www.w3.org/TR/paint-timing/#dom-painttimingmixin-painttime>

@@ -456,6 +456,10 @@ pub struct RequestBody {
     source: BodySource,
     /// <https://fetch.spec.whatwg.org/#concept-body-total-bytes>
     total_bytes: Option<usize>,
+    /// Who is told that a chunk of this body cannot be read: the process that wrote the body,
+    /// which in a navigation need not be the one that makes the request. The first process writes
+    /// it (`preck-broker`), so that what a content process wrote in it is never used.
+    unreadable_report: UnreadableReport,
 }
 
 impl RequestBody {
@@ -468,7 +472,16 @@ impl RequestBody {
             body_chunk_request_channel: Arc::new(Mutex::new(Some(body_chunk_request_channel))),
             source,
             total_bytes,
+            unreadable_report: UnreadableReport::default(),
         }
+    }
+
+    pub fn unreadable_report(&self) -> UnreadableReport {
+        self.unreadable_report
+    }
+
+    pub fn set_unreadable_report(&mut self, report: UnreadableReport) {
+        self.unreadable_report = report;
     }
 
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
