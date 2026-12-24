@@ -202,7 +202,8 @@ struct FrameTest {
 const LEFT: [&str; 2] = ["pagehide-true", "hidden"];
 
 /// What a document is told when the page itself leaves it or closes: that, and `beforeunload`.
-const CLOSED: [&str; 3] = ["beforeunload", "pagehide-true", "hidden"];
+/// A document that listens for `beforeunload` is not kept, so `persisted` is false.
+const CLOSED: [&str; 3] = ["beforeunload", "pagehide-false", "hidden"];
 
 /// The order of `beforeunload` in the documents of the page's own site.
 const PAGE_SITE_OUTER_FIRST: &str = "top-beforeunload a-beforeunload b-beforeunload";
@@ -211,6 +212,10 @@ const PAGE_SITE_OUTER_FIRST: &str = "top-beforeunload a-beforeunload b-beforeunl
 /// closed.
 const PAGE_SITE_INNER_FIRST: &str =
     "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden";
+
+/// [`PAGE_SITE_INNER_FIRST`] after `beforeunload`.
+const PAGE_SITE_INNER_FIRST_UNLOADED: &str =
+    "b-pagehide-false b-hidden a-pagehide-false a-hidden top-pagehide-false top-hidden";
 
 impl FrameTest {
     fn new(multiprocess: bool) -> Self {
@@ -257,11 +262,11 @@ impl FrameTest {
     fn assert_unloaded_in_order(&self) {
         assert_eq!(
             self.order("localhost", &["top", "a", "b"]),
-            format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST}")
+            format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST_UNLOADED}")
         );
         assert_eq!(
             self.order("127.0.0.1", &["c", "e"]),
-            "c-beforeunload e-beforeunload e-pagehide-true e-hidden c-pagehide-true c-hidden"
+            "c-beforeunload e-beforeunload e-pagehide-false e-hidden c-pagehide-false c-hidden"
         );
     }
 
@@ -318,7 +323,7 @@ fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
     test.wait_for(&["a", "b"], &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        "a-beforeunload b-beforeunload b-pagehide-true b-hidden a-pagehide-true a-hidden"
+        "a-beforeunload b-beforeunload b-pagehide-false b-hidden a-pagehide-false a-hidden"
     );
 }
 
@@ -338,7 +343,7 @@ fn test_frames_of_a_tab_closed_by_the_page_are_told(multiprocess: bool) {
     test.wait_for(&DOCUMENTS, &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST}")
+        format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST_UNLOADED}")
     );
 }
 

@@ -3759,7 +3759,9 @@ impl ScriptThread {
 
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
-        let document = self.documents.borrow_mut().remove(pipeline_id);
+        // The document stays in the list while its last handlers run: a task of a page that is
+        // not in it is dropped, and a synchronous request would never be answered.
+        let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -3787,7 +3789,11 @@ impl ScriptThread {
                 {
                     window.close_by_the_browser(cx);
                 }
+            }
 
+            self.documents.borrow_mut().remove(pipeline_id);
+
+            if !document.window_detached() {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
             }

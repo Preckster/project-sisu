@@ -1694,7 +1694,7 @@ impl XMLHttpRequest {
                 // A worker wakes now and then to look whether it is closing.
                 let wake = worker.map(|_| Instant::now() + CLOSING_CHECK_INTERVAL);
                 let message = match deadline.into_iter().chain(wake).min() {
-                    None => script_port.recv().unwrap(),
+                    None => script_port.recv().ok(),
                     Some(until) => match script_port.recv_deadline(until) {
                         Err(RecvTimeoutError::Timeout)
                             if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
@@ -1714,8 +1714,12 @@ impl XMLHttpRequest {
                                 "Synchronous request timed out".into(),
                             )));
                         },
-                        message => message.unwrap(),
+                        message => message.ok(),
                     },
+                };
+                // Nobody is left to answer: the browser quits without this page.
+                let Some(message) = message else {
+                    return Err(Error::Network(None));
                 };
                 if !global.process_event(cx, message) {
                     // We're exiting.
