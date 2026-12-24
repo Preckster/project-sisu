@@ -16,6 +16,7 @@ async function afterAwait() { await 0; await new Promise(done => setTimeout(done
 // A job whose handler is native: no script runs in it, so the incumbent is that of this call of `then`.
 function thenNative(promise, native) { return promise.then(native); }
 function report() { parent.record(both()); }
-function then(done) { done(both()); }
+// Not named `then`: that would make the window a thenable, and a promise that gets the window would call it.
+function thenJob(done) { done(both()); }
 function walker(document, filter) { return document.createTreeWalker(document.body, 1, filter); }
 </script>

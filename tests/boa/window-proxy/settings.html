@@ -53,7 +53,7 @@ addEventListener("load", async () => {
     reported(() => queueMicrotask(f.report)));
   await expect("a timer with a function of another realm", "frame/frame", () =>
     reported(() => setTimeout(f.report, 0)));
-  await expect("a thenable's job", "frame/frame", () => Promise.resolve({ then: f.then }));
+  await expect("a thenable's job", "frame/frame", () => Promise.resolve({ then: f.thenJob }));
   await expect("a promise job", "top/top", () => Promise.resolve().then(both));
   await expect("a promise job of a function of another realm", "frame/frame", () => Promise.resolve().then(f.both));
   await expect("a promise job after the script has ended", "top/top", () =>
@@ -101,7 +101,7 @@ addEventListener("load", async () => {
   // Either way the process goes on.
   for (const [name, post] of [
     ["postMessage in a promise job ends no process", () => Promise.resolve().then(() => postMessage("m", "*"))],
-    ["postMessage as a job ends no process", () => Promise.resolve("m").then(postMessage.bind(window, "m", "*"))],
+    ["postMessage as a job ends no process", () => Promise.resolve().then(postMessage.bind(window, "m", "*"))],
   ]) {
     try { await post(); say(name, true); }
     catch (e) { say(name + " (" + e.name + ")", e.name === "DataCloneError" || e.name === "NotSupportedError"); }
