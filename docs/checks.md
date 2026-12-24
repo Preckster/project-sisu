@@ -781,6 +781,7 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
 - `tests/namespace_descriptors.rs`: check 31 and the first process's descriptors (issue #400).
 - `tests/pages.rs`: what a content process may say to the constellation and to painting (checks 13 to 17, issue #396).
 - `tests/profilers.rs`: checks 30 and 31: the profilers, the hang monitor, the namespace request and the threads of the client-storage gate (issue #400).
+- `tests/request_marks.rs` (check 43, issue #877) sends a request in every way there is with each value that only the first process or the network writes: the mark of the window's own download and the two other marks, a tainting, each header that no script may write, and each method that no script may use, also when a header asks for it.
 - `tests/request_tabs.rs` (check 42, issue #717) sends a request in every way there is, for a tab that the process holds, for one that it never held and for none: from a page, a frame of another site, a shared worker whose first page is gone, a service worker's manager, a page that was just closed and one that stays in the session history, whose navigations go on for no tab.
 - `tests/router_thread.rs`: the router that reads the answers of one content process ends with the process (F31, issue #511).
 - `tests/rules.rs` has a test for each of the eleven checks (check 11 is the document that asks for the clipboard or for a permission: a page of another site, or text that is not an origin as the web writes it, is refused and the read or request is answered;
