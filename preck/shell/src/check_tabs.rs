@@ -13,7 +13,7 @@
 //! next start have been written. The second run is that next start, with the setting "when the
 //! browser starts: the tabs from last time", and finds all three, in the order they were left;
 //! it then ends the engine's drawing and finds the window saying that the tabs come back (issue
-//! #1032). The third run is the start after that, with the setting at a new tab: the three are
+//! #1032). The third run is the start after that: the three are
 //! there, none loaded until the person goes to it.
 //! This file is the plan of all three and what each step must show; [`crate::check::Script`] runs it,
 //! and the window gives it what its tabs hold. Nothing here knows Iced or the engine, so the

@@ -663,8 +663,8 @@ impl App {
     /// up. In the first run the profile is made to ask for the tabs of last time, and the first
     /// page is the one that the window starts with; in the second, the window starts as it does
     /// for a person who has asked for them. The third follows the end of drawing that the second
-    /// brings about, with the setting back at a new tab, so that only the restart brings the
-    /// tabs.
+    /// brings about, with the setting left as it is: the restart must bring the tabs once, and
+    /// unloaded, and not the setting a second time.
     pub(super) fn start_tabs_check(&mut self, run: check_tabs::Run) -> Result<(), String> {
         let folder = self
             .options
@@ -692,22 +692,15 @@ impl App {
             run,
             self.options.screenshot.clone(),
         ));
-        let setting = match run {
-            check_tabs::Run::First => Some("last_tabs"),
-            check_tabs::Run::Again => None,
-            check_tabs::Run::Restarted => Some("new_tab"),
-        };
-        if let Some(setting) = setting {
+        if run == check_tabs::Run::First {
             let profile = crate::settings::profile::change(
                 &self.context,
                 &self.loaded.profile,
                 "startup.open",
-                setting,
+                "last_tabs",
             )
             .after;
             self.loaded.keep(&profile);
-        }
-        if run == check_tabs::Run::First {
             let [first, ..] = pages;
             self.options.address = Some(first);
         }

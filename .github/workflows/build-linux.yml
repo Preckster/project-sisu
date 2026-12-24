@@ -383,7 +383,7 @@ jobs:
       # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
       # "the tabs from last time" on, and must find all three, in the order they were left; that
       # run ends the engine's drawing, and the window must say that the tabs will open again
-      # (issue #1032). A third start, with a new tab as the setting, must have the three tabs, none
+      # (issue #1032). A third start must have the three tabs beside a new tab, none
       # loaded until it is gone to. The
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)

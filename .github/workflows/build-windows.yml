@@ -584,14 +584,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
-          # The third run leaves a new tab as the setting and forgets the tabs of last time. A later
-          # step reads the window that starts with them, so the two files are put back after it.
-          $kept = Join-Path $env:RUNNER_TEMP 'preck-tabs-kept'
-          New-Item -ItemType Directory -Force $kept | Out-Null
-          Copy-Item "$profile\settings.json", "$profile\last-tabs.txt" $kept
           target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
-          Copy-Item "$kept\settings.json", "$kept\last-tabs.txt" $profile
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
