@@ -34,7 +34,7 @@ pub const PANEL_ID: &str = "downloads-panel";
 pub const PAGE_ID: &str = "downloads-page";
 
 /// How wide the panel is, in logical pixels.
-const PANEL_WIDTH: f32 = look::PANEL_WIDTH;
+const PANEL_WIDTH: f32 = look::DOWNLOADS_PANEL_WIDTH;
 /// How tall the line of progress is.
 const LINE_HEIGHT: f32 = look::DOWNLOADS_LINE_HEIGHT;
 
@@ -291,11 +291,12 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
     /// is; then the buttons that fit the state.
     fn row(&self, at: usize) -> Element<'a, M> {
         let view = &self.screen.rows[at];
-        let detail = container(list_view::line(
-            view.detail(),
-            look::SMALL_TEXT,
-            fonts::REGULAR,
-        ))
+        // The state is in words (rule DL8), so none of them is cut: the line wraps.
+        let detail = container(
+            text(view.detail())
+                .size(look::SMALL_TEXT)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        )
         .style(self.paint.quiet(true));
         let mut about = column![
             list_view::line(view.name.clone(), look::TEXT, fonts::BOLD),
@@ -552,6 +553,68 @@ mod tests {
         ] {
             assert_eq!(kind_of(name), icon, "{name}");
         }
+    }
+
+    /// Rule DL8: the state of a row is in words, and the narrow panel cuts none of them.
+    #[test]
+    fn the_panel_shows_the_whole_state_of_a_row() {
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::widget::{Operation, Tree};
+        use iced::{Font, Pixels, Rectangle, Renderer, Size};
+
+        struct Words(Vec<String>);
+
+        impl Operation for Words {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+                self.0.push(text.to_owned());
+            }
+        }
+
+        let mut list = crate::download_list::List::in_memory();
+        list.add(crate::download::Entry {
+            id: 0,
+            name: "photos.zip".to_owned(),
+            folder: "/tmp".to_owned(),
+            url: "https://a-rather-long-name.shop.example.net/photos.zip".to_owned(),
+            ask_url: String::new(),
+            host: "a-rather-long-name.shop.example.net".to_owned(),
+            state: crate::download::State::Finished,
+            received: 12_000_000,
+            total: Some(12_000_000),
+            accepts_ranges: false,
+            validator: None,
+            referrer: None,
+            repeatable: true,
+            started: 0,
+        });
+        let screen = Screen::panel(&list);
+        let paint = Paint::new(look::Colours::new(
+            look::Scheme::Fjord,
+            look::Variant::Light,
+            &look::System::default(),
+        ));
+        let around = Around {
+            narrow: false,
+            scale: 1.0,
+            close: (),
+        };
+        let mut element = panel(paint, &screen, None, |_| (), around);
+        let mut tree = Tree::new(&element);
+        let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+        let limits = Limits::new(Size::ZERO, Size::new(1000.0, 700.0));
+        let node = element
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &limits);
+        let mut words = Words(Vec::new());
+        element
+            .as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut words);
+        let detail = screen.rows[0].detail();
+        assert!(words.0.contains(&detail), "{detail:?} in {:?}", words.0);
     }
 
     /// Rule D12 of the address field: in a narrow window the words of the button go first, and
