@@ -225,8 +225,8 @@ fn a_late_message_of_a_worker_manager_is_judged_by_the_rule_of_a_worker() {
     assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
 }
 
-/// A frame asks for its parent, which is in another process, and speaks for the parent: the late
-/// message is rewritten as the rule rewrites it (check 17).
+/// A frame asks for its parent, which is in another process: whether the parent is above it is the
+/// constellation's to say (check 17), and the late message does not get there.
 #[test]
 fn a_late_question_for_a_parent_in_another_process_is_not_counted() {
     let (record, webview) = process();
@@ -236,7 +236,7 @@ fn a_late_question_for_a_parent_in_another_process_is_not_counted() {
 
     let ask = |webview: WebViewId| {
         let (reply, answer) = channel().expect("a channel");
-        gate.send((webview, page(7), M::GetBrowsingContextInfo(page(7), reply)))
+        gate.send((webview, page(1), M::GetBrowsingContextInfo(page(7), reply)))
             .expect("the gate takes it");
         answer
     };

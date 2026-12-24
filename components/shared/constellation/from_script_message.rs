@@ -561,8 +561,6 @@ pub struct IFrameLoadInfoWithData {
     pub info: IFrameLoadInfo,
     /// Load data containing the url to load
     pub load_data: LoadData,
-    /// The old pipeline ID for this iframe, if a page was previously loaded.
-    pub old_pipeline_id: Option<PipelineId>,
     /// The initial viewport size for this iframe.
     pub viewport_details: ViewportDetails,
 }
@@ -855,9 +853,9 @@ pub enum ScriptToConstellationMessage {
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.
     JointSessionHistoryLength(GenericSender<u32>),
-    /// Notification that this iframe should be removed.
-    /// Returns a list of pipelines which were closed.
-    RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
+    /// Notification that this iframe should be removed. The answer says that it was, and no more:
+    /// the pages in it and below it may be of other processes.
+    RemoveIFrame(BrowsingContextId, GenericSender<()>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
     /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps

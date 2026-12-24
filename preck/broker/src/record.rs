@@ -1555,8 +1555,8 @@ impl ProcessRecord {
     }
 
     /// A page that the constellation put into the process, in `webview`, if there is one: the
-    /// page that a message is for when the process asks about a page of another process that it
-    /// can reach (its parent), see `constellation::rule`.
+    /// page that a message is judged as sent by when the constellation does not know its sender
+    /// yet, see `constellation::rule_named`.
     pub fn a_pipeline_of(&self, webview: WebViewId) -> Option<PipelineId> {
         let held = self.held();
         held.pipelines

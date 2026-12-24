@@ -581,6 +581,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
+          target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
