@@ -1546,6 +1546,7 @@ where
                     // The first page of the tab is still pending.
                     None => return self.replace_first_page(webview_id, load_data),
                 };
+                self.forget_reload_asked_for(pipeline_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -5377,6 +5378,7 @@ where
                 };
 
                 webview.session_history.push_diff(diff);
+                self.note_pushed_history_entry(pipeline_id);
                 self.notify_history_changed(webview_id);
             },
         }
@@ -5445,6 +5447,11 @@ where
             })
         {
             return Some(traversal_request);
+        }
+        if traversal_request.source == HistoryTraversalSource::Embedder &&
+            let Some(context) = self.browsing_contexts.get(&top_level)
+        {
+            self.forget_reload_asked_for(context.pipeline_id);
         }
 
         // A traversal ends a pending load, which leaves the history on the entry of the document
@@ -5710,7 +5717,7 @@ where
             );
         }
 
-        // A page that pushed entries meanwhile may have cut off the way back.
+        // Entries can go meanwhile, as those of a removed frame do: never move past the end.
         let way_back = self
             .webviews
             .get(&webview_id)
@@ -6062,7 +6069,41 @@ where
             old_url,
         };
         webview.session_history.push_diff(diff);
+        self.note_pushed_history_entry(pipeline_id);
         self.notify_history_changed(webview_id);
+    }
+
+    /// The document of `pipeline_id` added an entry to the history. If it is part of what the tab
+    /// shows, the history is now on an entry of the shown documents, wherever a pending traversal
+    /// of the tab or of a frame had moved it.
+    fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
+        if self.get_activity(pipeline_id) != DocumentActivity::FullyActive {
+            return;
+        }
+        let Some(webview_id) = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|pipeline| pipeline.webview_id)
+        else {
+            return;
+        };
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            for change in &mut webview.pending_changes {
+                change.history_distance = 0;
+            }
+        }
+    }
+
+    /// The person asked for something newer than a Reload of the page of `pipeline_id`: what the
+    /// page sends for that Reload, or has already sent, counts as the page's own.
+    fn forget_reload_asked_for(&mut self, pipeline_id: PipelineId) {
+        self.reloads_asked_for.remove(&pipeline_id);
+        if let Some(navigation) = self.pending_approval_navigations.get_mut(&pipeline_id) &&
+            navigation.asked_by == LoadAskedBy::Person
+        {
+            // Kept, so that the embedder's answer still finds it. It replaces nothing.
+            navigation.asked_by = LoadAskedBy::Page(None);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -6754,6 +6795,7 @@ where
             },
             Some(old_pipeline_id) => {
                 // Deactivate the old pipeline, and activate the new one.
+                let adds_entry = change.replace.is_none();
                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                     change.replace
                 {
@@ -6820,6 +6862,9 @@ where
 
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
+                if adds_entry {
+                    self.note_pushed_history_entry(change.new_pipeline_id);
+                }
 
                 if let Some(states_to_close) = states_to_close {
                     for (pipeline_id, states) in states_to_close {
