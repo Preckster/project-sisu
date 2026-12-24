@@ -158,7 +158,11 @@ fn a_flood_neither_blocks_the_reader_nor_grows_its_memory() {
         let ahead = written.load(Ordering::SeqCst).saturating_sub(taken);
         assert!(ahead <= capacity, "{ahead} bytes ahead of {capacity}");
     }
-    eprintln!("the longest of 200 reads under a flood took {longest:?}");
+    // Not `eprintln!`, which the test harness keeps back: the log of the checks shows the figure.
+    let _ = writeln!(
+        std::io::stderr(),
+        "the longest of 200 reads under a flood took {longest:?}"
+    );
     assert!(longest < Duration::from_millis(100), "{longest:?}");
     drop(reader);
     writing.join().unwrap();
@@ -483,7 +487,10 @@ fn the_offset_with_a_device_of_200_ms_latency() {
     }
     let heard_at = heard_at.lock().unwrap().unwrap();
     let offset = heard_at.saturating_duration_since(passed_at.expect("the clock passed the mark"));
-    eprintln!("with a device of 200 ms latency the sound is {offset:?} behind the clock");
+    let _ = writeln!(
+        std::io::stderr(),
+        "with a device of 200 ms latency the sound is {offset:?} behind the clock"
+    );
     assert!(
         offset > Duration::from_millis(150) && offset < Duration::from_millis(300),
         "{offset:?}"

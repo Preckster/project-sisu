@@ -297,21 +297,35 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
     }
 
+    /// The device plug-ins and their elements that are in the registry.
+    fn devices() -> Vec<String> {
+        let registry = gstreamer::Registry::get();
+        let mut found = vec![];
+        for plugin in registry.plugins() {
+            let name = plugin.plugin_name();
+            if !DEVICE_PLUGINS.contains(&name.as_str()) {
+                continue;
+            }
+            found.push(name.to_string());
+            for feature in registry.features_by_plugin(&name) {
+                found.push(format!("{name}: {}", feature.name()));
+            }
+        }
+        found.sort();
+        found
+    }
+
     /// The table of `canPlayType` that the first process makes (issue #460) is what a media
-    /// process, which has loaded its plug-ins, can play.
+    /// process, which has loaded its plug-ins, can play. The first process keeps its device
+    /// plug-ins: it plays the sound of the media processes.
     #[test]
     fn the_table_made_without_loading_is_that_of_a_media_process() {
+        gstreamer::init().unwrap();
+        let before = devices();
         let table = crate::type_table_without_loading().unwrap();
-        let devices: Vec<_> = gstreamer::Registry::get()
-            .plugins()
-            .into_iter()
-            .map(|plugin| plugin.plugin_name().to_string())
-            .filter(|name| DEVICE_PLUGINS.contains(&name.as_str()))
-            .collect();
-        assert!(
-            devices.is_empty(),
-            "a media process has none of {devices:?}"
-        );
+        assert_eq!(devices(), before, "the first process lost a device");
+        // A media process has no device plug-in.
+        remove_devices();
         load_all();
         let loaded = crate::registry_scanner::GStreamerRegistryScanner::new().supported_types();
         assert!(!loaded.0.is_empty() && !loaded.1.is_empty());

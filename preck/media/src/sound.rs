@@ -120,9 +120,9 @@ impl Reader {
         if !self.muted.load(Ordering::Relaxed) {
             for (sample, bytes) in period
                 .iter_mut()
-                .zip(self.bytes[..whole].chunks_exact(size_of::<f32>()))
+                .zip(self.bytes[..whole].as_chunks::<{ size_of::<f32>() }>().0)
             {
-                let value = f32::from_le_bytes(bytes.try_into().expect("four bytes"));
+                let value = f32::from_le_bytes(*bytes);
                 *sample = if value.is_finite() {
                     value.clamp(-1.0, 1.0)
                 } else {
@@ -375,8 +375,10 @@ impl Stream {
             }
             if queue.samples.len() < QUEUE {
                 queue.samples.extend(
-                    data.chunks_exact(size_of::<f32>())
-                        .map(|bytes| f32::from_le_bytes(bytes.try_into().expect("four bytes"))),
+                    data.as_chunks::<{ size_of::<f32>() }>()
+                        .0
+                        .iter()
+                        .map(|bytes| f32::from_le_bytes(*bytes)),
                 );
                 break;
             }

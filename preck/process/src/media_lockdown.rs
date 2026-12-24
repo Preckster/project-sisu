@@ -284,8 +284,8 @@ impl Lockdown for MediaLockdown {
                 if marked != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if let Some(sound) = sound
-                    && libc::fcntl(sound, libc::F_SETFD, 0) != 0
+                if let Some(sound) = sound &&
+                    libc::fcntl(sound, libc::F_SETFD, 0) != 0
                 {
                     return Err(io::Error::last_os_error());
                 }
