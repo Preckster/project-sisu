@@ -175,7 +175,11 @@ fn every_page_and_frame_is_told_of_less_motion_only_while_the_setting_is_on() {
     let smooth = "(document.body.style.height = '5000px', scrollTo(0, 0), \
                   scrollTo({ top: 100, behavior: 'smooth' }), String(scrollY))";
     engine.set_system_less_motion(true);
-    assert_eq!(read(&engine, smooth), "100", "the system asks for less motion");
+    assert_eq!(
+        read(&engine, smooth),
+        "100",
+        "the system asks for less motion"
+    );
     engine.set_system_less_motion(false);
     assert_eq!(read(&engine, smooth), "0", "the system asks for nothing");
 }
