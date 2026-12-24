@@ -474,6 +474,10 @@ pub(crate) struct Window {
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
 
+    /// Whether the `WebView` that contains this [`Window`] is hidden. Unlike `throttled`,
+    /// this says nothing about whether the [`Document`] is active.
+    webview_hidden: Cell<bool>,
+
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
     /// those values will cause the marker to be set to false.
@@ -4026,6 +4030,14 @@ impl Window {
         self.throttled.get()
     }
 
+    pub(crate) fn set_webview_hidden(&self, hidden: bool) {
+        self.webview_hidden.set(hidden);
+    }
+
+    pub(crate) fn webview_hidden(&self) -> bool {
+        self.webview_hidden.get()
+    }
+
     pub(crate) fn local_script_source(&self) -> &Option<String> {
         &self.local_script_source_override
     }
@@ -4549,6 +4561,7 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            webview_hidden: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

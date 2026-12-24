@@ -214,6 +214,7 @@ impl SharedWorkerGlobalScope {
         own_sender: Sender<SharedWorkerScriptMsg>,
         receiver: Receiver<SharedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
         browsing_context_id: BrowsingContextId,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
@@ -232,6 +233,7 @@ impl SharedWorkerGlobalScope {
                 runtime,
                 from_devtools_receiver,
                 closing,
+                told_to_end,
                 #[cfg(feature = "webgpu")]
                 gpu_id_hub,
                 insecure_requests_policy,
@@ -348,6 +350,7 @@ impl SharedWorkerGlobalScope {
             own_sender,
             receiver,
             control.closing(),
+            control.told_to_end(),
             image_cache,
             creation.browsing_context_id,
             #[cfg(feature = "webgpu")]

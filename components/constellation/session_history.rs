@@ -133,15 +133,48 @@ pub struct SessionHistoryChange {
     /// that has to load a document again moves the history before that document is there, and a
     /// change that replaces such a traversal starts from the entry that the history is on.
     pub entry_behind: Option<NeedsToReload>,
+
+    /// How many entries the history is from the one of the document that the tab shows: below
+    /// zero after going back, above after going forward. Zero unless a traversal of the top-level
+    /// browsing context still waits for its document, or was replaced before it came.
+    pub history_distance: isize,
+
+    /// Who asked for this change, which says what may replace it while it is pending.
+    pub asked_by: LoadAskedBy,
+}
+
+/// Who asks for a load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadAskedBy {
+    /// The person, through the embedder: an address, or Reload.
+    Person,
+    /// A page, by any of its ways to navigate, with the pipeline that asked if it is known.
+    Page(Option<PipelineId>),
+    /// A traversal of the history that loads a document again.
+    History,
+}
+
+impl LoadAskedBy {
+    /// Whether a load asked for by `self` may replace a pending one asked for by `pending`. The
+    /// person's replaces anything. A page's replaces only what the same page asked for: it could
+    /// otherwise cancel what the person asked for.
+    pub fn may_replace(self, pending: LoadAskedBy) -> bool {
+        match self {
+            LoadAskedBy::Person => true,
+            LoadAskedBy::Page(asker) => asker.is_some() && pending == LoadAskedBy::Page(asker),
+            LoadAskedBy::History => false,
+        }
+    }
 }
 
 impl SessionHistoryChange {
     /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
     pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
         self.entry_behind.clone().or_else(|| {
-            self.replace
-                .clone()
-                .filter(|reloader| matches!(reloader, NeedsToReload::Yes(..)))
+            self.replace.clone().filter(|reloader| {
+                // Not once the shown page has pushed an entry, which the history is then on.
+                matches!(reloader, NeedsToReload::Yes(..)) && self.history_distance != 0
+            })
         })
     }
 }

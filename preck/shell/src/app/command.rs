@@ -65,6 +65,7 @@ impl App {
             },
             Command::PressFocused => match self.access_state().focus {
                 Focus::Tab(index) => return self.show_tab(index),
+                Focus::Group(id) => return self.toggle_group(id),
                 Focus::Button(button) => return self.press(button),
                 Focus::Stop(index) => return self.activate(index),
                 Focus::Line(index) => return self.line_press(index),

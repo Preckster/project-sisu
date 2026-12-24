@@ -177,7 +177,7 @@ The folder is made up, and so is the answer of the system about the default brow
 
 **EL1. A tab.** Settings is a page of the browser's own, in a tab, at the address `about:settings`, with the title "Settings". "Settings" in [the menu](menu.md) opens it, and so do three buttons of the site button's panel (EL7). Firefox, Chromium, Brave and Edge use a tab, and Vivaldi a window of its own (seen). A window has at most one such tab: opening Settings where one is open goes to it.
 
-**EL2. Three parts.** At the top the search field and, beside it, one button ([EF11](#61-the-rules)); the page has no drawn heading, but a screen reader still reads the heading "Settings". At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version). To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands above the page on Bookmarks, History and Downloads, and under the search field and its button and above the category on Settings, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them, and the search field, the rows and the category scroll as one. A category is its heading (under "Privacy and protection" one sentence) and cards of rows: at the left of a row the name, its sentence and, when it was changed, "Changed by you" with "Put back"; at its right the list, the switch or, for a row that opens something, an arrow, and the whole of such a row can be pressed. The sidebar is part of the page: in a wide window it does not scroll with the category (in a window too low for it, it scrolls by itself), and in both it shows the row that the keyboard has come to. It is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
+**EL2. Three parts.** At the top the search field and, beside it, one button ([EF11](#61-the-rules)); the page has no drawn heading, but a screen reader still reads the heading "Settings". At the left a sidebar, shared with Bookmarks, History and Downloads (#548): "Library" (those three, with the number of bookmarks and of downloads) over "Settings" (the seven categories, with icons; "About" shows the version). To the right of the sidebar, the category that is shown, or the results of a search. In a window under 760 pixels wide the sidebar stands above the page on Bookmarks, History and Downloads, and under the search field and its button and above the category on Settings, as rows that wrap (the Library first, then the categories, without headings and counts), with a line under them, and the search field, the rows and the category scroll as one. A category is its heading, one sentence under it ([section 12.1](#121-the-words-of-this-document)) and cards of rows: at the left of a row the name, its sentence and, when it was changed, "Changed by you" with "Put back" on the line of that sentence (on a line of their own where there is no room); at its right the list, the switch or, for a row that opens something, an arrow, and the whole of such a row can be pressed. The sidebar is part of the page: in a wide window it does not scroll with the category (in a window too low for it, it scrolls by itself), and in both it shows the row that the keyboard has come to. It is not a panel of the window, which [decision 1 of the UX direction](../ux-direction.md#7-decisions-for-the-owner) rules out ([section 16](#16-for-the-owner-and-for-the-lawyer), note 2).
 
 **EL3. Seven categories, in a fixed order,** which is that of [section 5.9 of the UX direction](../ux-direction.md#59-settings): General, Privacy and protection, Search, Appearance, Keyboard, Accessibility, About. One category is shown at a time. The page opens on General, unless a button opened it at a place (EL7) or the view of [section 9](#9-a-profile-that-is-older-than-the-checks) is shown. Showing a category changes nothing and sends nothing.
 
@@ -320,7 +320,7 @@ Forty-seven things have a place on the page: thirty-three settings, five lists, 
 
 **EE8. Nothing is greyed.** A setting that cannot be changed here stays in the order of focus and says why ([EA4](#81-the-rules)); a setting that does not exist in this build is left out ([EE10](#41-the-rules)). This is [rule SK5 of the site button](site-button.md#92-focus).
 
-**EE9. A setting that differs from its usual value says so, and can be put back.** It carries the words "Changed by you" and a button "Put back", which gives it its usual value again: for the three settings of the mode, the value of the mode that is on. These are the words that [rule FC6 of the first-run screen](../first-run.md#81-the-rules) proposed for those three; this document uses them for every setting, so that one thing has one name everywhere.[1] "Put back" follows every rule of EE5: where the usual value leads to a deletion, it asks first. A setting that the file fixes carries its line ([EA4](#81-the-rules)) and neither the mark nor "Put back": the mark is for what the person did. A setting that the person changes back by hand loses the mark.
+**EE9. A setting that differs from its usual value says so, and can be put back.** It carries the words "Changed by you" and a button "Put back" (drawn as an underlined link), which gives it its usual value again: for the three settings of the mode, the value of the mode that is on. These are the words that [rule FC6 of the first-run screen](../first-run.md#81-the-rules) proposed for those three; this document uses them for every setting, so that one thing has one name everywhere.[1] "Put back" follows every rule of EE5: where the usual value leads to a deletion, it asks first. A setting that the file fixes carries its line ([EA4](#81-the-rules)) and neither the mark nor "Put back": the mark is for what the person did. A setting that the person changes back by hand loses the mark.
 
 **EE10. What cannot be done is not shown.** A setting is on the page only in a build in which the browser does what the setting says; [rule FP4 of the first-run screen](../first-run.md#73-the-rules) says so of the mode's settings, and it holds for all. Where a thing waits for something that is specified elsewhere (a blocker, bookmarks, a question that is offered, a service that may be called, a copy that updates itself), the tables of section 5 name the condition in their last column. For every other thing the condition is the plain one: the build does what the sentence says. A thing that is not shown is not found by the search ([EF10](#61-the-rules)) and is no stop for the keyboard.
 
@@ -1249,6 +1249,8 @@ Eleven names are new with this document and three with the proxy (changed with t
 
 The braces mark a place for a value.
 
+A category's sentence (`privacy_says` to `about_says`) names only what the build shows ([EE10](#41-the-rules)): whoever adds a setting to what the page shows (`SHOWN` in the code) looks at the sentence again.
+
 | Name | Text | Where |
 | --- | --- | --- |
 | `title` | Settings | The tab's title and the page's heading |
@@ -1259,6 +1261,12 @@ The braces mark a place for a value.
 | `filter_leaves` | Only settings that can send something | Button beside the search field (EF11) |
 | `filter_says` | Show the settings that can send something from this computer | The description of that button, for a screen reader (EF11) |
 | `privacy_says` | What sites may store and see, and what is blocked. | Under the heading of Privacy and protection |
+| `general_says` | What the browser does when it starts. | Under the heading of General |
+| `search_says` | Which search engine is used, and what is sent to it. | Under the heading of Search |
+| `appearance_says` | How the browser's own windows look. | Under the heading of Appearance |
+| `keyboard_says` | Which keys carry out which command. | Under the heading of Keyboard |
+| `accessibility_says` | What makes web pages easier to see. | Under the heading of Accessibility |
+| `about_says` | Which version this is, how it is updated, and on what terms. | Under the heading of About |
 | `filter_heading` | Settings that can send something from this computer | Heading of the view that the button opens |
 | `cat_general` | General | The list of categories, and the heading of the category |
 | `cat_privacy` | Privacy and protection | The same |
@@ -1271,7 +1279,7 @@ The braces mark a place for a value.
 | `on` | On | A switch that is on (EE7) |
 | `off` | Off | A switch that is off |
 | `changed_mark` | Changed by you | Beside a setting that differs from its usual value (EE9) |
-| `put_back` | Put back | Button beside that mark |
+| `put_back` | Put back | Button beside that mark, drawn as an underlined link |
 | `put_back_name` | Put back: {name} | The name of that button for a screen reader, with the name of its setting (ED4) |
 | `remove_name` | Remove {entry} | The name of a "Remove" button for a screen reader, with the site or the answer of its row (ED4) |
 | `cancel` | Cancel | Every question, the answer that changes nothing |

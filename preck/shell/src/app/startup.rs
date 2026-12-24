@@ -109,6 +109,8 @@ impl App {
             page_told: true,
             parked: HashMap::new(),
             tabs_pointer: None,
+            label_pressed: None,
+            tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
             tab_scroll: 0.0,

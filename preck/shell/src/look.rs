@@ -147,6 +147,8 @@ pub fn variant(choice: Choice, system: &System) -> Variant {
 pub struct Colours {
     table: [Rgba; ROLE_COUNT],
     high_contrast: bool,
+    /// Whether the groups of tabs take their dark colours.
+    dark: bool,
 }
 
 impl Colours {
@@ -175,6 +177,11 @@ impl Colours {
         Colours {
             table,
             high_contrast: variant == Variant::HighContrast,
+            dark: match variant {
+                Variant::HighContrast => false,
+                Variant::Dark => true,
+                Variant::Light => scheme == Scheme::Kaamos,
+            },
         }
     }
 
@@ -185,6 +192,17 @@ impl Colours {
 
     pub fn get(&self, role: Role) -> Rgba {
         self.table[role as usize]
+    }
+
+    /// The colours of a group of tabs: that of its name and that of its band. `group` counts
+    /// them in the order of `palette.toml`.
+    pub fn group(&self, group: usize) -> [Rgba; 2] {
+        let table = if self.dark {
+            &GROUPS_DARK
+        } else {
+            &GROUPS_LIGHT
+        };
+        table[group].1
     }
 }
 
@@ -322,6 +340,21 @@ mod tests {
         };
         assert_eq!(Colours::new(Scheme::Fjord, Variant::Light, &themed), light);
         assert_eq!(Colours::new(Scheme::Fjord, Variant::Dark, &themed), dark);
+    }
+
+    #[test]
+    fn the_groups_take_the_colours_of_light_or_dark() {
+        use crate::tab::group::Colour;
+        let none = System::default();
+        for colour in Colour::ALL {
+            let name = colour.word().to_lowercase();
+            assert_eq!(GROUPS_LIGHT[colour as usize].0, name);
+            assert_eq!(GROUPS_DARK[colour as usize].0, name);
+        }
+        let of = |scheme, variant| Colours::new(scheme, variant, &none).group(0);
+        assert_eq!(of(Scheme::Fjord, Variant::Light), GROUPS_LIGHT[0].1);
+        assert_eq!(of(Scheme::Fjord, Variant::Dark), GROUPS_DARK[0].1);
+        assert_eq!(of(Scheme::Kaamos, Variant::Light), GROUPS_DARK[0].1);
     }
 
     #[test]

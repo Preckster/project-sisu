@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "066ad403503f14ff9796f95a3e1f9ed0a3ce25aa", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "066ad403503f14ff9796f95a3e1f9ed0a3ce25aa", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "ceed37c6aacf83433221b9874d5cadfb4a50e42a", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "ceed37c6aacf83433221b9874d5cadfb4a50e42a", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -145,7 +145,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "586e4cd9eff4d69ee2111c041e92b263f242026f" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "86cc9e5c83b68bb4eafc745f47d12e9be7f079a9" }
 ipnet = "2"
 itertools = "0.15"
 jiff = "1.0.0"
