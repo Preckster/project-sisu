@@ -87,12 +87,8 @@ fn ask_a_permission(
         is_frame: iframe,
         pipeline_id: pipeline,
     };
-    let message = EmbedderMsg::RequestPermission(
-        webview,
-        PermissionFeature::Notifications,
-        source,
-        callback,
-    );
+    let message =
+        EmbedderMsg::RequestPermission(webview, PermissionFeature::Notifications, source, callback);
     assert!(embedder::rule(record, message).is_none());
 }
 
@@ -278,10 +274,14 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
         "painting",
     ] {
         let record = process();
-        never_ends::never_ends(&record, || say_as_the_worker(&record, on, window_a, false, a));
+        never_ends::never_ends(&record, || {
+            say_as_the_worker(&record, on, window_a, false, a)
+        });
         let record = process();
         assert!(
-            ends(&record, || say_as_the_worker(&record, on, window_b, false, b)),
+            ends(&record, || say_as_the_worker(
+                &record, on, window_b, false, b
+            )),
             "channel {on}"
         );
     }
@@ -317,10 +317,7 @@ fn check_50_a_service_worker_excuses_no_window_or_site_that_was_never_held() {
         ] {
             let record = process(stays);
             let ask = || ask_a_permission(&record, webview, origin, false, a);
-            assert!(
-                ends(&record, ask),
-                "{webview:?}, {origin}, stays {stays}"
-            );
+            assert!(ends(&record, ask), "{webview:?}, {origin}, stays {stays}");
         }
     }
 }

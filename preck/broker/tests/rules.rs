@@ -418,7 +418,11 @@ fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off(
 
     let record = process();
     for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
-        let message = (webview, page, ScriptToConstellationMessage::ActivateDocument);
+        let message = (
+            webview,
+            page,
+            ScriptToConstellationMessage::ActivateDocument,
+        );
         assert!(constellation::rule(&record, message).is_none());
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());

@@ -1400,9 +1400,9 @@ impl ProcessRecord {
             return false;
         }
         let held = self.held();
-        held.service_worker_registrations.iter().any(|(_, view)| {
-            PainterId::from(*view) == painter && held.left_webviews.contains(view)
-        })
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| PainterId::from(*view) == painter && held.left_webviews.contains(view))
     }
 
     /// Since when the process has been told to end, if it has been.
