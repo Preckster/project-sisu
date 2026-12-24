@@ -66,6 +66,7 @@ icons! {
     Back => "arrow-left",
     Forward => "arrow-right",
     Reload => "rotate-cw",
+    Stop => "x",
     Bookmarks => "bookmark",
     Settings => "settings",
     History => "rotate-ccw-clock",

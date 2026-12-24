@@ -74,7 +74,9 @@ fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
     if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
-    Err(Refused::new(
+    // Not one that ends the process: the font service answers with this key when a page has all
+    // the keys that it may have, and the engine adds under it all the same (check 50).
+    Err(Refused::asked_by_a_page(
         message,
         "it named the key of no font".to_string(),
     ))
@@ -371,15 +373,17 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
+                    // A font under the key of none was refused, as above.
                     return Err(Refused::new(
                         "AddFontInstance",
                         format!("it named {font:?}, a font that it has not added or has deleted"),
-                    ));
+                    )
+                    .asked_by_a_page_if(font.1 == UNUSED_KEY_NUMBER));
                 }
                 given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "AddFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -451,7 +455,7 @@ pub(crate) fn gate(
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
                 // Dropping the message closes its channels.
-                record.refuse(
+                record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
@@ -530,7 +534,7 @@ fn with_its_data(
                 format!("the {part} of its display list could not be read: {error:?}")
             },
         };
-        record.refuse(CHANNEL, "SendDisplayList", reason);
+        record.refuse_asked(CHANNEL, "SendDisplayList", reason);
     };
     let display_list_info = display_list_info_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
@@ -540,7 +544,7 @@ fn with_its_data(
     let named = display_list_info.pipeline_id;
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let display_list_data = display_list_data_receiver
@@ -690,7 +694,7 @@ pub fn rule(
     mut message: PaintMessage,
 ) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let is_shown = match &mut message {
@@ -716,7 +720,7 @@ pub fn rule(
             ) {
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     None
                 },
             }
@@ -767,7 +771,9 @@ pub fn rule(
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {
-                record.refuse(
+                // Not one that ends the process: the engine also names the keys of instances that
+                // were refused for a limit (check 50).
+                record.refuse_asked(
                     CHANNEL,
                     "RemoveFonts",
                     format!("it named {others} fonts or instances that it has not added"),
