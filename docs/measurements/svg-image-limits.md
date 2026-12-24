@@ -166,16 +166,17 @@ Measured on a shared build machine (release build, 24 December 2026), in process
 | 7 `feFlood` in one filter, 5,000 x 5,000 pixels | 2.97 | 0.86 | 767 MB |
 | 20 `feFlood` in one filter, 5,000 x 5,000 pixels | 7.51 | 1.52 | 2.0 GB |
 | 100,000 round dashes on one line | 79 | 4.09 | 219 MB |
-| MEASURE3: clip-chain, mask-chain, layers-full, tile-large, png-large | | | |
 
-- **Too little** by more than 1.5 times is counted for none of the MEASURE3 cases. The lowest is the lossless WebP, at 0.75 of its time.
+- **Too little** by more than 1.5 times is counted for none of the 142 cases. The lowest is the lossless WebP, at 0.75 of its time.
 - **Too much** is counted where the count takes an upper bound: lines that lie on top of each other (up to two thousand times, for 20,000 short lines in one place), the box round a shape instead of the shape, and a pattern that is not scaled (about twelve times: a scaled one takes that long). No real drawing was found that this refuses.
 - **More than the time, on purpose:** the parts of a filter, the tile of a pattern and a chain of clip paths. `resvg` keeps the results of all parts of a filter until its end, the whole tile, and a layer for each clip path of the chain. That is quick but takes much memory, so the limit on the work has to bound the memory too.
+- **Not measured yet:** the time and the memory of a long chain of clip paths or masks, of a tile of hundreds of megapixels and of a very large picture inside. The higher weights of the chain and of the tile follow from reading `resvg`, not from a measurement (issue #1149).
+- **"Counted" is calculated:** the parts were counted with the weights from before this measurement, and then multiplied by the ones that came out of it. The higher weight of a chain of clip paths is not in these figures.
 - The count itself takes under 1% of the time of most heavy cases, and at most 0.2 s for the largest file, `SierpinskiCarpet.svg`.
 
 ### Real drawings
 
-The 1,890 SVG files of this repository that `usvg` reads were counted and drawn on the same machine at their own size, with 1,000 pixels on the longer side and with 5,000. No file is refused at its own size. At 1,000 pixels it is two, both tests with tiles far larger than the picture, and at 5,000 pixels MEASURE3, all tests of filters, masks, clip paths and patterns. No real drawing is refused at any of the three sizes.
+The 1,890 SVG files of this repository that `usvg` reads were counted and drawn on the same machine at their own size, with 1,000 pixels on the longer side and with 5,000. With the weights from before the measurement, no file was refused at its own size. At 1,000 pixels it was two, both tests with tiles far larger than the picture, and at 5,000 pixels twelve, all tests of filters, masks, clip paths and patterns. The files have not been counted again with the new weights. No real drawing was refused at any of the three sizes, and by calculation none is with the new weights.
 
 These are the slowest of the real drawings, in seconds. The first figure is counted, the second is the time of the count and the drawing, the shorter of two passes. None of them took more than 240 MB:
 
