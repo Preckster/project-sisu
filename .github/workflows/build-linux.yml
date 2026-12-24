@@ -61,17 +61,18 @@ jobs:
   # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
   # test step names the part that runs it in its `if:`. A new test step goes in the place its
   # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
-  # Four parts restore the same build cache. None of them saves it: after a push to dev each hands
-  # on what it added, and the job `linux-cache` below puts that together and saves the one cache.
-  # The Boa part has a store of its own instead, which a push to dev uploads as an artifact
-  # (docs/checks.md, "The build cache").
+  # Three parts restore the same build cache (the Linux Boa and build parts only when a pull request
+  # finds no store). None of them saves it: after a push to dev the unit, engines and pages parts hand
+  # on what they added, and the job `linux-cache` below puts that together and saves the one cache.
+  # The Boa part and the build part each have a store of their own instead, which a push to dev
+  # uploads as an artifact (docs/checks.md, "The build cache").
   parts:
     name: Linux part ${{ matrix.title }}
     needs: [changes]
     if: ${{ needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
+    # To read a part's own store, an artifact of an earlier run. Nothing here can write.
     permissions:
       actions: read
       contents: read
@@ -186,29 +187,30 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            # The Boa part on a push uploads what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
+            # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
+            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
-      # The Boa part's own store (issue #592): the folder of sccache as the last push to dev left it,
-      # from an artifact that only a push run of this workflow on dev is asked for, never a pull
-      # request's (etc/ci/build_store.py). Without one the part goes on.
-      - name: Fetch the Boa part's store (etc/ci/build_store.py)
+      # The own store of the Boa part and of the build part (issue #592): the folder of sccache as the
+      # last push to dev left it, from an artifact that only a push run of this workflow on dev is asked
+      # for, never a pull request's (etc/ci/build_store.py). Without one the part goes on.
+      - name: Fetch the part's own store (etc/ci/build_store.py)
         id: store
-        if: ${{ matrix.group == 'boa' }}
+        if: ${{ matrix.group == 'boa' || matrix.group == 'build' }}
         continue-on-error: true
         # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
         timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/build_store.py fetch linux-boa
+        run: python3 etc/ci/build_store.py fetch linux-${{ matrix.group }}
 
       # Only a push to dev writes the cache (the job `linux-cache`), so that a pull request cannot
-      # put anything into the cache that dev and its pull requests read. The Boa part reads it only
-      # in a pull request that found no store: on dev its store holds what the part itself compiled.
+      # put anything into the cache that dev and its pull requests read. A part with a store of its own
+      # reads it only in a pull request that found no store: on dev its store holds what the part
+      # itself compiled.
       - name: Restore the build cache
-        if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        if: ${{ matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
@@ -1116,22 +1118,22 @@ jobs:
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
-      # Only a push to dev uploads the Boa part's store (issue #592). sccache has stopped by now
+      # Only a push to dev uploads a part's own store (issue #592). sccache has stopped by now
       # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
-      - name: Pack the Boa part's store
+      - name: Pack the part's own store
         id: pack
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && (matrix.group == 'boa' || matrix.group == 'build') }}
         continue-on-error: true
         run: |
           tar -C "$SCCACHE_DIR" -cf "$RUNNER_TEMP/store.tar" .
           ls -l "$RUNNER_TEMP/store.tar"
 
-      - name: Upload the Boa part's store
+      - name: Upload the part's own store
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.pack.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sccache-store-linux-boa
+          name: sccache-store-linux-${{ matrix.group }}
           path: ${{ runner.temp }}/store.tar
           retention-days: 14
           compression-level: 0
@@ -1147,7 +1149,7 @@ jobs:
       # sccache's own limit was). The step and the one after it do not fail the run: the cache only
       # makes it quicker.
       - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -1166,7 +1168,7 @@ jobs:
           ls -l "$out"
 
       - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1273,6 +1275,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
+
+      # What each part added to the cache is in the cache now (docs/checks.md, "What is stored").
+      - name: Delete what the parts handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/build_store.py handed-on linux
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all five parts passed and the two builds render the same picture, or when the first
