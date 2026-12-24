@@ -715,9 +715,7 @@ impl ConnectionLimits {
                     state
                         .open
                         .iter()
-                        .filter(|(id, open)| {
-                            !open.closer.is_closing() && !plan.close.contains(id)
-                        })
+                        .filter(|(id, open)| !open.closer.is_closing() && !plan.close.contains(id))
                         .min_by_key(|&(&id, open)| {
                             (
                                 open.serves_a_download(),
