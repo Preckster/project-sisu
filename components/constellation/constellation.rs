@@ -174,7 +174,7 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
+    IFrameSizeMsg, IFrameVisiblePart, LoadData, LoadOrigin, LogEntry, MessagePortMsg,
     NavigationHistoryBehavior, NavigationRequestNumber, PaintMetricEvent, PortMessageTask,
     PortTransferInfo, RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
     ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
@@ -1112,8 +1112,7 @@ where
         &self,
         load_data: &LoadData,
         webview_id: WebViewId,
-        parent_pipeline_id: Option<PipelineId>,
-        registered_domain_name: &Option<Host>,
+        registered_domain: &Option<Host>,
     ) -> Option<Rc<EventLoop>> {
         // Never reuse an existing EventLoop when requesting a sandboxed origin.
         if load_data
@@ -1125,14 +1124,9 @@ where
 
         // If this is an about:blank or about:srcdoc load, it must share the creator's
         // event loop. This must match the logic in the ScriptThread when determining
-        // the proper origin.
+        // the proper origin. The parent's event loop is not taken for being the parent's:
+        // a frame of another site that goes to `about:blank` must stay out of it.
         if load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc" {
-            if let Some(parent) =
-                parent_pipeline_id.and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
-            {
-                return Some(parent.event_loop.clone());
-            }
-
             if let Some(creator) = load_data
                 .creator_pipeline_id
                 .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
@@ -1140,16 +1134,19 @@ where
                 return Some(creator.event_loop.clone());
             }
 
-            // This might happen if a new Pipeline is requested and in the meantime the parent
-            // Pipeline has shut down. In this case, just make a new ScriptThread.
-            return None;
+            // The creator is gone (Back to a page that another one made). The new page has
+            // the origin that asked for it, so it belongs to the event loop of that site.
+            let LoadOrigin::Script(ref initiator) = load_data.load_origin else {
+                return None;
+            };
+            let origin = ServoUrl::parse(&initiator.immutable().ascii_serialization()).ok()?;
+            return self
+                .get_event_loop(&registered_domain_name(&origin)?, &webview_id)
+                .ok()?
+                .upgrade();
         }
 
-        let Some(registered_domain_name) = registered_domain_name else {
-            return None;
-        };
-
-        self.get_event_loop(registered_domain_name, &webview_id)
+        self.get_event_loop(registered_domain.as_ref()?, &webview_id)
             .ok()?
             .upgrade()
     }
@@ -1157,7 +1154,6 @@ where
     fn get_or_create_event_loop_for_new_pipeline(
         &mut self,
         webview_id: WebViewId,
-        parent_pipeline_id: Option<PipelineId>,
         load_data: &LoadData,
         is_private: bool,
     ) -> Result<Rc<EventLoop>, SendError> {
@@ -1173,7 +1169,6 @@ where
         if let Some(event_loop) = self.get_event_loop_for_new_pipeline(
             load_data,
             webview_id,
-            parent_pipeline_id,
             &registered_domain_name,
         ) {
             return Ok(event_loop);
@@ -1220,7 +1215,6 @@ where
 
         let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
             webview_id,
-            parent_pipeline_id,
             &load_data,
             is_private,
         ) {
@@ -5787,12 +5781,24 @@ where
                 let parent_loop = parent_pipeline.event_loop.clone();
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
+                // Only the `srcdoc` attribute in the parent's page makes an `about:srcdoc` page.
+                let never_asked_for = load_data.url.scheme() == "javascript" ||
+                    (load_data.url.as_str() == "about:srcdoc" &&
+                        load_data.js_eval_result.is_none());
                 let what = route_frame_load(
                     source.event_loop.id() == parent_loop.id(),
                     self.get_activity(source_id),
-                    load_data.url.scheme() == "javascript",
+                    never_asked_for,
                 );
                 if what == FrameLoad::Drop {
+                    // The page started to delay its parent's `load` event when it asked.
+                    if never_asked_for {
+                        self.send_message_to_pipeline(
+                            source_id,
+                            ScriptThreadMessage::StopDelayingLoadEventsMode(source_id),
+                            "Dropped a load of a closed page",
+                        );
+                    }
                     return None;
                 }
                 // A frame of another event loop asks for itself. The parent's event loop only

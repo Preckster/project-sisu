@@ -72,7 +72,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{Destination, Referrer, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -4658,14 +4658,26 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if url_str == "about:srcdoc" {
+        // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
+        // again. A navigation by `location`, a link or a form is fetched: a network error.
+        let is_srcdoc = url_str == "about:srcdoc";
+        if is_srcdoc &&
+            incomplete.parent_info.is_some() &&
+            (incomplete.load_data.destination == Destination::IFrame ||
+                incomplete.load_data.reload_navigation)
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        let source_origin = origin_from_snapshot();
+        // The error page for `about:srcdoc` has an origin of its own.
+        let source_origin = if is_srcdoc {
+            None
+        } else {
+            origin_from_snapshot()
+        };
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
