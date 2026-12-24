@@ -1916,6 +1916,7 @@ impl GlobalScope {
         match self.resource_threads().add_sliced_blob_url_entry(
             *parent_file_id,
             *rel_pos,
+            blob_info.blob_impl.type_string(),
             self.origin().immutable().clone(),
             self.time_profiler_chan().clone(),
         ) {

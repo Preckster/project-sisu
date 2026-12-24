@@ -1413,7 +1413,7 @@ impl ParserContext {
         cx: &mut JSContext,
         meta_result: Result<FetchMetadata, NetworkError>,
     ) {
-        let (metadata, mut error) = match meta_result {
+        let (mut metadata, mut error) = match meta_result {
             Ok(meta) => (Some(meta.into()), None),
             Err(error) => (
                 // Check variant without moving
@@ -1436,6 +1436,16 @@ impl ParserContext {
                 Some(error),
             ),
         };
+        // A blob without a type answers with an empty `Content-Type`. As a document it stays plain
+        // text, as in Chromium: sniffing it could run what a page meant to be data as HTML in the
+        // page's own origin. Browsers differ here (whatwg/html issue 10827). It is said in the
+        // metadata, from which both the document and its parser take the type.
+        if self.url.scheme() == "blob" &&
+            let Some(metadata) = metadata.as_mut() &&
+            metadata.content_type.is_none()
+        {
+            metadata.set_content_type(Some(&mime::TEXT_PLAIN));
+        }
         let content_type: Option<Mime> = metadata
             .clone()
             .and_then(|meta| meta.content_type)

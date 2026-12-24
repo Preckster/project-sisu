@@ -705,12 +705,13 @@ impl ResourceThreads {
         &self,
         parent: Uuid,
         rel_pos: RelativePos,
+        type_string: String,
         origin: ImmutableOrigin,
         time_profiler: ProfilerChan,
     ) -> Option<Uuid> {
         let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
-            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, sender, origin),
+            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, type_string, sender, origin),
         ));
         receiver.recv().ok()?.ok()
     }

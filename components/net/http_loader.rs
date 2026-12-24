@@ -75,10 +75,7 @@ use servo_config::pref;
 use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
-use tokio::sync::mpsc::{
-    Receiver as TokioReceiver, Sender as TokioSender, UnboundedReceiver, UnboundedSender, channel,
-    unbounded_channel,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
@@ -514,7 +511,7 @@ enum BodyChunk {
 enum BodyStream {
     /// A receiver for [`streamed_body`], for streaming the request over the network,
     /// and whether all of the body was put into it.
-    Chunked(TokioReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
+    Chunked(UnboundedReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A body whose bytes are buffered
     /// and sent in one chunk over the network.
     Buffered(UnboundedReceiver<BodyChunk>),
@@ -523,9 +520,9 @@ enum BodyStream {
 /// The sink side of the body passed to hyper,
 /// used to enqueue chunks.
 enum BodySink {
-    /// A Tokio sender used to feed chunks to the network stream,
+    /// A Tokio sender used to put chunks into the network stream,
     /// and the flag that says that the body is whole.
-    Chunked(TokioSender<Frame<Bytes>>, StdArc<AtomicBool>),
+    Chunked(UnboundedSender<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A Crossbeam sender used to send chunks to the fetch worker,
     /// where they will be buffered
     /// in order to ensure they are not streamed them over the network.
@@ -535,13 +532,11 @@ enum BodySink {
 impl BodySink {
     fn transmit_bytes(&self, bytes: GenericSharedMemory) {
         match self {
+            // Put in here and now, so that the chunks keep the order in which they came:
+            // tasks that each send one chunk can overtake each other. The queue has no
+            // limit, as the next chunk is asked for without waiting for this one to go out.
             BodySink::Chunked(sender, _) => {
-                let sender = sender.clone();
-                spawn_task(async move {
-                    let _ = sender
-                        .send(Frame::data(Bytes::copy_from_slice(&bytes)))
-                        .await;
-                });
+                let _ = sender.send(Frame::data(Bytes::copy_from_slice(&bytes)));
             },
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Chunk(bytes));
@@ -566,7 +561,7 @@ impl BodySink {
 /// one. A body that ends in any other way, or whose fetch is cancelled first, ends in an error:
 /// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
 fn streamed_body(
-    receiver: TokioReceiver<Frame<Bytes>>,
+    receiver: UnboundedReceiver<Frame<Bytes>>,
     whole: StdArc<AtomicBool>,
     cancelled: OwnedNotified,
     broken_off: StdArc<AtomicBool>,
@@ -663,7 +658,7 @@ async fn obtain_response(
             // TODO: this should not be set for HTTP/2(currently not supported?).
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
 
-            let (sender, receiver) = channel(1);
+            let (sender, receiver) = unbounded_channel();
             let whole = StdArc::new(AtomicBool::new(false));
             (
                 BodySink::Chunked(sender, whole.clone()),
