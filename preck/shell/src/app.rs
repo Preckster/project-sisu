@@ -613,6 +613,8 @@ struct Parked {
     notice: PageNotice,
     notice_shown: Option<(String, u64)>,
     load: Load,
+    /// The count of finished loads of the page when the load began.
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     panel_closed_by_page: bool,
     held: Held,
@@ -664,6 +666,7 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
+    load_began_at: u64,
     load_phase: f32,
     loaded_at: Option<Instant>,
     less_motion: bool,

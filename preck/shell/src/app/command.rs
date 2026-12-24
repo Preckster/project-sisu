@@ -222,6 +222,7 @@ impl App {
             new_tab_page: tab.content == Content::Start(StartPage::NewTab),
             failed: self.ours().is_some(),
             focus: state.focus,
+            ..check_stop::Facts::default()
         }
     }
 }

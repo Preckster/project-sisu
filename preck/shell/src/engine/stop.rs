@@ -17,12 +17,20 @@ impl Engine {
     pub fn stop(&self) {
         let view = self.view();
         view.webview.stop();
-        view.shared.escape.set(None);
+        self.forget_escape();
         // A load that was asked for over a page for a failure put that reading away. No new
         // document came, so the page for a failure is still the one on screen.
         if let Some(failure) = view.shared.replaced_failure.borrow_mut().take() {
             *view.shared.failure.borrow_mut() = Some(failure);
         }
+    }
+
+    /// A press of Escape was for the load that there was when it was made. Called for every new
+    /// load, so that a page that answers late does not stop it.
+    pub(super) fn forget_escape(&self) {
+        let shared = &self.view().shared;
+        shared.escape.set(None);
+        shared.escape_unused.set(false);
     }
 
     /// The address of the page that the shown tab waits for, if it waits for one.

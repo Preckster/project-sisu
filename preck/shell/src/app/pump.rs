@@ -129,20 +129,22 @@ impl App {
         if self.engine.as_ref().is_some_and(Engine::take_unused_escape) && self.can_stop() {
             let _ = self.stop_load();
         }
-        // The load, for the moving line and the two things said of it (NG1 to NG3): only a page
-        // of the web that the engine drew has one; a page of ours for a failure is read as a page.
+        // The load, for the moving line and the two things said of it (NG1 to NG3).
         let loading = self.engine.as_ref().is_some_and(Engine::is_loading);
         let pending = self.engine.as_ref().and_then(Engine::pending_url).is_some();
         let tab = self.tabs.active();
-        let shows_a_page = tab.content == Content::Web &&
-            (pending ||
-                tab.page
-                    .url
-                    .as_deref()
-                    .is_some_and(|url| url != "about:blank")) &&
-            self.ours().is_none();
+        let shows_a_page = loading::shows_a_page(
+            tab.content == Content::Web,
+            pending,
+            tab.page.url.as_deref(),
+            self.ours().is_some(),
+        );
+        let loads = tab.page.loads;
         let before = self.load;
-        self.load = before.next(loading, shows_a_page);
+        self.load = before.next(loading, shows_a_page, loads > self.load_began_at);
+        if before != Load::Loading && self.load == Load::Loading {
+            self.load_began_at = loads;
+        }
         if before == Load::Loading && self.load == Load::Loaded {
             self.loaded_at = Some(Instant::now());
         }

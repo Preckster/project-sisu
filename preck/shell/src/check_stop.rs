@@ -19,7 +19,10 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use crate::check::Action;
 use crate::commands::{Command, Key, Shortcut};
@@ -34,6 +37,13 @@ pub const PICTURE_TITLE: &str = "waits for a picture";
 pub const KEEPER_TITLE: &str = "keeps Escape";
 pub const KEEPER_GOT_IT: &str = "kept Escape";
 
+/// The title of the page that is busy in a script when it is given Escape, once it is busy, and
+/// once it has had the key.
+pub const BUSY_TITLE: &str = "busy";
+pub const BUSY_GOT_IT: &str = "saw Escape";
+/// How long that page stays busy, in milliseconds: long enough for a new address to be typed.
+const BUSY_MILLIS: u64 = 4000;
+
 /// How many times the window is drawn before a page that keeps Escape is taken to be loading
 /// still.
 pub const QUIET_REDRAWS: u64 = 90;
@@ -45,6 +55,12 @@ pub struct Server {
     pub never: String,
     pub picture: String,
     pub keeper: String,
+    pub busy: String,
+    /// Answered, after a moment, with no content: no page comes of it.
+    pub empty: String,
+    /// The first answer is not HTTP, so the engine shows a page for a failure; it is never
+    /// answered after that.
+    pub flaky: String,
     /// Nothing listens here, so the engine shows a page for a failure.
     pub refused: String,
 }
@@ -59,8 +75,10 @@ pub fn serve() -> std::io::Result<Server> {
         .local_addr()?
         .port();
     thread::spawn(move || {
+        let flaky_asked = Arc::new(AtomicBool::new(false));
         for stream in listener.incoming().flatten() {
-            thread::spawn(move || answer(stream));
+            let flaky_asked = flaky_asked.clone();
+            thread::spawn(move || answer(stream, &flaky_asked));
         }
     });
     Ok(Server {
@@ -68,11 +86,14 @@ pub fn serve() -> std::io::Result<Server> {
         never: format!("{base}/never"),
         picture: format!("{base}/picture"),
         keeper: format!("{base}/keeper"),
+        busy: format!("{base}/busy"),
+        empty: format!("{base}/empty"),
+        flaky: format!("{base}/flaky"),
         refused: format!("http://127.0.0.1:{closed}/"),
     })
 }
 
-fn answer(mut stream: TcpStream) {
+fn answer(mut stream: TcpStream, flaky_asked: &AtomicBool) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
@@ -88,8 +109,24 @@ fn answer(mut stream: TcpStream) {
         }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+    if path == "/empty" {
+        thread::sleep(Duration::from_secs(1));
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    if path == "/flaky" && !flaky_asked.swap(true, Ordering::SeqCst) {
+        let _ = stream.write_all(b"this is not HTTP\r\n\r\n");
+        return;
+    }
     let body = match path {
         "/plain" => format!("<!doctype html><title>{PLAIN_TITLE}</title><p>A plain page."),
+        "/busy" => format!(
+            "<!doctype html><title>not busy yet</title><p>A page that gets busy.\
+             <img src=\"/never-picture\" alt=\"\"><script>addEventListener('keydown', e => {{ \
+             if (e.key === 'Escape') document.title = '{BUSY_GOT_IT}'; }}); \
+             setTimeout(() => {{ document.title = '{BUSY_TITLE}'; \
+             const end = Date.now() + {BUSY_MILLIS}; while (Date.now() < end) {{}} }}, 500)</script>"
+        ),
         "/picture" => format!(
             "<!doctype html><title>{PICTURE_TITLE}</title><p>A page whose picture does not \
              come.<img src=\"/never-picture\" alt=\"\">"
@@ -131,6 +168,19 @@ pub struct Facts {
     /// A page of the window's own for a failure stands in the place of the engine's page.
     pub failed: bool,
     pub focus: Focus,
+    /// A load has been seen since the step was asked for, and "Page loaded" after it.
+    pub was_loading: bool,
+    pub said_loaded: bool,
+}
+
+impl Facts {
+    /// Carries on what was seen since the step was asked for.
+    pub(crate) fn note_since(&mut self, before: &Facts) {
+        let loading = self.button == words::LOAD_STOP;
+        self.was_loading = before.was_loading || loading;
+        self.said_loaded = before.said_loaded ||
+            (self.was_loading && self.status.as_deref() == Some(words::LOAD_DONE));
+    }
 }
 
 /// What a step must find.
@@ -157,10 +207,22 @@ pub enum Expect {
     StoppedOnButton(&'static str),
     /// The keyboard is on the page.
     OnPage,
-    /// The page for a failure is shown and nothing loads; the field has its address.
+    /// The page for a failure of the address where nothing listens is shown and nothing loads;
+    /// the field has its address.
     Failed,
-    /// The load was stopped over the page for a failure, which is shown again.
+    /// The load was stopped over that page, which is shown again.
     StoppedOnFailed,
+    /// The same page for the address that fails once.
+    FailedOnce,
+    /// That address is asked for again from its page for a failure: the button is "Stop".
+    TryingAgain,
+    /// The second try was stopped, and the page for a failure is shown.
+    StoppedOnFailedOnce,
+    /// A load began and ended with no page: "Page loaded" was not said of it.
+    NoPage,
+    /// The address that is never answered still loads over the busy page, which has had its
+    /// Escape, after [`QUIET_REDRAWS`] redraws.
+    StillWaiting,
     /// The page had Escape, and after [`QUIET_REDRAWS`] redraws it is still loading.
     Kept,
 }
@@ -229,6 +291,11 @@ pub fn plan(server: &Server) -> Vec<Step> {
                 "Stop by pointer: the page stays and its address is back",
             )
         },
+        step(
+            typed(&server.empty),
+            Expect::NoPage,
+            "an answer with no content ends the load, and no page is said to have loaded",
+        ),
         waiting("it loads again"),
         step(
             Action::Key(Shortcut {
@@ -272,6 +339,24 @@ pub fn plan(server: &Server) -> Vec<Step> {
             Expect::Stopped(PLAIN_TITLE),
             "Escape on a page that leaves it alone stops the load",
         ),
+        // The keyboard stays on the page through these: typing an address does not move it.
+        step(
+            typed(&server.busy),
+            Expect::Loading(BUSY_TITLE),
+            "a page waits for its picture and gets busy",
+        ),
+        step(
+            Action::PageEscape,
+            Expect::Loading(BUSY_TITLE),
+            "the busy page is given Escape and does not answer yet",
+        ),
+        waiting("another address is typed before it answers"),
+        Step {
+            ask: None,
+            expect: Expect::StillWaiting,
+            said: "the late answer does not stop the new load",
+            shot: None,
+        },
         step(
             typed(&server.keeper),
             Expect::Loading(KEEPER_TITLE),
@@ -311,6 +396,21 @@ pub fn plan(server: &Server) -> Vec<Step> {
             Expect::StoppedOnFailed,
             "Stop brings the page for a failure back",
         ),
+        step(
+            typed(&server.flaky),
+            Expect::FailedOnce,
+            "an address that fails once gives the page for a failure",
+        ),
+        step(
+            pointer(),
+            Expect::TryingAgain,
+            "Reload over it: the button is Stop",
+        ),
+        step(
+            pointer(),
+            Expect::StoppedOnFailedOnce,
+            "Stop ends the second try, and the page for a failure stays",
+        ),
     ]);
     steps
 }
@@ -325,6 +425,7 @@ pub fn holds(step: &Step, server: &Server, facts: &Facts, waited: u64) -> bool {
     let address = |title: &str| match title {
         PICTURE_TITLE => &server.picture,
         KEEPER_TITLE | KEEPER_GOT_IT => &server.keeper,
+        BUSY_TITLE | BUSY_GOT_IT => &server.busy,
         _ => &server.plain,
     };
     let on = |title: &str| titled(title) && facts.field == *address(title);
@@ -350,6 +451,23 @@ pub fn holds(step: &Step, server: &Server, facts: &Facts, waited: u64) -> bool {
         Expect::OnPage => loading && facts.focus == Focus::Page,
         Expect::Failed => !loading && facts.failed && facts.field == server.refused,
         Expect::StoppedOnFailed => stopped && facts.failed && facts.field == server.refused,
+        Expect::FailedOnce => !loading && facts.failed && facts.field == server.flaky,
+        Expect::TryingAgain => {
+            loading &&
+                facts.field == server.flaky &&
+                facts
+                    .status
+                    .as_deref()
+                    .is_some_and(|said| said.starts_with("Loading 127.0.0.1"))
+        },
+        Expect::StoppedOnFailedOnce => stopped && facts.failed && facts.field == server.flaky,
+        Expect::NoPage => facts.was_loading && !loading && !facts.said_loaded,
+        Expect::StillWaiting => {
+            loading &&
+                facts.field == server.never &&
+                titled(BUSY_GOT_IT) &&
+                waited >= QUIET_REDRAWS
+        },
         Expect::Kept => loading && titled(KEEPER_GOT_IT) && waited >= QUIET_REDRAWS,
     }
 }
@@ -364,6 +482,9 @@ mod tests {
             never: "never".to_owned(),
             picture: "picture".to_owned(),
             keeper: "keeper".to_owned(),
+            busy: "busy".to_owned(),
+            empty: "empty".to_owned(),
+            flaky: "flaky".to_owned(),
             refused: "refused".to_owned(),
         }
     }
@@ -388,6 +509,7 @@ mod tests {
             new_tab_page: false,
             failed: false,
             focus: Focus::Page,
+            ..Facts::default()
         };
         assert!(found(Expect::Stopped(PLAIN_TITLE), &stopped, 0));
         for wrong in [

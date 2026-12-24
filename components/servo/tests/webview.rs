@@ -28,8 +28,9 @@ use net::test_util::{Server, make_body, make_server, replace_host_table};
 use servo::JSValue::Boolean;
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
-    CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputMethodType, JSValue,
-    LoadStatus, MouseButton, MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, PrefValue,
+    CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputEventResult,
+    InputMethodType, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PrefValue,
     RenderingContext, Scroll, SimpleDialog, Theme, TraversalId, WebView, WebViewBuilder,
     WebViewDelegate, WebViewPoint, WebViewVector,
 };
@@ -2102,6 +2103,107 @@ fn test_stop_ends_a_pending_traversal() {
         ("/c".into(), 2.0)
     );
     server.close();
+}
+
+/// A frame of another origin is out of the page's reach, and stops as well.
+#[test]
+fn test_stop_ends_the_load_of_a_frame_of_another_origin() {
+    let servo_test = ServoTest::new();
+    let page = HeldServer::new();
+    let other = HeldServer::new();
+    let webview = web_view_loading(&servo_test, page.url("/a"));
+    page.wait_for_requests(&servo_test, "/a", 1);
+    page.answer(
+        "/a",
+        &format!(
+            "<!DOCTYPE html><iframe src='{}'></iframe>",
+            other.url("/frame")
+        ),
+    );
+    other.wait_for_requests(&servo_test, "/frame", 1);
+    other.answer(
+        "/frame",
+        "<!DOCTYPE html><body><script>onload = () => fetch('/loaded')</script>\
+         <img src='/picture'>",
+    );
+    other.wait_for_requests(&servo_test, "/picture", 1);
+
+    webview.stop();
+    spin_a_while(&servo_test);
+    other.answer("/picture", "not a picture");
+    spin_a_while(&servo_test);
+    assert_eq!(other.requests_for("/loaded"), 0);
+}
+
+/// Presses Escape and answers what the page did with it, after `events_before` other events.
+fn press_escape(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    delegate: &Rc<WebViewDelegateImpl>,
+    events_before: usize,
+) -> InputEventResult {
+    webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+        KeyState::Down,
+        Key::Named(NamedKey::Escape),
+    )));
+    spin_for(servo_test, "the answer to Escape", || {
+        delegate.input_events_handled.get() > events_before
+    });
+    delegate
+        .input_event_result
+        .borrow()
+        .expect("An event was handled")
+}
+
+/// An Escape that closes a dialog is used, so the window does not stop the load with it.
+#[test]
+fn test_escape_is_consumed_when_it_closes_a_dialog() {
+    let servo_test = ServoTest::new();
+    for (script, used) in [
+        ("document.querySelector('dialog').showModal()", true),
+        ("", false),
+    ] {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .url(Url::parse("data:text/html,<dialog>a dialog</dialog>").unwrap())
+            .build();
+        show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+        run_script(&servo_test, &webview, script);
+
+        let result = press_escape(&servo_test, &webview, &delegate, 0);
+        assert_eq!(
+            result.contains(InputEventResult::Consumed),
+            used,
+            "{script:?}"
+        );
+        assert!(!result.contains(InputEventResult::DefaultPrevented));
+    }
+}
+
+#[test]
+fn test_escape_is_consumed_when_it_leaves_fullscreen() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse("data:text/html,<button onclick='this.requestFullscreen()'>click</button>")
+                .unwrap(),
+        )
+        .build();
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    click_at_point(&webview, Point2D::new(10., 10.), MouseButton::Primary);
+    // The click is three events: all are answered before Escape is pressed.
+    spin_for(&servo_test, "fullscreen", || {
+        delegate.fullscreen.get() && delegate.input_events_handled.get() == 3
+    });
+
+    let result = press_escape(&servo_test, &webview, &delegate, 3);
+    assert!(result.contains(InputEventResult::Consumed));
+    spin_for(&servo_test, "the end of fullscreen", || {
+        !delegate.fullscreen.get()
+    });
 }
 
 #[test]

@@ -71,6 +71,7 @@ impl App {
             notice_shown: None,
             report_text: text_editor::Content::new(),
             load: Load::default(),
+            load_began_at: 0,
             load_phase: 0.0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),

@@ -6638,6 +6638,22 @@ where
         ) {
             self.stopping.insert(pipeline_id);
         }
+
+        // A page does not reach a frame of another origin, so each frame is told as well.
+        let frames: Vec<PipelineId> = self
+            .fully_active_browsing_contexts_iter(webview_id)
+            .map(|context| context.pipeline_id)
+            .filter(|frame| *frame != pipeline_id)
+            .collect();
+        for frame in frames {
+            if self.send_message_to_pipeline(
+                frame,
+                ScriptThreadMessage::Stop(frame),
+                "Got stop event for a frame after closure",
+            ) {
+                self.stopping.insert(frame);
+            }
+        }
     }
 
     /// Tells the embedder of each `WebView` whose pending top-level page changed.

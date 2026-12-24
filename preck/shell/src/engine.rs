@@ -1416,12 +1416,14 @@ impl Engine {
             *self.view().shared.replaced_failure.borrow_mut() = replaced;
         }
         self.leave_crash();
+        self.forget_escape();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
             self.leave_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_back(1);
         }
     }
@@ -1429,12 +1431,14 @@ impl Engine {
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
             self.leave_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
         self.leave_crash();
+        self.forget_escape();
         self.view().webview.reload();
     }
 

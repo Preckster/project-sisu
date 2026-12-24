@@ -22,7 +22,8 @@ impl Script {
     }
 
     /// Tells the script what the window says of the load. Call it before [`Script::poll`].
-    pub fn see_stop(&mut self, facts: check_stop::Facts) {
+    pub fn see_stop(&mut self, mut facts: check_stop::Facts) {
+        facts.note_since(&self.stop_facts);
         self.stop_facts = facts;
     }
 
@@ -55,6 +56,8 @@ impl Script {
                 step,
                 asked_at: Some(redraws),
             };
+            self.stop_facts.was_loading = false;
+            self.stop_facts.said_loaded = false;
             return current.ask.clone();
         };
         let waited = redraws.saturating_sub(since);
