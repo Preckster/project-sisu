@@ -27,7 +27,7 @@ use crate::repaint::repainted;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, ServerField, Stop};
-use crate::settings::place;
+use crate::settings::{place, proxy};
 use crate::sidebar::{Entry, Sidebar};
 use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view, tap};
@@ -515,7 +515,7 @@ fn row_of<'a, M: Clone + 'static>(
         at
     });
     if cards::stacked(&items[range.clone()]) {
-        let under: Vec<Element<'a, M>> = range
+        let mut under: Vec<Element<'a, M>> = range
             .filter_map(|at| {
                 let widget = widgets[at].take()?;
                 Some(
@@ -530,6 +530,20 @@ fn row_of<'a, M: Clone + 'static>(
                 )
             })
             .collect();
+        // The list of the proxy's kinds says only its value, and no name stands at its left
+        // here: the setting's name and the list's label stand above it (rule EG6).
+        if items[head].stop == Some(Stop::Thing(proxy::SERVER)) {
+            let name = text(items[head].name.clone())
+                .size(look::TEXT)
+                .font(fonts::BOLD);
+            under.splice(
+                0..0,
+                [
+                    Element::from(name),
+                    said(paint, words::SERVER_KIND.to_owned()),
+                ],
+            );
+        }
         return column(under).spacing(look::GAP).width(Fill).into();
     }
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);
