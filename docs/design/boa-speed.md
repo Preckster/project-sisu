@@ -84,7 +84,19 @@ So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the 
 | Free lists for each thread, 60 lines of Rust in front of the system's heap | 2,884 (2,742 to 2,955) | **1.28** |
 | mimalloc (C, only to compare) | 2,692 (2,589 to 2,755) | 1.38 |
 
-Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. How much of the gain is left if only Boa's own objects and strings have lists is being measured. The file is `allocator-windows.tsv`.
+Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. The file is `allocator-windows.tsv`.
+
+**Who asks for the blocks.** Counted on 24 December 2026 in the profiles of a first visit to all 99 sites (the fork with `plain-define`): 210 million blocks, a `realloc` counted as one.
+
+| Asked for by | Of all blocks | Mean of the sites |
+| --- | ---: | ---: |
+| The list of the arguments of a call to a built-in function | 19.8% | 12.8% |
+| The collector, for objects and all else that it owns | 11.5% | 10.0% |
+| Texts | 4.1% | 4.3% |
+| All else: lists of properties and elements, the syntax tree, the compiler, scopes | 64.6% | 72.9% |
+
+- **Free lists only for the collector and the texts would reach 16% of the blocks**, so they cannot be expected to keep most of the gain on real pages.
+- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is being counted.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
@@ -639,6 +651,24 @@ Position 171 takes 1.3% more with `lean-calls` than without; why was not looked 
 
 Instructions of a first visit, all 99 sites, one counted run with the settings of the release: 358,955 million before (`preck-0.22` with `plain-get` and `plain-add`) and 348,046 million after, **3.0% fewer**. The mean of the sites is 3.7%, from 0.6% to 15.2%; no site takes more. Test262 gives the same but for one test of `Atomics.notify` that fails now and then. The file is `step5-copies-counted.tsv`.
 
+### New properties, `push`, and reads and writes with a computed key
+
+Two topics of the fork, both in review on 24 December 2026. The second stands on the first:
+
+- **`plain-define`:** a new property of an object literal or of a class goes into the object at once, when nothing can refuse it. `push` and `unshift` put all values in together. Before, each such property was first described and then checked against that description.
+- **`borrowed-keys`:** `o[k]`, `o[k] = v` and a read of `o.name` that the inline cache answers use the object and the key where they are. Before, each was counted up and down again two to four times: about 80 of the 144 instructions of a read with a computed key.
+
+Instructions of a first visit, all 99 sites, one counted run each, with the settings of the release:
+
+| Topic | Before, millions | After, millions | Sum | Mean of the sites | Best and worst site |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `plain-define` | 350,549 | 346,454 | 1.17% fewer | 1.14% | 14.2% fewer, 1.6% more |
+| `borrowed-keys` | 346,823 | 337,436 | 2.71% fewer | 1.66% | 11.1% fewer, 0.4% more |
+
+- **The expectation was 1.5% and 4%**, so both brought less than expected.
+- **Position 076 takes 1.6% more with `plain-define`:** the compiler no longer puts three small functions into the one that calls them, and that site writes 4.4 million elements. With `borrowed-keys` it takes 5.9% fewer than with `plain-define` alone.
+- Test262 gives the same but for the test of `Atomics.notify` that fails now and then. The files are `step5-define-counted.tsv` and `step5-borrowed-counted.tsv`.
+
 ### A step back that the counts did not show: the stack of a worker
 
 The fork's topic `stack-depth` lets the parser go deep without a crash. For that it looks at the stack that is left before it parses a text, compiles a function late or drops a syntax tree, and asks for 2 MiB in a release build. A thread that has only 2 MiB can never give that, so each time a piece of 8 MiB is mapped and unmapped.
@@ -722,6 +752,7 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
   | 2 | 1.08 (1.00 to 1.19) | 0.95 (0.93 to 1.09) | 0.96 (0.92 to 1.11) |
 
   The rule was set before: with 8 cores shorter by more than the runs differ, and with 2 cores not longer. The runs without it took 51 to 84 s with 8 cores, so 5% is far inside that, and with 2 cores the first paint is later. It is no better with only scripts from 50,000 bytes on. The run began with 24 sites; position 009 gave no times and is left out. The pages do not have the elements of the real ones, the machine did other work, and two runs without it were not compared with each other. Not tried: only `async` and `defer` scripts. The branch `topic/check-elsewhere` of the fork keeps it (fork pull request 101), but only the half of the engine. The other half, in the browser, is not in the repository. It had a fault when a page is stopped (`window.stop()`, `document.open()`) while a script is checked: the task that ends the check must be cancelled with the load, or it takes a script from an empty list. The mend, with the task on the networking task source, was written and never tested. The files are `check-elsewhere-clock.tsv` and `clock.py`.
+- **`fewer-passes`: 0.4% fewer instructions.** The search for a direct `eval` takes what blocks, loops and arrow functions know already, and private names are looked for only if one was read. Counted on all 99 sites on top of `plain-define`: 0.37% in the sum and 0.47% in the mean. The limit, set before, was a mean of 0.5%. The branch `topic/fewer-passes` of the fork keeps it; its tests and Test262 are clean.
 - **A shorter `realloc` in jemalloc: 1.2% fewer instructions on the 99 sites, dropped.** jemalloc's own takes 530 instructions for a small block, and vectors that grow call it 19 million times; a new block, a copy and a free take about 130. But the published browser does not have jemalloc (section 1), so nobody would have gained by it.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 

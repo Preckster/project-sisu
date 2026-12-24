@@ -32,6 +32,8 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | `distance-20261224-counted.tsv` | The instructions of a first visit with the same three builds, one run |
 | `check-elsewhere-clock.tsv`, `clock.py` | The check of the syntax on another thread, in milliseconds on the clock, and the program that adds the file up. `config`: `off` is without it, `on` with it, `on-50k` with it for scripts from 50,000 bytes. The program that loaded the pages needs the recording and is not here |
 | `step5-copies-counted.tsv` | `less-copying`: the instructions of a first visit to all 99 sites. `base` is before it, `copies` has it |
+| `step5-define-counted.tsv` | `plain-define`, counted in the same way: `dev` is before it, `define` has it, `defpass` has `fewer-passes` as well |
+| `step5-borrowed-counted.tsv` | `borrowed-keys`, counted in the same way: `define` is before it, `borrowed` has it |
 | `allocator-times.tsv`, `allocator-counted.tsv` | The same program with jemalloc (`jemalloc`) and with the C library's allocator (`system`): all 99 sites, three runs in turns, and the instructions of nine sites |
 | `allocator-peaks.tsv` | The peak of memory of each run of `allocator-times.tsv`: allocator, site, exit code, KiB |
 | `allocator-windows.tsv` | Eleven public packages and a loop on Windows with four allocators, nine runs in turns: `system`, `segment` (the newer heap of Windows), `front` (free lists for each thread in Rust), `mimalloc` |
