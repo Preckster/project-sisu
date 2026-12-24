@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
-use hyper::{Method, Request as HyperRequest, Response as HyperResponse};
+use hyper::{Method, Request as HyperRequest, Response as HyperResponse, StatusCode};
 use net::test_util::make_server;
 use servo::{JSValue, WebViewBuilder};
 
@@ -56,8 +56,19 @@ fn test_beacon_to_another_origin_follows_the_cors_protocol() {
                 HeaderValue::from_static("content-type"),
             );
         };
-    let (page_server, page_url) = make_server(handler.clone());
-    let (other_server, other_url) = make_server(handler);
+    let (other_server, other_url) = make_server(handler.clone());
+    // The page's own server also sends some beacons on to the other one.
+    let other = other_url.url().as_str().to_owned();
+    let (page_server, page_url) = make_server(move |request, response| {
+        if let Some(end) = request.uri().path().strip_prefix("/beacon/redirect-") {
+            let location = format!("{other}beacon/redirected-{end}");
+            *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+            response
+                .headers_mut()
+                .insert(header::LOCATION, location.parse().unwrap());
+        }
+        handler(request, response);
+    });
 
     let delegate = Rc::new(WebViewDelegateImpl::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -83,6 +94,8 @@ fn test_beacon_to_another_origin_follows_the_cors_protocol() {
             [other + "beacon/untyped", new ArrayBuffer(1)],
             [other + "beacon/empty", null],
             ["/beacon/same-origin", blob("application/json")],
+            ["/beacon/redirect-refused", blob("application/json")],
+            ["/beacon/redirect-allowed", blob("application/json")],
         ].every(([url, body]) => navigator.sendBeacon(url, body))
     "#
     .replace("OTHER", other_url.url().as_str());
@@ -93,9 +106,14 @@ fn test_beacon_to_another_origin_follows_the_cors_protocol() {
         "OPTIONS /beacon/json-refused",
         "OPTIONS /beacon/long-refused",
         "OPTIONS /beacon/octets-allowed",
+        "OPTIONS /beacon/redirected-allowed",
+        "OPTIONS /beacon/redirected-refused",
         "POST /beacon/empty",
         "POST /beacon/multipart",
         "POST /beacon/octets-allowed",
+        "POST /beacon/redirect-allowed",
+        "POST /beacon/redirect-refused",
+        "POST /beacon/redirected-allowed",
         "POST /beacon/same-origin",
         "POST /beacon/text",
         "POST /beacon/untyped",
