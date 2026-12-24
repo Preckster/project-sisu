@@ -193,14 +193,11 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
-<<<<<<< HEAD
     /// Scroll a page, open and close a tab and the menu, and print how smooth it was
     /// (`smooth.rs`).
     pub check_smooth: bool,
-=======
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
->>>>>>> origin/dev
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
 }
