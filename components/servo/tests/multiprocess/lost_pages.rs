@@ -7,7 +7,7 @@
 //! What a lost content process takes with it (issue #1241): a frame, a page of the history, or
 //! the page of a tab with what it added to the history.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -36,6 +36,8 @@ tests![
     test_history_pages_stay_when_the_page_of_a_tab_is_lost,
     test_back_and_forward_load_the_pushed_entries_of_a_lost_page_again,
     test_stop_leaves_the_crash_page,
+    test_an_address_just_after_a_crash_keeps_the_pushed_entries_apart,
+    test_reload_just_after_a_crash_keeps_the_pushed_entries_apart,
     test_back_just_after_a_crash_is_not_undone_by_the_crash_page,
     test_a_frame_whose_load_from_history_is_lost_keeps_the_crash_page_in_that_entry,
     test_a_tab_sent_to_about_srcdoc_shows_an_error,
@@ -55,6 +57,8 @@ struct Delegate {
     crashes: Cell<u32>,
     stop_on_crash: Cell<bool>,
     back_on_crash: Cell<bool>,
+    reload_on_crash: Cell<bool>,
+    load_on_crash: RefCell<Option<Url>>,
 }
 
 impl WebViewDelegate for Delegate {
@@ -65,6 +69,12 @@ impl WebViewDelegate for Delegate {
         }
         if self.back_on_crash.get() {
             webview.go_back(1);
+        }
+        if self.reload_on_crash.get() {
+            webview.reload();
+        }
+        if let Some(url) = self.load_on_crash.take() {
+            webview.load(url);
         }
     }
 }
@@ -322,6 +332,41 @@ fn test_stop_leaves_the_crash_page() {
     tab.lose(&started);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows_the_crash_page();
+}
+
+/// A tab at `/pushed`, an entry that `/first` added itself, and its content process.
+fn pushed_tab() -> (Tab, Vec<u32>) {
+    let tab = Tab::open();
+    let started = content_processes(&tab.list);
+    tab.run("history.pushState(null, '', '/pushed'); null");
+    let pushed = tab.url("localhost", "/pushed");
+    tab.until("the pushed entry", || {
+        tab.webview.url().as_ref() == Some(&pushed)
+    });
+    (tab, started)
+}
+
+fn test_an_address_just_after_a_crash_keeps_the_pushed_entries_apart() {
+    let (tab, started) = pushed_tab();
+    *tab.delegate.load_on_crash.borrow_mut() = Some(tab.url("localhost", "/other"));
+
+    tab.lose(&started);
+    tab.shows("/other");
+    tab.webview.go_back(1);
+    tab.shows("/pushed");
+    tab.webview.go_back(1);
+    tab.shows("/first");
+}
+
+fn test_reload_just_after_a_crash_keeps_the_pushed_entries_apart() {
+    let (tab, started) = pushed_tab();
+    tab.delegate.reload_on_crash.set(true);
+
+    tab.lose(&started);
+    tab.until("the crash", || tab.delegate.crashes.get() == 1);
+    tab.shows("/pushed");
+    tab.webview.go_back(1);
+    tab.shows("/first");
 }
 
 fn test_back_just_after_a_crash_is_not_undone_by_the_crash_page() {

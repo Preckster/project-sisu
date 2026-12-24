@@ -666,6 +666,29 @@ impl ScrollTree {
         None
     }
 
+    /// The first node, from this one up, that a person can scroll, and whether sideways and
+    /// whether up and down. `None` if nothing there can move.
+    pub fn scrollable_node_or_ancestor(
+        &self,
+        external_id: ExternalScrollId,
+    ) -> Option<(ExternalScrollId, bool, bool)> {
+        let mut next = self.node_with_external_scroll_node_id(external_id);
+        while let Some(id) = next {
+            let node = self.get_node(id);
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
+                let (min, max) = info.scroll_range();
+                let person = ScrollType::InputEvents;
+                let sideways = min.x != max.x && info.scroll_sensitivity.x.contains(person);
+                let up_and_down = min.y != max.y && info.scroll_sensitivity.y.contains(person);
+                if sideways || up_and_down {
+                    return Some((info.external_id, sideways, up_and_down));
+                }
+            }
+            next = node.parent;
+        }
+        None
+    }
+
     /// Given an [`ExternalScrollId`] and an offset, update the scroll offset of the scroll node
     /// with the given id.
     pub fn set_scroll_offset_for_node_with_external_scroll_id(

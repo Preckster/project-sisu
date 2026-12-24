@@ -122,16 +122,10 @@ impl NavigationListener {
             return None;
         };
 
-        // Don't allow redirects for non HTTP(S) URLs.
+        // This includes a `Location` that cannot be followed; the script thread ends such a
+        // load with a network error.
         let metadata = metadata.metadata();
-        if !matches!(
-            metadata.location_url,
-            Some(Ok(ref location_url)) if matches!(location_url.scheme(), "http" | "https")
-        ) {
-            return None;
-        }
-
-        Some(metadata)
+        metadata.location_url.is_some().then_some(metadata)
     }
 }
 

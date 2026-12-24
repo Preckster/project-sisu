@@ -180,6 +180,7 @@ impl App {
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
+            middle: Default::default(),
             parked: HashMap::new(),
             tabs_pointer: None,
             label_pressed: None,

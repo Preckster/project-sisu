@@ -16,7 +16,7 @@ use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
-    HistoryTraversalSource, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
+    HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
 use servo_url::ServoUrl;
 
@@ -25,7 +25,7 @@ use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
 use crate::session_history::{
-    JointSessionHistory, LoadAskedBy, SessionHistoryChange, SessionHistoryDiff,
+    JointSessionHistory, LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
 };
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
@@ -123,6 +123,22 @@ pub(crate) struct ConstellationWebView {
     /// ready to take place, at which point the Constellation informs the renderer that it
     /// can start the process of taking the screenshot.
     screenshot_readiness_requests: Vec<ScreenshotReadinessRequest>,
+
+    /// The page that was last lost to a crash, with what loads it again. The top-level browsing
+    /// context goes on naming it, although it is gone from the constellation's pipelines, until
+    /// the crash page or another page takes its place.
+    pub lost_page: Option<LostPage>,
+}
+
+/// A page of a web view that a crash took.
+pub(crate) struct LostPage {
+    /// Its pipeline, which is gone.
+    pub pipeline_id: PipelineId,
+    /// What loads it again.
+    pub load_data: LoadData,
+    /// What stands for it in the history entry that is shown. If the page had added entries of
+    /// its own, this is not under `pipeline_id`, which the first of them kept.
+    pub entry: NeedsToReload,
 }
 
 impl ConstellationWebView {
@@ -154,6 +170,7 @@ impl ConstellationWebView {
             hidden: false,
             has_system_focus: true,
             accessibility_active: false,
+            lost_page: None,
             screenshot_readiness_requests: Default::default(),
         }
     }
