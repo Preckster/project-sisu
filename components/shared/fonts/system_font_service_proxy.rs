@@ -41,6 +41,13 @@ pub enum SystemFontServiceMessage {
     CollectMemoryReport(ReportsChan),
     Exit(GenericSender<()>),
     Ping,
+    /// A message of one content process, with the number that the first process gave that
+    /// process's channel. The first process's gate puts it around what it passes on; a content
+    /// process may not send it. A message without it is the first process's own.
+    ForProcess(u64, Box<SystemFontServiceMessage>),
+    /// The channel of the process with this number has closed: what the service holds for it
+    /// goes. Only the first process sends it.
+    ProcessEnded(u64),
 }
 
 #[derive(Clone, Deserialize, Serialize)]

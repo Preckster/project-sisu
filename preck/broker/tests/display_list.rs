@@ -1182,7 +1182,10 @@ fn check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_aske
         generic_channel::channel::<SystemFontServiceMessage>().expect("a channel");
     thread::spawn(move || {
         while let Ok(message) = port.recv() {
-            if let SystemFontServiceMessage::GetFontInstance(.., reply) = message {
+            let SystemFontServiceMessage::ForProcess(_, message) = message else {
+                continue;
+            };
+            if let SystemFontServiceMessage::GetFontInstance(.., reply) = *message {
                 let _ = reply.send(system);
             }
         }

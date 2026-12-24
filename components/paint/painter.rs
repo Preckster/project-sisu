@@ -54,6 +54,7 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
+    IdNamespace,
     FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
     ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
     PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
@@ -1422,6 +1423,11 @@ impl Painter {
         if let Some(transaction) = self.fonts.add(font) {
             self.send_transaction(transaction);
         }
+    }
+
+    /// What [`crate::font_resources::new_font_keys`] takes the keys of this window from.
+    pub(crate) fn fonts_of_the_window(&mut self) -> (IdNamespace, &mut KnownFonts) {
+        (self.webrender_api.get_namespace_id(), &mut self.fonts)
     }
 
     pub(crate) fn add_font_instance(

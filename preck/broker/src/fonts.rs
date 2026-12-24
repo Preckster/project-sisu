@@ -116,6 +116,9 @@ pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Resu
             first_process_only("CollectMemoryReport")
         },
         SystemFontServiceMessage::Exit(_) => first_process_only("Exit"),
+        // The number says which process is asking, so only the first process may write it.
+        SystemFontServiceMessage::ForProcess(..) => first_process_only("ForProcess"),
+        SystemFontServiceMessage::ProcessEnded(_) => first_process_only("ProcessEnded"),
     }
 }
 
@@ -142,7 +145,10 @@ fn answer_refusal(message: SystemFontServiceMessage) {
         SystemFontServiceMessage::PrefetchFontKeys(_) |
         SystemFontServiceMessage::CollectMemoryReport(_) |
         SystemFontServiceMessage::Exit(_) |
-        SystemFontServiceMessage::Ping => {},
+        SystemFontServiceMessage::Ping |
+        // What is inside is not answered: no process that keeps the rules sends one.
+        SystemFontServiceMessage::ForProcess(..) |
+        SystemFontServiceMessage::ProcessEnded(_) => {},
     }
 }
 
@@ -188,7 +194,9 @@ pub fn rule(
             SystemFontServiceMessage::PrefetchFontKeys(_) |
             SystemFontServiceMessage::CollectMemoryReport(_) |
             SystemFontServiceMessage::Exit(_) |
-            SystemFontServiceMessage::Ping => None,
+            SystemFontServiceMessage::Ping |
+            SystemFontServiceMessage::ForProcess(..) |
+            SystemFontServiceMessage::ProcessEnded(_) => None,
         },
         Err(refused) => Some(refused),
     };
@@ -207,7 +215,10 @@ pub fn rule(
 /// instance (`GetFontKey`, `GetFontInstanceKey`, #1028), or the instance of a system font
 /// (`GetFontInstance`), with which its display lists may then draw text (#1238). The key is noted
 /// on the record **before** the process has it, so that painting's rule knows it when the process
-/// names it. Any other message is given back, to be passed on as it is.
+/// names it. Any other message is given back, to be passed on.
+///
+/// What the service answers by the process (which fonts it has named to it, and its instances) is
+/// sent on with `process`, the number of this gate (#1357).
 ///
 /// It waits for the service, on the gate's own thread: the service answers one request at a time
 /// in any case, and a thread for each request would need a bound that an honest page could reach.
@@ -215,6 +226,7 @@ pub fn rule(
 /// The service adds the instance of a system font to painting itself, so the process is given no
 /// right to add or delete anything under its key.
 pub(crate) fn note_given_key(
+    process: u64,
     record: &ProcessRecord,
     service: &GenericSender<SystemFontServiceMessage>,
     message: SystemFontServiceMessage,
@@ -254,14 +266,17 @@ pub(crate) fn note_given_key(
             let (sender, receiver) =
                 generic_channel::channel().expect("a channel for a font instance");
             service
-                .send(SystemFontServiceMessage::GetFontInstance(
-                    painter,
-                    identifier,
-                    size,
-                    options,
-                    platform_options,
-                    variations,
-                    sender,
+                .send(for_process(
+                    process,
+                    SystemFontServiceMessage::GetFontInstance(
+                        painter,
+                        identifier,
+                        size,
+                        options,
+                        platform_options,
+                        variations,
+                        sender,
+                    ),
                 ))
                 .ok()?;
             // No answer: the service does not make this instance, and dropping `reply` says so.
@@ -269,8 +284,16 @@ pub(crate) fn note_given_key(
             record.hold_system_font_instance(key);
             let _ = reply.send(key);
         },
+        message @ (SystemFontServiceMessage::GetFontTemplates(..) |
+        SystemFontServiceMessage::GetFontData(..)) => {
+            return Some(for_process(process, message));
+        },
         message => return Some(message),
     }
     record.note_passed(CHANNEL);
     None
+}
+
+fn for_process(process: u64, message: SystemFontServiceMessage) -> SystemFontServiceMessage {
+    SystemFontServiceMessage::ForProcess(process, Box::new(message))
 }
