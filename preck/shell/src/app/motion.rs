@@ -149,7 +149,13 @@ impl App {
             Surface::Question(question) => container(self.risen(
                 way,
                 kind,
-                question_view::card(paint, question, focus, Message::QuestionAnswer),
+                question_view::card(
+                    paint,
+                    question,
+                    focus,
+                    Message::QuestionAnswer,
+                    crate::toolbar::rows_are_stacked(self.window_width),
+                ),
             ))
             .padding(look::GAP)
             .align_left(Fill)
