@@ -415,6 +415,10 @@ The download appears only after all the parts passed. In run 50638499611 the bui
      Another check leaves a page while the scripts of its frames are still on their way:
      after Back, every frame has run its parsed, `async`, `defer` and module scripts, each once and those of the parser in order, and none ran while the page was away;
      a response larger than what is kept for such a frame (4 MB) is asked for again, and nothing is kept of a response that the frame may not show (issue [#736](https://github.com/preck-dev/project-sisu/issues/736)).
+     Since issue [#843](https://github.com/preck-dev/project-sisu/issues/843) a frame also reloads itself, follows a link in itself, sends a form with `GET` and `POST`, sets `location` to a page of its site and of another, and Back shows the page before:
+     a frame of another site, one inside a frame of the page's own site, and one of the page's own site inside a frame of another; each must load with the right address, history length and `load` event, the same in one process and in several.
+     The frame of another site also asks for two pages in a row while the page that holds it is busy: the second alone is shown, with one `load` event.
+     It also asks for a page and goes Back before the page that holds it has answered: nothing is loaded.
       A page that is loaded again after Back, or reloaded, keeps the limits of the sandbox of the frame or window that holds it (issue [#925](https://github.com/preck-dev/project-sisu/issues/925)).
      Another check sees that the server is told: a request ends when its frame is removed (before and after its answer began, with a video in it, or silent), its tab is closed, it is refused or stopped, or it becomes a media document, while a `keepalive` request goes on; a unit test (`components/net/tests/cancelled_fetch.rs`) cancels a fetch while its server is silent and requires that another one, which waited for the same stored answer, asks again and gets all of it;
      and a page that was left keeps 100 messages for Back and is loaded again after 11,000 (issue [#795](https://github.com/preck-dev/project-sisu/issues/795)).
