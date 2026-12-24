@@ -14,8 +14,8 @@ use std::ops::Range;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Id, Space, Text, button, checkbox, column, container, mouse_area, radio, row, scrollable,
-    stack, text, toggler,
+    Id, Space, Text, button, checkbox, column, container, mouse_area, radio, rich_text, row,
+    scrollable, span, stack, text, toggler,
 };
 use iced::{Element, Fill, Padding};
 
@@ -25,8 +25,9 @@ use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, Stop};
+use crate::settings::place;
 use crate::sidebar::{Entry, Sidebar};
-use crate::strings::{settings as words, sidebar as sidebar_words};
+use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -117,6 +118,20 @@ pub fn switch<'a, M: Clone + 'static>(
         .into()
 }
 
+/// The name of the text field of "Add a site" or of the place, if it is open where the keyboard
+/// is and the arrows are not on a town.
+fn open_field(page: &Page) -> Option<&'static str> {
+    match page.focus {
+        Stop::Thing("site_data.keep_for_sites") if page.adding.is_some() => Some(words::ADD_FIELD),
+        Stop::Thing(place::ID) => page
+            .placing
+            .as_ref()
+            .filter(|field| field.chosen.is_none())
+            .map(|_| location_words::PLACE_FIELD),
+        _ => None,
+    }
+}
+
 /// The small sample of a palette: its background, surface, raised and accent colours, in the
 /// light or dark that the window would draw it in.
 fn sample<'a, M: 'a>(scheme: Scheme, variant: Variant) -> Element<'a, M> {
@@ -143,7 +158,15 @@ fn item<'a, M: Clone + 'static>(
     send: fn(Act) -> M,
     around: &Around<M>,
 ) -> Option<Element<'a, M>> {
-    let keyboard = around.active && has_keyboard(page, item);
+    // While a text field is open it has the keyboard, and the button that opened it has no
+    // ring (one ring for each stop); a town that the arrows are on has the ring instead.
+    let open_field = open_field(page);
+    let keyboard = around.active &&
+        has_keyboard(page, item) &&
+        !(open_field.is_some() &&
+            item.kind == Kind::Button &&
+            !matches!(item.act, Act::Town(_)));
+    let field_keyboard = around.active && open_field == Some(item.name.as_str());
     let press = move |act: Act| send(act);
     let line =
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
@@ -176,6 +199,12 @@ fn item<'a, M: Clone + 'static>(
         Kind::Text | Kind::Status if item.stop.is_some() => {
             stop(paint, line(&item.name, look::SMALL_TEXT), keyboard)
         },
+        // The mark of a changed setting is bold, so that it stands out from the sentence. That of
+        // a command's keys in Keyboard is bold too; its stacked row keeps it quiet.
+        Kind::Text if item.name == words::CHANGED_MARK => text(item.name.clone())
+            .size(look::SMALL_TEXT)
+            .font(fonts::BOLD)
+            .into(),
         Kind::Text | Kind::Status => line(&item.name, look::SMALL_TEXT),
         Kind::Search => {
             // The name stands in the empty field until the keyboard is there.
@@ -191,9 +220,26 @@ fn item<'a, M: Clone + 'static>(
                 around.scale,
                 press(item.act.clone()),
             );
-            stop(paint, field, keyboard)
+            container(field)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(keyboard))
+                .into()
         },
         Kind::Row => line(&item.name, look::TEXT),
+        // "Put back" beside the mark is a link: underlined words with no face (rule EE9).
+        Kind::Button if matches!(item.act, Act::Press(Stop::PutBack(_))) => {
+            let words = rich_text([span::<(), _>(item.label.clone()).underline(true)])
+                .size(look::SMALL_TEXT);
+            stop(
+                paint,
+                button(container(words).center_y(Fill))
+                    .height(look::TARGET)
+                    .padding([0.0, look::BUTTON_PADDING])
+                    .style(paint.link())
+                    .on_press(press(item.act.clone())),
+                keyboard,
+            )
+        },
         Kind::Button => {
             let face: Element<'a, M> = if cards::opens(item) {
                 Picture::new(Icon::Opens, look::ICON_FIELD, around.scale).into()
@@ -320,11 +366,16 @@ fn item<'a, M: Clone + 'static>(
                 }),
             keyboard,
         ),
-        Kind::Field => container(caret_line(format!("{}|", item.value)))
-            .padding([0.0, look::PANEL_PADDING])
-            .width(Fill)
-            .style(paint.panel())
-            .into(),
+        Kind::Field => {
+            let body = container(caret_line(format!("{}|", item.value)))
+                .padding([0.0, look::PANEL_PADDING])
+                .width(Fill)
+                .style(paint.panel());
+            container(body)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(field_keyboard))
+                .into()
+        },
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
     let widget: Element<'a, M> = if item.depth > 2 && item.region != Region::Side {
@@ -430,12 +481,39 @@ fn row_of<'a, M: Clone + 'static>(
         }
         widgets[head] = Some(container(drawn).id(item_id(head)).into());
     }
+    // "Changed by you" and "Put back" stand on the line of the setting's sentence, and go
+    // onto a line of their own where there is no room.
+    let joined = cards::put_back_line(&items[range.clone()]).map(|line| {
+        let mark = head + line.mark;
+        let marks: Vec<Element<'a, M>> = [mark, mark + 1]
+            .into_iter()
+            .filter_map(|at| widgets[at].take())
+            .collect();
+        let marks = row(marks).spacing(look::GAP).align_y(iced::Center);
+        let at = match line.sentence {
+            Some(sentence) => head + sentence,
+            None => mark,
+        };
+        let line: Element<'a, M> = match line.sentence.and_then(|_| widgets[at].take()) {
+            Some(sentence) => row![container(sentence).style(paint.quiet(true)), marks]
+                .spacing(look::GAP)
+                .align_y(iced::Center)
+                .wrap()
+                .into(),
+            None => marks.into(),
+        };
+        widgets[at] = Some(line);
+        at
+    });
     if cards::stacked(&items[range.clone()]) {
         let under: Vec<Element<'a, M>> = range
             .filter_map(|at| {
                 let widget = widgets[at].take()?;
                 Some(
-                    if at > head && matches!(items[at].kind, Kind::Text | Kind::Status) {
+                    if at > head &&
+                        Some(at) != joined &&
+                        matches!(items[at].kind, Kind::Text | Kind::Status)
+                    {
                         container(widget).style(paint.quiet(true)).into()
                     } else {
                         widget
@@ -447,7 +525,7 @@ fn row_of<'a, M: Clone + 'static>(
     }
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);
     let mut right = column![].spacing(look::GAP).align_x(iced::Right);
-    let mut marks: Vec<Element<'a, M>> = Vec::new();
+    let mut has_right = false;
     match items[head].kind {
         // The control says its value; the name stands at the left.
         Kind::Switch { .. } | Kind::Choice { .. } | Kind::Button => {
@@ -456,8 +534,11 @@ fn row_of<'a, M: Clone + 'static>(
                     .size(look::TEXT)
                     .font(fonts::BOLD),
             );
+            has_right |= widgets[head].is_some();
             right = right.extend(widgets[head].take());
         },
+        // The line with the mark has its colours already.
+        _ if joined == Some(head) => left = left.extend(widgets[head].take()),
         // What is said of a group of choices, below them: quiet, as other sentences are.
         Kind::Text | Kind::Status if items[head].depth > 1 => {
             if let Some(widget) = widgets[head].take() {
@@ -472,23 +553,23 @@ fn row_of<'a, M: Clone + 'static>(
             continue;
         };
         match items[at].kind {
-            Kind::Text if items[at].name == words::CHANGED_MARK => marks.push(widget),
-            Kind::Button if matches!(items[at].act, Act::Press(Stop::PutBack(_))) => {
-                marks.push(widget)
-            },
+            _ if joined == Some(at) => left = left.push(widget),
             Kind::Text | Kind::Status => {
                 left = left.push(container(widget).style(paint.quiet(true)))
             },
-            _ => right = right.push(widget),
+            _ => {
+                has_right = true;
+                right = right.push(widget);
+            },
         }
     }
-    if !marks.is_empty() {
-        left = left.push(row(marks).spacing(look::GAP).align_y(iced::Center));
+    // A row with nothing at its right has all of its width for what is at the left.
+    let beside = row![left].spacing(look::ROW_SIDE).align_y(iced::Center);
+    if has_right {
+        beside.push(right).into()
+    } else {
+        beside.into()
     }
-    row![left, right]
-        .spacing(look::ROW_SIDE)
-        .align_y(iced::Center)
-        .into()
 }
 
 /// The sidebar round the page (`sidebar.rs`): the Library rows, and what draws the rows.

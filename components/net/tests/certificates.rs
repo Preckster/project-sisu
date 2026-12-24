@@ -19,8 +19,7 @@ use std::sync::Arc;
 
 use net::connector::{
     CACertificates, CertificateErrorOverrideManager, VerifierChoice, choose_verifier,
-    create_http_client, create_tls_config, roots_verifier, trusted_roots, verifier_for,
-    verifier_of,
+    create_tls_config, roots_verifier, trusted_roots, verifier_for, verifier_of,
 };
 use net::door::ProxyConfig;
 use net_traits::request::{Referrer, RequestBuilder};
@@ -29,7 +28,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use servo_url::ServoUrl;
 use url::Host;
 
-use crate::{fetch_with_context, mock_origin, new_fetch_context};
+use crate::{fetch_with_context, mock_origin, new_fetch_context, set_proxy};
 
 const ROOT: &[u8] = include_bytes!("certificates/root.crt");
 const INTERMEDIATE: &[u8] = include_bytes!("certificates/intermediate.crt");
@@ -437,20 +436,11 @@ fn server() -> u16 {
 /// Whether a page loads from [`server`] under a proxy configuration that the server's address is
 /// an exception of: not direct, and still nothing but this computer is talked to.
 fn loads(ca_certificates: CACertificates<'static>) -> bool {
-    let config = Arc::new(manual("127.0.0.1"));
+    let config = manual("127.0.0.1");
     assert!(!config.is_direct());
     let mut context = new_fetch_context(None, None, None);
     let state = Arc::get_mut(&mut context.state).unwrap();
-    state.client = create_http_client(
-        create_tls_config(
-            ca_certificates,
-            false,
-            state.override_manager.clone(),
-            &config,
-        ),
-        config.clone(),
-    );
-    state.proxy = config;
+    set_proxy(state, config, ca_certificates);
 
     let url = ServoUrl::parse(&format!("https://127.0.0.1:{}/", server())).unwrap();
     assert!(matches!(url.host(), Some(Host::Ipv4(_))));

@@ -70,12 +70,17 @@ impl App {
     /// What the panel over the page says, if it is shown.
     pub(super) fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
-        if self.demo_panel {
+        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) {
+            // It stays: nothing that the window does brings the pages back (issue #968).
+            Some(strings::DRAWING_STOPPED.to_string())
+        } else if self.demo_panel {
             Some(strings::OVERLAY_DEMO.to_string())
         } else if let Some(problem) = &self.problem {
             Some(problem.clone())
         } else if self.panel_closed_by_page {
             Some(strings::PANEL_CLOSED_PAGE_CHANGED.to_string())
+        } else if let Some(said) = &self.tabs_said {
+            Some(said.clone())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
         } else if let Some(said) = &self.downloads_said {

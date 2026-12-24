@@ -535,6 +535,7 @@ impl Thread<'_> {
                         device_size: Size2D::new(800.0, 600.0),
                     },
                     user_content_manager_id: None,
+                    webview_hidden: false,
                     target_snapshot_params: TargetSnapshotParams::default(),
                     frame_name: None,
                 },
