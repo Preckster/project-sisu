@@ -16,7 +16,6 @@ use embedder_traits::user_contents::UserContentManagerId;
 use http::header;
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::request::{
     CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
     RequestBuilder, RequestClient, RequestMode,
@@ -170,9 +169,6 @@ pub(crate) struct InProgressLoad {
     /// Timestamp reporting the time when the browser started this load.
     #[no_trace]
     pub(crate) navigation_start: CrossProcessInstant,
-    /// For cancelling the fetch
-    #[no_trace]
-    pub(crate) controller: FetchController,
     /// The [`LoadData`] associated with this load.
     #[no_trace]
     pub(crate) load_data: LoadData,
@@ -209,7 +205,6 @@ impl InProgressLoad {
             throttled: false,
             webview_hidden: new_pipeline_info.webview_hidden,
             navigation_start: CrossProcessInstant::now(),
-            controller: Default::default(),
             load_data: new_pipeline_info.load_data,
             url_list: vec![UrlWithBlobClaim::from_url_without_having_claimed_blob(url)],
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
