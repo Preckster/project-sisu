@@ -323,7 +323,6 @@ impl HTMLIFrameElement {
         };
 
         let window = self.owner_window();
-        let old_pipeline_id = self.pipeline_id();
         let new_pipeline_id = PipelineId::new();
         self.pending_pipeline_id.set(Some(new_pipeline_id));
         // The end of a load that history started is no longer waited for.
@@ -350,7 +349,6 @@ impl HTMLIFrameElement {
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id,
             viewport_details,
         };
         window
@@ -701,7 +699,6 @@ impl HTMLIFrameElement {
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id: None,
             viewport_details,
         };
         window
@@ -966,6 +963,40 @@ impl HTMLIFrameElement {
         self.sandboxing_flag_set.set(sandbox_value);
     }
 
+    /// Tells the constellation what a load into the frame now takes from this element: it
+    /// starts loads from the session history without asking this page.
+    fn send_target_snapshot_params(&self) {
+        let Some(browsing_context_id) = self.browsing_context_id() else {
+            return;
+        };
+        self.owner_window().send_to_constellation(
+            ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
+                browsing_context_id,
+                snapshot_self(self),
+            ),
+        );
+    }
+
+    /// Loads what the constellation asks to have loaded into the frame: a navigation that its
+    /// page, or another, asked for. The flags and the referrer policy are those of this
+    /// element, whatever the page that asked could see of it.
+    pub(crate) fn navigate_child_browsing_context_for_constellation(
+        &self,
+        cx: &mut JSContext,
+        mut load_data: LoadData,
+        history_handling: NavigationHistoryBehavior,
+    ) {
+        let target_snapshot_params = snapshot_self(self);
+        load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        self.navigate_or_reload_child_browsing_context(
+            cx,
+            load_data,
+            history_handling,
+            ProcessingMode::NotFirstTime,
+            target_snapshot_params,
+        );
+    }
+
     /// Step 4.2. of <https://html.spec.whatwg.org/multipage/#destroy-a-document-and-its-descendants>
     pub(crate) fn destroy_document_and_its_descendants(&self, cx: &mut JSContext) {
         let Some(pipeline_id) = self.pipeline_id.get() else {
@@ -1012,7 +1043,7 @@ impl HTMLIFrameElement {
             .script_to_constellation_chan()
             .send(msg)
             .unwrap();
-        let _exited_pipeline_ids = receiver.recv().unwrap();
+        receiver.recv().unwrap();
         let Some(pipeline_id) = pipeline_id else {
             return;
         };
@@ -1244,6 +1275,10 @@ impl VirtualMethods for HTMLIFrameElement {
             // > element's iframe sandboxing flag set.
             local_name!("sandbox") if self.browsing_context_id.get().is_some() => {
                 self.parse_sandbox_attribute();
+                self.send_target_snapshot_params();
+            },
+            local_name!("referrerpolicy") if self.browsing_context_id.get().is_some() => {
+                self.send_target_snapshot_params();
             },
             local_name!("srcdoc") => {
                 // https://html.spec.whatwg.org/multipage/#the-iframe-element:the-iframe-element-9

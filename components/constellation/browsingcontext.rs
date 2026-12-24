@@ -8,6 +8,7 @@ use log::warn;
 use net_traits::request::UpgradeInsecureNavigations;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_constellation_traits::TargetSnapshotParams;
 
 use crate::pipeline::Pipeline;
 
@@ -68,6 +69,13 @@ pub struct BrowsingContext {
     /// All the pipelines that have been presented or will be presented in
     /// this browsing context.
     pub pipelines: FxHashSet<PipelineId>,
+
+    /// What a load into this browsing context takes from the frame or window that holds it, for
+    /// the loads that the constellation starts itself. For a frame: the flags and the referrer
+    /// policy of its `<iframe>`, as the parent's page last said. For a window that a page opened:
+    /// the flags of its popup sandboxing flag set, which never change.
+    /// <https://html.spec.whatwg.org/multipage/#snapshotting-target-snapshot-params>
+    pub target_snapshot_params: TargetSnapshotParams,
 }
 
 impl BrowsingContext {
@@ -96,6 +104,7 @@ impl BrowsingContext {
             pipeline_id,
             parent_pipeline_id,
             pipelines,
+            target_snapshot_params: TargetSnapshotParams::default(),
         }
     }
 
@@ -165,49 +174,6 @@ impl<'a> Iterator for FullyActiveBrowsingContextsIterator<'a> {
                 },
             };
             self.stack.extend(pipeline.children.iter());
-            return Some(browsing_context);
-        }
-    }
-}
-
-/// An iterator over browsing contexts, returning all descendant
-/// contexts in depth-first order. Note that this iterator returns all
-/// contexts, not just the fully active ones.
-pub struct AllBrowsingContextsIterator<'a> {
-    /// The browsing contexts still to iterate over.
-    pub stack: Vec<BrowsingContextId>,
-
-    /// The set of all browsing contexts.
-    pub browsing_contexts: &'a FxHashMap<BrowsingContextId, BrowsingContext>,
-
-    /// The set of all pipelines.  We use this to find the
-    /// children of a browsing context, which are the iframes in all documents
-    /// in the session history.
-    pub pipelines: &'a FxHashMap<PipelineId, Pipeline>,
-}
-
-impl<'a> Iterator for AllBrowsingContextsIterator<'a> {
-    type Item = &'a BrowsingContext;
-    fn next(&mut self) -> Option<&'a BrowsingContext> {
-        let pipelines = self.pipelines;
-        loop {
-            let browsing_context_id = self.stack.pop()?;
-            let browsing_context = match self.browsing_contexts.get(&browsing_context_id) {
-                Some(browsing_context) => browsing_context,
-                None => {
-                    warn!(
-                        "BrowsingContext {:?} iterated after closure.",
-                        browsing_context_id
-                    );
-                    continue;
-                },
-            };
-            let child_browsing_context_ids = browsing_context
-                .pipelines
-                .iter()
-                .filter_map(|pipeline_id| pipelines.get(pipeline_id))
-                .flat_map(|pipeline| pipeline.children.iter());
-            self.stack.extend(child_browsing_context_ids);
             return Some(browsing_context);
         }
     }

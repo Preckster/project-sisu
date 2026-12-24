@@ -7,10 +7,11 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -357,23 +358,29 @@ fn test_theme_change_media_query_event() {
         )
         .build();
 
-    // Check that we increment mediaQueryChanges each time the theme changes.
-
+    // Check that we increment mediaQueryChanges each time the theme changes. The `change` event
+    // is fired by a later "update the rendering" of the page, and a new frame alone does not say
+    // that this one has run: an earlier one may still be on its way. So wait for the page to
+    // report the change (issue #1084).
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
     assert_eq!(result, Ok(JSValue::Number(0.0)));
 
-    webview.notify_theme_change(Theme::Dark);
+    servo_test.set_deadline(Duration::from_secs(15));
+    let wait_for_changes = |count: usize| {
+        servo_test.spin_for(
+            || format!("change number {count} of the media query"),
+            || delegate.console_messages.borrow().len() < count,
+        );
+        let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
+        assert_eq!(result, Ok(JSValue::Number(count as f64)));
+    };
 
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    webview.notify_theme_change(Theme::Dark);
+    wait_for_changes(1);
 
     webview.notify_theme_change(Theme::Light);
-
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(2.0)));
+    wait_for_changes(2);
 }
 
 #[test]
@@ -470,6 +477,75 @@ fn test_cursor_vertical_writing_modes() {
     let captured_delegate = delegate.clone();
     servo_test.spin(move || !captured_delegate.cursor_changed.get());
     assert_eq!(webview.cursor(), Cursor::Named(NamedCursor::VerticalText));
+}
+
+/// A window that a sandboxed frame opened stays sandboxed also when the embedder asks for the
+/// load, so that its page takes no part in it (issue #925).
+#[test]
+fn test_sandboxed_popup_stays_sandboxed_on_load_by_embedder() {
+    let servo_test = ServoTest::new();
+    let (server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => "<iframe sandbox='allow-scripts allow-popups' src='/frame'></iframe>",
+                "/frame" => "<script>window.open('/popup')</script>",
+                _ => "<!DOCTYPE html>",
+            };
+            response
+                .headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.as_bytes().to_vec());
+        },
+    );
+
+    struct PopupDelegate {
+        rendering_context: Rc<dyn RenderingContext>,
+        popup: RefCell<Option<WebView>>,
+    }
+
+    impl WebViewDelegate for PopupDelegate {
+        fn request_create_new(&self, parent_webview: WebView, request: CreateNewWebViewRequest) {
+            let webview = request
+                .builder(self.rendering_context.clone())
+                .delegate(parent_webview.delegate())
+                .build();
+            self.popup.borrow_mut().replace(webview);
+        }
+    }
+
+    let delegate = Rc::new(PopupDelegate {
+        rendering_context: servo_test.rendering_context.clone(),
+        popup: None.into(),
+    });
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().join("/top").unwrap())
+        .build();
+
+    let waiting = delegate.clone();
+    servo_test.spin(move || waiting.popup.borrow().is_none());
+    let popup = delegate.popup.borrow().clone().unwrap();
+
+    for path in ["/popup", "/other"] {
+        let address = url.as_url().join(path).unwrap();
+        if path == "/other" {
+            popup.load(address.clone());
+        }
+        let waiting = popup.clone();
+        servo_test.spin(move || {
+            waiting.url() != Some(address.clone()) || waiting.load_status() != LoadStatus::Complete
+        });
+        assert_eq!(
+            evaluate_javascript(&servo_test, popup.clone(), "self.origin"),
+            Ok(JSValue::String("null".into())),
+            "{path}"
+        );
+    }
+
+    // Ensure that the popup WebView is released before the end of the test.
+    *delegate.popup.borrow_mut() = None;
+    let _ = server.close();
 }
 
 /// A test that ensure that negative resize requests do not get passed to the embedder.
@@ -1088,6 +1164,46 @@ fn test_refused_svg_pictures_are_named_in_the_console() {
 }
 
 #[test]
+fn test_svg_pictures_that_are_not_drawn_are_named_in_the_console() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+
+    // Each group is a layer as large as the picture.
+    let group = "<g opacity='0.5'><rect width='9' height='9'/><rect width='8' height='8'/></g>";
+    let picture = |name: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' id='{name}' width='2000' height='2000' \
+                viewBox='0 0 9 9'>{}</svg>",
+            group.repeat(200)
+        )
+    };
+    let address = |name: &str| format!("data:image/svg%2Bxml,{}", picture(name));
+    let page = format!(
+        "data:text/html,<!doctype html><img src=\"{}\">\
+            <div style=\"width:2000px;height:2000px;background:url(&quot;{}&quot;)\"></div>{}",
+        address("first"),
+        address("second"),
+        picture("third"),
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&page).unwrap())
+        .build();
+
+    // One for the `<img>`, one for the background and one for the inline `<svg>`.
+    let captured = delegate.clone();
+    servo_test.spin(move || captured.console_messages.borrow().len() < 3);
+    let messages = delegate.console_messages.borrow();
+    for (level, message) in messages.iter() {
+        assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
+        assert!(
+            message.contains("is not shown at 2000 x 2000 pixels"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn test_console_log_and_error_ordering() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
@@ -1690,6 +1806,33 @@ impl HeldServer {
         spin_for(servo_test, path, || self.requests_for(path) >= count);
     }
 
+    /// Send only the headers of an answer of `length` bytes to the requests for `path` that are
+    /// open, and keep them open for the body.
+    fn answer_headers(&self, path: &str, length: usize) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(stream) = stream
+            {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     Connection: close\r\nContent-Length: {length}\r\n\r\n"
+                );
+            }
+        }
+    }
+
+    /// The body that [`Self::answer_headers`] announced.
+    fn send_body(&self, path: &str, body: &str) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(mut stream) = stream.take()
+            {
+                let _ = write!(stream, "{body}");
+            }
+        }
+    }
+
     /// Answer the requests for `path` that are still open.
     fn answer(&self, path: &str, body: &str) {
         for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
@@ -1986,6 +2129,359 @@ fn test_screenshot_asked_for_while_a_page_is_pending_shows_the_typed_page() {
     });
     let image = screenshot.take().unwrap().expect("No screenshot");
     assert_eq!(image.get_pixel(10, 10).0, [0, 255, 0, 255]);
+}
+
+/// Read a request up to the end of its headers, and give the first line.
+fn read_head(stream: &TcpStream) -> String {
+    let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    let _ = reader.read_line(&mut first);
+    let mut header = String::new();
+    while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+        header.clear();
+    }
+    first
+}
+
+/// A server that takes one request and never answers it. It tells of the request, and of the
+/// end of its connection.
+fn server_that_never_answers() -> (String, Receiver<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+    (url, was_asked, has_ended)
+}
+
+fn wait_for_signal(servo_test: &ServoTest, signal: &Receiver<()>, what: &str) {
+    spin_for(servo_test, what, || signal.try_recv().is_ok());
+}
+
+/// Open a page which `page` makes from the address of a server that never answers, and wait for
+/// its request. A `keepalive` request has `limit_ms` once its page is gone. Gives the signal of
+/// the end of the request's connection.
+fn open_on_a_silent_server(
+    page: impl FnOnce(&str) -> String,
+    limit_ms: u64,
+) -> (ServoTest, WebView, Receiver<()>) {
+    let (url, was_asked, has_ended) = server_that_never_answers();
+    let servo_test = ServoTest::new();
+    servo_test.servo().set_preference(
+        "network_keepalive_time_after_page_ms",
+        PrefValue::UInt(limit_ms),
+    );
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page(&url)).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request");
+    (servo_test, webview, has_ended)
+}
+
+fn beacon_page(url: &str) -> String {
+    format!("data:text/html,<script>navigator.sendBeacon('{url}')</script>")
+}
+
+#[test]
+fn test_a_beacon_to_a_silent_server_is_ended_some_time_after_its_tab_is_closed() {
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(beacon_page, 500);
+    // Longer than the limit, which does not start while the page is there.
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended under an open page");
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the beacon");
+}
+
+#[test]
+fn test_a_beacon_of_a_removed_frame_is_ended() {
+    let page = |url: &str| {
+        format!(
+            "data:text/html,<iframe srcdoc=\"<script>navigator.sendBeacon('{url}')</script>\">\
+             </iframe>"
+        )
+    };
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 500);
+    let removed = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('iframe').remove()",
+    );
+    assert!(removed.is_ok(), "{removed:?}");
+    wait_for_signal(&servo_test, &has_ended, "the end of the beacon");
+}
+
+#[test]
+fn test_a_fetch_without_keepalive_still_ends_with_its_tab() {
+    let page =
+        |url: &str| format!("data:text/html,<script>fetch('{url}', {{mode: 'no-cors'}})</script>");
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 600_000);
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the fetch");
+}
+
+#[test]
+fn test_a_keepalive_fetch_of_a_worker_is_ended_after_its_tab_is_closed() {
+    let page = |url: &str| {
+        format!(
+            "data:text/html,<script>new Worker(`data:text/javascript,\
+             fetch('{url}', {{mode: 'no-cors', keepalive: true}})`)</script>"
+        )
+    };
+    let (servo_test, webview, has_ended) = open_on_a_silent_server(page, 500);
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the fetch");
+}
+
+/// The preflight is answered only when the tab is gone, so the request itself is not out yet
+/// when its page ends.
+#[test]
+fn test_a_keepalive_fetch_arrives_after_its_tab_is_closed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (preflight, was_preflighted) = channel();
+    let (answer, may_answer) = channel::<()>();
+    let (arrived, has_arrived) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(read_head(&stream).starts_with("OPTIONS "));
+        let _ = preflight.send(());
+        let _ = may_answer.recv();
+        let _ = stream.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+              Access-Control-Allow-Headers: x-a\r\nConnection: close\r\n\r\n",
+        );
+        drop(stream);
+        let (stream, _) = listener.accept().unwrap();
+        if read_head(&stream).starts_with("GET ") {
+            let _ = arrived.send(());
+        }
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!(
+        "data:text/html,<script>fetch('{url}', {{keepalive: true, headers: {{'x-a': '1'}}}})\
+         </script>"
+    );
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_preflighted, "the preflight");
+    drop(webview);
+    spin_a_while(&servo_test);
+    answer.send(()).unwrap();
+    wait_for_signal(&servo_test, &has_arrived, "the request");
+}
+
+#[derive(Default)]
+struct DownloadKeeper(RefCell<Option<net::download::Download>>);
+
+impl WebViewDelegate for DownloadKeeper {
+    fn request_download(&self, _: WebView, download: net::download::Download) {
+        *self.0.borrow_mut() = Some(download);
+    }
+}
+
+/// A server of a file without a `Content-Length`: it sends `first`, and sends the rest and
+/// closes when told to.
+fn server_of_a_held_file() -> (Url, Sender<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (go_on, may_go_on) = channel::<()>();
+    let (gone, was_stopped) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\n\
+              Connection: close\r\n\r\nfirst",
+        );
+        if may_go_on.recv().is_err() {
+            // Silent for good: only the browser's close ends this read.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            match stream.read(&mut [0]) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {},
+                _ => {
+                    let _ = gone.send(());
+                },
+            }
+            return;
+        }
+        let _ = stream.write_all(b" rest");
+        // A browser that has stopped the transfer closes; one that has not, takes more.
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut byte = [0];
+        for _ in 0..20 {
+            if matches!(stream.read(&mut byte), Ok(0)) || stream.write_all(b".").is_err() {
+                let _ = gone.send(());
+                return;
+            }
+        }
+    });
+    (url, go_on, was_stopped)
+}
+
+fn start_a_download(servo_test: &ServoTest, url: Url) -> (WebView, net::download::Download) {
+    let keeper = Rc::new(DownloadKeeper::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(keeper.clone())
+        .url(url)
+        .build();
+    spin_for(servo_test, "the download", || keeper.0.borrow().is_some());
+    let download = keeper.0.borrow_mut().take().unwrap();
+    // The page has been told that there is nothing to show, and has cancelled its load.
+    spin_a_while(servo_test);
+    (webview, download)
+}
+
+/// The page's cancel, and the end of the page, leave a download alone (#743).
+#[test]
+fn test_a_download_goes_on_after_its_tab_is_closed() {
+    let (url, go_on, _was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let (webview, download) = start_a_download(&servo_test, url);
+    drop(webview);
+    spin_a_while(&servo_test);
+    go_on.send(()).unwrap();
+
+    let file = RefCell::new(Vec::new());
+    let end = RefCell::new(None);
+    spin_for(&servo_test, "the end of the file", || {
+        for event in download.events.try_iter() {
+            match event {
+                net::download::DownloadEvent::Chunk(chunk) => {
+                    file.borrow_mut().extend_from_slice(&chunk)
+                },
+                other => *end.borrow_mut() = Some(format!("{other:?}")),
+            }
+        }
+        end.borrow().is_some()
+    });
+    assert_eq!(end.into_inner().as_deref(), Some("Done"));
+    assert!(file.into_inner().starts_with(b"first rest"));
+}
+
+#[test]
+fn test_a_download_that_the_person_stops_is_ended() {
+    let (url, go_on, was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let (_webview, download) = start_a_download(&servo_test, url);
+    drop(download);
+    // The server says nothing more.
+    drop(go_on);
+    wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
+}
+
+/// A download that the embedder asked for itself ends when it is dropped, also when the server
+/// says nothing more (#743).
+#[test]
+fn test_a_download_that_was_asked_for_again_is_ended_when_dropped() {
+    let (url, go_on, was_stopped) = server_of_a_held_file();
+    let servo_test = ServoTest::new();
+    let file = servo_test
+        .servo()
+        .network_manager()
+        .fetch_download(servo::DownloadFetch {
+            url,
+            private_session: None,
+            referrer: None,
+            from_byte: None,
+            validator: None,
+        })
+        .unwrap();
+    spin_for(&servo_test, "the start of the file", || {
+        file.events
+            .try_iter()
+            .any(|event| matches!(event, net::download::DownloadEvent::Chunk(_)))
+    });
+    drop(file);
+    drop(go_on);
+    wait_for_signal(&servo_test, &was_stopped, "the end of the transfer");
+}
+
+/// hyper gives a 205 a body, which a server may never end. Closing the tab ends it (#743).
+#[test]
+fn test_closing_a_webview_ends_a_frame_load_answered_205() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ =
+            stream.write_all(b"HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!("data:text/html,<iframe src='{url}'></iframe>");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request of the frame");
+    // Time for the 205 to reach the frame.
+    spin_a_while(&servo_test);
+
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the frame's connection");
+}
+
+/// A frame that still waits for its server has no document. Closing its tab ends the wait, and
+/// with it the connection that it holds (#743).
+#[test]
+fn test_closing_a_webview_ends_the_load_of_a_silent_frame() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        // Read the request and never answer; then wait for the browser to close.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {
+            let _ = asked.send(());
+        }
+        let _ = ended.send(());
+    });
+
+    let servo_test = ServoTest::new();
+    let page = format!("data:text/html,<iframe src='{url}'></iframe>");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    servo_test.spin(|| was_asked.try_recv().is_err() && Instant::now() < deadline);
+    assert!(Instant::now() < deadline, "the frame was not asked for");
+
+    drop(webview);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    servo_test.spin(|| has_ended.try_recv().is_err() && Instant::now() < deadline);
+    assert!(
+        Instant::now() < deadline,
+        "the connection of the frame was kept"
+    );
 }
 
 /// No document of the history is kept, so that going back or forward loads it again.
@@ -2594,6 +3090,30 @@ fn test_a_new_frame_address_keeps_an_entry_pushed_while_forward_is_pending() {
     );
 }
 
+/// The address of a new page is reported when its headers have come. The load status must
+/// not then still be the "complete" of the page before (issue #1112).
+#[test]
+fn test_a_new_address_is_not_reported_as_completely_loaded() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    let next = slow.url("/b");
+    let body = "<!DOCTYPE html><title>b</title>";
+
+    webview.load(next.clone());
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the new address", || {
+        webview.url().as_ref() == Some(&next)
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    slow.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &next);
+    server.close();
+}
+
 /// A page that asks for loads in a loop neither cancels what the person types nor what the
 /// person goes back to, and does not keep the person on itself.
 #[test]
@@ -3022,4 +3542,458 @@ fn test_typed_load_after_a_push_while_forward_is_pending() {
 #[test]
 fn test_push_after_a_typed_load_replaced_a_pending_forward() {
     typed_load_after_a_push_while_forward_is_pending(true);
+}
+
+/// A page asks to navigate, and the person asks for a Reload before the embedder has answered.
+/// The answer to the first request is not one to the Reload.
+fn late_answer_to_a_replaced_navigation_request(allow_the_first: bool) {
+    let servo_test = ServoTest::new();
+    let (server, url, requests) = page_server();
+    let first = url.join("/a").unwrap();
+    let (webview, delegate) = web_view_with_held_navigations(&servo_test, &first, "/a");
+    let loads = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == "/a")
+            .count()
+    };
+
+    run_script(&servo_test, &webview, "location.href = '/a?page'");
+    spin_for(&servo_test, "the page's navigation", || {
+        delegate.held.borrow().len() == 1
+    });
+    webview.reload();
+    spin_for(&servo_test, "the reload", || {
+        delegate.held.borrow().len() == 2
+    });
+
+    let pages = delegate.held.borrow_mut().remove(0);
+    if allow_the_first {
+        pages.allow();
+    } else {
+        pages.deny();
+    }
+    spin_a_while(&servo_test);
+    assert_eq!(loads(), 1);
+
+    delegate.held.borrow_mut().remove(0).allow();
+    spin_for(&servo_test, "the reload's request", || loads() == 2);
+    wait_for_page(&servo_test, &webview, &first);
+    server.close();
+}
+
+#[test]
+fn test_a_late_allow_of_a_replaced_navigation_does_not_start_the_reload() {
+    late_answer_to_a_replaced_navigation_request(true);
+}
+
+#[test]
+fn test_a_late_deny_of_a_replaced_navigation_does_not_refuse_the_reload() {
+    late_answer_to_a_replaced_navigation_request(false);
+}
+
+/// The page that is shown while the person's Back waits does not take it back.
+#[test]
+fn test_history_forward_of_the_page_does_not_undo_a_pending_back() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let second = url.join("/c").unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(slow.url("/a"))
+        .build();
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    run_script(&servo_test, &webview, "history.forward()");
+    spin_a_while(&servo_test);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &slow.url("/a"));
+    assert!(webview.can_go_forward());
+    server.close();
+}
+
+/// The same for Forward.
+#[test]
+fn test_history_back_of_the_page_does_not_undo_a_pending_forward() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_with_a_pending_forward(&servo_test, &slow, &first);
+
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    slow.answer("/c", "<!DOCTYPE html><title>c</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    assert!(!webview.can_go_forward());
+    server.close();
+}
+
+/// A tab on `/c`, after `/a` and `/b`, with a frame that has been to two addresses. The page has
+/// called `history.back()`, and the server of the frame's first address does not answer: the
+/// traversal of the frame waits, while the page of the tab stays.
+fn web_view_with_a_pending_frame_traversal(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    url: &Url,
+    requests: &Arc<Mutex<Vec<String>>>,
+) -> WebView {
+    let webview = web_view_showing(servo_test, &url.join("/a").unwrap());
+    for path in ["/b", "/c"] {
+        let next = url.join(path).unwrap();
+        webview.load(next.clone());
+        wait_for_page(servo_test, &webview, &next);
+    }
+    run_script(
+        servo_test,
+        &webview,
+        &format!(
+            "const frame = document.createElement('iframe'); frame.src = '{}'; \
+             document.body.append(frame)",
+            slow.url("/f1")
+        ),
+    );
+    slow.wait_for_requests(servo_test, "/f1", 1);
+    // The frame is of another origin than the tab's page, so it goes on by itself. After its
+    // load, or the second page would replace the first in the history.
+    slow.answer(
+        "/f1",
+        &format!(
+            "<!DOCTYPE html><title>f1</title>\
+             <script>onload = () => setTimeout(() => location.href = '{}', 200)</script>",
+            url.join("/f2").unwrap()
+        ),
+    );
+    spin_for(servo_test, "the frame's second page", || {
+        requests.lock().unwrap().iter().any(|path| path == "/f2")
+    });
+    spin_a_while(servo_test);
+    run_script(servo_test, &webview, "history.back()");
+    slow.wait_for_requests(servo_test, "/f1", 2);
+    webview
+}
+
+/// The person's Back waits behind the traversal of a frame. A call of the page, made before or
+/// after it, is not carried out as well.
+fn back_of_the_person_behind_a_frame_traversal(page_asks_first: bool) {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+
+    if page_asks_first {
+        run_script(&servo_test, &webview, "history.back()");
+        spin_a_while(&servo_test);
+    }
+    webview.go_back(1);
+    spin_a_while(&servo_test);
+    if !page_asks_first {
+        run_script(&servo_test, &webview, "history.back()");
+        spin_a_while(&servo_test);
+    }
+    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &url.join("/b").unwrap());
+    server.close();
+}
+
+#[test]
+fn test_back_of_the_person_drops_a_waiting_call_of_the_page() {
+    back_of_the_person_behind_a_frame_traversal(true);
+}
+
+#[test]
+fn test_call_of_the_page_is_dropped_while_the_back_of_the_person_is_queued() {
+    back_of_the_person_behind_a_frame_traversal(false);
+}
+
+/// A second `history.back()` of a page waits behind the traversal of a frame. The person types an
+/// address: the waiting call goes with the page that made it, and is not carried out on the typed
+/// page once that has arrived.
+#[test]
+fn test_typed_load_drops_a_waiting_call_of_the_page() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let typed = url.join("/d").unwrap();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    webview.load(typed.clone());
+    wait_for_page(&servo_test, &webview, &typed);
+    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &typed);
+    server.close();
+}
+
+/// A typed address waits for its server while a traversal of a frame waits too. A call of the
+/// page that is left is not carried out after the typed page has arrived.
+#[test]
+fn test_call_of_the_page_is_dropped_while_a_typed_load_is_pending() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let (server, url, requests) = page_server();
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
+    let typed = slow.url("/typed");
+
+    webview.load(typed.clone());
+    slow.wait_for_requests(&servo_test, "/typed", 1);
+    run_script(&servo_test, &webview, "history.back()");
+    spin_a_while(&servo_test);
+    slow.answer("/typed", "<!DOCTYPE html><title>typed</title>");
+    spin_a_while(&servo_test);
+    wait_for_page(&servo_test, &webview, &typed);
+    server.close();
+}
+
+/// A server that takes one request, sends `answer` and then nothing. It tells of the request,
+/// and of the end of its connection.
+fn server_that_stops_after(answer: String) -> (String, Receiver<()>, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = stream.write_all(answer.as_bytes());
+        let _ = asked.send(());
+        let mut bytes = [0; 4096];
+        while matches!(stream.read(&mut bytes), Ok(read) if read > 0) {}
+        let _ = ended.send(());
+    });
+    (url, was_asked, has_ended)
+}
+
+/// Open `page`, wait for the request to a server that stops, close the tab, and wait for the
+/// end of that connection.
+fn close_a_tab_and_wait_for_the_end(page: &str, was_asked: Receiver<()>, has_ended: Receiver<()>) {
+    let servo_test = ServoTest::new();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(page).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request");
+    // Time for what was answered to reach the page.
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended under an open page");
+    drop(webview);
+    wait_for_signal(&servo_test, &has_ended, "the end of the connection");
+}
+
+/// The frame has its document, and the rest of the page never comes (#743).
+#[test]
+fn test_closing_a_webview_ends_a_frame_whose_page_never_ends() {
+    let (url, was_asked, has_ended) = server_that_stops_after(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\n\r\n<p>start"
+            .to_owned(),
+    );
+    close_a_tab_and_wait_for_the_end(
+        &format!("data:text/html,<iframe src='{url}'></iframe>"),
+        was_asked,
+        has_ended,
+    );
+}
+
+/// The page is held by a script that never comes, so only what the parser reads ahead asks for
+/// the image (#743).
+#[test]
+fn test_closing_a_webview_ends_what_the_parser_read_ahead() {
+    let (script, _script_asked, _script_ended) = server_that_stops_after(String::new());
+    let (image, was_asked, has_ended) = server_that_stops_after(String::new());
+    let body = format!("<script src='{script}'></script><img src='{image}'>");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_head(&stream);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    close_a_tab_and_wait_for_the_end(&page, was_asked, has_ended);
+}
+
+/// Nothing in the page's scripts can cancel the load of a web font (#743).
+#[test]
+fn test_closing_a_webview_ends_the_load_of_a_web_font() {
+    let (font, was_asked, has_ended) = server_that_stops_after(String::new());
+    close_a_tab_and_wait_for_the_end(
+        &format!(
+            "data:text/html,<style>@font-face{{font-family:x;src:url('{font}')}}</style>\
+             <p style='font-family:x'>text</p>"
+        ),
+        was_asked,
+        has_ended,
+    );
+}
+
+/// A navigation follows a redirect with a new request. The first one is ended, also under an
+/// open tab: its body may never come. The new one still has the body of the `POST` (#743).
+#[test]
+fn test_a_followed_redirect_of_a_navigation_is_ended() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!("http://{}/", target.local_addr().unwrap());
+    let (arrived, has_arrived) = channel();
+    std::thread::spawn(move || {
+        let (stream, _) = target.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if !reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let _ = (&stream).write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\n<p>ok",
+        );
+        let _ = arrived.send((head, body));
+    });
+    let (url, _was_asked, has_ended) = server_that_stops_after(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 100\r\n\r\n"
+    ));
+
+    let servo_test = ServoTest::new();
+    let page = format!(
+        "data:text/html,<form method=post action='{url}'><input name=a value=b></form>\
+         <script>document.forms[0].submit()</script>"
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&page).unwrap())
+        .build();
+    let request = RefCell::new(None);
+    spin_for(&servo_test, "the redirect to be followed", || {
+        if let Ok(arrived) = has_arrived.try_recv() {
+            *request.borrow_mut() = Some(arrived);
+        }
+        request.borrow().is_some()
+    });
+    let (head, body) = request.into_inner().unwrap();
+    assert!(head.starts_with("POST "), "{head}");
+    assert_eq!(body, b"a=b");
+    wait_for_signal(&servo_test, &has_ended, "the end of the 307's connection");
+}
+
+/// A dedicated worker that a shared worker started lives on for the other pages of the shared
+/// worker, so its web fonts are not ended with the page that the shared worker came from (#743).
+#[test]
+fn test_a_web_font_of_a_shared_workers_worker_outlives_the_first_page() {
+    let fonts = TcpListener::bind("127.0.0.1:0").unwrap();
+    let font = format!("http://{}/", fonts.local_addr().unwrap());
+    let (asked, was_asked) = channel();
+    let (answer, may_answer) = channel::<()>();
+    let (ended, has_ended) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = fonts.accept().unwrap();
+        read_head(&stream);
+        let _ = asked.send(());
+        let mut reader = stream.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while matches!(reader.read(&mut bytes), Ok(read) if read > 0) {}
+            let _ = ended.send(());
+        });
+        let _ = may_answer.recv();
+        let font = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: font/ttf\r\nAccess-Control-Allow-Origin: *\r\n\
+             Content-Length: {}\r\n\r\n",
+            font.len()
+        );
+        let _ = stream.write_all(font);
+    });
+
+    // Built before the server, which would otherwise start the network runtime first and leave
+    // none for Servo to start.
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_fontface_enabled = true;
+        builder.preferences(preferences)
+    });
+    let (loaded, has_loaded) = channel();
+    let loaded = Mutex::new(loaded);
+    let (_server, url) = make_server(move |request, response| {
+        let (content_type, body) = match request.uri().path() {
+            "/shared.js" => (
+                "text/javascript",
+                "new Worker('/dedicated.js'); onconnect = e => e.ports[0].postMessage('here');"
+                    .to_owned(),
+            ),
+            "/dedicated.js" => (
+                "text/javascript",
+                format!(
+                    "new FontFace('x', 'url({font})').load()\
+                     .then(() => fetch('/loaded'), () => fetch('/failed'));"
+                ),
+            ),
+            path @ ("/loaded" | "/failed") => {
+                let _ = loaded.lock().unwrap().send(path.to_owned());
+                ("text/plain", String::new())
+            },
+            _ => (
+                "text/html",
+                "<!DOCTYPE html><script>new SharedWorker('/shared.js').port.onmessage = \
+                 e => document.title = e.data;</script>"
+                    .to_owned(),
+            ),
+        };
+        response.headers_mut().insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type),
+        );
+        *response.body_mut() = make_body(body.into_bytes());
+    });
+    let url = url.url().into_url();
+
+    let open = || {
+        WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .url(url.clone())
+            .build()
+    };
+    let first = open();
+    wait_for_signal(&servo_test, &was_asked, "the font request");
+    let second = open();
+    spin_for(&servo_test, "the second page at the shared worker", || {
+        second.page_title().as_deref() == Some("here")
+    });
+    drop(first);
+    spin_a_while(&servo_test);
+    assert!(has_ended.try_recv().is_err(), "ended with the first page");
+
+    answer.send(()).unwrap();
+    let path = RefCell::new(None);
+    spin_for(&servo_test, "the load of the font", || {
+        if let Ok(loaded) = has_loaded.try_recv() {
+            *path.borrow_mut() = Some(loaded);
+        }
+        path.borrow().is_some()
+    });
+    assert_eq!(path.into_inner().as_deref(), Some("/loaded"));
 }

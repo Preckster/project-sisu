@@ -95,6 +95,9 @@ icons! {
     OpenFolder => "folder-open",
     TextFile => "file-text",
     Archive => "archive",
+    PreviousMatch => "chevron-up",
+    NextMatch => "chevron-down",
+    CloseFind => "x",
 }
 
 impl From<Shape> for Icon {

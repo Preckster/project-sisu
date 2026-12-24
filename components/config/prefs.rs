@@ -410,6 +410,9 @@ pub struct Preferences {
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
+    /// Whether pages are told that the person wants less motion: `prefers-reduced-motion` then
+    /// answers `reduce`. A change reaches the pages that are open.
+    pub layout_prefers_reduced_motion: bool,
     pub layout_style_sharing_cache_enabled: bool,
     pub layout_threads: u64,
     /// The minimum number of parallelizable jobs required before turning on parallelism
@@ -439,6 +442,9 @@ pub struct Preferences {
     pub mathml_core_enabled: bool,
     /// Enable hardware acceleration for video playback.
     pub media_glvideo_enabled: bool,
+    /// Play media in a locked-down process of its own for each content process (issue #460).
+    /// Used only with multiprocess and `--sandbox`, on Linux. Not finished: there is no sound.
+    pub media_process_enabled: bool,
     /// Enable a non-standard event handler for verifying behavior of media elements during tests.
     pub media_testing_enabled: bool,
     /// The default timeout set for establishing a network connection in seconds. This amount
@@ -675,6 +681,7 @@ impl Preferences {
             layout_css_masking_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
+            layout_prefers_reduced_motion: false,
             layout_style_sharing_cache_enabled: true,
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,
@@ -682,6 +689,7 @@ impl Preferences {
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
             media_glvideo_enabled: false,
+            media_process_enabled: false,
             media_testing_enabled: false,
             network_connection_timeout: 15,
             network_enforce_tls_enabled: false,

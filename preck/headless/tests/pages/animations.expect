@@ -19,9 +19,13 @@ contains: sought: told of an end
 not-contains: back: told
 contains: transition: 1 0
 contains: replaced: 2 50px persisted removed
+contains: replaced order: abcdef
 contains: put back: 1 false 300px 1
 contains: changed outside: 100px 0
 contains: handlers: onfinish finished oncancel rejected
 contains: frame gone: play, pause, seek, commit, persist, finish, cancel, list
 contains: moved: 200px 1
 contains: pseudo: 2 before running
+contains: remove events: 30 remove 1000 removed
+contains: drawing: 1 true running true 0
+contains: frame time: true true

@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
@@ -56,14 +56,36 @@ impl Default for Timeouts {
     }
 }
 
+/// The two ends that a content process has of the channel to its media process.
+pub type Channels = (IpcSender<ToMedia>, IpcReceiver<FromMedia>);
+
+/// Who starts the media processes of a content process: in the browser, the first process.
+pub trait Starter: Send + Sync + 'static {
+    /// Starts a media process. This is called on a thread of its own and may take long, but it
+    /// has to return: `None` if no process can be started, which gives the players an error.
+    fn start(&self) -> Option<Channels>;
+
+    /// The process that [`Starter::start`] gave last is of no more use: it ended, does not
+    /// answer, or sent what was refused. Called before the next `start`. It must not wait.
+    fn lost(&self);
+}
+
+/// Where the channel of a connection comes from.
+enum Link {
+    Given(Channels),
+    Started(Arc<dyn Starter>),
+}
+
 struct Players {
     live: HashMap<u32, Weak<Proxy>>,
-    /// The media process ended or stopped answering. It does not come back.
+    /// The media process of this connection ended or stopped answering.
     gone: bool,
 }
 
 /// What wakes the watchdog, which otherwise sleeps until it has something to do.
 enum Wake {
+    /// The media process is there: only now can it be asked anything.
+    Connected,
     /// A player was made: from now on the media process is asked whether it is there.
     Player,
     /// The media process answered.
@@ -75,10 +97,48 @@ struct Connection {
     watchdog: Sender<Wake>,
     players: Mutex<Players>,
     refusals: Arc<Refusals>,
-    next: AtomicU32,
+    /// Who is told that the process is lost, once it has been started.
+    starter: Option<Arc<dyn Starter>>,
+    started: AtomicBool,
 }
 
 impl Connection {
+    /// A connection to one media process. It does not wait for the process: what is said before
+    /// it is there is queued.
+    fn open(link: Link, refusals: Arc<Refusals>, timeouts: Timeouts) -> Arc<Self> {
+        let (queue, queued) = mpsc::channel::<ToMedia>();
+        let (watchdog, woken) = mpsc::channel::<Wake>();
+        let connection = Arc::new(Connection {
+            to_media: queue,
+            watchdog,
+            players: Mutex::new(Players {
+                live: HashMap::new(),
+                gone: false,
+            }),
+            refusals,
+            starter: match &link {
+                Link::Given(_) => None,
+                Link::Started(starter) => Some(starter.clone()),
+            },
+            started: AtomicBool::new(false),
+        });
+        let weak = Arc::downgrade(&connection);
+        let watching = thread::Builder::new()
+            .name("preck-media watchdog".to_owned())
+            .spawn(move || watch(weak, woken, timeouts));
+        let weak = Arc::downgrade(&connection);
+        let writing = watching.and_then(|_| {
+            thread::Builder::new()
+                .name("preck-media writer".to_owned())
+                .spawn(move || write(weak, link, queued))
+        });
+        if let Err(error) = writing {
+            log::warn!("preck-media: no thread for the media process: {error}");
+            connection.lose();
+        }
+        connection
+    }
+
     fn send(&self, message: ToMedia) {
         // The writer ends only when the media process is gone, which the reader says.
         let _ = self.to_media.send(message);
@@ -99,12 +159,19 @@ impl Connection {
         players.live.values().filter_map(Weak::upgrade).collect()
     }
 
-    /// Gives every player an error, at once, and every later one too.
+    /// Gives every player of this connection an error, at once, and every later one too.
     fn lose(&self) {
         {
             let mut players = self.players();
             if std::mem::replace(&mut players.gone, true) {
                 return;
+            }
+            // Under the lock, so that it is said before anybody sees that the connection is
+            // gone and starts the next process.
+            if let Some(starter) = &self.starter &&
+                self.started.load(Ordering::SeqCst)
+            {
+                starter.lost();
             }
         }
         for proxy in self.proxies() {
@@ -675,12 +742,20 @@ impl MediaInstance for RemotePlayer {
 /// media element (Web Audio, streams, WebRTC, capture) is the `fallback`'s, which in a content
 /// process is the backend that decodes nothing.
 pub struct RemoteBackend {
-    connection: Arc<Connection>,
+    /// `None` until the first player of a backend that starts its media process itself.
+    connection: Mutex<Option<Arc<Connection>>>,
+    /// Who starts a media process when one is needed. Without it there is one, which is given.
+    starter: Option<Arc<dyn Starter>>,
+    refusals: Arc<Refusals>,
+    /// The number of the next player, of whichever process.
+    next: AtomicU32,
     types: TypeTable,
     fallback: Box<dyn Backend>,
+    timeouts: Timeouts,
 }
 
 impl RemoteBackend {
+    /// A backend for a media process that is there already. When it is lost, it is not replaced.
     pub fn new(
         to_media: IpcSender<ToMedia>,
         from_media: IpcReceiver<FromMedia>,
@@ -688,45 +763,104 @@ impl RemoteBackend {
         fallback: Box<dyn Backend>,
         timeouts: Timeouts,
     ) -> Result<Self, std::io::Error> {
-        let (queue, queued) = mpsc::channel::<ToMedia>();
-        thread::Builder::new()
-            .name("preck-media writer".to_owned())
-            .spawn(move || {
-                for message in queued {
-                    if to_media.send(message).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        let (watchdog, woken) = mpsc::channel::<Wake>();
-        let connection = Arc::new(Connection {
-            to_media: queue,
-            watchdog,
-            players: Mutex::new(Players {
-                live: HashMap::new(),
-                gone: false,
-            }),
-            refusals: Arc::default(),
-            next: AtomicU32::new(1),
-        });
-        let weak = Arc::downgrade(&connection);
-        thread::Builder::new()
-            .name("preck-media reader".to_owned())
-            .spawn(move || read(weak, from_media))?;
-        let weak = Arc::downgrade(&connection);
-        thread::Builder::new()
-            .name("preck-media watchdog".to_owned())
-            .spawn(move || watch(weak, woken, timeouts))?;
+        let refusals = Arc::<Refusals>::default();
+        let link = Link::Given((to_media, from_media));
+        let connection = Connection::open(link, refusals.clone(), timeouts);
         Ok(RemoteBackend {
-            connection,
+            connection: Mutex::new(Some(connection)),
+            starter: None,
+            refusals,
+            next: AtomicU32::new(1),
             types,
             fallback,
+            timeouts,
         })
     }
 
-    /// The messages of the media process that were refused.
+    /// A backend that has `starter` start a media process at the first player, and another one at
+    /// the first player after that process is lost.
+    pub fn starting(
+        starter: Arc<dyn Starter>,
+        types: TypeTable,
+        fallback: Box<dyn Backend>,
+        timeouts: Timeouts,
+    ) -> Self {
+        RemoteBackend {
+            connection: Mutex::new(None),
+            starter: Some(starter),
+            refusals: Arc::default(),
+            next: AtomicU32::new(1),
+            types,
+            fallback,
+            timeouts,
+        }
+    }
+
+    /// The messages of the media processes that were refused.
     pub fn refusals(&self) -> Arc<Refusals> {
-        self.connection.refusals.clone()
+        self.refusals.clone()
+    }
+
+    fn current(&self) -> MutexGuard<'_, Option<Arc<Connection>>> {
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The connection for a new player. Where a media process can be started and there is none
+    /// that works, it is a new one.
+    fn connection(&self) -> Arc<Connection> {
+        let mut current = self.current();
+        match (&*current, &self.starter) {
+            (Some(connection), None) => connection.clone(),
+            (Some(connection), Some(_)) if !connection.players().gone => connection.clone(),
+            (_, starter) => {
+                let starter = starter.clone().expect("`new` sets the connection");
+                let link = Link::Started(starter);
+                let connection = Connection::open(link, self.refusals.clone(), self.timeouts);
+                *current = Some(connection.clone());
+                connection
+            },
+        }
+    }
+
+    fn proxies(&self) -> Option<(Arc<Connection>, Vec<Arc<Proxy>>)> {
+        let connection = self.current().clone()?;
+        let proxies = connection.proxies();
+        Some((connection, proxies))
+    }
+}
+
+/// The writer's thread: has the media process started if it is not there, then sends it what is
+/// queued.
+fn write(connection: Weak<Connection>, link: Link, queued: Receiver<ToMedia>) {
+    // A panic of `start` loses the connection, as every other end of this thread does.
+    let _lose = LoseOnExit(connection.clone());
+    let channels = match link {
+        Link::Given(channels) => Some(channels),
+        Link::Started(starter) => starter.start(),
+    };
+    let Some((to_media, from_media)) = channels else {
+        log::warn!("preck-media: no media process could be started");
+        return;
+    };
+    let Some(connected) = connection.upgrade() else {
+        return;
+    };
+    connected.started.store(true, Ordering::SeqCst);
+    if let Err(error) = thread::Builder::new()
+        .name("preck-media reader".to_owned())
+        .spawn(move || read(connection, from_media))
+    {
+        log::warn!("preck-media: no thread to read the media process with: {error}");
+        return;
+    }
+    let _ = connected.watchdog.send(Wake::Connected);
+    drop(connected);
+    for message in queued {
+        if to_media.send(message).is_err() {
+            break;
+        }
     }
 }
 
@@ -775,6 +909,8 @@ fn watch(connection: Weak<Connection>, woken: Receiver<Wake>, timeouts: Timeouts
     let _lose = LoseOnExit(connection.clone());
     let mut asked: Option<Instant> = None;
     let mut last_ping = Instant::now();
+    // The time that a process takes to start is not time in which it does not answer.
+    let mut connected = false;
     loop {
         // The connection is not held while this sleeps: dropping it ends the sleep.
         let wait = {
@@ -784,7 +920,7 @@ fn watch(connection: Weak<Connection>, woken: Receiver<Wake>, timeouts: Timeouts
             let players = connection.players();
             match asked {
                 Some(since) => Some(timeouts.answer_within.saturating_sub(since.elapsed())),
-                None if players.gone || players.live.is_empty() => None,
+                None if !connected || players.gone || players.live.is_empty() => None,
                 None => Some(timeouts.ping_every.saturating_sub(last_ping.elapsed())),
             }
         };
@@ -793,6 +929,7 @@ fn watch(connection: Weak<Connection>, woken: Receiver<Wake>, timeouts: Timeouts
             None => woken.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match wake {
+            Ok(Wake::Connected) => connected = true,
             Ok(Wake::Player) => {},
             Ok(Wake::Pong) => asked = None,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -823,7 +960,7 @@ impl Backend for RemoteBackend {
         _: Option<Arc<Mutex<dyn AudioRenderer>>>,
         _: Box<dyn PlayerGLContext>,
     ) -> Arc<Mutex<dyn Player>> {
-        let number = self.connection.next.fetch_add(1, Ordering::Relaxed);
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
         let video = renderer.is_some();
         let proxy = Arc::new(Proxy {
             number,
@@ -833,30 +970,28 @@ impl Backend for RemoteBackend {
             renderer,
             local: Default::default(),
         });
+        let connection = self.connection();
         let refused = {
-            let mut players = self.connection.players();
+            let mut players = connection.players();
             if players.gone {
                 Some(GONE)
             } else if players.live.len() >= MAX_PLAYERS {
                 Some("too many media players")
             } else {
                 players.live.insert(number, Arc::downgrade(&proxy));
-                self.connection.send(ToMedia::Create {
+                connection.send(ToMedia::Create {
                     player: number,
                     stream_type,
                     video,
                 });
-                let _ = self.connection.watchdog.send(Wake::Player);
+                let _ = connection.watchdog.send(Wake::Player);
                 None
             }
         };
         if let Some(why) = refused {
             proxy.fail(why);
         }
-        Arc::new(Mutex::new(RemotePlayer {
-            connection: self.connection.clone(),
-            proxy,
-        }))
+        Arc::new(Mutex::new(RemotePlayer { connection, proxy }))
     }
 
     fn can_play_type(&self, media_type: &str) -> SupportsMediaType {
@@ -864,27 +999,33 @@ impl Backend for RemoteBackend {
     }
 
     fn mute(&self, context: &ClientContextId, muted: bool) {
-        for proxy in self.connection.proxies() {
-            if proxy.context == *context {
-                proxy.set_mute(&self.connection, muted);
+        if let Some((connection, proxies)) = self.proxies() {
+            for proxy in proxies {
+                if proxy.context == *context {
+                    proxy.set_mute(&connection, muted);
+                }
             }
         }
         self.fallback.mute(context, muted);
     }
 
     fn suspend(&self, context: &ClientContextId) {
-        for proxy in self.connection.proxies() {
-            if proxy.context == *context {
-                proxy.pause(&self.connection);
+        if let Some((connection, proxies)) = self.proxies() {
+            for proxy in proxies {
+                if proxy.context == *context {
+                    proxy.pause(&connection);
+                }
             }
         }
         self.fallback.suspend(context);
     }
 
     fn resume(&self, context: &ClientContextId) {
-        for proxy in self.connection.proxies() {
-            if proxy.context == *context && proxy.local().can_resume {
-                proxy.play(&self.connection);
+        if let Some((connection, proxies)) = self.proxies() {
+            for proxy in proxies {
+                if proxy.context == *context && proxy.local().can_resume {
+                    proxy.play(&connection);
+                }
             }
         }
         self.fallback.resume(context);

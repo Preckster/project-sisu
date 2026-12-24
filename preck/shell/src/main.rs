@@ -10,9 +10,15 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command};
-use preck_shell::{licences, limit};
+use preck_shell::{content_process, licences, limit};
 
 fn main() -> ExitCode {
+    // Before anything else: a program that was started to run pages for another one opens no
+    // window and no profile, and reads no other argument (`content_process.rs`).
+    if let Some(code) = content_process::run_if_asked() {
+        return code;
+    }
+
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {
@@ -20,7 +26,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         },
         Ok(Command::Version) => {
-            println!("preck-shell {}", env!("CARGO_PKG_VERSION"));
+            println!("preck-shell {}", preck_shell::version::version());
             return ExitCode::SUCCESS;
         },
         Err(message) => {
@@ -33,6 +39,11 @@ fn main() -> ExitCode {
     // where it was (`limit.rs`). The limit starts before anything that can wait.
     if options.has_time_limit() {
         limit::start(limit::CHECK_LIMIT, "reading what was asked for");
+    }
+
+    // Before the engine starts, whichever of the runs below starts it.
+    if options.multiprocess {
+        preck_shell::engine::run_pages_in_content_processes(None);
     }
 
     // `--check-location` starts the engine with no window and prints what each step showed.

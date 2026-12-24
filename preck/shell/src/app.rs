@@ -113,6 +113,7 @@ mod history_page;
 mod location;
 mod menu;
 mod notices;
+mod page_area;
 mod page_input;
 mod permissions;
 mod pump;
@@ -122,6 +123,7 @@ mod settings_page;
 mod sidebar;
 mod site_panel;
 mod startup;
+mod tab_menu;
 mod tabs;
 mod tree;
 mod view;
@@ -519,10 +521,11 @@ enum Message {
     Platform(FromPlatform),
     /// The system says whether it is set to light or to dark colours.
     SystemMode(theme::Mode),
-    /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
+    /// The system's contrast theme was switched on, off, or changed, or whether it asks for keyboard
+    /// cues or less motion did. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>, bool),
+    SystemContrast(Option<look::SystemColours>, bool, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
     /// A press on an entry of the sidebar of the four pages.
@@ -594,6 +597,12 @@ enum Message {
     CloseMenu,
     /// A click on the menu that is on none of its controls.
     InMenu,
+    /// The right button was pressed on the row of tabs.
+    TabsContext,
+    /// An entry of the menu of a tab was pressed.
+    TabMenuPressed(crate::tab_menu::Stop),
+    /// A click outside the menu of a tab, which closes it.
+    CloseTabMenu,
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -769,6 +778,9 @@ struct App {
     restore: Option<(SavedTabs, usize)>,
     /// The tabs that were last written for the next start (rule TB11).
     remembered: SavedTabs,
+    /// Once the engine draws no more: the tabs that were kept for the next start, and whether
+    /// the window may say that they come back (issue #1032).
+    after_restart: Option<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
@@ -783,6 +795,8 @@ struct App {
     downloads_search: String,
     /// Whether the menu is open, and the line about an update (`app/menu.rs`).
     menu: menu::MenuState,
+    /// The menu of a tab, while it is open (`app/tab_menu.rs`).
+    tab_menu: Option<tab_menu::Open>,
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
@@ -893,6 +907,10 @@ impl App {
         // The menu is closed when the person leaves the tab (rule MN11).
         if self.menu.on.is_some() && !self.menu_is_open() {
             self.menu.on = None;
+        }
+        // So is the menu of a tab, also when its tab is gone.
+        if self.tab_menu.is_some() && self.tab_menu_data().is_none() {
+            self.tab_menu = None;
         }
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
@@ -1055,6 +1073,9 @@ impl App {
                 Task::none()
             },
             Message::InMenu => Task::none(),
+            Message::TabsContext => self.tabs_context(),
+            Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
+            Message::CloseTabMenu => self.close_tab_menu(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -1332,9 +1353,10 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast, cues) => {
+            Message::SystemContrast(contrast, cues, less_motion) => {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
+                self.less_motion = less_motion;
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {

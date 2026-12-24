@@ -102,6 +102,7 @@ use std::{process, thread};
 use accesskit::{ActionRequest, TreeId};
 use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert,
+    MonitoredComponentId, MonitoredComponentType,
 };
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -139,6 +140,8 @@ use paint_api::{
     WebRenderExternalImageIdManager,
 };
 use pixels::ImageCodec;
+#[cfg(feature = "multiprocess")]
+use preck_media::MediaProcessRequest;
 use profile_traits::mem::ProfilerMsg;
 use profile_traits::{mem, time};
 use rand::rngs::SmallRng;
@@ -146,7 +149,7 @@ use rand::seq::IndexedRandom;
 use rand::{RngExt, SeedableRng, make_rng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{
-    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, MouseButtons,
+    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, LeftPage, MouseButtons,
     NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason,
 };
 use servo_background_hang_monitor::HangMonitorRegister;
@@ -172,8 +175,8 @@ use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
-    NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
-    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    NavigationHistoryBehavior, NavigationRequestNumber, PaintMetricEvent, PortMessageTask,
+    PortTransferInfo, RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
     ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
     SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
@@ -196,12 +199,13 @@ use webgpu_traits::{WebGPU, WebGPURequest};
 use super::embedder::ConstellationToEmbedderMsg;
 use crate::broadcastchannel::BroadcastChannels;
 use crate::browsingcontext::{
-    AllBrowsingContextsIterator, BrowsingContext, FullyActiveBrowsingContextsIterator,
-    NewBrowsingContextInfo,
+    BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
-use crate::event_loop::EventLoop;
+use crate::event_loop::{EventLoop, place_page};
 use crate::left_page::left_page_to_discard;
+#[cfg(feature = "multiprocess")]
+use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
@@ -212,9 +216,11 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::webdriver_cookies;
+use crate::{frame_load, webdriver_cookies};
 
 struct PendingApprovalNavigation {
+    /// The request that the embedder was asked about.
+    number: NavigationRequestNumber,
     load_data: LoadData,
     history_behaviour: NavigationHistoryBehavior,
     target_snapshot_params: TargetSnapshotParams,
@@ -365,6 +371,17 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// What content processes say about their media processes, through their gates.
+    #[cfg(feature = "multiprocess")]
+    media_receiver: RoutedReceiver<MediaProcessRequest>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_ipc_sender: GenericSender<MediaProcessRequest>,
+    /// Where it is `None`, content processes are given no media process.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_process: Option<MediaProcessSetup>,
+    #[cfg(feature = "multiprocess")]
+    media_processes: MediaProcesses,
 
     /// A [`Vec`] of all [`EventLoop`]s that have been created for this [`Constellation`].
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
@@ -586,6 +603,9 @@ pub struct Constellation<STF, SWF> {
     /// Navigation requests from script awaiting approval from the embedder.
     pending_approval_navigations: PendingApprovalNavigations,
 
+    /// The number of the newest navigation that the embedder was asked about.
+    last_navigation_request: NavigationRequestNumber,
+
     /// The pipelines that were told to reload for the person, and have not asked for it yet.
     reloads_asked_for: FxHashSet<PipelineId>,
 
@@ -602,9 +622,8 @@ pub struct Constellation<STF, SWF> {
     /// Pipeline ID of the active media session.
     active_media_session: Option<PipelineId>,
 
-    /// Aggregate screen wake lock count across all webviews. The provider is notified
-    /// only when this transitions 0→1 (acquire) or N→0 (release).
-    screen_wake_lock_count: u32,
+    /// The pages that hold a screen wake lock. The system is kept awake while there is one.
+    screen_wake_lock_holders: HashSet<PipelineId>,
 
     /// Provider for OS-level screen wake lock acquisition and release.
     wake_lock_provider: Box<dyn WakeLockDelegate>,
@@ -722,6 +741,10 @@ pub struct InitialConstellationState {
 
     /// The wake lock provider for acquiring and releasing OS-level screen wake locks.
     pub wake_lock_provider: Box<dyn WakeLockDelegate>,
+
+    /// What media processes are started with, if content processes are to have them.
+    #[cfg(feature = "multiprocess")]
+    pub media_process: Option<MediaProcessSetup>,
 }
 
 /// The number of warnings to include in each crash report.
@@ -753,6 +776,12 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+
+                #[cfg(feature = "multiprocess")]
+                let (media_ipc_sender, media_ipc_receiver) =
+                    generic_channel::channel().expect("ipc channel failure");
+                #[cfg(feature = "multiprocess")]
+                let media_receiver = media_ipc_receiver.route_preserving_errors();
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -822,6 +851,14 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    media_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_process: state.media_process,
+                    #[cfg(feature = "multiprocess")]
+                    media_processes: Default::default(),
                     script_sender: script_ipc_sender,
                     background_hang_monitor_sender: background_hang_monitor_ipc_sender,
                     background_hang_monitor_receiver,
@@ -880,12 +917,13 @@ where
                     webxr_registry: state.webxr_registry,
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
+                    last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
                     active_media_session: None,
-                    screen_wake_lock_count: 0,
+                    screen_wake_lock_holders: HashSet::new(),
                     wake_lock_provider: state.wake_lock_provider,
                     #[cfg(feature = "multiprocess")]
                     broken_image_icon_data: broken_image_icon_data.clone(),
@@ -1174,6 +1212,14 @@ where
             },
         };
 
+        // The parent's display lists may embed the page. Which page is the parent is what the
+        // constellation knows of the frame, not what the message that started the load says.
+        let parent = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id);
+        self.place_page(parent, new_pipeline_id, webview_id);
+
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
@@ -1220,6 +1266,16 @@ where
         self.pipelines.insert(new_pipeline_id, pipeline);
     }
 
+    /// The page `page` is made in `webview_id`, in a frame of `parent` if there is one: tell the
+    /// processes, before any of them holds `page` (docs/design/process-broker.md, check 18).
+    fn place_page(&self, parent: Option<PipelineId>, page: PipelineId, webview_id: WebViewId) {
+        let parent = parent
+            .and_then(|parent| self.pipelines.get(&parent))
+            .filter(|parent| parent.webview_id == webview_id)
+            .map(|parent| (&*parent.event_loop, parent.id));
+        place_page(&self.event_loops(), parent, page);
+    }
+
     /// Get an iterator for the fully active browsing contexts in a subtree.
     fn fully_active_descendant_browsing_contexts_iter(
         &self,
@@ -1238,18 +1294,6 @@ where
         webview_id: WebViewId,
     ) -> FullyActiveBrowsingContextsIterator<'_> {
         self.fully_active_descendant_browsing_contexts_iter(BrowsingContextId::from(webview_id))
-    }
-
-    /// Get an iterator for the browsing contexts in a subtree.
-    fn all_descendant_browsing_contexts_iter(
-        &self,
-        browsing_context_id: BrowsingContextId,
-    ) -> AllBrowsingContextsIterator<'_> {
-        AllBrowsingContextsIterator {
-            stack: vec![browsing_context_id],
-            pipelines: &self.pipelines,
-            browsing_contexts: &self.browsing_contexts,
-        }
     }
 
     /// Enumerate the specified browsing context's ancestor pipelines up to
@@ -1344,6 +1388,8 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            #[cfg(feature = "multiprocess")]
+            MediaProcess(MediaProcessRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1370,6 +1416,11 @@ where
         sel.recv(&self.shared_worker_exit_receiver);
         sel.recv(&self.private_sw_manager_receiver);
 
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.media_receiver);
+
+        // The lifelines of the processes come after the receivers above.
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1409,9 +1460,14 @@ where
                     .recv(&self.private_sw_manager_receiver)
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
+                #[cfg(feature = "multiprocess")]
+                7 => oper
+                    .recv(&self.media_receiver)
+                    .expect("Unexpected media process channel panic in constellation")
+                    .map(Request::MediaProcess),
                 _ => {
                     // A process has ended and has been collected.
-                    let process_index = index - 7;
+                    let process_index = index - FIRST_LIFELINE;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
                     Ok(Request::RemoveProcess(process_index))
@@ -1447,6 +1503,8 @@ where
             Request::PipelineNamespace(message) => {
                 self.handle_request_for_pipeline_namespace(message)
             },
+            #[cfg(feature = "multiprocess")]
+            Request::MediaProcess(message) => self.handle_media_process_request(message),
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1461,6 +1519,7 @@ where
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
                 {
+                    self.media_processes.end(event_loop_id);
                     self.handle_event_loop_lost(
                         event_loop_id,
                         "The content process of this page ended unexpectedly".to_string(),
@@ -1469,6 +1528,42 @@ where
             },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
+        }
+    }
+
+    /// A content process asks for a media process, or says that its own is of no more use. The
+    /// gate has written the event loop and the number (check 19).
+    #[cfg(feature = "multiprocess")]
+    fn handle_media_process_request(&mut self, request: MediaProcessRequest) {
+        match request {
+            MediaProcessRequest::Start {
+                event_loop,
+                number,
+                reply,
+            } => {
+                let record = self
+                    .event_loops
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|live| Some(live.id()) == event_loop)
+                    .and_then(|live| live.process_record().cloned());
+                match (event_loop, record, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(setup)) => {
+                        let registry = setup.registry.clone();
+                        self.media_processes
+                            .start(event_loop, number, record, registry, reply)
+                    },
+                    // The content process is gone meanwhile.
+                    _ => {
+                        let _ = reply.send(None);
+                    },
+                }
+            },
+            MediaProcessRequest::Lost { event_loop, .. } => {
+                if let Some(event_loop) = event_loop {
+                    self.media_processes.end(event_loop);
+                }
+            },
         }
     }
 
@@ -1567,8 +1662,12 @@ where
             EmbedderToConstellationMessage::Exit => {
                 self.handle_exit();
             },
-            EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, allowed) => {
-                self.handle_allow_navigation_response(pipeline_id, allowed);
+            EmbedderToConstellationMessage::AllowNavigationResponse(
+                pipeline_id,
+                number,
+                allowed,
+            ) => {
+                self.handle_allow_navigation_response(pipeline_id, number, allowed);
             },
             // Load a new page from a typed url.
             // It replaces a page of the tab that is still pending (self.pending_changes).
@@ -1586,6 +1685,10 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
+                // What the page that is left asked of the history does not follow the person.
+                if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    webview.drop_history_calls_of_pages();
+                }
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1604,6 +1707,7 @@ where
             },
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
+                self.stop_event_loops_of_closing_webview(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
@@ -2053,6 +2157,19 @@ where
             ScriptToConstellationMessage::ScriptLoadedURLInIFrame(load_info) => {
                 self.handle_script_loaded_url_in_iframe_msg(load_info);
             },
+            ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
+                browsing_context_id,
+                target_snapshot_params,
+            ) => {
+                // Only the page that embeds the frame says what its `<iframe>` has.
+                if self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
+                {
+                    self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+                }
+            },
             ScriptToConstellationMessage::ScriptNewIFrame(load_info) => {
                 self.handle_script_new_iframe(load_info);
             },
@@ -2175,9 +2292,8 @@ where
                 );
             },
             ScriptToConstellationMessage::RemoveIFrame(browsing_context_id, response_sender) => {
-                let removed_pipeline_ids =
-                    self.handle_remove_iframe_msg(webview_id, browsing_context_id);
-                if let Err(e) = response_sender.send(removed_pipeline_ids) {
+                self.close_browsing_context(webview_id, browsing_context_id);
+                if let Err(e) = response_sender.send(()) {
                     warn!("Error replying to remove iframe ({})", e);
                 }
             },
@@ -2398,24 +2514,10 @@ where
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count += 1;
-                    if self.screen_wake_lock_count == 1 &&
-                        let Err(e) = self.wake_lock_provider.acquire(type_)
-                    {
-                        warn!("Failed to acquire screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.acquire_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::ReleaseWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count = self.screen_wake_lock_count.saturating_sub(1);
-                    if self.screen_wake_lock_count == 0 &&
-                        let Err(e) = self.wake_lock_provider.release(type_)
-                    {
-                        warn!("Failed to release screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.release_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(tuple) => {
                 let browsing_context_id = match self.pipelines.get(&source_pipeline_id) {
@@ -3608,7 +3710,7 @@ where
         for (_, resource_threads, storage_threads) in self.ended_private_sessions.drain(..) {
             Self::retire_private_threads(&resource_threads, &storage_threads);
         }
-        // The first session's thread, if it still runs, leaves too.
+        // The network thread of the private session of now leaves too.
         let _ = self
             .private_resource_threads
             .send(net_traits::CoreResourceMsg::RetirePrivateSession);
@@ -3829,6 +3931,8 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        // Also here: a page that is being closed may still have asked for a lock.
+        self.release_screen_wake_lock(pipeline_id);
         self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
@@ -4344,6 +4448,50 @@ where
             .prefetch_font_keys_for_painter(PainterId::from(webview_id));
     }
 
+    /// Ends the script threads that only hold pages of a web view that the embedder closes, also one that
+    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. The
+    /// hang monitor waits a few seconds first, so that the last handlers of a healthy page run. A
+    /// thread that also holds a page of another web view goes on. A page that closes itself with
+    /// `window.close()` does not come here, because its script is to run on to its end.
+    fn stop_event_loops_of_closing_webview(&mut self, webview_id: WebViewId) {
+        if !self.webviews.contains_key(&webview_id) {
+            return;
+        }
+        let mut event_loops: FxHashMap<ScriptEventLoopId, Rc<EventLoop>> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| (pipeline.event_loop.id(), pipeline.event_loop.clone()))
+            .collect();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id != webview_id {
+                event_loops.remove(&pipeline.event_loop.id());
+            }
+        }
+
+        let browsing_context_group = self.browsing_context_group_for_webview_id(&webview_id);
+        for (id, event_loop) in event_loops {
+            // No new page may go to a thread that is exiting.
+            if let Some(group) = &browsing_context_group {
+                group
+                    .borrow_mut()
+                    .event_loops
+                    .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
+            }
+            let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
+                id,
+                MonitoredComponentType::Script,
+            ));
+            // The monitor of this process, or the one of the event loop's own process.
+            if let Some(sender) = &self.background_monitor_control_sender &&
+                let Err(error) = sender.send(message.clone())
+            {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            event_loop.send_message_to_background_hang_monitor(&message);
+        }
+    }
+
     #[servo_tracing::instrument(skip_all)]
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -4360,6 +4508,10 @@ where
         // descendants given document.
 
         // Step 3. Remove browsingContext.
+        // The page hears of its end when its pipeline exits, its frames are told here.
+        if let Some(context) = self.browsing_contexts.get(&browsing_context_id) {
+            self.hide_frames(context.pipeline_id);
+        }
         self.close_browsing_context(webview_id, browsing_context_id);
 
         // Step 4. Remove traversable from the user interface (e.g., close or
@@ -4629,33 +4781,11 @@ where
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            mut history_handling,
+            history_handling,
             target_snapshot_params,
             name,
             ..
         } = load_info.info;
-
-        // If no url is specified, reload.
-        let old_pipeline = load_info
-            .old_pipeline_id
-            .and_then(|id| self.pipelines.get(&id));
-
-        // Replacement enabled also takes into account whether the document is "completely loaded",
-        // see https://html.spec.whatwg.org/multipage/#the-iframe-element:completely-loaded
-        if let Some(old_pipeline) = old_pipeline {
-            if !old_pipeline.completely_loaded {
-                history_handling = NavigationHistoryBehavior::Replace;
-            }
-            debug!(
-                "{:?}: Old pipeline is {}completely loaded",
-                load_info.old_pipeline_id,
-                if old_pipeline.completely_loaded {
-                    ""
-                } else {
-                    "not "
-                }
-            );
-        }
 
         // A frame has the kind of its parent, whatever the parent's process says.
         let is_private = {
@@ -4678,11 +4808,21 @@ where
             ctx.is_private
         };
 
+        // The context's params are not taken from this message: they were taken when the frame
+        // was made and are sent again at each change of its attributes, and this load may have
+        // been asked for before the last change.
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
             );
         };
+
+        // The page that the frame shows is the constellation's to say, not the process's
+        // (docs/design/process-broker.md, check 17).
+        let history_handling =
+            frame_load::history_handling(history_handling, browsing_context.pipeline_id, |page| {
+                Some(self.pipelines.get(&page)?.completely_loaded)
+            });
 
         let replace = if history_handling == NavigationHistoryBehavior::Replace {
             Some(NeedsToReload::No(browsing_context.pipeline_id))
@@ -4745,6 +4885,7 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
+            target_snapshot_params,
             ..
         } = load_info.info;
 
@@ -4777,6 +4918,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
+        self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
@@ -4807,6 +4949,28 @@ where
             is_parent_secure,
             parent_upgrade_insecure_navigations_set,
         );
+        self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+
+        // The process made the frame as one that is fully active. If the page that it is in was
+        // left meanwhile, the page's own update came before the constellation knew the frame, so
+        // the frame has to be told here. Otherwise Back would be no change for it, and it would
+        // not draw again what was not taken from it while it was out of the tab
+        // (docs/design/process-broker/802-what-a-tab-shows.md).
+        let activity = self.get_activity(new_pipeline_id);
+        if activity != DocumentActivity::FullyActive {
+            self.set_activity(new_pipeline_id, activity);
+        }
+    }
+
+    fn set_target_snapshot_params(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        target_snapshot_params: TargetSnapshotParams,
+    ) {
+        match self.browsing_contexts.get_mut(&browsing_context_id) {
+            Some(context) => context.target_snapshot_params = target_snapshot_params,
+            None => warn!("{browsing_context_id}: Target snapshot params for a closed context"),
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -4883,6 +5047,8 @@ where
             new_webview_id,
             new_pipeline_id,
         );
+        // The window's popup sandboxing flag set, which it keeps whatever it loads.
+        let popup_sandboxing_flags = load_data.creation_sandboxing_flag_set;
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -4937,6 +5103,13 @@ where
             is_opener_private,
             is_opener_secure,
             opener_upgrade_insecure_navigations_set,
+        );
+        self.set_target_snapshot_params(
+            new_browsing_context_id,
+            TargetSnapshotParams {
+                sandboxing_flags: popup_sandboxing_flags,
+                ..Default::default()
+            },
         );
         self.set_frame_tree_for_webview(new_webview_id);
     }
@@ -5251,7 +5424,10 @@ where
         } else {
             LoadAskedBy::Page(load_data.creator_pipeline_id)
         };
+        self.last_navigation_request.0 += 1;
+        let number = self.last_navigation_request;
         let navigation = PendingApprovalNavigation {
+            number,
             load_data: load_data.clone(),
             history_behaviour: history_handling,
             target_snapshot_params,
@@ -5276,7 +5452,7 @@ where
             assert_eq!(load_data.url.as_str(), "about:blank");
             // The initial about:blank is not a navigation; the embedder only
             // cares about a navigation that follows it.
-            self.handle_allow_navigation_response(source_id, true);
+            self.handle_allow_navigation_response(source_id, number, true);
         } else {
             // Whether the pipeline is the top-level document of the webview or one of the frames
             // in it: an embedder may treat what a frame asks for as the page's own matter.
@@ -5288,6 +5464,7 @@ where
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
+                    number,
                     load_data.url,
                     top_level,
                 ),
@@ -5353,8 +5530,21 @@ where
     /// Perform a navigation previously requested by script, if approved by the embedder.
     /// If there is already a pending page (self.pending_changes), it will not be overridden;
     /// However, if the id is not encompassed by another change, it will be.
-    fn handle_allow_navigation_response(&mut self, pipeline_id: PipelineId, allowed: bool) {
-        let pending = self.pending_approval_navigations.remove(&pipeline_id);
+    fn handle_allow_navigation_response(
+        &mut self,
+        pipeline_id: PipelineId,
+        number: NavigationRequestNumber,
+        allowed: bool,
+    ) {
+        // A newer request of the same page may have taken the place of the one that is answered.
+        // The newer one waits for its own answer.
+        let pending = match self.pending_approval_navigations.entry(pipeline_id) {
+            Entry::Occupied(entry) if entry.get().number == number => Some(entry.remove()),
+            Entry::Occupied(_) => {
+                return debug!("{pipeline_id}: Answer to a navigation request that was replaced");
+            },
+            Entry::Vacant(_) => None,
+        };
 
         let webview_id = match self.pipelines.get(&pipeline_id) {
             Some(pipeline) => pipeline.webview_id,
@@ -5411,7 +5601,7 @@ where
         source_id: PipelineId,
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
+        mut target_snapshot_params: TargetSnapshotParams,
         asked_by: LoadAskedBy,
     ) -> Option<PipelineId> {
         debug!(
@@ -5443,6 +5633,7 @@ where
             parent_pipeline_id,
             is_private,
             upgrade_insecure_navigations_set,
+            context_sandboxing_flags,
         ) = match self.browsing_contexts.get(&browsing_context_id) {
             Some(ctx) => (
                 ctx.viewport_details,
@@ -5450,6 +5641,7 @@ where
                 ctx.parent_pipeline_id,
                 ctx.is_private,
                 ctx.upgrade_insecure_navigations_set.clone(),
+                ctx.target_snapshot_params.sandboxing_flags,
             ),
             None => {
                 // This should technically never happen (since `load_url` is
@@ -5488,7 +5680,6 @@ where
                     browsing_context_id,
                     load_data,
                     history_handling,
-                    target_snapshot_params,
                 );
                 let result = match self.pipelines.get(&parent_pipeline_id) {
                     Some(parent_pipeline) => parent_pipeline.event_loop.send(msg),
@@ -5526,6 +5717,11 @@ where
 
                 // Being here means either there are no pending changes, or none of the pending
                 // changes would be overridden by changing the subframe associated with source_id.
+
+                // A window that a sandboxed frame opened stays sandboxed, also when its page
+                // does not ask for the load. (A frame's flags are taken by its parent's page.)
+                load_data.creation_sandboxing_flag_set |= context_sandboxing_flags;
+                target_snapshot_params.sandboxing_flags |= context_sandboxing_flags;
 
                 // Create the new pipeline
 
@@ -5703,14 +5899,12 @@ where
             return warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
         };
 
-        // The person does not wait behind a traversal whose page has not come: it is ended
-        // when this one is applied. What pages asked for meanwhile is dropped.
-        if traversal_request.source == HistoryTraversalSource::Embedder &&
-            webview.top_level_traversal_is_pending()
-        {
-            webview
-                .session_history_traversal_request_queue
-                .retain(|request| request.source == HistoryTraversalSource::Embedder);
+        // A page does not undo what the person asked for. What pages asked of the history and
+        // still waits is dropped, and so is what they ask while the person's wish waits.
+        match traversal_request.source {
+            HistoryTraversalSource::Embedder => webview.drop_history_calls_of_pages(),
+            HistoryTraversalSource::Script if webview.person_navigation_is_pending() => return,
+            HistoryTraversalSource::Script => {},
         }
         webview
             .session_history_traversal_request_queue
@@ -6189,20 +6383,34 @@ where
                 load_data.history_navigation = true;
                 load_data.reload_navigation = false;
 
-                let (webview_id, old_pipeline_id, parent_pipeline_id, viewport_details, is_private) =
-                    match self.browsing_contexts.get(&browsing_context_id) {
-                        Some(ctx) => (
-                            ctx.webview_id,
-                            ctx.pipeline_id,
-                            ctx.parent_pipeline_id,
-                            ctx.viewport_details,
-                            ctx.is_private,
-                        ),
-                        None => {
-                            warn!("No browsing context to traverse!");
-                            return None;
-                        },
-                    };
+                let (
+                    webview_id,
+                    old_pipeline_id,
+                    parent_pipeline_id,
+                    viewport_details,
+                    is_private,
+                    target_snapshot_params,
+                ) = match self.browsing_contexts.get(&browsing_context_id) {
+                    Some(ctx) => (
+                        ctx.webview_id,
+                        ctx.pipeline_id,
+                        ctx.parent_pipeline_id,
+                        ctx.viewport_details,
+                        ctx.is_private,
+                        ctx.target_snapshot_params,
+                    ),
+                    None => {
+                        warn!("No browsing context to traverse!");
+                        return None;
+                    },
+                };
+                // The document gets what the frame or window that holds it has now, as at a
+                // first load, also in the choice of its event loop. The page shown for a crash
+                // keeps the flags it was made with: they are its own, not the holder's.
+                if load_data.crash.is_none() {
+                    load_data.creation_sandboxing_flag_set =
+                        target_snapshot_params.sandboxing_flags;
+                }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
                     None => None,
@@ -6224,10 +6432,7 @@ where
                     viewport_details,
                     load_data.clone(),
                     is_private,
-                    // TODO(jdm): We need to store the original target snapshot params
-                    // with the pipeline when it's created, so we can support reloading
-                    // a discarded document properly.
-                    TargetSnapshotParams::default(),
+                    target_snapshot_params,
                     None,
                 );
 
@@ -6756,20 +6961,6 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_remove_iframe_msg(
-        &mut self,
-        webview_id: WebViewId,
-        browsing_context_id: BrowsingContextId,
-    ) -> Vec<PipelineId> {
-        let result = self
-            .all_descendant_browsing_contexts_iter(browsing_context_id)
-            .flat_map(|browsing_context| browsing_context.pipelines.iter().cloned())
-            .collect();
-        self.close_browsing_context(webview_id, browsing_context_id);
-        result
-    }
-
-    #[servo_tracing::instrument(skip_all)]
     fn handle_create_canvas_paint_thread_msg(
         &mut self,
         size: UntypedSize2D<u64>,
@@ -6921,11 +7112,42 @@ where
             return;
         }
 
+        let mut pipeline_ids = Vec::new();
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
                 pipeline.send_webview_hidden(hidden);
+                pipeline_ids.push(pipeline.id);
             }
+        }
+
+        // The pages release their locks themselves. A page that is busy does so late, and
+        // must not keep the screen on until then.
+        if hidden {
+            for pipeline_id in pipeline_ids {
+                self.release_screen_wake_lock(pipeline_id);
+            }
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.pipelines.contains_key(&pipeline_id) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
+            self.screen_wake_lock_holders.len() == 1 &&
+            let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
+        {
+            warn!("Failed to acquire screen wake lock: {e}");
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    fn release_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.screen_wake_lock_holders.remove(&pipeline_id) &&
+            self.screen_wake_lock_holders.is_empty() &&
+            let Err(e) = self.wake_lock_provider.release(WakeLockType::Screen)
+        {
+            warn!("Failed to release screen wake lock: {e}");
         }
     }
 
@@ -7686,6 +7908,9 @@ where
                 return warn!("{pipeline_id}: Discarding after closure of {webview_id}",);
             },
         };
+        // A page that closes itself asks for this before it asks for its tab to be closed.
+        // Frames that were told before are not told again.
+        self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
@@ -7722,9 +7947,41 @@ where
         }
     }
 
+    /// Tells the frames of a page that is left or closed, on every level, the innermost first.
+    /// Nothing is waited for: a frame whose process does not answer holds nothing up. Between
+    /// processes there is therefore no order.
+    #[servo_tracing::instrument(skip_all)]
+    fn hide_frames(&self, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        let left = LeftPage {
+            browsing_context_id: pipeline.browsing_context_id,
+            pipeline_id,
+        };
+        self.hide_frames_of(pipeline, left);
+    }
+
+    /// [`Self::hide_frames`] for the frames of `pipeline`, which is `left` or one of its frames.
+    fn hide_frames_of(&self, pipeline: &Pipeline, left: LeftPage) {
+        for browsing_context_id in &pipeline.children {
+            let Some(context) = self.browsing_contexts.get(browsing_context_id) else {
+                continue;
+            };
+            let Some(frame) = self.pipelines.get(&context.pipeline_id) else {
+                continue;
+            };
+            self.hide_frames_of(frame, left);
+            let _ = frame
+                .event_loop
+                .send(ScriptThreadMessage::HidePage(frame.id, left));
+        }
+    }
+
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
+        self.hide_frames(pipeline_id);
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.set_has_active_document(false);
             let _ = pipeline
@@ -7770,6 +8027,9 @@ where
         for child_browsing_context in &browsing_contexts_to_close {
             self.close_browsing_context(webview_id, *child_browsing_context);
         }
+
+        // The page holds no lock from now on, also if it is busy and releases late.
+        self.release_screen_wake_lock(pipeline_id);
 
         // Note, we don't remove the pipeline now, we wait for the message to come back from
         // the pipeline.

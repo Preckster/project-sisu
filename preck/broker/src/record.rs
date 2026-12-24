@@ -36,11 +36,14 @@ use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
+use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
 use crate::resource;
+use crate::trail::{Step, Told};
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -255,7 +258,8 @@ impl FileTokens {
         }
     }
 
-    fn remove(&mut self, blob: Uuid, token: Uuid) {
+    /// Whether the token was there.
+    fn remove(&mut self, blob: Uuid, token: Uuid) -> bool {
         if let Some(set) = self.by_blob.get_mut(&blob) &&
             set.remove(&token)
         {
@@ -263,7 +267,9 @@ impl FileTokens {
             if set.is_empty() {
                 self.by_blob.remove(&blob);
             }
+            return true;
         }
+        false
     }
 
     fn contains(&self, blob: Uuid, token: Uuid) -> bool {
@@ -304,6 +310,17 @@ enum Standing {
     Left,
 }
 
+/// The media process of a content process, as far as the first process knows (check 19).
+#[derive(Clone, Copy, Default)]
+enum Media {
+    #[default]
+    None,
+    /// One was asked for and passed on, and has not ended. It is this number of them.
+    Running(u64),
+    /// It ended, and the process has not said so: one report of it is still to be expected.
+    Ended,
+}
+
 /// Whether a page is part of what its web view shows, as the constellation tells the first process
 /// (check 42): the web view's page, a frame in it, or one that is on its way there. A page that
 /// another one took the place of stays in the session history, held, and its web view may show
@@ -319,7 +336,32 @@ enum InTab {
     Never,
 }
 
+/// Whether a web view shows a page of the process: what every message is asked that shows
+/// something in a web view, or asks the person something there (check 44:
+/// `docs/design/process-broker/802-what-a-tab-shows.md`). In the order of how much it allows.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Shown {
+    /// It shows none, and has not for longer than [`RELEASED_GRACE`].
+    No,
+    /// The page is a frame that was made in a page that was no longer shown. Its process need not
+    /// know that, so what it says is no fault, however late it says it.
+    MadeOutOfTab,
+    /// It did [`RELEASED_GRACE`] ago or less. An honest page may not have heard yet.
+    Lately,
+    /// It shows one now, or one that is on its way there.
+    Now,
+}
+
 impl InTab {
+    fn shown(self, now: Instant) -> Shown {
+        match self {
+            InTab::Yes => Shown::Now,
+            InTab::LeftAt(_) if self.gives_its_webview(now) => Shown::Lately,
+            InTab::LeftAt(_) => Shown::No,
+            InTab::Never => Shown::MadeOutOfTab,
+        }
+    }
+
     /// Whether the web view of the page is one that a request of its process may be for.
     fn gives_its_webview(self, now: Instant) -> bool {
         match self {
@@ -358,6 +400,57 @@ struct HeldPipeline {
     /// The addresses that the page's own history messages (`PushHistoryState`,
     /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
     pushed_urls: Vec<String>,
+}
+
+/// The pages that the constellation made in frames of the process's pages (check 18), by their
+/// numbers. The page in a frame may be another process's.
+///
+/// A page stays here when the constellation closes it, for as long as the page that it was in a
+/// frame of is held: that page may never hear that another took its place, and goes on embedding
+/// it. WebRender has no list for a closed page and draws nothing there.
+#[derive(Default)]
+struct Frames {
+    /// For each page in a frame, the page that the frame is in.
+    parent_of: HashMap<u64, u64>,
+    /// The same the other way round.
+    in_frames_of: HashMap<u64, HashSet<u64>>,
+}
+
+impl Frames {
+    fn hold(&mut self, parent: u64, page: u64) {
+        self.forget(page);
+        self.parent_of.insert(page, parent);
+        self.in_frames_of.entry(parent).or_default().insert(page);
+    }
+
+    fn forget(&mut self, page: u64) {
+        if let Some(parent) = self.parent_of.remove(&page) &&
+            let Some(pages) = self.in_frames_of.get_mut(&parent)
+        {
+            pages.remove(&page);
+            if pages.is_empty() {
+                self.in_frames_of.remove(&parent);
+            }
+        }
+    }
+
+    fn forget_those_of(&mut self, parent: u64) {
+        for page in self.in_frames_of.remove(&parent).unwrap_or_default() {
+            self.parent_of.remove(&page);
+        }
+    }
+}
+
+/// What the record says of the pages that a display list embeds ([`ProcessRecord::may_embed`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Embedding {
+    /// Each is in a frame of the page that the list is for.
+    Allowed,
+    /// The page that the list is for is closed, or was never made because the page that it is in
+    /// is closed. Nobody sees the list, and the process did nothing wrong.
+    Late,
+    /// This one, by WebRender's two numbers, is not in a frame of that page.
+    Refused(u32, u32),
 }
 
 /// When the user last acted on a page, and whether a read has used the act up.
@@ -574,6 +667,12 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// The process's media process (check 19).
+    media: Media,
+    /// How many media processes the process has been given, and when the last of them were,
+    /// the oldest first (check 19).
+    media_number: u64,
+    media_starts: VecDeque<Instant>,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The channels on which a message of this process has passed the first process's rule at
@@ -610,6 +709,8 @@ struct Held {
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
     given_away: VecDeque<PipelineId>,
+    /// The pages that the constellation made in the frames of this process's pages (check 18).
+    frames: Frames,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -670,6 +771,9 @@ pub struct ProcessRecord {
     pub(crate) media: Arc<SniffedMedia>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
+    /// Woken when the constellation tells the record of a frame or closes a page, and when the
+    /// record is closed.
+    frames_changed: Condvar,
     /// Whether refusals are written to standard error. Tests that refuse on purpose in a
     /// program that is also run by hand may turn it off.
     log: bool,
@@ -703,6 +807,7 @@ impl ProcessRecord {
             fonts: Mutex::default(),
             media: Arc::default(),
             process_id_known: Condvar::new(),
+            frames_changed: Condvar::new(),
             log: true,
             // A test of the whole engine (`preck-headless smoke`) sets this, so that the first
             // process says which channel of each content process passed a message.
@@ -734,6 +839,7 @@ impl ProcessRecord {
             fonts: Mutex::default(),
             media: Arc::default(),
             process_id_known: Condvar::new(),
+            frames_changed: Condvar::new(),
             log: false,
             announce: std::sync::atomic::AtomicBool::new(false),
         })
@@ -1009,6 +1115,8 @@ impl ProcessRecord {
                 answered_urls: Vec::new(),
                 pushed_urls: Vec::new(),
             });
+        drop(held);
+        self.note_step(pipeline, Step::Held);
     }
 
     /// The constellation closed `pipeline`. The process may still name it for a while (it has not
@@ -1021,6 +1129,8 @@ impl ProcessRecord {
     pub fn release_pipeline_at(&self, pipeline: PipelineId, when: Instant) {
         let mut held = self.held();
         held.inputs.remove(&pipeline);
+        held.frames.forget_those_of(pipeline.into());
+        self.frames_changed.notify_all();
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -1053,6 +1163,8 @@ impl ProcessRecord {
             });
             held.left_webviews.retain(|left| *left != gone.webview_id);
             keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
+            drop(held);
+            self.note_step(pipeline, Step::Released);
         }
     }
 
@@ -1070,10 +1182,24 @@ impl ProcessRecord {
 
     /// The web view of `pipeline` shows it (again): it is the web view's page, or a frame in it
     /// (check 42).
+    ///
+    /// A page at the top that had left speaks for the web view's title, icon and load status again
+    /// from now on (check 26), as one that is loading does: it says them as soon as it is woken,
+    /// and the constellation makes it the active one
+    /// ([`activate_top_level`](ProcessRecord::activate_top_level)) only after that.
     pub fn enter_tab(&self, pipeline: PipelineId) {
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+            (info.in_tab != InTab::Yes || info.standing == Standing::Left)
+        {
             info.in_tab = InTab::Yes;
+            if info.standing == Standing::Left {
+                info.standing = Standing::Waiting;
+            }
+        } else {
+            // The constellation says it again at every change of the web view.
+            return;
         }
+        self.note_step(pipeline, Step::EnteredTab);
     }
 
     /// The web view of `pipeline` no longer shows it: another page took its place, or the place of
@@ -1090,7 +1216,35 @@ impl ProcessRecord {
             info.in_tab == InTab::Yes
         {
             info.in_tab = InTab::LeftAt(when);
+            // Nor does it speak for the top of the web view any more (check 26).
+            if info.standing != Standing::Frame {
+                info.standing = Standing::Left;
+            }
+        } else {
+            return;
         }
+        self.note_step(pipeline, Step::LeftTab);
+    }
+
+    /// Something happened to `pipeline`, a page of this process: a test that keeps the trail finds
+    /// it there, with what the record says of the page at this moment ([`crate::trail`]).
+    pub fn note_step(&self, pipeline: PipelineId, step: Step) {
+        if !crate::trail::is_kept() {
+            return;
+        }
+        let webview = self
+            .held()
+            .pipelines
+            .get(&pipeline)
+            .map(|info| info.webview_id);
+        crate::trail::note(Told {
+            process: self.label.clone(),
+            pipeline,
+            step,
+            shown: webview.map_or(Shown::No, |webview| self.shown_page(pipeline, webview)),
+            speaks_for_the_top: webview.is_some_and(|webview| self.speaks_for_the_top_of(webview)),
+            is_frame: self.is_frame(pipeline),
+        });
     }
 
     /// The constellation made `pipeline`, a page at the top of its web view, the web view's page
@@ -1116,6 +1270,8 @@ impl ProcessRecord {
                 info.standing = Standing::Active(epoch);
             }
         }
+        drop(held);
+        self.note_step(pipeline, Step::MadeActive);
     }
 
     /// The constellation made another page the web view's page: `pipeline`, which was, is left. A
@@ -1134,22 +1290,33 @@ impl ProcessRecord {
     /// nor is a page that another page took the place of (it is in the session history), nor one
     /// that the constellation closed.
     pub fn speaks_for_the_top_of(&self, webview: WebViewId) -> bool {
-        self.held().pipelines.values().any(|info| {
+        Self::speaks_for_the_top(&self.held(), webview)
+    }
+
+    fn speaks_for_the_top(held: &Held, webview: WebViewId) -> bool {
+        held.pipelines.values().any(|info| {
             info.webview_id == webview &&
                 matches!(info.standing, Standing::Waiting | Standing::Active(_))
         })
     }
 
-    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// `Some(true)` if the process [speaks for the top](ProcessRecord::speaks_for_the_top_of) of
+    /// `webview`. `Some(false)` if it did: it holds a page there that another page took the place
     /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
-    /// load status may have been on its way when it lost the tab (check 26).
-    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+    /// load status may have been on its way when it lost the tab (check 26). One question, because
+    /// the page can be shown again between two.
+    pub(crate) fn speaks_or_spoke_for_the_top_of(&self, webview: WebViewId) -> Option<bool> {
         let held = self.held();
-        held.pipelines
+        if Self::speaks_for_the_top(&held, webview) {
+            return Some(true);
+        }
+        let spoke = held
+            .pipelines
             .values()
             .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
             Self::released_within_grace(&held)
-                .any(|gone| !gone.is_frame && gone.webview_id == webview)
+                .any(|gone| !gone.is_frame && gone.webview_id == webview);
+        spoke.then_some(false)
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
@@ -1331,9 +1498,126 @@ impl ProcessRecord {
                 Self::knows_webview(&held, webview))
     }
 
+    /// The constellation makes the page `page` in a frame of `parent`, a page of this process, in
+    /// the same web view: a display list of `parent` may embed it for as long as `parent` is held
+    /// (check 18). `page` may be put into another process. This must happen before any record
+    /// hears that `page` is put into a process, or a list that embeds it could be refused in
+    /// between.
+    pub fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
+        self.held().frames.hold(parent.into(), page.into());
+        self.frames_changed.notify_all();
+    }
+
+    /// The constellation makes a page with the number `page`, here or in another process. If an
+    /// earlier page with that number was in a frame of a page of this process, that page may not
+    /// embed the new one.
+    pub fn forget_frame(&self, page: PipelineId) {
+        self.held().frames.forget(page.into());
+    }
+
+    /// Whether the constellation made `page` in a frame of `parent`, a page of this process.
+    pub fn holds_frame(&self, parent: PipelineId, page: PipelineId) -> bool {
+        self.held().frames.parent_of.get(&page.into()) == Some(&parent.into())
+    }
+
+    /// Whether a display list for `page` may embed the pages `embedded` (check 18): each must be
+    /// one that the constellation made in a frame of `page`. Pages are named by WebRender's two
+    /// numbers, as in
+    /// [`holds_numbered_pipeline_of`](ProcessRecord::holds_numbered_pipeline_of).
+    ///
+    /// The process makes the number of a new frame's page itself, and tells the constellation of
+    /// it on another channel, so a list can be here first. This waits for the constellation to
+    /// hear of such a number, for at most `patience`.
+    ///
+    /// The constellation waits for the record's lock, and a page may have had any number of
+    /// frames. So this does not go through the whole list each time it wakes: it goes on at the
+    /// number that it waited for, and through the whole list once more at the end.
+    pub(crate) fn may_embed(
+        &self,
+        page: (u32, u32),
+        embedded: &[(u32, u32)],
+        patience: Duration,
+    ) -> Embedding {
+        let deadline = Instant::now() + patience;
+        let mut held = self.held();
+        let mut place = 0;
+        loop {
+            let began_at = place;
+            let in_the_end = match Self::embedding(&held, page, embedded, &mut place) {
+                // The numbers before that place were looked at before the lock was let go, and
+                // one of them may have been used again since. That is not waited for.
+                Ok(Embedding::Allowed) if began_at > 0 => {
+                    return Self::embedding(&held, page, embedded, &mut 0)
+                        .unwrap_or_else(|in_the_end| in_the_end);
+                },
+                Ok(known) => return known,
+                Err(in_the_end) => in_the_end,
+            };
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return in_the_end;
+            };
+            held = self
+                .frames_changed
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// [`may_embed`](ProcessRecord::may_embed) as things stand. `Err` if the constellation may
+    /// still hear of a page, with the answer if it does not. Looks at `embedded` from `place` on,
+    /// and leaves `place` at the first page that is not known to be allowed.
+    fn embedding(
+        held: &Held,
+        page: (u32, u32),
+        embedded: &[(u32, u32)],
+        place: &mut usize,
+    ) -> Result<Embedding, Embedding> {
+        let number = |(namespace, index): (u32, u32)| ((namespace as u64) << 32) + index as u64;
+        let is_made_and_unknown = |named: (u32, u32)| {
+            let is = |id: &PipelineId| u64::from(*id) == number(named);
+            held.own_namespace == Some(named.0) &&
+                !held.given_away.iter().any(is) &&
+                !held.pipelines.keys().any(is) &&
+                !held.released.iter().any(|gone| is(&gone.pipeline))
+        };
+        if held.closed {
+            return Ok(Embedding::Late);
+        }
+        let Some((_, info)) = held
+            .pipelines
+            .iter()
+            .find(|(id, _)| u64::from(**id) == number(page))
+        else {
+            return if is_made_and_unknown(page) {
+                Err(Embedding::Late)
+            } else {
+                Ok(Embedding::Late)
+            };
+        };
+        while let Some(named) = embedded.get(*place) {
+            match held.frames.parent_of.get(&number(*named)) {
+                Some(parent) if *parent == number(page) => *place += 1,
+                // The rest is not looked at before this one is known. The search for a number
+                // that is in no frame is slow, the constellation waits for this lock, and the
+                // process says how many numbers there are.
+                None if is_made_and_unknown(*named) => {
+                    // The constellation makes no frame in a page that it is closing.
+                    return Err(if info.in_tab == InTab::Yes {
+                        Embedding::Refused(named.0, named.1)
+                    } else {
+                        Embedding::Late
+                    });
+                },
+                _ => return Ok(Embedding::Refused(named.0, named.1)),
+            }
+        }
+        Ok(Embedding::Allowed)
+    }
+
     /// A page that the constellation put into the process, in `webview`, if there is one: the
-    /// page that a message is for when the process asks about a page of another process that it
-    /// can reach (its parent), see `constellation::rule`.
+    /// page that a message is judged as sent by when the constellation does not know its sender
+    /// yet, see `constellation::rule_named`.
     pub fn a_pipeline_of(&self, webview: WebViewId) -> Option<PipelineId> {
         let held = self.held();
         held.pipelines
@@ -1412,6 +1696,86 @@ impl ProcessRecord {
             .any(|info| info.webview_id == webview && info.in_tab.gives_its_webview(now)) ||
             Self::released_within_grace(held)
                 .any(|gone| gone.webview_id == webview && gone.in_tab.gives_its_webview(now))
+    }
+
+    /// Of the pages of `held` that `is_asked` picks (by their web view, and whether they are
+    /// frames), the one that its web view shows the most. A page that was closed is shown lately at
+    /// best.
+    fn most_shown(held: &Held, is_asked: impl Fn(WebViewId, bool) -> bool) -> Shown {
+        let now = Instant::now();
+        let there = held
+            .pipelines
+            .values()
+            .filter(|info| is_asked(info.webview_id, info.is_frame))
+            .map(|info| info.in_tab.shown(now));
+        let closed = Self::released_within_grace(held)
+            .filter(|gone| is_asked(gone.webview_id, gone.is_frame))
+            .map(|gone| gone.in_tab.shown(now).min(Shown::Lately));
+        there.chain(closed).max().unwrap_or(Shown::No)
+    }
+
+    /// Whether `webview` shows a page or a frame of the process.
+    pub fn shown_in(&self, webview: WebViewId) -> Shown {
+        Self::most_shown(&self.held(), |view, _| view == webview)
+    }
+
+    /// Whether the page at the top of `webview` is the process's. A frame does not count.
+    pub fn shown_at_the_top_of(&self, webview: WebViewId) -> Shown {
+        Self::most_shown(&self.held(), |view, is_frame| view == webview && !is_frame)
+    }
+
+    /// Whether a web view of the window of `painter` shows a page or a frame of the process.
+    pub fn shown_in_painter(&self, painter: PainterId) -> Shown {
+        Self::most_shown(&self.held(), |view, _| PainterId::from(view) == painter)
+    }
+
+    /// Whether `webview` shows `pipeline` itself. A number that the process made and the
+    /// constellation does not know yet is a frame of some page of the process there, so it is shown
+    /// as much as the most shown one.
+    pub fn shown_page(&self, pipeline: PipelineId, webview: WebViewId) -> Shown {
+        let held = self.held();
+        Self::shown_page_that(
+            &held,
+            |id| id == pipeline,
+            Self::made_by_process(&held, pipeline),
+            webview,
+        )
+    }
+
+    /// As [`shown_page`](ProcessRecord::shown_page), for a pipeline that painting names by
+    /// WebRender's two numbers (see
+    /// [`holds_numbered_pipeline_of`](ProcessRecord::holds_numbered_pipeline_of)).
+    pub fn shown_numbered_page(&self, namespace: u32, index: u32, webview: WebViewId) -> Shown {
+        let number = ((namespace as u64) << 32) + index as u64;
+        let held = self.held();
+        let made = held.own_namespace == Some(namespace) &&
+            !held.given_away.iter().any(|id| u64::from(*id) == number);
+        Self::shown_page_that(&held, |id| u64::from(id) == number, made, webview)
+    }
+
+    fn shown_page_that(
+        held: &Held,
+        is_it: impl Fn(PipelineId) -> bool,
+        made_by_process: bool,
+        webview: WebViewId,
+    ) -> Shown {
+        let now = Instant::now();
+        if let Some((_, info)) = held.pipelines.iter().find(|(id, _)| is_it(**id)) {
+            return if info.webview_id == webview {
+                info.in_tab.shown(now)
+            } else {
+                Shown::No
+            };
+        }
+        if let Some(gone) = Self::released_within_grace(held)
+            .find(|gone| is_it(gone.pipeline) && gone.webview_id == webview)
+        {
+            return gone.in_tab.shown(now).min(Shown::Lately);
+        }
+        if made_by_process {
+            return Self::most_shown(held, |view, _| view == webview);
+        }
+        Shown::No
     }
 
     /// The web view that a navigation of `page` is for, when it names `named`, the web view of
@@ -1716,15 +2080,19 @@ impl ProcessRecord {
             })
     }
 
-    /// Whether the user activated a page of the window of `painter` that the process holds
-    /// within `window` before now (an activation only: a command of the window is not an act that
-    /// asks for a session). It is not used up by being read (check 38).
+    /// Whether the user activated a page of the window of `painter` that the process holds, and
+    /// that its web view shows now, within `window` before now (an activation only: a command of
+    /// the window is not an act that asks for a session). It is not used up by being read
+    /// (check 38). The act on a page that was left since does not count: the click may have been
+    /// the one on the link that led away from it (check 44).
     pub fn activated_in_painter(&self, painter: PainterId, window: Duration) -> bool {
         let held = self.held();
         let now = Instant::now();
         held.pipelines
             .iter()
-            .filter(|(_, info)| PainterId::from(info.webview_id) == painter)
+            .filter(|(_, info)| {
+                PainterId::from(info.webview_id) == painter && info.in_tab == InTab::Yes
+            })
             .filter_map(|(id, _)| held.inputs.get(id))
             .any(|inputs| {
                 inputs
@@ -1976,6 +2344,63 @@ impl ProcessRecord {
         Ok(())
     }
 
+    /// The font service gave the process the font key `key`: it may add a font under it
+    /// (checks 18 and 32, #1028).
+    pub fn hold_font_key(&self, key: FontKey) {
+        self.fonts().given_fonts.insert(key);
+    }
+
+    /// As [`ProcessRecord::hold_font_key`], for a font instance key.
+    pub fn hold_font_instance_key(&self, key: FontInstanceKey) {
+        self.fonts().given_instances.insert(key);
+    }
+
+    /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
+    /// process has none and has not been given too many lately.
+    pub(crate) fn start_media(&self) -> Result<u64, String> {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(_)) {
+            return Err("it asked for a second media process while it has one".to_owned());
+        }
+        let now = Instant::now();
+        while held
+            .media_starts
+            .front()
+            .is_some_and(|when| now.duration_since(*when) >= MEDIA_START_WINDOW)
+        {
+            held.media_starts.pop_front();
+        }
+        if held.media_starts.len() >= MOST_MEDIA_STARTS {
+            return Err(format!(
+                "it asked for a media process after {MOST_MEDIA_STARTS} of them in \
+                 {MEDIA_START_WINDOW:?}"
+            ));
+        }
+        held.media_starts.push_back(now);
+        held.media_number += 1;
+        held.media = Media::Running(held.media_number);
+        Ok(held.media_number)
+    }
+
+    /// **Check 19.** The process says that its media process is lost: the number of the one to
+    /// end, or `None` if it has ended and been collected already.
+    pub(crate) fn report_media_lost(&self) -> Result<Option<u64>, String> {
+        match std::mem::take(&mut self.held().media) {
+            Media::Running(number) => Ok(Some(number)),
+            Media::Ended => Ok(None),
+            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
+        }
+    }
+
+    /// The media process `number` of this process has ended, or could not be started, and the
+    /// first process has seen it (check 19).
+    pub fn media_ended(&self, number: u64) {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(running) if running == number) {
+            held.media = Media::Ended;
+        }
+    }
+
     /// **Check 32.** Say that the font service gave the process a font key, if it has been given
     /// fewer than [`MOST_FONT_KEYS`].
     pub(crate) fn note_font_key(&self) -> Result<(), String> {
@@ -2099,6 +2524,7 @@ impl ProcessRecord {
             held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();
+        self.frames_changed.notify_all();
         self.answers.close();
         COOKIE_LISTENERS.release_all(self.owner);
         // The gates of the canvas and WebGL threads end with the process, and let go
@@ -2231,9 +2657,11 @@ impl ProcessRecord {
         self.held().file_tokens.holds_any_of(blob)
     }
 
-    /// The process revokes `token` for `blob`.
-    pub fn drop_token(&self, blob: Uuid, token: Uuid) {
-        self.held().file_tokens.remove(blob, token);
+    /// Take `token` for `blob` from the process, which revokes it or passes it on. Says whether
+    /// the process held it. It is one step under the lock, so of two that take a token at once
+    /// (the gate that revokes it and the constellation that hands it over) only one is told yes.
+    pub fn take_token(&self, blob: Uuid, token: Uuid) -> bool {
+        self.held().file_tokens.remove(blob, token)
     }
 
     /// The gates for this process's tokens, if it has been given any.
@@ -2290,6 +2718,9 @@ impl ProcessRecord {
             message,
             reason,
         };
+        if crate::trail::is_kept() {
+            crate::trail::note_refusal(refusal.line());
+        }
         let number = {
             let mut held = self.held();
             held.refused += 1;
@@ -2832,6 +3263,101 @@ mod tests {
         let foreign = another_webview();
         record.note_allowed(foreign, Allowed::Notifications);
         assert!(!record.was_allowed(foreign, Allowed::Notifications));
+    }
+
+    /// The constellation's thread takes the record's lock whenever it makes or closes a page, so
+    /// a display list may not keep the lock, however many pages it names.
+    #[test]
+    fn check_18_a_list_that_embeds_many_unknown_pages_does_not_hold_up_the_constellation() {
+        let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        let page = pipeline(1);
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+        for index in 0..MOST_GIVEN_AWAY_PIPELINES as u32 {
+            record.give_away_pipeline(pipeline(1_000_000 + index));
+        }
+        let unknown: Vec<_> = (0..50_000).map(|index| (1, 2_000_000 + index)).collect();
+        let answer = std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| record.may_embed((1, 1), &unknown, Duration::from_secs(3)));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "it waits for the constellation");
+            let start = Instant::now();
+            // Each wakes the thread that waits, which looks at the list again.
+            for index in 0..20 {
+                record.hold_frame(page, pipeline(3_000_000 + index));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let taken = start.elapsed();
+            assert!(taken < Duration::from_secs(1), "{taken:?}");
+            waiting.join().expect("an answer")
+        });
+        assert_eq!(answer, Embedding::Refused(1, 2_000_000));
+    }
+
+    /// As above, for the frames that the constellation knows: a page may have had any number of
+    /// them, and a list may name them all before one that is waited for.
+    #[test]
+    fn check_18_a_list_that_embeds_many_known_pages_does_not_hold_up_the_constellation() {
+        let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        let page = pipeline(1);
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+        let mut embedded = Vec::new();
+        for index in 10..1_000_010 {
+            record.hold_frame(page, pipeline(index));
+            embedded.push((1, index));
+        }
+        embedded.push((1, 2_000_000));
+        let answer = std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| record.may_embed((1, 1), &embedded, Duration::from_secs(8)));
+            // Long enough for the one walk over all of them.
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(!waiting.is_finished(), "it waits for the constellation");
+            let start = Instant::now();
+            // Each wakes the thread that waits.
+            for index in 0..20 {
+                record.hold_frame(page, pipeline(3_000_000 + index));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let taken = start.elapsed();
+            assert!(taken < Duration::from_secs(1), "{taken:?}");
+            waiting.join().expect("an answer")
+        });
+        assert_eq!(answer, Embedding::Refused(1, 2_000_000));
+    }
+
+    /// The gate does not look again at each wake at the pages that it knew. One of them can be
+    /// forgotten meanwhile, because its number is used again.
+    #[test]
+    fn check_18_a_page_that_is_forgotten_while_the_gate_waits_for_another_is_refused() {
+        for (is_forgotten, expected) in [
+            (false, Embedding::Allowed),
+            (true, Embedding::Refused(1, 2)),
+        ] {
+            let record = ProcessRecord::quiet("test");
+            record.set_own_namespace(PipelineNamespaceId(1));
+            let page = pipeline(1);
+            record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+            record.hold_frame(page, pipeline(2));
+            let embedded = [(1, 2), (1, 3)];
+            let answer = std::thread::scope(|scope| {
+                let waiting =
+                    scope.spawn(|| record.may_embed((1, 1), &embedded, Duration::from_secs(30)));
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!waiting.is_finished(), "it waits for the constellation");
+                if is_forgotten {
+                    record.forget_frame(pipeline(2));
+                }
+                let start = Instant::now();
+                record.hold_frame(page, pipeline(3));
+                let answer = waiting.join().expect("an answer");
+                assert!(start.elapsed() < Duration::from_secs(10), "at once");
+                answer
+            });
+            assert_eq!(answer, expected);
+        }
     }
 
     #[test]

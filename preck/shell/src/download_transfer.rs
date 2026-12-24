@@ -299,8 +299,13 @@ mod tests {
         }
     }
 
+    /// The end of a transfer. The thread writes to a real file, and on a busy machine closing a
+    /// file that was cut to nothing and written again, or syncing one, can take many seconds (a
+    /// limit of five failed once, issue #1144). The limit is only there so that a test whose
+    /// transfer never ends fails instead of standing still.
     fn wait_for(transfer: &Transfer) -> Progress {
-        for _ in 0..200 {
+        let limit = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < limit {
             let progress = transfer.progress();
             if progress.outcome.is_some() {
                 return progress;

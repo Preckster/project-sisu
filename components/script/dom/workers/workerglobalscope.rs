@@ -166,6 +166,10 @@ pub(crate) fn prepare_workerscope_init(
         worker_id: worker_id.unwrap_or_else(|| WorkerId(Uuid::new_v4())),
         animation_frame_provider_supported,
         pipeline_id: global.pipeline_id(),
+        owned_by_a_page: global.is::<Window>() ||
+            global
+                .downcast::<WorkerGlobalScope>()
+                .is_some_and(WorkerGlobalScope::owned_by_a_page),
         top_level_url: global.top_level_url(),
         origin,
         inherited_secure_context: Some(caller_is_secure_context),
@@ -405,6 +409,9 @@ pub(crate) struct WorkerGlobalScope {
     #[no_trace]
     pipeline_id: PipelineId,
 
+    /// See [`WorkerGlobalScopeInit::owned_by_a_page`].
+    owned_by_a_page: bool,
+
     /// The address of the tab's page that this worker was started for.
     #[no_trace]
     top_level_url: Option<ServoUrl>,
@@ -510,6 +517,7 @@ impl WorkerGlobalScope {
             endpoints_list: Default::default(),
             debugger_global: Default::default(),
             pipeline_id: init.pipeline_id,
+            owned_by_a_page: init.owned_by_a_page,
             top_level_url: init.top_level_url,
             task_manager: Rc::new(TaskManager::new(
                 event_loop_sender,
@@ -526,6 +534,14 @@ impl WorkerGlobalScope {
 
     pub(crate) fn online(&self) -> bool {
         self.online.get()
+    }
+
+    /// A dedicated worker that a page, or a worker of a page, started. Shared and service
+    /// workers are not: they live on for other pages.
+    pub(crate) fn owned_by_a_page(&self) -> bool {
+        self.owned_by_a_page &&
+            self.upcast::<GlobalScope>()
+                .is::<DedicatedWorkerGlobalScope>()
     }
 
     pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
