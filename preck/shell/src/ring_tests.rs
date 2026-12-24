@@ -277,7 +277,9 @@ fn every_stop_of_history_draws_one_ring() {
     assert!(matches!(menu.focus, history_page::Stop::NewTab(_)));
     // A deletion, then the form opened and left: the line is gone, and "Undo" with it.
     let mut left = filled.clone();
-    left.click(history_page::Stop::Delete("https://example.org/".to_owned()));
+    left.click(history_page::Stop::Delete(
+        "https://example.org/".to_owned(),
+    ));
     left.click(history_page::Stop::ClearOpen);
     left.click(history_page::Stop::ClearCancel);
     for mut page in [history, filled, form, menu, left] {

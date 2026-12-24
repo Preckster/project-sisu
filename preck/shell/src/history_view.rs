@@ -329,7 +329,7 @@ pub fn page<'a, M: Clone + 'static>(
                     ),
                 ));
             },
-            (kind, _) if is_said(kind, &item.name, state.line.as_deref()) => {
+            (kind, _) if is_said(*kind, &item.name, state.line.as_deref()) => {
                 said = Some(draw.words(index, look::TEXT));
             },
             (Kind::Group, _) => {
