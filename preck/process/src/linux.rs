@@ -76,7 +76,7 @@ use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use crate::lockdown_log::{self, LogCalls};
-use crate::media_lockdown::{self, MediaLockdown, PathRule};
+use crate::media_lockdown::{self, Held, MediaLockdown, PathRule};
 use crate::{allow_list, call_names};
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
@@ -274,6 +274,23 @@ fn kernel_release() -> String {
     }
 }
 
+/// Whether a limit on threads would count this process's threads alone: in a user namespace of
+/// its own (which comes with the mount namespace), on a kernel of `release` that counts by it.
+fn threads_are_counted_alone(held: Held, release: &str) -> bool {
+    held == Held::MountNamespace && counts_threads_per_namespace(release)
+}
+
+/// Limit the threads of this process to `most`, where the kernel counts them by themselves.
+/// Anywhere else it counts all of the user's for as long as the process lives, so that other
+/// tabs and programs would use up the limit: none is set there. The lockdown of the media
+/// process uses it too.
+pub(crate) fn limit_threads(held: Held, most: u64) -> io::Result<()> {
+    if threads_are_counted_alone(held, &kernel_release()) {
+        media_lockdown::limit(libc::RLIMIT_NPROC, most)?;
+    }
+    Ok(())
+}
+
 /// The Linux test lockdown. See the [module documentation](self).
 #[derive(Clone, Debug)]
 pub struct LinuxLockdown {
@@ -387,17 +404,9 @@ impl Lockdown for LinuxLockdown {
 
         // Before the root directory is held, so that what is opened through it is under the
         // same rule.
-        let held =
-            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true, || Ok(()))?;
+        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
-        // Only in a user namespace of its own does the kernel count this process's threads.
-        // Anywhere else it counts all of the user's for as long as the process lives, so that
-        // other tabs and programs would use up the limit: none is set there.
-        if held == media_lockdown::Held::MountNamespace &&
-            counts_threads_per_namespace(&kernel_release())
-        {
-            media_lockdown::limit(libc::RLIMIT_NPROC, MOST_THREADS)?;
-        }
+        limit_threads(held, MOST_THREADS)?;
 
         let root = open_root_directory()?;
         ROOT_DIRECTORY.store(root, Ordering::Relaxed);
@@ -1175,8 +1184,9 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::{
-        MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
-        is_machine_information, paths_for, readable_paths, without_directories,
+        Held, MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
+        is_machine_information, paths_for, readable_paths, threads_are_counted_alone,
+        without_directories,
     };
 
     #[test]
@@ -1193,6 +1203,13 @@ mod tests {
         for release in ["5.13.19", "5.4.0-150-generic", "4.19.0", "5", "", "linux"] {
             assert!(!counts_threads_per_namespace(release), "{release}");
         }
+    }
+
+    #[test]
+    fn threads_are_limited_only_in_a_user_namespace_that_counts_them() {
+        assert!(threads_are_counted_alone(Held::MountNamespace, "5.14.0"));
+        assert!(!threads_are_counted_alone(Held::MountNamespace, "5.13.19"));
+        assert!(!threads_are_counted_alone(Held::Landlock, "6.8.0"));
     }
 
     /// Issue #621: the list holds no directory but the process's own threads and the time zone

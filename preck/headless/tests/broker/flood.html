@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A page that is left while another sends it messages</title>
+<!-- The smoke test's check of the limit on the tasks that wait for a page that was left (issue
+     #795). This page gives a port to another window and goes away; that window sends `n` messages
+     through it; then the page is shown again by Back. With few messages it is the page that was
+     kept, and they all arrive. With more than are kept it is loaded again. -->
+<pre id="state">flood page: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const count = Number(new URLSearchParams(location.search).get("n"));
+  if (sessionStorage.getItem("left" + count) !== null) {
+    state.textContent = "flood page: loaded again";
+  } else {
+    sessionStorage.setItem("left" + count, "yes");
+    let arrived = 0;
+    let helper;
+    window.addEventListener("message", function ({ data }) {
+      if (data !== "ready") {
+        return;
+      }
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        arrived++;
+        state.textContent = "flood page: kept, " + arrived + " messages";
+      };
+      helper.postMessage("port", "*", [channel.port2]);
+      setTimeout(() => location.assign("/flood-away.html?n=" + count), 300);
+    });
+    helper = window.open("/flood-helper.html?n=" + count);
+  }
+</script>

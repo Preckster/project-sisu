@@ -104,7 +104,7 @@ When the Boa swap has landed, the feature is the one thing to take out of `js_ji
 
 ### 2.5 The rule over paths
 
-Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
+Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([454-media-process.md, 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
 
 - **A new user, mount and network namespace**, with an empty root that holds the listed paths, read-only. Nothing else exists: not `/proc` of any other process, not the user's files.
 - **Landlock** where the system refuses that (Ubuntu's AppArmor does, to an ordinary program). The paths exist and are refused. It also refuses the parts of another process's `/proc` that the kernel guards as it guards a debugger.
@@ -186,13 +186,12 @@ Each call is written **once for each process and each set of those arguments**, 
 
 ### 2.9 The allow list
 
-Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list.
+Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([454-media-process.md, section 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list. Where the kernel does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), the common base also lets `memfd_create` through without it, for `ipc-channel`'s shared memory.
 
 | Beyond the common base | Who needs it |
 | --- | --- |
 | `openat`, to read, in the held descriptor of `/` only | The handler that opens the files of 2.6 |
 | `mmap` of no file, executable and not writable (only where the engine makes machine code). `mmap` maps no file as code; a file that is mapped to read and then made executable with `mprotect` is stopped by the ban of 2.4 only, which such an engine runs without | SpiderMonkey's JIT |
-| `memfd_create` without `MFD_NOEXEC_SEAL`, only where the kernel does not know the flag (before Linux 6.3) | `ipc-channel`'s shared memory |
 | `prlimit64` that sets the process's own limit on descriptors | `raise_file_handle_limit` in `components/script/engine/init.rs` |
 | `sched_setaffinity` of the calling thread | Servo's thread booster, on machines with small and large cores |
 
@@ -203,7 +202,7 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.
 - **Limits:** 1 TiB of addresses (`RLIMIT_AS`), and 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) where the process has a user namespace of its own, from Linux 5.14. The most that a content process held in a measurement (x86-64, debug builds, the smoke test and directories of web platform tests) was 50 threads and 72 GiB of addresses with SpiderMonkey (16 directories, of which `encoding` and `webaudio` were cut off), and 12 threads and 29 GiB with Boa (8 directories, and `encoding` cut off; its smoke test had failures).
 
-**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. (A control group for each content process could hold one there; it would need the first process to ask the service manager for it, and is not done.) A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
+**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. (A control group for each content process could hold one there; it would need the first process to ask the service manager for it, and is not done.) The media process has the same rule, in the same code (issue #1154). A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
 
 ## 3. The crate
 
