@@ -101,21 +101,21 @@ impl Question {
 /// it, so it is right while the tab is moving to a new page), then the tab's own address (the
 /// last that the window was told, which still names the previous page until the move is
 /// reported: used only for a request that no document made), so that a rule `$third-party` or
-/// `$domain=` still sees a request for another site as one. The request's own address is the
-/// page only when none is known, which no request of a tab's page should reach.
-pub fn page_for(
-    referrer: Option<&str>,
-    page: Option<&str>,
-    tab: Option<&str>,
-    address: &str,
-) -> String {
+/// `$domain=` still sees a request for another site as one. When none is known, the page is
+/// [`UNKNOWN_PAGE`], so the request is judged as another site's (issue #787).
+pub fn page_for(referrer: Option<&str>, page: Option<&str>, tab: Option<&str>) -> String {
     [referrer, page, tab]
         .into_iter()
         .flatten()
         .find(|page| !page.is_empty())
-        .unwrap_or(address)
+        .unwrap_or(UNKNOWN_PAGE)
         .to_owned()
 }
+
+/// The page of a request for which no page is known: an address of no site (`.invalid` is
+/// reserved for that, RFC 6761). A rule `$third-party` therefore matches, so that what is not
+/// known stops and does not let go.
+pub const UNKNOWN_PAGE: &str = "https://unknown-page.invalid/";
 
 /// The address of the tab's page, for the site button's switch (rules SW1 and SE4): whether
 /// blocking is off for it decides whether a request is asked about at all.
@@ -169,32 +169,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_is_the_referrer_then_the_documents_page_then_the_tab_then_the_request_itself() {
-        let own = "https://ads.example/a.js";
+    fn the_page_is_the_referrer_then_the_documents_page_then_the_tab_then_none() {
         let tab = Some("https://old.example/previous");
         let page = Some("https://news.example/story");
         let referrer = Some("https://news.example/story?page=2");
         assert_eq!(
-            page_for(referrer, page, tab, own),
+            page_for(referrer, page, tab),
             "https://news.example/story?page=2"
         );
         // A referrer policy left the referrer empty: the page the document says, and not the
         // tab's address, which is still the previous page's while the tab moves.
-        assert_eq!(page_for(None, page, tab, own), "https://news.example/story");
+        assert_eq!(page_for(None, page, tab), "https://news.example/story");
+        assert_eq!(page_for(Some(""), page, tab), "https://news.example/story");
+        // No document made the request: the tab's address.
+        assert_eq!(page_for(None, None, tab), "https://old.example/previous");
         assert_eq!(
-            page_for(Some(""), page, tab, own),
-            "https://news.example/story"
-        );
-        // No document made the request: the tab's address, never the request's own.
-        assert_eq!(
-            page_for(None, None, tab, own),
+            page_for(None, Some(""), tab),
             "https://old.example/previous"
         );
-        assert_eq!(
-            page_for(None, Some(""), tab, own),
-            "https://old.example/previous"
-        );
-        assert_eq!(page_for(None, None, None, own), own);
+        assert_eq!(page_for(None, None, None), UNKNOWN_PAGE);
     }
 
     #[test]

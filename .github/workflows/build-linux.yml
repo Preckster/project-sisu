@@ -600,6 +600,11 @@ jobs:
           LANG: en-US
         run: ./mach test-unit --nextest-profile ci
 
+      # A retry keeps a run green, so the tests that needed one are named (issue #879).
+      - name: Name the tests that passed only on a retry (etc/ci/flaky_tests.py)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: python3 etc/ci/flaky_tests.py target/nextest/ci/junit.xml
+
       # One step for each `cargo test` command, in alphabetical order of the command (the
       # arguments after `--locked`), so that a new one lands in a place of its own and does not
       # touch its neighbours. docs/checks.md has one row for each, in the same order, and
@@ -1048,6 +1053,12 @@ jobs:
           bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # The window proxy, the wall between origins (issue #625): pages of two origins and a navigation, in the program
+      # that the step above built. It takes a few seconds.
+      - name: The pages of two origins on the Boa build (tests/boa/window-proxy)
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
       - name: Hand the Boa build's pictures to the last job
         if: ${{ !cancelled() && matrix.group == 'boa' }}
