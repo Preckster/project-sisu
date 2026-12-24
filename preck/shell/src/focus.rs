@@ -20,6 +20,7 @@
 
 use crate::access::{BUTTONS, State};
 use crate::commands::Command;
+use crate::group_menu::Stop as GroupMenuStop;
 use crate::menu::{Move as MenuMove, Stop as MenuStop};
 use crate::panel::Control;
 use crate::permission::Answer;
@@ -113,6 +114,9 @@ pub enum Focus {
     /// or none, when it was opened with the pointer. While it is open Tab goes round its entries
     /// and nothing else.
     TabMenu(Option<TabMenuStop>),
+    /// The open menu of a group of tabs (rule GR4): the field of the name, a colour or an
+    /// entry, or none, when it was opened with the pointer. Tab goes round them.
+    GroupMenu(Option<GroupMenuStop>),
     /// An entry of the sidebar of the four pages (`sidebar.rs`): before the page it stands
     /// beside in the order of Tab.
     Side(Entry),
@@ -124,6 +128,13 @@ impl Focus {
     /// window's own pages, or else the page itself. A button that cannot be pressed is left out,
     /// as browsers leave out a disabled button.
     pub fn order(state: &State) -> Vec<Focus> {
+        if let Some(menu) = &state.group_menu {
+            return menu
+                .stops()
+                .into_iter()
+                .map(|stop| Focus::GroupMenu(Some(stop)))
+                .collect();
+        }
         if let Some(menu) = &state.tab_menu {
             return menu
                 .stops()
@@ -245,6 +256,11 @@ impl Focus {
         {
             return self;
         }
+        if let Focus::GroupMenu(None) = self &&
+            state.group_menu.is_some()
+        {
+            return self;
+        }
         let order = Focus::order(state);
         if order.contains(&self) {
             return self;
@@ -277,6 +293,13 @@ impl Focus {
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
             Focus::MenuButton => Focus::MenuButton,
+            // The menu of a group has gone: the keyboard is on the shown tab.
+            Focus::GroupMenu(_) => state
+                .group_menu
+                .as_ref()
+                .map_or(Focus::Tab(state.active_tab), |_| {
+                    Focus::GroupMenu(Some(GroupMenuStop::Name))
+                }),
             // The menu of a tab has gone: the keyboard is on the shown tab. Or what had it in
             // the menu is no longer offered.
             Focus::TabMenu(_) => state

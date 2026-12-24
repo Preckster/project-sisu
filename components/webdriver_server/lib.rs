@@ -149,7 +149,15 @@ pub fn start_server(
         .name("WebDriverHttpServer".to_owned())
         .spawn(move || {
             match webdriver::server::start(address, vec![], vec![], handler, extension_routes()) {
-                Ok(listening) => info!("WebDriver server listening on {}", listening.socket),
+                Ok(listening) => {
+                    info!("WebDriver server listening on {}", listening.socket);
+                    // Preck (issue #1371): the program that started the engine asks for the
+                    // address, so that it never talks to another engine's server.
+                    if std::env::var_os("PRECK_WEBDRIVER_ANNOUNCE").is_some() {
+                        let line = format!("preck-webdriver: listening on {}\n", listening.socket);
+                        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+                    }
+                },
                 Err(e) => panic!("Unable to start WebDriver HTTP server {e:?}"),
             }
         })

@@ -70,8 +70,8 @@ pub use crate::gpu::{
     MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
 };
 pub use crate::lifeline::{
-    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
-    watch_reading as watch_lifeline_reading, what_was_read,
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, wait_within_thread_limit,
+    watch as watch_lifeline, watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::media::admit as admit_media_process;
 pub use crate::page::PageAddress;
