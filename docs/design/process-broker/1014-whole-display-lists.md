@@ -31,7 +31,7 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 
 **Layout keeps to the 720 colour stops.** In a colour space other than sRGB it adds stops between the colours of a gradient. `MOST_GRADIENT_STOPS` (`components/shared/paint/display_list.rs`) is the number for both sides. Of a longer list, layout keeps that many stops, spread evenly, the first and the last among them.
 
-**A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too.
+**A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too, but not as one of those that [end a process](844-ending-a-process.md): a page's script can nest as deeply as it likes, and other pages may share the process.
 
 ## What it costs
 
@@ -39,6 +39,6 @@ Not measured yet.
 
 ## Tests
 
-The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate. That layout keeps to the number of colour stops is tested in `components/layout/display_list/gradient.rs`.
+The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender, though not on Windows, where these tests have nothing to draw with. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate. That layout keeps to the number of colour stops is tested in `components/layout/display_list/gradient.rs`.
 
 The mutants have not run yet.

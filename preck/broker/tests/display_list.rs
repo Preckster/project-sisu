@@ -23,7 +23,7 @@ use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, Scrol
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
-use preck_broker::{MOST_PENDING_REPLIES, ProcessRecord};
+use preck_broker::{MOST_PENDING_REPLIES, MOST_REFUSALS_IN_WINDOW, ProcessRecord};
 use servo_base::Epoch;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
 use servo_base::id::{
@@ -979,6 +979,54 @@ fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
     send_list(&other, info(&other, 3), b"items");
     assert!(is_painted(&other, &painted, 3));
     assert_eq!(other.record.refused(), 0);
+}
+
+/// A page's script can nest as deeply as it likes. Its list is refused, but the process, which
+/// other pages may share, does not end for it (check 50), as it does for a list that layout never
+/// makes.
+#[test]
+fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
+    let (process, painted) = process_with_frames();
+    let page = process.page.into();
+    let send = |epoch, pushes: usize, pops: usize| {
+        let mut builder = DisplayListBuilder::new(page);
+        builder.begin();
+        for _ in 0..pushes {
+            builder.push_stacking_context(
+                SpaceAndClipInfo::root_scroll(page).spatial_id,
+                PrimitiveFlags::default(),
+                None,
+                TransformStyle::Flat,
+                MixBlendMode::Normal,
+                &[],
+                &[],
+                RasterSpace::Screen,
+                StackingContextFlags::empty(),
+                None,
+            );
+        }
+        for _ in 0..pops {
+            builder.pop_stacking_context();
+        }
+        let list = builder.end().1;
+        process
+            .api
+            .send_display_list(process.webview, &info(&process, epoch), list);
+        assert!(!is_painted(&process, &painted, epoch));
+    };
+    // One more that counts ends the process.
+    for _ in 1..MOST_REFUSALS_IN_WINDOW {
+        process
+            .record
+            .refuse("paint", "SendDisplayList", "a test".to_owned());
+    }
+    let grace = Duration::from_secs(60);
+    send(1, 600, 600);
+    assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW);
+    assert_eq!(process.record.why_to_end(grace), None);
+    send(2, 0, 1);
+    assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW + 1);
+    assert!(process.record.why_to_end(grace).is_some());
 }
 
 /// A list, or its information, that breaks a rule of its own (issue #1014; each rule is tried in

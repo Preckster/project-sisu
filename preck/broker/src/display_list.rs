@@ -38,7 +38,8 @@ const ROOT_SPATIAL_NODES: usize = 2;
 const FIRST_CLIP: usize = 1;
 
 const NOT_LAYOUTS: &str = "asks for something that layout never makes";
-const TOO_DEEP: &str = "nests more deeply than painting can follow";
+/// The one fault here that a page's script can bring about.
+pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
 
 type Checked<T = ()> = Result<T, &'static str>;
 

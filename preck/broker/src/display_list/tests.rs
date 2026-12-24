@@ -358,7 +358,13 @@ impl RenderNotifier for FrameReady {
 }
 
 /// Have WebRender build a scene of the list and draw a frame of it, on threads as in the browser.
+/// Not on Windows: a build of this crate alone has no ANGLE there, and a machine without a
+/// graphics card has no other context that WebRender can draw in. The rules do not depend on the
+/// system.
 fn draw(list: BuiltDisplayList) {
+    if cfg!(windows) {
+        return;
+    }
     let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
         .expect("no software rendering context");
     context

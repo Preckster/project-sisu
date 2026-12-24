@@ -552,7 +552,7 @@ fn with_its_data(
         .map_err(|error| lost("data", error))
         .ok()?;
     let checked = display_list::information(&display_list_info)
-        .map_err(|what| format!("the information of its display list {what}"))
+        .map_err(|what| not_whole("the information of its display list", what))
         .and_then(|()| {
             embedded_pages(
                 named,
@@ -562,12 +562,14 @@ fn with_its_data(
             )
         })
         .and_then(|(embedded, data)| {
-            may_embed(record, &display_list_info, &embedded).map(|may| may.then_some(data))
+            may_embed(record, &display_list_info, &embedded)
+                .map(|may| may.then_some(data))
+                .map_err(|reason| Refused::new("SendDisplayList", reason))
         });
     let display_list_data = match checked {
         Ok(data) => data?,
-        Err(reason) => {
-            record.refuse(CHANNEL, "SendDisplayList", reason);
+        Err(refused) => {
+            record.turn_away(CHANNEL, &refused);
             return None;
         },
     };
@@ -589,6 +591,13 @@ fn with_its_data(
     })
 }
 
+/// The refusal of a display list for `what` is wrong with a `part` of it. A page's script can nest
+/// as deeply as it likes, so a list that is too deep is not one that ends the process (check 50).
+fn not_whole(part: &str, what: &'static str) -> Refused {
+    Refused::new("SendDisplayList", format!("{part} {what}"))
+        .asked_by_a_page_if(what == display_list::TOO_DEEP)
+}
+
 /// The pages that the items of a display list for `page` embed, by WebRender's two numbers, and the
 /// data again. WebRender takes them from the items and from nowhere else. A list that is not as
 /// layout makes it is refused ([`crate::display_list`]).
@@ -600,9 +609,12 @@ fn embedded_pages(
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
-) -> Result<(Vec<(u32, u32)>, SerializableDisplayListPayload), String> {
+) -> Result<(Vec<(u32, u32)>, SerializableDisplayListPayload), Refused> {
     if *unreadable {
-        return Err("it has sent a display list before that cannot be read".to_owned());
+        return Err(Refused::new(
+            "SendDisplayList",
+            "it has sent a display list before that cannot be read".to_owned(),
+        ));
     }
     let list = BuiltDisplayList::from_data(
         DisplayListPayload {
@@ -616,9 +628,9 @@ fn embedded_pages(
     }))
     .map_err(|_| {
         *unreadable = true;
-        "its display list cannot be read".to_owned()
+        not_whole("its display list", "cannot be read")
     })?
-    .map_err(|what| format!("its display list {what}"))?;
+    .map_err(|what| not_whole("its display list", what))?;
     let (payload, _) = list.into_data();
     Ok((
         embedded,
