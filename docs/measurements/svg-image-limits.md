@@ -68,12 +68,13 @@ A small file can use a part of itself thousands of times, and `usvg` writes the 
 | --- | --- |
 | `<use>` | Its content each time, also inside of another `<use>`. |
 | Clip paths, masks, patterns, filters | Once, if `usvg` can share them: their coordinates are those of the picture, and something in them is surely drawn. Otherwise for each shape that has them. |
+| Visits | At its end `usvg` goes through the whole picture several times, and through a shared resource again for each element that has it, with all the resources inside of it. Each element counts 4 units for each such visit. |
 | Markers | For each corner of each line. |
 | Gradients | The stops for each shape. |
 | Text | Each character, again for each style in the same piece of text, and the square of its length. |
 | Style sheets | The matching of each selector, the copies of the declarations for a list of selectors, and the search for the line at the end of each value. |
 | SVG pictures inside | All their own work, each time they are used. |
-| Depth | 500 levels of elements. A mask, pattern, marker, filter or clip path inside of another one counts for ten. |
+| Depth | 500 levels of elements, together with the SVG pictures inside. A mask, pattern, marker, filter or clip path inside of another one counts for ten more, and an SVG picture inside for twenty more. A shared resource counts as deep as each place where it is used. |
 
 Where the count cannot know what `usvg` does, it takes the larger number. So it can refuse a picture that the parser would manage.
 
