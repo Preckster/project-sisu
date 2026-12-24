@@ -210,10 +210,10 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
         for _ in 0..page.stops().len() {
             let field = matches!(
                 page.focus,
-                bookmarks_page::Stop::Search
-                    | bookmarks_page::Stop::File
-                    | bookmarks_page::Stop::Name
-                    | bookmarks_page::Stop::Address
+                bookmarks_page::Stop::Search |
+                    bookmarks_page::Stop::File |
+                    bookmarks_page::Stop::Name |
+                    bookmarks_page::Stop::Address
             );
             fields += usize::from(field);
             assert_eq!(in_bookmarks(&page, true), 1, "{:?}", page.focus);
