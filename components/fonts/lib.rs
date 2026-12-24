@@ -29,7 +29,11 @@ pub use fonts_traits::*;
 pub(crate) use glyph::*;
 pub use glyph::{GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace};
 use icu_locale_core::subtags::Language;
+#[cfg(target_os = "windows")]
+pub use platform::font::load_before_lockdown;
 pub use platform::font_list::fallback_font_families;
+#[cfg(target_os = "windows")]
+pub use platform::font_list::for_each_variation_in;
 pub(crate) use shapers::*;
 pub use system_font_service::SystemFontService;
 pub use system_font_service_proxy::SystemFontServiceProxy;

@@ -154,7 +154,7 @@ use crate::dom::document::{
 };
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
+use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::permissions::reset_permission;
@@ -2130,14 +2130,12 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
-                target_snapshot_params,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -2329,11 +2327,18 @@ impl ScriptThread {
                 self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
-                let mut current_preferences = prefs::get().clone();
-                for (name, value) in updates {
-                    current_preferences.set_value(&name, value);
+                // With one process the preferences are shared and already changed. Setting
+                // them again from here could put back a value that has since been replaced.
+                if servo_config::opts::get().multiprocess {
+                    let mut current_preferences = prefs::get().clone();
+                    for (name, value) in updates {
+                        current_preferences.set_value(&name, value);
+                    }
+                    prefs::set(current_preferences);
                 }
-                prefs::set(current_preferences);
+                for (_, document) in self.documents.borrow().iter() {
+                    document.window().refresh_reduced_motion();
+                }
             },
             ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
@@ -4469,19 +4474,16 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
     ) {
         let iframe = self
             .documents
             .borrow()
             .find_iframe(parent_pipeline_id, browsing_context_id);
         if let Some(iframe) = iframe {
-            iframe.navigate_or_reload_child_browsing_context(
+            iframe.navigate_child_browsing_context_for_constellation(
                 cx,
                 load_data,
                 history_handling,
-                ProcessingMode::NotFirstTime,
-                target_snapshot_params,
             );
         }
     }
@@ -4856,6 +4858,8 @@ impl ScriptThread {
                 .unwrap_or(200),
         });
 
+        // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+        self.end_navigation_fetch(id);
         self.navigation_fetches.borrow_mut().insert(
             id,
             FetchController::new(

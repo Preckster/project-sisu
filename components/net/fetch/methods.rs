@@ -21,7 +21,7 @@ use log::{debug, trace, warn};
 use malloc_size_of_derive::MallocSizeOf;
 use mime::{self, Mime};
 use net_traits::fetch::headers::{determine_nosniff, extract_mime_type_as_mime};
-use net_traits::filemanager_thread::{FileTokenCheck, RelativePos};
+use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
@@ -199,11 +199,13 @@ pub struct FetchContext {
 
 pub type BackpressureListener = watch::Receiver<u64>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
     session_ended: AtomicBool,
     notify: Arc<Notify>,
+    /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
+    kept_for_download: AtomicBool,
 }
 
 impl CancellationListener {
@@ -222,6 +224,18 @@ impl CancellationListener {
             self.notify.notify_waiters();
         }
         future
+    }
+
+    /// The fetch is now a download, which belongs to the person and not to the page.
+    pub(crate) fn keep_for_download(&self) {
+        self.kept_for_download.store(true, Ordering::Release);
+    }
+
+    /// A cancel that the page asked for, or that follows from its end.
+    pub(crate) fn cancel_for_page(&self) {
+        if !self.kept_for_download.load(Ordering::Acquire) {
+            self.cancel();
+        }
     }
 
     pub fn cancel(&self) {
@@ -1087,38 +1101,6 @@ async fn wait_for_response(
             },
             ResponseBody::Done(_) | ResponseBody::Empty => {},
             _ => unreachable!(),
-        }
-    }
-}
-
-/// Range header start and end values.
-pub enum RangeRequestBounds {
-    /// The range bounds are known and set to final values.
-    Final(RelativePos),
-    /// We need extra information to set the range bounds.
-    /// i.e. buffer or file size.
-    Pending(u64),
-}
-
-impl RangeRequestBounds {
-    pub fn get_final(&self, len: Option<u64>) -> Result<RelativePos, &'static str> {
-        match self {
-            RangeRequestBounds::Final(pos) => {
-                if let Some(len) = len &&
-                    pos.start <= len as i64
-                {
-                    return Ok(*pos);
-                }
-                Err("Tried to process RangeRequestBounds::Final without len")
-            },
-            RangeRequestBounds::Pending(offset) => Ok(RelativePos::from_opts(
-                if let Some(len) = len {
-                    Some((len - u64::min(len, *offset)) as i64)
-                } else {
-                    Some(0)
-                },
-                None,
-            )),
         }
     }
 }

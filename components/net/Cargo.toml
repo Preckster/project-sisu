@@ -103,6 +103,9 @@ walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 # Rule XP14 of docs/design/proxy.md: the roots that the system holds.
 [target.'cfg(windows)'.dependencies]
 schannel = { workspace = true }

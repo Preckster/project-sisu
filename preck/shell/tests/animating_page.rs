@@ -17,6 +17,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use url::Url;
@@ -146,6 +149,7 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
     thread::spawn(move || serve(listener));
     let address = format!("http://127.0.0.1:{port}/");
 
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

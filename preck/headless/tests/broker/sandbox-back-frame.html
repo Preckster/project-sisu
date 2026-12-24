@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A page that says what it is</title>
+<!-- The page of sandbox-back.html, in its frame or in the window that the frame opens. -->
+<script>
+  const page = new URLSearchParams(location.search).get("page");
+  const answer = {
+    page,
+    origin: self.origin,
+    ancestor: location.ancestorOrigins[0] || "none",
+  };
+  if (page === "opener") {
+    // The frame passes on what its window says, and tells it where to go.
+    const opened = window.open(location.pathname + "?page=0");
+    const steps = ["?page=1", "?page=2", "back"];
+    let next = 0;
+    addEventListener("message", event => {
+      parent.postMessage(event.data, "*");
+      // The window is at its first page again after the last step: there is no next one.
+      if (next < steps.length) {
+        opened.postMessage(steps[next++], "*");
+      }
+    });
+  } else if (window.opener) {
+    addEventListener("message", event => {
+      if (event.data === "back") {
+        history.go(-2);
+      } else {
+        location.href = event.data;
+      }
+    });
+    addEventListener("load", () => setTimeout(() => window.opener.postMessage(answer, "*"), 200));
+  } else {
+    addEventListener("message", event => {
+      if (event.data === "reload") {
+        location.reload();
+      }
+    });
+    parent.postMessage(answer, "*");
+  }
+</script>
