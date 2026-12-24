@@ -16,6 +16,8 @@
 //! `check` has no wildcard arm: a new kind of message in `PaintMessage` does not compile here
 //! until someone has said which of these it is.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -28,14 +30,44 @@ use paint_api::{
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::{ImageDescriptor, ImageKey};
+use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey};
 
 use crate::Refused;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
+use crate::record::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
+
+/// The fonts and font instances that a process has added to painting and not deleted (#968).
+/// [`check`] reads it, and [`rule`] writes it for a message that it passes on.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    fonts: HashSet<FontKey>,
+    instances: HashSet<FontInstanceKey>,
+}
+
+/// That a key is one of the window that the message is for.
+fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Result<(), Refused> {
+    if key == IdNamespace::from(painter) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named a key of another window than {painter}"),
+    ))
+}
+
+/// That `held` has `key` already, or room for it.
+fn room<K: Eq + Hash>(message: &'static str, held: &HashSet<K>, key: &K) -> Result<(), Refused> {
+    if held.len() < MOST_FONT_KEYS || held.contains(key) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it has {MOST_FONT_KEYS} of them already"),
+    ))
+}
 
 /// What only the first process sends: the constellation's and painting's own.
 fn first_process_only(message: &'static str) -> Result<(), Refused> {
@@ -224,12 +256,30 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::GenerateFontKeys(_, _, _, named) => {
             painter(record, "GenerateFontKeys", *named)
         },
-        PaintMessage::AddFont(named, ..) => painter(record, "AddFont", *named),
-        PaintMessage::AddSystemFont(named, _, _) => painter(record, "AddSystemFont", *named),
+        PaintMessage::AddFont(named, key, ..) => {
+            painter(record, "AddFont", *named)?;
+            of_painter("AddFont", *named, key.0)?;
+            room("AddFont", &record.fonts().fonts, key)
+        },
+        // The handle names a file of the system's fonts, which painting opens: the font service
+        // of the first process adds these (check 32).
+        PaintMessage::AddSystemFont(..) => first_process_only("AddSystemFont"),
         // The variations are read by the glyph rasteriser of the first process: as few as the
-        // font service takes (check 32).
-        PaintMessage::AddFontInstance(named, .., variations) => {
+        // font service takes (check 32). WebRender `assert!`s that it knows the font (#968).
+        PaintMessage::AddFontInstance(named, instance, font, .., variations) => {
             painter(record, "AddFontInstance", *named)?;
+            of_painter("AddFontInstance", *named, instance.0)?;
+            of_painter("AddFontInstance", *named, font.0)?;
+            {
+                let held = record.fonts();
+                if !held.fonts.contains(font) {
+                    return Err(Refused::new(
+                        "AddFontInstance",
+                        format!("it named {font:?}, a font that it has not added or has deleted"),
+                    ));
+                }
+                room("AddFontInstance", &held.instances, instance)?;
+            }
             if variations.len() > MOST_FONT_VARIATIONS {
                 return Err(Refused::new(
                     "AddFontInstance",
@@ -489,7 +539,34 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 },
             }
         },
+        PaintMessage::RemoveFonts(painter, mut keys, mut instances) => {
+            let named = keys.len() + instances.len();
+            {
+                let mut held = record.fonts();
+                keys.retain(|key| held.fonts.remove(key));
+                instances.retain(|instance| held.instances.remove(instance));
+            }
+            let others = named - keys.len() - instances.len();
+            if others > 0 {
+                record.refuse(
+                    CHANNEL,
+                    "RemoveFonts",
+                    format!("it named {others} fonts or instances that it has not added"),
+                );
+            }
+            record.note_passed(CHANNEL);
+            Some(PaintMessage::RemoveFonts(painter, keys, instances))
+        },
         message => {
+            match &message {
+                PaintMessage::AddFont(_, key, ..) => {
+                    record.fonts().fonts.insert(*key);
+                },
+                PaintMessage::AddFontInstance(_, instance, ..) => {
+                    record.fonts().instances.insert(*instance);
+                },
+                _ => {},
+            }
             record.note_passed(CHANNEL);
             Some(message)
         },

@@ -16,6 +16,10 @@ pub enum ServoError {
     DevtoolsFailedToStart,
     /// Failed to send response to delegate request.
     ResponseFailedToSend(generic_channel::SendError),
+    /// WebRender's drawing thread has ended: the `WebView`s of one rendering context are not
+    /// drawn any more, and Servo does not start the drawing anew. The embedder should tell the
+    /// person that the program has to be started again.
+    DrawingStopped,
 }
 
 pub trait ServoDelegate {

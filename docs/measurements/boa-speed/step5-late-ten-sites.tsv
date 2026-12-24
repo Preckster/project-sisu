@@ -1,0 +1,226 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+time	1	base	first	053	4529.314	3323.854	4372.544		1
+time	1	all	first	053	4783.921	3318.887	4403.846		1
+time	1	late	first	053	939.360	560.711	847.170		1
+time	1	base	first	119	5559.155	3885.443	4863.684		1
+time	1	all	first	119	5195.699	3654.313	4792.811		1
+time	1	late	first	119	1382.946	697.278	1280.951		1
+time	1	base	first	129	4397.779	2974.907	4247.888		1
+time	1	all	first	129	4788.383	3190.428	4285.010		1
+time	1	late	first	129	1370.598	782.239	1371.182		1
+time	1	base	first	135	13302.441	2286.624	12596.167		1
+time	1	all	first	135	9634.103	2266.315	8724.782		1
+time	1	late	first	135	7950.956	854.796	6881.579		1
+time	1	base	first	171	4784.078	2328.116	4495.299		1
+time	1	all	first	171	4804.713	2384.090	4402.030		1
+time	1	late	first	171	3014.791	520.107	2521.258		1
+time	1	base	first	173	1504.303	435.382	1497.990		1
+time	1	all	first	173	1331.100	425.596	1327.239		1
+time	1	late	first	173	1033.365	51.597	1030.126		1
+time	1	base	first	175	14273.378	2675.578	14115.504		1
+time	1	all	first	175	7266.252	2664.145	7258.699		1
+time	1	late	first	175	4949.703	811.694	4948.573		1
+time	1	base	first	184	6410.340	3473.967	6401.471		1
+time	1	all	first	184	5780.792	3228.246	5745.532		1
+time	1	late	first	184	2893.609	634.648	2876.227		1
+time	1	base	kernels	fib(27)	194	0			1
+time	1	base	kernels	sieve(2e6)	1842	0			1
+time	1	base	kernels	objects(3e5)	1781	0			1
+time	1	base	kernels	arrays(2e5)	727	0			1
+time	1	base	kernels	strings(4e4)	327	0			1
+time	1	base	kernels	json(2e4 x5)	1041	0			1
+time	1	base	kernels	total	5912	0	5913.042		1
+time	1	all	kernels	fib(27)	168	0			1
+time	1	all	kernels	sieve(2e6)	1759	0			1
+time	1	all	kernels	objects(3e5)	2007	0			1
+time	1	all	kernels	arrays(2e5)	881	0			1
+time	1	all	kernels	strings(4e4)	333	0			1
+time	1	all	kernels	json(2e4 x5)	1104	0			1
+time	1	all	kernels	total	6252	0	6251.909		1
+time	1	late	kernels	fib(27)	160	0			1
+time	1	late	kernels	sieve(2e6)	1546	0			1
+time	1	late	kernels	objects(3e5)	2088	0			1
+time	1	late	kernels	arrays(2e5)	864	0			1
+time	1	late	kernels	strings(4e4)	252	0			1
+time	1	late	kernels	json(2e4 x5)	1138	0			1
+time	1	late	kernels	total	6048	0	6021.284		1
+time	2	base	first	053	4333.764	3165.380	4328.993		1
+time	2	all	first	053	4284.212	3085.623	4262.834		1
+time	2	late	first	053	859.884	538.465	856.293		1
+time	2	base	first	119	4750.164	3342.374	4721.994		1
+time	2	all	first	119	4667.297	3272.144	4651.541		1
+time	2	late	first	119	1249.057	641.537	1249.215		1
+time	2	base	first	129	3867.526	2578.814	3861.413		1
+time	2	all	first	129	4024.208	2689.512	4020.845		1
+time	2	late	first	129	1369.799	781.197	1364.378		1
+time	2	base	first	135	12335.003	2111.481	12200.391		1
+time	2	all	first	135	8971.533	2243.228	8688.399		1
+time	2	late	first	135	6588.098	703.849	6501.592		1
+time	2	base	first	171	4479.871	2249.278	4428.058		1
+time	2	all	first	171	4663.064	2304.858	4395.953		1
+time	2	late	first	171	2418.007	386.426	2370.694		1
+time	2	base	first	173	1650.999	449.594	1449.804		1
+time	2	all	first	173	1472.112	493.996	1242.750		1
+time	2	late	first	173	1193.270	52.026	986.081		1
+time	2	base	first	175	16924.668	3152.980	14409.238		1
+time	2	all	first	175	9387.010	3365.366	7749.856		1
+time	2	late	first	175	6057.796	933.185	4967.809		1
+time	2	base	first	184	7123.195	3793.524	6380.593		1
+time	2	all	first	184	6902.511	3904.742	5961.361		1
+time	2	late	first	184	3309.883	818.865	2788.450		1
+time	2	base	kernels	fib(27)	313	0			1
+time	2	base	kernels	sieve(2e6)	2657	0			1
+time	2	base	kernels	objects(3e5)	2593	0			1
+time	2	base	kernels	arrays(2e5)	1064	0			1
+time	2	base	kernels	strings(4e4)	465	0			1
+time	2	base	kernels	json(2e4 x5)	1575	0			1
+time	2	base	kernels	total	8667	0	6683.043		1
+time	2	all	kernels	fib(27)	196	0			1
+time	2	all	kernels	sieve(2e6)	2355	0			1
+time	2	all	kernels	objects(3e5)	2739	0			1
+time	2	all	kernels	arrays(2e5)	1153	0			1
+time	2	all	kernels	strings(4e4)	421	0			1
+time	2	all	kernels	json(2e4 x5)	1517	0			1
+time	2	all	kernels	total	8381	0	6495.603		1
+time	2	late	kernels	fib(27)	174	0			1
+time	2	late	kernels	sieve(2e6)	2717	0			1
+time	2	late	kernels	objects(3e5)	2867	0			1
+time	2	late	kernels	arrays(2e5)	1435	0			1
+time	2	late	kernels	strings(4e4)	928	0			1
+time	2	late	kernels	json(2e4 x5)	3044	0			1
+time	2	late	kernels	total	11165	0	6730.838		1
+time	3	base	first	053	7431.137	5680.152	4501.376		1
+time	3	all	first	053	7134.028	4943.454	4678.410		1
+time	3	late	first	053	940.168	590.217	843.764		1
+time	3	base	first	119	7668.079	5074.998	5021.857		1
+time	3	all	first	119	8065.325	5658.551	5001.308		1
+time	3	late	first	119	1778.386	913.668	1299.714		1
+time	3	base	first	129	5117.206	3433.040	4238.711		1
+time	3	all	first	129	5684.750	3827.470	4266.518		1
+time	3	late	first	129	2108.837	1133.965	1432.652		1
+time	3	base	first	135	13097.196	2536.595	11207.011		1
+time	3	all	first	135	10171.462	3432.119	8001.087		1
+time	3	late	first	135	8705.079	894.581	6493.119		1
+time	3	base	first	171	6912.552	3851.203	4500.281		1
+time	3	all	first	171	3148.692	1625.462	3106.283		1
+time	3	late	first	171	2010.197	333.492	2010.251		1
+time	3	base	first	173	1482.737	402.041	1482.706		1
+time	3	all	first	173	875.174	302.986	875.083		1
+time	3	late	first	173	1008.829	49.491	1008.834		1
+time	3	base	first	175	9490.007	1907.425	9489.830		1
+time	3	all	first	175	7232.988	2380.912	7232.997		1
+time	3	late	first	175	3189.651	555.204	3189.713		1
+time	3	base	first	184	4427.239	2345.976	4418.662		1
+time	3	all	first	184	4694.488	2617.200	4693.568		1
+time	3	late	first	184	2422.841	502.892	2412.766		1
+time	3	base	kernels	fib(27)	202	0			1
+time	3	base	kernels	sieve(2e6)	1663	0			1
+time	3	base	kernels	objects(3e5)	1805	0			1
+time	3	base	kernels	arrays(2e5)	940	0			1
+time	3	base	kernels	strings(4e4)	340	0			1
+time	3	base	kernels	json(2e4 x5)	1124	0			1
+time	3	base	kernels	total	6074	0	5940.897		1
+time	3	all	kernels	fib(27)	171	0			1
+time	3	all	kernels	sieve(2e6)	1893	0			1
+time	3	all	kernels	objects(3e5)	2180	0			1
+time	3	all	kernels	arrays(2e5)	913	0			1
+time	3	all	kernels	strings(4e4)	346	0			1
+time	3	all	kernels	json(2e4 x5)	1179	0			1
+time	3	all	kernels	total	6682	0	6614.606		1
+time	3	late	kernels	fib(27)	173	0			1
+time	3	late	kernels	sieve(2e6)	1835	0			1
+time	3	late	kernels	objects(3e5)	2106	0			1
+time	3	late	kernels	arrays(2e5)	902	0			1
+time	3	late	kernels	strings(4e4)	359	0			1
+time	3	late	kernels	json(2e4 x5)	1195	0			1
+time	3	late	kernels	total	6570	0	6519.962		1
+time	4	base	first	053	4673.577	3398.878	4583.131		1
+time	4	all	first	053	4773.244	3529.926	4543.539		1
+time	4	late	first	053	894.341	536.653	851.650		1
+time	4	base	first	119	5110.071	3606.707	4979.293		1
+time	4	all	first	119	5396.355	3800.486	4946.908		1
+time	4	late	first	119	1331.908	680.353	1266.110		1
+time	4	base	first	129	4391.825	2952.001	4311.533		1
+time	4	all	first	129	4642.294	3095.177	4396.112		1
+time	4	late	first	129	1354.190	754.762	1338.105		1
+time	4	base	first	135	14957.130	2331.534	12856.054		1
+time	4	all	first	135	10421.418	2486.005	9016.901		1
+time	4	late	first	135	8562.283	1004.681	6943.485		1
+time	4	base	first	171	5991.682	2828.278	4725.880		1
+time	4	all	first	171	5085.776	2597.257	4453.441		1
+time	4	late	first	171	2834.784	380.787	2480.085		1
+time	4	base	first	173	1506.098	448.566	1478.538		1
+time	4	all	first	173	1288.243	410.406	1288.224		1
+time	4	late	first	173	1039.364	49.833	1033.614		1
+time	4	base	first	175	14735.730	2798.158	14471.594		1
+time	4	all	first	175	7800.886	2733.656	7550.757		1
+time	4	late	first	175	5195.394	811.805	5095.867		1
+time	4	base	first	184	6254.135	3368.465	6228.998		1
+time	4	all	first	184	6696.740	3626.020	6201.992		1
+time	4	late	first	184	3210.482	786.026	2930.644		1
+time	4	base	kernels	fib(27)	178	0			1
+time	4	base	kernels	sieve(2e6)	1841	0			1
+time	4	base	kernels	objects(3e5)	2041	0			1
+time	4	base	kernels	arrays(2e5)	983	0			1
+time	4	base	kernels	strings(4e4)	378	0			1
+time	4	base	kernels	json(2e4 x5)	1199	0			1
+time	4	base	kernels	total	6620	0	6589.837		1
+time	4	all	kernels	fib(27)	152	0			1
+time	4	all	kernels	sieve(2e6)	1662	0			1
+time	4	all	kernels	objects(3e5)	1648	0			1
+time	4	all	kernels	arrays(2e5)	571	0			1
+time	4	all	kernels	strings(4e4)	215	0			1
+time	4	all	kernels	json(2e4 x5)	919	0			1
+time	4	all	kernels	total	5167	0	5166.795		1
+time	4	late	kernels	fib(27)	124	0			1
+time	4	late	kernels	sieve(2e6)	1417	0			1
+time	4	late	kernels	objects(3e5)	1641	0			1
+time	4	late	kernels	arrays(2e5)	835	0			1
+time	4	late	kernels	strings(4e4)	348	0			1
+time	4	late	kernels	json(2e4 x5)	923	0			1
+time	4	late	kernels	total	5288	0	5288.154		1
+time	5	base	first	053	4474.126	3286.382	4473.753		1
+time	5	all	first	053	4415.890	3250.909	4415.546		1
+time	5	late	first	053	882.007	551.612	881.708		1
+time	5	base	first	119	4181.425	2888.957	4180.966		1
+time	5	all	first	119	3706.358	2626.595	3705.185		1
+time	5	late	first	119	1086.363	517.902	1081.289		1
+time	5	base	first	129	3718.280	2532.472	3716.137		1
+time	5	all	first	129	3420.434	2319.131	3419.585		1
+time	5	late	first	129	1392.162	805.298	1392.160		1
+time	5	base	first	135	11356.637	2077.502	11348.609		1
+time	5	all	first	135	8380.956	2171.900	8366.337		1
+time	5	late	first	135	5797.329	660.062	5794.269		1
+time	5	base	first	171	4501.861	2249.844	4495.875		1
+time	5	all	first	171	3749.310	1886.767	3748.187		1
+time	5	late	first	171	1838.602	343.729	1838.496		1
+time	5	base	first	173	1485.592	418.639	1485.580		1
+time	5	all	first	173	1337.406	428.024	1337.402		1
+time	5	late	first	173	1010.933	47.851	999.784		1
+time	5	base	first	175	16412.585	2821.306	14594.319		1
+time	5	all	first	175	8258.408	3135.725	7649.667		1
+time	5	late	first	175	5433.651	823.821	4922.932		1
+time	5	base	first	184	7408.471	4101.817	6337.204		1
+time	5	all	first	184	6798.479	3864.746	6234.475		1
+time	5	late	first	184	3182.302	732.327	2926.014		1
+time	5	base	kernels	fib(27)	136	0			1
+time	5	base	kernels	sieve(2e6)	1199	0			1
+time	5	base	kernels	objects(3e5)	1542	0			1
+time	5	base	kernels	arrays(2e5)	580	0			1
+time	5	base	kernels	strings(4e4)	204	0			1
+time	5	base	kernels	json(2e4 x5)	711	0			1
+time	5	base	kernels	total	4372	0	4372.260		1
+time	5	all	kernels	fib(27)	107	0			1
+time	5	all	kernels	sieve(2e6)	1400	0			1
+time	5	all	kernels	objects(3e5)	1788	0			1
+time	5	all	kernels	arrays(2e5)	637	0			1
+time	5	all	kernels	strings(4e4)	201	0			1
+time	5	all	kernels	json(2e4 x5)	718	0			1
+time	5	all	kernels	total	4851	0	4849.720		1
+time	5	late	kernels	fib(27)	99	0			1
+time	5	late	kernels	sieve(2e6)	1128	0			1
+time	5	late	kernels	objects(3e5)	1578	0			1
+time	5	late	kernels	arrays(2e5)	796	0			1
+time	5	late	kernels	strings(4e4)	313	0			1
+time	5	late	kernels	json(2e4 x5)	1020	0			1
+time	5	late	kernels	total	4934	0	4934.520		1

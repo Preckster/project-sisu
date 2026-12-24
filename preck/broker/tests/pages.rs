@@ -17,7 +17,7 @@ use std::thread;
 use embedder_traits::{AnimationState, ViewportDetails};
 use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
+use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -35,7 +35,7 @@ use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use webrender_api::{
     ExternalImageData, ExternalImageId, ExternalImageType, FontInstanceKey, FontInstanceOptions,
     FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace, ImageBufferKind,
-    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId,
 };
 
@@ -1075,11 +1075,12 @@ fn check_18_a_font_instance_names_few_variations() {
     // variations are counted here.
     let world = world();
     let painter = PainterId::from(world.webview);
+    assert!(paint::rule(&world.record, add_font(painter, font_of(painter, 1))).is_some());
     let instance = |count: usize| {
         PaintMessage::AddFontInstance(
             painter,
-            FontInstanceKey(IdNamespace(1), 1),
-            FontKey(IdNamespace(1), 1),
+            instance_of(painter, 1),
+            font_of(painter, 1),
             16.0,
             FontInstanceOptions::default(),
             FontInstancePlatformOptions::default(),
@@ -1088,6 +1089,160 @@ fn check_18_a_font_instance_names_few_variations() {
     };
     assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
     assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
+}
+
+fn font_of(painter: PainterId, number: u32) -> FontKey {
+    FontKey(painter.into(), number)
+}
+
+fn instance_of(painter: PainterId, number: u32) -> FontInstanceKey {
+    FontInstanceKey(painter.into(), number)
+}
+
+fn add_font(painter: PainterId, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFont(
+        painter,
+        font,
+        Arc::new(GenericSharedMemory::from_bytes(b"a font")),
+        0,
+    )
+}
+
+fn add_instance(painter: PainterId, instance: FontInstanceKey, font: FontKey) -> PaintMessage {
+    PaintMessage::AddFontInstance(
+        painter,
+        instance,
+        font,
+        16.0,
+        FontInstanceOptions::default(),
+        FontInstancePlatformOptions::default(),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted() {
+    // `paint::check` and `paint::rule` (#968): WebRender `assert!`s that it knows the font.
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let font = font_of(painter, 1);
+    let instance = instance_of(painter, 2);
+    let passes = |message| paint::rule(record, message).is_some();
+
+    assert!(!passes(add_instance(painter, instance, font)));
+    assert!(passes(add_font(painter, font)));
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // Another process of the same window has not added it.
+    let another = ProcessRecord::quiet("test");
+    another.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    another.hold_url(&own());
+    another.hold_pipeline(world.page, world.webview, &own());
+    assert!(paint::rule(&another, add_instance(painter, instance, font)).is_none());
+    assert_eq!(another.refused(), 1);
+    // And cannot delete it, or its instance: painting does not hear of them.
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        &another,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("what is left of the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+    assert_eq!(another.refused(), 2);
+    assert!(passes(add_instance(painter, instance, font)));
+
+    // What a process added, it deletes, and only that of what it names.
+    let refused = record.refused();
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(
+            painter,
+            vec![font, font_of(painter, 3)],
+            vec![instance, instance_of(painter, 4)],
+        ),
+    ) else {
+        panic!("the message passes");
+    };
+    assert_eq!((fonts, instances), (vec![font], vec![instance]));
+    assert_eq!(record.refused(), refused + 1);
+    // Deleted.
+    assert!(!passes(add_instance(painter, instance, font)));
+    let Some(PaintMessage::RemoveFonts(_, fonts, instances)) = paint::rule(
+        record,
+        PaintMessage::RemoveFonts(painter, vec![font], vec![instance]),
+    ) else {
+        panic!("the message passes");
+    };
+    assert!(fonts.is_empty() && instances.is_empty());
+}
+
+#[test]
+fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let elsewhere = PainterId::from(world.foreign_webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    assert!(!passes(add_font(painter, font_of(elsewhere, 1))));
+    assert!(passes(add_font(painter, font_of(painter, 1))));
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+    // A font of this window in a message for another is not that window's.
+    record.hold_pipeline(PipelineId::new(), world.foreign_webview, &own());
+    assert!(!passes(add_instance(
+        elsewhere,
+        instance_of(elsewhere, 2),
+        font_of(painter, 1)
+    )));
+}
+
+#[test]
+fn check_18_a_process_adds_a_bounded_number_of_fonts_and_instances() {
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    let most = MOST_FONT_KEYS as u32;
+    for number in 0..most {
+        assert!(passes(add_font(painter, font_of(painter, number))));
+    }
+    assert!(!passes(add_font(painter, font_of(painter, most))));
+    // One that it has already is not one more.
+    assert!(passes(add_font(painter, font_of(painter, 0))));
+    let font = font_of(painter, 0);
+    for number in 0..most {
+        assert!(passes(add_instance(
+            painter,
+            instance_of(painter, number),
+            font
+        )));
+    }
+    assert!(!passes(add_instance(
+        painter,
+        instance_of(painter, most),
+        font
+    )));
+    assert!(passes(add_instance(painter, instance_of(painter, 0), font)));
+}
+
+#[test]
+fn check_18_a_system_font_is_added_by_the_first_process_only() {
+    // The handle names a file, which painting opens.
+    let world = world();
+    let painter = PainterId::from(world.webview);
+    let message = PaintMessage::AddSystemFont(
+        painter,
+        font_of(painter, 1),
+        NativeFontHandle {
+            path: "a-file-of-the-first-process".into(),
+            index: 0,
+        },
+    );
+    assert!(painting(&world, message).is_err());
 }
 
 /// An `UpdateImages` of the process's own window.

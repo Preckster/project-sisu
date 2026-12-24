@@ -1439,6 +1439,7 @@ impl ScriptThread {
             document.is_fully_active() &&
                 !document.window().throttled() &&
                 (document.animation_manager().running_animation_count() != 0 ||
+                    document.animation_manager().script_animations_present() ||
                     document.has_active_request_animation_frame_callbacks())
         });
 
@@ -1452,7 +1453,18 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        //
+        // Not so for script animations: the renderer only ticks after it has repainted, and
+        // it does not repaint a display list that shows nothing new (a change too small to
+        // see, or of something invisible). The animation would stop until something else
+        // woke the page, and `finished` would not come. So the timer below is set as well;
+        // a tick from the renderer comes first and cancels it.
+        let script_animations = self.documents.borrow().iter().any(|(_, document)| {
+            document.is_fully_active() &&
+                !document.window().throttled() &&
+                document.animation_manager().script_animations_present()
+        });
+        if running_animations && built_any_display_lists && !script_animations {
             return;
         }
 
@@ -2080,6 +2092,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
+            },
+            ScriptThreadMessage::SetWebViewHidden(pipeline_id, hidden) => {
+                self.handle_set_webview_hidden_msg(cx, pipeline_id, hidden)
             },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
@@ -3191,6 +3206,27 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn handle_set_webview_hidden_msg(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        hidden: bool,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_webview_hidden(hidden);
+            window.Document().system_visibility_state_changed(cx);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.webview_hidden = hidden;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -3641,6 +3677,7 @@ impl ScriptThread {
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
+            document.script_animations().clear();
 
             if !document.window_detached() {
                 // We discard the browsing context after requesting layout shut down,
@@ -4113,6 +4150,10 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+
+        // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
+        window.set_webview_hidden(incomplete.webview_hidden);
+        document.set_initial_visibility_state();
 
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {
