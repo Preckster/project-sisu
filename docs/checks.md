@@ -1430,7 +1430,7 @@ The other parts still share the one cache. It was 8.8 GB for both systems togeth
 | Linux | 5 GiB (5.25 GB stored) | 5.93 and 6.18 GB | 0.6 and 0.8 GB | 2,284 to 3,899; the number of files in the cache is not logged |
 | Windows | 3,500 MiB (3.56 GB stored) | 5.05 GB in 3,861 files, 4.99 GB in 3,793 | 1.34 and 1.41 GB | 2,480 to 2,802, of 3,793 to 3,861 |
 
-By the average size of a file, one Windows part read about as much as the whole Windows limit (an estimate: the sizes of those files were not measured). On Linux the 3,162 files that one Boa build used were 1.77 GB (\"Why 2 GiB on Linux\"), and the three parts that use the cache read up to 3,899 files each. With 3.67 GB for Windows that makes more than 5 GB before anything that a push adds. So by these estimates two of each cannot be had without losing hits, and both limits stay. How much of the 5 GiB on Linux the three parts that still use it need was not measured.
+By the average size of a file, one Windows part read about as much as the whole Windows limit (an estimate: the sizes of those files were not measured). On Linux the 3,162 files that one Boa build used were 1.77 GB ("Why 2 GiB on Linux"), and the three parts that use the cache read up to 3,899 files each. With 3.67 GB for Windows that makes more than 5 GB before anything that a push adds. So by these estimates two of each cannot be had without losing hits, and both limits stay. How much of the 5 GiB on Linux the three parts that still use it need was not measured.
 
 ### The longest part, before and after (issue #592)
 
