@@ -1575,6 +1575,24 @@ fn check_18_a_font_and_an_instance_are_added_only_under_a_key_that_the_process_w
 }
 
 #[test]
+fn check_18_font_keys_are_asked_of_painting_by_the_first_process_only() {
+    // The font service of the first process asks, and a content process gets its keys from it.
+    // The window is the process's own, so that only the sender is what refuses.
+    let world = world();
+    let record = &world.record;
+    let (reply, _answer) = channel().expect("a channel");
+    let message = PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(world.webview));
+    assert!(paint::rule(record, message).is_none(), "not passed on");
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+    let refused = &record.refusals()[0];
+    assert_eq!(refused.message, "GenerateFontKeys");
+    assert!(
+        refused.reason.contains("only the first process"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn check_18_a_system_font_is_added_by_the_first_process_only() {
     // The handle names a file, which painting opens.
     let world = world();
