@@ -1486,8 +1486,10 @@ impl DocumentEventHandler {
                     !is_compatibility_event_for_touch &&
                     Self::link_url_at(cx, node).is_none()
                 {
-                    self.window
-                        .send_to_embedder(EmbedderMsg::UnusedMiddlePress(self.window.webview_id()));
+                    self.window.send_to_embedder(EmbedderMsg::UnusedMiddlePress(
+                        self.window.webview_id(),
+                        input_event.event.id,
+                    ));
                 }
 
                 // Step 9. If mbutton is the secondary mouse button, then

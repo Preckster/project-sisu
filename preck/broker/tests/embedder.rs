@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
-    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, KeyboardEvent, LoadStatus,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Notification,
-    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
-    ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TouchEvent,
-    TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId, InputEventId,
+    KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    Notification, PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect,
+    PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest,
+    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
@@ -275,7 +275,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             "SetCursor",
             EmbedderMsg::SetCursor(webview, Cursor::default()),
         ),
-        ("UnusedMiddlePress", EmbedderMsg::UnusedMiddlePress(webview)),
+        (
+            "UnusedMiddlePress",
+            EmbedderMsg::UnusedMiddlePress(webview, press()),
+        ),
         (
             "MiddleClickedLink",
             EmbedderMsg::MiddleClickedLink(
@@ -441,6 +444,11 @@ fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
             Err(refused.reason)
         },
     }
+}
+
+/// The number of an input event, as a press of the middle button is named.
+fn press() -> InputEventId {
+    InputEventAndId::from(InputEvent::EditingAction(ClipboardAction::Copy)).id
 }
 
 fn click() -> UserInput {
@@ -664,6 +672,34 @@ fn check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of() 
     let last = refusals.last().expect("a refusal");
     assert_eq!(last.channel, "embedder");
     assert_eq!(last.message, "SetCursor");
+}
+
+/// A command of the window is no click on the page, and a link to a file is only said by a
+/// process that holds a page of a file. Neither is counted, and neither uses an act up.
+#[test]
+fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    world.record.note_input(
+        world.page,
+        UserInput {
+            command: true,
+            ..Default::default()
+        },
+    );
+    let fate =
+        |link: &EmbedderMsg| embedder::check(&world.record, link).map_err(|refused| refused.reason);
+    assert_eq!(fate(&link), Ok(Timing::TooLate));
+
+    world.record.note_input(world.page, click());
+    let to_a_file = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("http://www.own.example/page.html").into_url(),
+    );
+    assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
+    assert_eq!(fate(&link), Ok(Timing::InTime));
 }
 
 /// A link that was clicked with the middle button opens a tab, so the message is passed on only

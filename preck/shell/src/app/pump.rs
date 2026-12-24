@@ -413,10 +413,16 @@ impl App {
                     mouse::Button::Forward => Some(PageButton::Forward),
                     mouse::Button::Other(_) => None,
                 };
-                if let (Some(engine), Some(page_button)) = (&self.engine, page_button) {
-                    engine.mouse_button(pressed, page_button, point.x * scale, point.y * scale);
-                }
-                self.autoscroll_button(button, pressed, point);
+                let id = match (&self.engine, page_button) {
+                    (Some(engine), Some(page_button)) => Some(engine.mouse_button(
+                        pressed,
+                        page_button,
+                        point.x * scale,
+                        point.y * scale,
+                    )),
+                    _ => None,
+                };
+                self.autoscroll_button(button, pressed, point, id);
                 return moved;
             },
             PageEvent::Wheel { delta, point } => {

@@ -500,7 +500,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
         EmbedderMsg::SetCursor(webview, _) |
-        EmbedderMsg::UnusedMiddlePress(webview) |
+        EmbedderMsg::UnusedMiddlePress(webview, _) |
         EmbedderMsg::NotifyFullscreenStateChanged(webview, true) => {
             return window_shows_it(record, name, *webview);
         },
@@ -509,7 +509,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // Without one it is dropped like a late message: an honest page that was busy for longer
         // says it late too. The window opens a file only from a file, so a document that says it
         // is one must have been put at that address.
-        EmbedderMsg::MiddleClickedLink(webview, pipeline, _, document) => {
+        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document) => {
             if window_shows_it(record, name, *webview)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
@@ -533,6 +533,10 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                         format!("the page {pipeline:?} said it is a file that it was not put at"),
                     ));
                 }
+            }
+            // Only a process that holds a page of a file has a link to a file to say.
+            if link.scheme() == "file" && !record.holds_file_page() {
+                return Ok(Timing::TooLate);
             }
             if !record.use_link_act(*webview, WRITE_WINDOW) {
                 return Ok(Timing::TooLate);

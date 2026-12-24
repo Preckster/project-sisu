@@ -62,8 +62,8 @@ Section 5.6 of [The first process checks what a content process asks for](../pro
 
 | Message | Checked | By |
 | --- | --- | --- |
-| `UnusedMiddlePress` | **Yes** | window (26). The window uses it only for a press that it saw itself and still waits for |
-| `MiddleClickedLink` | **Yes** | window (26); the page that it names is one of its own in the window; an activation of a page of the window in the last 5 seconds that no such link has used, which it uses up (one act, one tab), else it is dropped and not counted. A document that says it is a file must have been put at that address. The window opens only an address of the web, and a file only from a page that is a file |
+| `UnusedMiddlePress` | **Yes** | window (26). It names the press, and the window uses it only for that press while it still waits for it: until another press, or 500 ms after the release at most |
+| `MiddleClickedLink` | **Yes** | window (26); the page that it names is one of its own in the window; an activation of a page of the window in the last 5 seconds that no such link has used, which it uses up (one act, one tab), else it is dropped and not counted. A document that says it is a file must have been put at that address, and a link to a file is dropped for a process that holds no page of a file. The window takes links of the shown tab only, opens at most one for each release of the button that it passed to that page, within 5 seconds, and opens only an address of the web, or a file of the same host from a page that is a file |
 
 **Since #802** the rows that show something or ask the person something also ask whether the window shows the page now (check 44): [the page of check 44](802-what-a-tab-shows.md) says which, and what happens to a page that was just left.
 

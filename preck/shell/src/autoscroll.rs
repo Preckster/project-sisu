@@ -10,11 +10,16 @@
 //!
 //! Points are in logical pixels of the page area.
 
+use std::time::{Duration, Instant};
+
 /// How far the pointer may be from the sign, sideways and up and down, without the page moving.
 pub const STILL: f32 = 12.0;
 
 /// The width and height of the sign, in logical pixels.
 pub const SIGN_SIZE: f32 = 32.0;
+
+/// How long after the button was let go the engine may still answer for a press.
+pub const ANSWER_WAIT: Duration = Duration::from_millis(500);
 
 /// Which ways the area can go.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,8 +32,8 @@ pub struct Axes {
 struct Press {
     anchor: (f32, f32),
     pointer: (f32, f32),
-    /// The middle button is still down since this press.
-    held: bool,
+    /// When the middle button was let go; `None` while it is down.
+    released: Option<Instant>,
     /// The pointer left the still zone while it was held: letting go ends the scrolling.
     dragged: bool,
 }
@@ -42,10 +47,13 @@ enum State {
     Scrolling(Press, Axes),
 }
 
-/// `Button` names a button of the pointer, `Place` the tab and the page that a press was on.
+/// `Button` names a button of the pointer, `Place` the tab and the page that a press was on,
+/// `Id` the press itself, as the engine's answer names it.
 #[derive(Debug)]
-pub struct Autoscroll<Button, Place> {
+pub struct Autoscroll<Button, Place, Id> {
     state: State,
+    /// The press that waits, or that began the scrolling.
+    id: Option<Id>,
     /// Where the press that began this was.
     place: Option<Place>,
     /// The button whose press ended the scrolling: its release is nobody's either.
@@ -54,10 +62,11 @@ pub struct Autoscroll<Button, Place> {
     escape: bool,
 }
 
-impl<Button, Place> Default for Autoscroll<Button, Place> {
+impl<Button, Place, Id> Default for Autoscroll<Button, Place, Id> {
     fn default() -> Self {
         Autoscroll {
             state: State::Idle,
+            id: None,
             place: None,
             swallowed: None,
             escape: false,
@@ -65,7 +74,7 @@ impl<Button, Place> Default for Autoscroll<Button, Place> {
     }
 }
 
-impl<Button: Copy + PartialEq, Place: PartialEq> Autoscroll<Button, Place> {
+impl<Button: Copy + PartialEq, Place: PartialEq, Id: PartialEq> Autoscroll<Button, Place, Id> {
     /// A button went down or up over the page. Says whether it is taken here, so that neither
     /// the page nor the window does anything else with it: the click that ends the scrolling.
     pub fn takes(&mut self, button: Button, pressed: bool) -> bool {
@@ -109,22 +118,35 @@ impl<Button: Copy + PartialEq, Place: PartialEq> Autoscroll<Button, Place> {
     }
 
     /// The middle button went down on the page. Not while scrolling: that press ends it.
-    pub fn press(&mut self, at: (f32, f32), place: Option<Place>) {
+    pub fn press(&mut self, at: (f32, f32), place: Option<Place>, id: Option<Id>) {
         self.place = place;
+        self.id = id;
         self.state = State::Pressed(Press {
             anchor: at,
             pointer: at,
-            held: true,
+            released: None,
             dragged: false,
         });
     }
 
-    /// Where the sign goes, if a press waits for the engine.
-    pub fn waiting_at(&self) -> Option<(f32, f32)> {
-        match self.state {
-            State::Pressed(press) => Some(press.anchor),
-            _ => None,
+    /// The engine says that the page left the press `id` to the window. Where the sign goes,
+    /// if that press waits for it. An answer for another press changes nothing; one that comes
+    /// later than `ANSWER_WAIT` after the release ends the wait.
+    pub fn answered(&mut self, id: Id, now: Instant) -> Option<(f32, f32)> {
+        let State::Pressed(press) = self.state else {
+            return None;
+        };
+        if self.id != Some(id) {
+            return None;
         }
+        if press
+            .released
+            .is_some_and(|at| now.saturating_duration_since(at) > ANSWER_WAIT)
+        {
+            self.state = State::Idle;
+            return None;
+        }
+        Some(press.anchor)
     }
 
     /// The page left the press to the window, and this is what the area under it can do
@@ -143,15 +165,22 @@ impl<Button: Copy + PartialEq, Place: PartialEq> Autoscroll<Button, Place> {
             press.pointer = to;
             let away =
                 (to.0 - press.anchor.0).abs() > STILL || (to.1 - press.anchor.1).abs() > STILL;
-            press.dragged |= press.held && away;
+            press.dragged |= press.released.is_none() && away;
+        }
+        // A press that still waits when the button is up and the pointer has gone is forgotten.
+        if let State::Pressed(press) = self.state &&
+            press.released.is_some() &&
+            ((to.0 - press.anchor.0).abs() > STILL || (to.1 - press.anchor.1).abs() > STILL)
+        {
+            self.state = State::Idle;
         }
     }
 
     /// The middle button was let go. After a click the scrolling goes on; after a drag it
     /// is over.
-    pub fn release(&mut self) {
+    pub fn release(&mut self, now: Instant) {
         if let State::Pressed(press) | State::Scrolling(press, _) = &mut self.state {
-            press.held = false;
+            press.released = Some(now);
             if press.dragged {
                 self.state = State::Idle;
             }
@@ -250,20 +279,21 @@ mod tests {
     };
 
     /// Buttons and places are numbers here.
-    type Scroll = Autoscroll<u8, u8>;
+    type Scroll = Autoscroll<u8, u8, u8>;
     const MIDDLE: u8 = 2;
     const LEFT: u8 = 1;
     const HERE: Option<u8> = Some(7);
+    const PRESS: u8 = 3;
 
     fn pressed() -> Scroll {
         let mut scroll = Scroll::default();
-        scroll.press((100.0, 100.0), HERE);
+        scroll.press((100.0, 100.0), HERE, Some(PRESS));
         scroll
     }
 
     fn clicked(axes: Axes) -> Scroll {
         let mut scroll = pressed();
-        scroll.release();
+        scroll.release(Instant::now());
         scroll.start(Some(axes));
         scroll
     }
@@ -381,7 +411,32 @@ mod tests {
         assert!(scroll.speed().1 > 0.0);
         // Back inside the still zone it is still a drag.
         scroll.moved((100.0, 101.0));
-        scroll.release();
+        scroll.release(Instant::now());
+        assert!(scroll.is_idle());
+    }
+
+    #[test]
+    fn only_the_press_that_waits_is_answered() {
+        let mut scroll = pressed();
+        assert_eq!(scroll.answered(PRESS - 1, Instant::now()), None);
+        assert_eq!(scroll.answered(PRESS, Instant::now()), Some((100.0, 100.0)));
+    }
+
+    #[test]
+    fn the_wait_for_an_answer_ends_soon_after_the_release() {
+        let released = Instant::now();
+        let mut scroll = pressed();
+        scroll.release(released);
+        assert!(scroll.answered(PRESS, released + ANSWER_WAIT).is_some());
+        let late = released + ANSWER_WAIT + Duration::from_millis(1);
+        assert_eq!(scroll.answered(PRESS, late), None);
+        assert!(scroll.is_idle());
+
+        // So does a pointer that leaves the sign's place after the release.
+        let mut scroll = pressed();
+        scroll.release(released);
+        scroll.moved((100.0, 200.0));
+        assert_eq!(scroll.answered(PRESS, released), None);
         assert!(scroll.is_idle());
     }
 
@@ -389,7 +444,7 @@ mod tests {
     fn a_drag_that_is_over_before_the_engine_answers_starts_nothing() {
         let mut scroll = pressed();
         scroll.moved((100.0, 200.0));
-        scroll.release();
+        scroll.release(Instant::now());
         scroll.start(Some(BOTH));
         assert!(scroll.is_idle());
     }
@@ -399,10 +454,10 @@ mod tests {
         let mut scroll = pressed();
         scroll.start(Some(BOTH));
         scroll.moved((104.0, 96.0));
-        scroll.release();
+        scroll.release(Instant::now());
         assert!(scroll.is_scrolling());
         scroll.moved((100.0, 200.0));
-        scroll.release();
+        scroll.release(Instant::now());
         assert!(scroll.is_scrolling());
         scroll.end();
         assert!(scroll.is_idle());

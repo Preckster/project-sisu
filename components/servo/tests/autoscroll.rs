@@ -14,9 +14,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use net::test_util::{make_body, make_server};
 use servo::{
-    AutoscrollAxes, DeviceIntRect, InputEvent, JSValue, MouseButton, MouseButtonAction,
-    MouseButtonEvent, Preferences, WebView, WebViewBuilder,
+    AutoscrollAxes, DeviceIntRect, InputEvent, InputEventId, JSValue, MouseButton,
+    MouseButtonAction, MouseButtonEvent, Preferences, WebView, WebViewBuilder,
 };
 use url::Url;
 use webrender_api::units::{DevicePoint, DeviceVector2D};
@@ -62,6 +67,11 @@ struct Page {
 
 impl Page {
     fn open_document(document: &str) -> Self {
+        let url = format!("data:text/html,{}", document.replace('#', "%23"));
+        Self::open_url(Url::parse(&url).unwrap())
+    }
+
+    fn open_url(url: Url) -> Self {
         let servo_test = ServoTest::new_with_builder(|builder| {
             let mut preferences = Preferences::default();
             preferences.network_proxy_mode = "none".into();
@@ -69,10 +79,9 @@ impl Page {
         });
         servo_test.set_deadline(Duration::from_secs(60));
         let delegate = Rc::new(WebViewDelegateImpl::default());
-        let url = format!("data:text/html,{}", document.replace('#', "%23"));
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .delegate(delegate.clone())
-            .url(Url::parse(&url).unwrap())
+            .url(url)
             .build();
         webview.show();
         webview.resize(PhysicalSize::new(500, 500));
@@ -102,10 +111,12 @@ impl Page {
     }
 
     /// Click with the middle button, and wait until the page had both events.
-    fn middle_click(&self, (x, y): (f32, f32)) {
-        for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+    /// Returns the number of the press.
+    fn middle_click(&self, (x, y): (f32, f32)) -> InputEventId {
+        let [press, _] = [MouseButtonAction::Down, MouseButtonAction::Up].map(|action| {
             let handled = self.delegate.input_events_handled.get();
-            self.webview
+            let id = self
+                .webview
                 .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
                     action,
                     MouseButton::Auxiliary,
@@ -113,9 +124,11 @@ impl Page {
                 )));
             self.servo_test
                 .spin(|| self.delegate.input_events_handled.get() == handled);
-        }
+            id
+        });
         // What the page's thread sent to the embedder has arrived by now.
         self.run("1");
+        press
     }
 
     fn start(&self, (x, y): (f32, f32)) -> Option<AutoscrollAxes> {
@@ -141,8 +154,9 @@ impl Page {
 #[test]
 fn a_press_on_a_plain_part_of_the_page_is_left_to_the_embedder() {
     let page = Page::open();
-    page.middle_click(ON_PAGE);
+    let press = page.middle_click(ON_PAGE);
     assert_eq!(page.delegate.middle_presses.get(), 1);
+    assert_eq!(page.delegate.middle_press.get(), Some(press));
     assert!(page.delegate.middle_links.borrow().is_empty());
 }
 
@@ -194,6 +208,43 @@ fn a_link_in_a_frame_is_told_of_with_the_address_of_the_frame() {
             document.as_str().starts_with("data:text/html,%3Ca"),
         "{document}"
     );
+}
+
+#[test]
+fn a_file_link_in_a_frame_of_the_web_is_told_of_with_the_address_of_the_frame() {
+    let (server, frame) = make_server(
+        |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(
+                b"<a href='file:///tmp/a.html' style='position: fixed; inset: 0'>a</a>".to_vec(),
+            );
+        },
+    );
+    let frame = frame.url().into_url();
+    let file = tempfile::Builder::new()
+        .suffix(".html")
+        .tempfile()
+        .expect("a file");
+    std::fs::write(
+        file.path(),
+        format!(
+            "<!DOCTYPE html>\
+             <style>body {{ margin: 0; }} iframe {{ border: 0; width: 500px; height: 500px; }}</style>\
+             <iframe src=\"{frame}\"></iframe>"
+        ),
+    )
+    .expect("the page");
+    let page = Page::open_url(Url::from_file_path(file.path()).expect("an address"));
+    page.middle_click(ON_PAGE);
+    let links = page.delegate.middle_links.borrow();
+    let [(link, document)] = links.as_slice() else {
+        panic!("{links:?}");
+    };
+    assert_eq!(link.as_str(), "file:///tmp/a.html");
+    assert_eq!(document, &frame);
+    drop(server);
 }
 
 #[test]

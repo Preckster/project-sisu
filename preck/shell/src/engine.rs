@@ -34,9 +34,10 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PixelFormat, PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate,
-    ServoError, SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView,
-    WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
+    PermissionRequest, PixelFormat, PrefValue, RenderingContext, Servo, ServoBuilder,
+    ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use url::Url;
 
@@ -184,8 +185,8 @@ struct Shared {
     /// The count of finished loads at the time a reading of the page for a failure came back
     /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
     failure_read_done: Cell<Option<u64>>,
-    /// The middle button was pressed where the page leaves it to the window.
-    middle_press: Cell<bool>,
+    /// The press of the middle button that the page last left to the window.
+    middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
     /// each with the address of the document that holds it.
     middle_links: RefCell<Vec<(Url, Url)>>,
@@ -648,8 +649,8 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_unused_middle_press(&self, _webview: WebView) {
-        self.0.middle_press.set(true);
+    fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
+        self.0.middle_press.set(Some(press.into()));
         self.0.changed();
     }
 
@@ -1518,36 +1519,44 @@ impl Engine {
             .notify_input_event(InputEvent::MouseMove(event));
     }
 
-    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) {
+    /// Passes a button on to the shown page. Returns the number of this event.
+    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) -> u64 {
         let action = if pressed {
             MouseButtonAction::Down
         } else {
             MouseButtonAction::Up
         };
         let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
-        let _ = self
-            .view()
+        self.view()
             .webview
-            .notify_input_event(InputEvent::MouseButton(event));
+            .notify_input_event(InputEvent::MouseButton(event))
+            .into()
     }
 
-    /// Whether the middle button was pressed where the page leaves it to the window, in the
-    /// shown tab, since this was last asked (issue #1227).
-    pub fn take_middle_press(&self) -> bool {
-        let mut shown = false;
+    /// The press of the middle button that the shown page has left to the window since this
+    /// was last asked (issue #1227), as `mouse_button` numbered it.
+    pub fn take_middle_press(&self) -> Option<u64> {
+        let mut shown = None;
         for (index, view) in self.views.iter().enumerate() {
-            shown |= view.shared.middle_press.take() && index == self.active;
+            let press = view.shared.middle_press.take();
+            if index == self.active {
+                shown = press;
+            }
         }
         shown
     }
 
-    /// The links that were clicked with the middle button, in any tab, each with the address
-    /// of the document that it was in.
+    /// The links that were clicked with the middle button in the shown tab, each with the
+    /// address of the document that it was in. Those of the other tabs are dropped.
     pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
-        self.views
-            .iter()
-            .flat_map(|view| view.shared.middle_links.take())
-            .collect()
+        let mut shown = Vec::new();
+        for (index, view) in self.views.iter().enumerate() {
+            let links = view.shared.middle_links.take();
+            if index == self.active {
+                shown = links;
+            }
+        }
+        shown
     }
 
     /// Takes hold of the area at `x`, `y` of the shown page to scroll it (see

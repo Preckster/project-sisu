@@ -125,6 +125,8 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
     pub(crate) middle_presses: Cell<usize>,
+    /// The press that the last of those named.
+    pub(crate) middle_press: Cell<Option<InputEventId>>,
     /// Each link with the address of the document that holds it.
     pub(crate) middle_links: RefCell<Vec<(url::Url, url::Url)>>,
 }
@@ -148,6 +150,7 @@ impl WebViewDelegateImpl {
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
         self.middle_presses.set(0);
+        self.middle_press.set(None);
         self.middle_links.borrow_mut().clear();
     }
 
@@ -171,7 +174,8 @@ impl WebViewDelegateImpl {
 }
 
 impl WebViewDelegate for WebViewDelegateImpl {
-    fn notify_unused_middle_press(&self, _webview: WebView) {
+    fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
+        self.middle_press.set(Some(press));
         self.middle_presses.set(self.middle_presses.get() + 1);
     }
 

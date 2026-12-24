@@ -17,11 +17,11 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use embedder_traits::{
-    AlertResponse, AllowOrDeny, ClipboardReader, ConfirmResponse, ConsoleLogLevel, Cursor,
-    EmbedderControlId, EmbedderControlRequest, EmbedderControlResponse, EmbedderMsg,
-    FilePickerRequest, MediaMetadata, MediaSessionEvent, PermissionAnswer, PermissionFeature,
-    PermissionSource, PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration,
-    RegisterOrUnregister, SimpleDialogRequest, TooltipRequest,
+    AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
+    Cursor, EmbedderControlId, EmbedderControlRequest, EmbedderControlResponse, EmbedderMsg,
+    FilePickerRequest, InputEvent, InputEventAndId, InputEventId, MediaMetadata, MediaSessionEvent,
+    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
+    ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TooltipRequest,
 };
 use net_traits::CoreResourceMsg;
 use net_traits::filemanager_thread::FileManagerThreadMsg;
@@ -221,6 +221,11 @@ enum Of {
     TheTop,
 }
 
+/// The number of an input event, as a press of the middle button is named.
+fn press() -> InputEventId {
+    InputEventAndId::from(InputEvent::EditingAction(ClipboardAction::Copy)).id
+}
+
 /// Every message that shows something in a tab or asks the person something there: its name, whose
 /// word it is, whether a page that was **just** left still has it passed on, and the message, of
 /// `page` in `tab`. (The title, the icon and the load status are check 26's, in
@@ -264,7 +269,7 @@ fn all_that_show(
             "UnusedMiddlePress",
             AnyPage,
             false,
-            Embedder(EmbedderMsg::UnusedMiddlePress(tab)),
+            Embedder(EmbedderMsg::UnusedMiddlePress(tab, press())),
         ),
         (
             "MiddleClickedLink",
