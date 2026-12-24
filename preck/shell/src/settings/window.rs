@@ -400,6 +400,26 @@ mod tests {
     }
 
     #[test]
+    fn less_motion_is_shown_in_accessibility_and_pressing_it_turns_it_on() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::Accessibility);
+        let switch = Stop::Thing("accessibility.motion_pages");
+        assert!(page.stops().contains(&switch), "Accessibility does not show the switch");
+        assert!(!asks_less_motion(&page.profile, &context));
+        page.click(switch);
+        assert!(asks_less_motion(&page.profile, &context));
+    }
+
+    #[test]
     fn every_setting_the_window_shows_is_a_thing_of_the_specification() {
         for id in SHOWN {
             let _ = thing(id);
