@@ -1134,7 +1134,9 @@ fn check_18_a_font_instance_is_of_a_font_that_the_process_added_and_not_deleted(
     assert!(passes(add_instance(painter, instance, font)));
 
     // Another process of the same window has not added it.
-    let another = self::world().record;
+    let another = ProcessRecord::quiet("test");
+    another.set_own_namespace(PipelineNamespaceId(OWN_NAMESPACE));
+    another.hold_url(&own());
     another.hold_pipeline(world.page, world.webview, &own());
     assert!(paint::rule(&another, add_instance(painter, instance, font)).is_none());
     assert_eq!(another.refused(), 1);

@@ -700,7 +700,7 @@ impl Painter {
         true
     }
 
-    /// Ends the render backend with a panic, as a fault in WebRender would: it has no document
+    /// Ends the scene builder with a panic, as a fault in WebRender would: it has no document
     /// of this number.
     pub(crate) fn break_drawing_thread_for_testing(&mut self) {
         let mut transaction = Transaction::new();

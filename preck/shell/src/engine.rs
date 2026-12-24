@@ -1237,6 +1237,19 @@ impl Engine {
         self.follow_location();
     }
 
+    /// Whether the engine draws no more, so that the browser has to be started again
+    /// (issue #968).
+    pub fn drawing_stopped(&self) -> bool {
+        self.drawing_stopped.get()
+    }
+
+    /// Ends the thread that draws the shown page, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_for_testing(&self) {
+        self.servo
+            .break_drawing_thread_for_testing(&self.view().webview);
+    }
+
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
         self.view().page()

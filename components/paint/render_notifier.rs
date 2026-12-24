@@ -61,3 +61,40 @@ impl webrender_api::RenderNotifier for RenderNotifier {
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use embedder_traits::EventLoopWaker;
+    use paint_api::CrossProcessPaintApi;
+
+    use super::*;
+
+    struct NoWake;
+
+    impl EventLoopWaker for NoWake {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(NoWake)
+        }
+
+        fn wake(&self) {}
+    }
+
+    #[test]
+    fn a_render_backend_that_panics_ends_drawing() {
+        let drawing = DrawingWatch::new(Box::new(NoWake));
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let paint_proxy = PaintProxy {
+            sender,
+            cross_process_paint_api: CrossProcessPaintApi::dummy(),
+            event_loop_waker: Box::new(NoWake),
+        };
+        // The render backend owns a notifier, so its panic drops one.
+        let notifier = RenderNotifier::new(PainterId::next(), paint_proxy, drawing.clone());
+        let thread = std::thread::spawn(move || {
+            let _notifier = notifier;
+            panic!("the render backend ends");
+        });
+        assert!(thread.join().is_err());
+        assert!(drawing.has_ended());
+    }
+}

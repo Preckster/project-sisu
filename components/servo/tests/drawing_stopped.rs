@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use servo::{ScreenshotCaptureError, ServoDelegate, ServoError, WebViewBuilder};
 use url::Url;
 
-use crate::common::{ServoTest, WebViewDelegateImpl, show_webview_and_wait_for_rendering_to_be_ready};
+use crate::common::{
+    ServoTest, WebViewDelegateImpl, show_webview_and_wait_for_rendering_to_be_ready,
+};
 
 /// The written time within which the end is noticed (`docs/design/process-broker.md`).
 const NOTICED_WITHIN: Duration = Duration::from_secs(1);
@@ -54,10 +56,18 @@ fn test_a_drawing_thread_that_ends_is_noticed() {
         result
     };
 
-    // One that waits when the thread ends.
+    // The panic that is wanted prints no backtrace: reading a test build's symbols can take
+    // longer than the time that is allowed here.
+    std::panic::set_hook(Box::new(|info| eprintln!("{info}")));
+
+    // One that waits when the thread ends. The event loop does not turn until the thread has had
+    // time to end, so the picture cannot be taken first.
     let waiting = take();
-    servo_test.servo().break_drawing_thread_for_testing(&webview);
+    servo_test
+        .servo()
+        .break_drawing_thread_for_testing(&webview);
     let ended = Instant::now();
+    std::thread::sleep(Duration::from_millis(200));
     servo_test.spin(|| {
         (told.0.get() == 0 || waiting.borrow().is_none()) && ended.elapsed() < NOTICED_WITHIN
     });
