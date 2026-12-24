@@ -1305,8 +1305,9 @@ class GlobalTests(unittest.TestCase):
         others = [
             path
             for path, other in self.real.items()
-            if path != "Bindings/WindowBinding.rs" and "create_named_properties_object(" in other
-            and path.startswith("Bindings/")
+            if path.startswith("Bindings/")
+            and path != "Bindings/WindowBinding.rs"
+            and "create_named_properties_object(" in other
         ]
         self.assertEqual(others, [])
 
