@@ -353,13 +353,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_eighteen() {
+fn the_button_that_shows_what_can_send_something_shows_nineteen() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 18);
+    assert_eq!(p.shown().len(), 19);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 18);
+    assert_ne!(p.shown().len(), 19);
 }
 
 #[test]
@@ -664,4 +664,72 @@ fn a_contrast_theme_is_said_on_the_appearance_page() {
     assert!(!said_on_the_page(&p, words::CONTRAST_THEME));
     p.facts.contrast_theme = true;
     assert!(said_on_the_page(&p, words::CONTRAST_THEME));
+}
+
+const LESS_MOTION: &str = "accessibility.motion_pages";
+
+#[test]
+fn asking_websites_for_less_motion_is_off_until_the_person_turns_it_on() {
+    let mut p = page(fresh(), OpenAt::Menu);
+    let asks = |p: &Page| crate::settings::window::asks_less_motion(&p.profile, &p.context);
+    assert!(!asks(&p));
+    // The system asking for less motion does not turn it on.
+    p.facts.system_less_motion = true;
+    assert!(!asks(&p));
+    p.choose(LESS_MOTION, "on");
+    assert!(asks(&p));
+    p.choose(LESS_MOTION, "off");
+    assert!(!asks(&p));
+}
+
+#[test]
+fn the_setting_says_that_the_system_asks_for_less_motion_while_it_is_off() {
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.show_category(Cat::Accessibility);
+    assert!(!said_on_the_page(&p, words::MOTION_SYSTEM));
+    p.facts.system_less_motion = true;
+    assert!(said_on_the_page(&p, words::MOTION_SYSTEM));
+    p.choose(LESS_MOTION, "on");
+    assert!(!said_on_the_page(&p, words::MOTION_SYSTEM));
+    // Nowhere else.
+    p.choose(LESS_MOTION, "off");
+    for cat in Cat::ALL {
+        p.show_category(cat);
+        assert_eq!(
+            said_on_the_page(&p, words::MOTION_SYSTEM),
+            cat == Cat::Accessibility,
+            "{cat:?}"
+        );
+    }
+}
+
+#[test]
+fn motion_and_animation_find_the_setting_and_it_is_among_those_that_can_send_something() {
+    for text in ["motion", "animation"] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.type_search(text);
+        assert!(said_on_the_page(&p, words::MOTION_PAGES_NAME), "{text}");
+    }
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.set_focus(Stop::Filter);
+    keys(&mut p, &["Enter"]);
+    assert!(said_on_the_page(&p, words::MOTION_PAGES_NAME));
+}
+
+/// There are no private windows yet. A page opened from one changes the one profile that every
+/// window reads (rule EL8).
+#[test]
+fn a_private_window_has_the_same_setting() {
+    let context = Context::model();
+    let facts = Facts {
+        private: true,
+        ..Facts::default()
+    };
+    let profile = fresh().with_own(&[(LESS_MOTION, "on")]);
+    let mut p = Page::open(context, Keymap::model(), profile, facts, OpenAt::Menu);
+    assert_eq!(p.value(LESS_MOTION), "on");
+    p.choose(LESS_MOTION, "off");
+    assert!(!crate::settings::window::asks_less_motion(
+        &p.profile, &p.context
+    ));
 }

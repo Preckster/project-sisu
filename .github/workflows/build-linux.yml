@@ -421,6 +421,18 @@ jobs:
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
 
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
+          shell --check
+          profile="$RUNNER_TEMP/preck-split-profile"
+          shell --check-tabs --profile "$profile"
+          shell --check-tabs-again --profile "$profile"
+          shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
+
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
       # watches the position. Settings is opened at the place in the tab of the page, a latitude
@@ -923,6 +935,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # The page test of the setting that asks websites for less motion (issue #852,
+      # docs/checks.md): what a page and its frames are told, with the setting on and off and
+      # changed while they are open. It needs no display.
+      - name: What pages are told of less motion (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test less_motion_page
+
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
       # with no window, the place that it is given and nothing else; a page that watches is told
@@ -1026,6 +1048,16 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # Issue #934: every page test of the window once more, with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 30
+        run: cargo test --locked -p preck-shell --tests --no-fail-fast
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
