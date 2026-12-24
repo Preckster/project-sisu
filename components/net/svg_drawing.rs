@@ -36,8 +36,8 @@ const LAYER_PIXEL: u64 = 120;
 const SLOW_LAYER_PIXEL: u64 = 190;
 /// A pixel of a clip path: a layer, and a mask that is made of it and applied.
 const CLIP_PIXEL: u64 = 60;
-/// The same for a mask.
-const MASK_PIXEL: u64 = 120;
+/// The same for a mask, which takes longer to make from the colours of its layer.
+const MASK_PIXEL: u64 = 200;
 /// More for a clip path that has a clip path itself. Its layer is kept until the other one is
 /// drawn, so without this a long chain of them could take gigabytes.
 const HELD_PIXEL: u64 = 60;
@@ -140,7 +140,7 @@ const MORPHOLOGY_PIXEL: u64 = 60;
 /// A pixel that `feMorphology` looks at for each pixel.
 const MORPHOLOGY_STEP: u64 = 6;
 /// A number of the matrix of `feConvolveMatrix`, for each pixel.
-const MATRIX_STEP: u64 = 55;
+const MATRIX_STEP: u64 = 75;
 /// One octave of `feTurbulence` for each pixel, and its tables.
 const OCTAVE: u64 = 1_350;
 const TURBULENCE: u64 = 1_400_000;
@@ -149,6 +149,8 @@ const TURBULENCE: u64 = 1_400_000;
 const IMAGE_PIXEL: u64 = 500;
 /// A pixel of the picture itself. It is decoded again each time it is drawn.
 const DECODED_PIXEL: u64 = 120;
+/// The same for a WebP. One without loss takes the longest.
+const DECODED_WEBP_PIXEL: u64 = 200;
 /// A byte of such a picture.
 const DECODED_BYTE: u64 = 100;
 /// The pixels that the first frame of a GIF may have. Its size is not the size of the picture, and
@@ -521,6 +523,7 @@ impl Work {
     fn image(&mut self, image: &Image, transform: Transform, canvas: Canvas) -> Result<()> {
         let size = image.size();
         let pixels = (f64::from(size.width()) * f64::from(size.height())) as u64;
+        let mut weight = DECODED_PIXEL;
         let (data, pixels) = match image.kind() {
             ImageKind::SVG(tree) => {
                 self.take(1, LAYER)?;
@@ -533,11 +536,15 @@ impl Work {
                 (data, pixels.saturating_mul(scans.count().max(1) as u64))
             },
             ImageKind::GIF(data) => (data, pixels.max(GIF_PIXELS)),
-            ImageKind::PNG(data) | ImageKind::WEBP(data) => (data, pixels),
+            ImageKind::PNG(data) => (data, pixels),
+            ImageKind::WEBP(data) => {
+                weight = DECODED_WEBP_PIXEL;
+                (data, pixels)
+            },
         };
         self.take(1, SHAPE)?;
         self.take(data.len() as u64, DECODED_BYTE)?;
-        self.take(pixels, DECODED_PIXEL)?;
+        self.take(pixels, weight)?;
         let mut corners = [
             Point::from_xy(0.0, 0.0),
             Point::from_xy(size.width(), 0.0),
@@ -1650,6 +1657,50 @@ mod tests {
         // The size of a frame is not the size in the header, which is 1 x 1 here.
         let gif = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\xff\xff\xff\xff\0";
         assert!(each("", &image("image/gif", gif)) >= GIF_PIXELS * DECODED_PIXEL);
+    }
+
+    /// The start of a WebP without loss, which is all that the count reads of it.
+    fn webp(width: u32, height: u32) -> Vec<u8> {
+        let mut data = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
+        data.extend(((width - 1) | ((height - 1) << 14)).to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn test_webp_takes_longer_to_decode() {
+        let picture = |side| each("", &image("image/webp", &webp(side, side)));
+        assert!(picture(300) - picture(100) >= (300 * 300 - 100 * 100) * DECODED_WEBP_PIXEL);
+    }
+
+    /// The cases that counted too little in `docs/measurements/svg-image-limits.md`. Each has to
+    /// count at least two thirds of the time that it took there.
+    #[test]
+    fn test_slowest_cases_count_enough() {
+        let enough = |milliseconds: u64| milliseconds * 10_000_000 * 2 / 3;
+
+        let mut masks = format!(r#"<mask id="m0">{SHAPE_100}</mask>"#);
+        for level in 1..13 {
+            masks += &format!(
+                r##"<mask id="m{level}" mask="url(#m{})"><path d="M0 0h1v1zM99 99h1v1z"/></mask>"##,
+                level - 1
+            );
+        }
+        let chain = tree(&masks, &shape(r#"mask="url(#m12)""#));
+        let chain = count(&chain, 5000, u64::MAX).unwrap();
+        assert!(chain >= enough(7_354), "{chain}");
+
+        let matrix = format!(
+            r#"<filter id="f" x="0" y="0" width="1" height="1"><feConvolveMatrix order="20"
+            edgeMode="wrap" kernelMatrix="{}"/></filter>"#,
+            "1 ".repeat(400)
+        );
+        let matrix = tree(&matrix, &shape(r#"filter="url(#f)""#));
+        let matrix = count(&matrix, 1000, u64::MAX).unwrap();
+        assert!(matrix >= enough(3_860), "{matrix}");
+
+        // One of the three pictures of that case, which has 3,644,896 bytes.
+        let picture = each("", &image("image/webp", &webp(2560, 1920))) + 3_644_896 * DECODED_BYTE;
+        assert!(picture >= enough(170), "{picture}");
     }
 
     #[test]
