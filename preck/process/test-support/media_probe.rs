@@ -34,6 +34,7 @@ pub struct Tries {
     pub abstract_name: String,
     /// The process of the test.
     pub test_process: i32,
-    /// Where the test asks for threads: the child waits here until the test says to start them.
-    pub threads_when: Option<IpcReceiver<()>>,
+    /// Where the test asks for threads: the child waits here until the test says how many it
+    /// is to start at most.
+    pub threads_when: Option<IpcReceiver<usize>>,
 }
