@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
-use crate::server::Server;
+use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
@@ -106,6 +106,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     ));
     report(check_frame_larger_than_kept(&server, &options.load));
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
+    report(check_ancestors_on_several_levels(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -117,6 +118,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     for frame in ["same", "other"] {
         report(check_frame_history(&server, frame, &options.load));
     }
+    report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -1292,7 +1294,7 @@ fn check_back_over_a_frame(
     mid: &str,
     options: &LoadOptions,
 ) -> CheckResult {
-    let mut result = CheckResult {
+    let result = CheckResult {
         name: format!("frames: Back over a frame, first page {first}, later pages {mid}"),
         problems: Vec::new(),
     };
@@ -1304,16 +1306,43 @@ fn check_back_over_a_frame(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
          document {0}; load events 1 1 1 1; one step answer 1, document {0}, load events 1, \
          loaded again 1 times; new address going back during the load, answer 7, document {}, load \
-         events 1, Back answer 6, document {}; going forward during the load, answer 10, document \
-         {}, load events 1, Back answer 7, document {}; over a shown page during the load, load \
-         events 1; removed during the load, load events 0.",
+         events 1, Back answer 6, document {}, then answer 5, document {}; going forward during \
+         the load, answer 10, document {}, load events 1, Back answer 7, document {}, then answer \
+         6, document {}; over a shown page during the load, load events 1; removed during the \
+         load, load events 0.",
         document(first, "1"),
         document(mid, "3"),
         document(mid, "7"),
         document(mid, "6"),
+        document(mid, "5"),
         document(mid, "10"),
         document(mid, "7"),
+        document(mid, "6"),
     );
+    check_page_with_one_step_of_history(result, &url, &wanted, options)
+}
+
+/// New addresses for two frames while history loads both again: no page that is shown is closed,
+/// and Back leads to the pages that were shown (issue #892).
+fn check_new_addresses_over_two_frames(server: &Server, options: &LoadOptions) -> CheckResult {
+    let result = CheckResult {
+        name: "frames: new addresses while history loads two frames again".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/back-two-frames.html");
+    let wanted = "two frames: during the load, c and b2; then c and d; Back c and b2; Back a3 \
+                  and b2.";
+    check_page_with_one_step_of_history(result, &url, wanted, options)
+}
+
+/// Waits for the page at `url` to say what it saw, with one step of history kept, and compares
+/// it with `wanted`.
+fn check_page_with_one_step_of_history(
+    mut result: CheckResult,
+    url: &str,
+    wanted: &str,
+    options: &LoadOptions,
+) -> CheckResult {
     let mut options = options.clone();
     // One step of history is kept, so that going back two steps loads the page again.
     options
@@ -1322,8 +1351,9 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses.
-            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
+            // The longest of the pages takes about 30 seconds by its own delays and pauses.
+            // On Windows each load from `localhost`, the other site, takes some seconds more.
+            let page = collect_page_when(&mut run, url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
             run.finish();
@@ -1331,7 +1361,7 @@ fn check_back_over_a_frame(
         })
     });
     match page {
-        Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) if page.text.contains(wanted) => {},
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
@@ -1387,6 +1417,62 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// Frames of other sites inside each other: the last one names every page above it, a page of a
+/// third site as well as one of the site at the top, and the first process refuses no question for
+/// that (issue #737, check 17 of `docs/design/process-broker.md`). Then the page is left, comes
+/// back with Back, and the frames that it makes then see the same.
+fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame names the pages above it on several levels, also after Back"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let port = server.port();
+    let url = server.url(&format!(
+        "/levels-top.html?third=localhost,{THIRD_SITE}/levels.html\
+         &top=localhost,127.0.0.1/levels.html"
+    ));
+    let seen = format!("http://localhost:{port} http://127.0.0.1:{port}");
+    let wanted = format!(
+        "levels: again third: {seen}; again top: {seen}; first third: {seen}; first top: {seen}."
+    );
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait.
+            let deadline = Instant::now() + 6 * PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(&wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(&wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
