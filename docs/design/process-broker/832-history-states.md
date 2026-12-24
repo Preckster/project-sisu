@@ -21,3 +21,5 @@ The constellation also keeps, with each state, the content process whose documen
 | 49: the gate does not look at the number in `PushHistoryState` | the same test |
 | 49: the gate does not look at the number in `ReplaceHistoryState` | the same test |
 | A reload names the state whichever process the new document is in | the smoke check "frames: history in a frame of same origin" with several processes: the other site's process has its `GetHistoryState` refused |
+| The update after a traversal names the state to any process | the same check: a `GetHistoryState` is refused on the way back to the entry before |
+| The removal of states names them to any process | the same check: a `RemoveHistoryStates` is refused when the frame goes on from there |

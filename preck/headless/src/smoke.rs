@@ -1389,10 +1389,11 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
     let url = server.url(&format!("/frame-history.html?where={frame}"));
     // With several processes the frame that was redirected to another site is loaded again in
     // that site's process, which cannot read the state.
+    // Its earlier entry then has no state either, and so no `popstate` event.
     let elsewhere = if options.shell.multiprocess {
-        "null null#one"
+        "i loaded null null#two, 1 load; back: no popped, 0 load"
     } else {
-        r##"{"v":"one"} {"v":"one"}#one"##
+        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; back: i popped {"v":"one"}#one, 0 load"##
     };
     let before = concat!(
         "frame history: b loaded null null, 1 load; length +3; ",
@@ -1409,7 +1410,7 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         "after 204: g still shown; ",
         "moved: moved loaded null null#one, 1 load; ",
     );
-    let wanted = format!("{before}elsewhere: i loaded {elsewhere}, 1 load.");
+    let wanted = format!("{before}elsewhere: {elsewhere}; k loaded null null, 1 load.");
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             // The page pauses after each step for about 25 seconds in all.

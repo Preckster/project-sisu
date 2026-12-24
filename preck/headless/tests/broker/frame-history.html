@@ -140,8 +140,13 @@
     makeFrame(location.origin + "/history-elsewhere");
     await until(() => said("loaded"));
     await after(() => tell("push", "one"), "pushed");
+    await after(() => tell("push", "two"), "pushed");
     await open("j");
     results.push("elsewhere: " + await go(-1));
+    // The entry before holds a state of the first process's page too: it is not named to the
+    // new one, neither on the way back to it nor when history drops the entry after it.
+    results.push("back: " + await go(-1, "popped"));
+    results.push(await open("k"));
 
     state.textContent = "frame history: " + results.join("; ") + ".";
   })();
