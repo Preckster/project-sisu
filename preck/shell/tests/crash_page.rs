@@ -82,10 +82,11 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
 #[cfg(target_os = "windows")]
 fn content_processes(parent_id: u32) -> Vec<u32> {
     // PowerShell is a child of the test's process, and its command line holds the word that is
-    // looked for: it does not count itself.
+    // looked for. Only `preck-shell` is counted, so neither it nor the PowerShell of the other
+    // test, which runs at the same time, is.
     let question = format!(
         "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent_id}' | \
-         Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*--content-process*' }} | \
+         Where-Object {{ $_.Name -eq 'preck-shell.exe' -and $_.CommandLine -like '*--content-process*' }} | \
          ForEach-Object {{ $_.ProcessId }}"
     );
     let output = Command::new("powershell")
@@ -202,6 +203,9 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "the tab is told of the second crash", |engine| {
         engine.page().crashed.is_some()
     });
+    // The engine reports the crash before the page for a crashed tab is there, and drops an
+    // address that is asked for in between.
+    until(&engine, "the page for a crashed tab again", shown);
     engine.load(address("fourth"));
     assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
     until(&engine, "another page after a crash", |engine| {
