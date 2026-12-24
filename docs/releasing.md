@@ -56,6 +56,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 13. Lists: the lists file is kept, and it is written down that this release holds it
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
 - [ ] 15. The program calls itself by the number of the tag
+- [ ] 16. `SECURITY.md` is right for this release
 ```
 
 ## The licence steps
@@ -248,6 +249,23 @@ gh api "repos/$repo/actions/jobs/$job/logs" | grep -o 'preck-shell.exe --version
 
 The release build fails, and attaches nothing, if the tag and the version differ or the program says anything else ([checks.md](checks.md#releases)).
 
+## The security policy
+
+### 16. `SECURITY.md` is right for this release
+
+**Rule.** [`SECURITY.md`](../SECURITY.md) says which version gets security fixes (the newest release, and no older one), its direct link for a private report opens the form of this repository, and it gives the goal of [security-releases.md](security-releases.md#the-goal) as a goal and not as a promise (issue #1087).
+
+**Shown by.** The page as GitHub shows it, which is the one on `dev`, the default branch. Run this before the tag and again after the release is published:
+
+```sh
+git fetch origin
+git show origin/dev:SECURITY.md | grep -c "https://github.com/$repo/security/advisories/new"   # must print: 1
+gh api "repos/$repo/private-vulnerability-reporting" --jq .enabled                             # must print: true
+git show origin/dev:SECURITY.md | sed -n '/^## Supported versions/,/^## Scope/p'             # to be read
+```
+
+The person who ticks reads what the last line prints: it is still true with this release among the releases, it names no version that this release has made old, and its goal is the one on the page of security releases. If something is not so, the page is changed on `dev` before the tick.
+
 ## The blocker's lists
 
 Steps 10 to 13 are what [the specification of the blocker's lists](design/blocker-lists.md) asks of a release, as it stands after the legal review (issue #252). They apply to a package in which a program has the blocker. Rule BJ10 puts a lists file into every such build, so a package with a blocker and without a lists file is not let off: it fails step 11.
@@ -316,7 +334,7 @@ As of 11 December 2026.
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1 to 5, 8, 9, 14 and 15 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
+Steps 1 to 5, 8, 9, 14, 15 and 16 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 
