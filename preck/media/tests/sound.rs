@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use preck_media::sound::{
-    Device, FRAME_BYTES, Mixer, PERIOD, PERIOD_FRAMES, Period, RATE, Reader, pipe, play,
+    Device, FRAME_BYTES, Mixer, PERIOD, PERIOD_FRAMES, Period, RATE, Reader, pipe, play, start,
 };
 
 fn ends() -> (Reader, File) {
@@ -208,20 +208,25 @@ impl Drop for Pretended {
     }
 }
 
+/// Opens a [`Pretended`] device while `heard` says that there is one.
+fn pretended(
+    heard: Arc<Mutex<Heard>>,
+) -> impl FnMut() -> Result<Box<dyn Device>, String> + Send {
+    move || {
+        let mut told = heard.lock().unwrap();
+        if !told.there {
+            return Err("none".to_owned());
+        }
+        told.opened += 1;
+        Ok(Box::new(Pretended {
+            heard: heard.clone(),
+            due: Instant::now(),
+        }) as Box<dyn Device>)
+    }
+}
+
 fn play_on_a_thread(reader: Reader, heard: Arc<Mutex<Heard>>) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        play(reader, move || {
-            let mut told = heard.lock().unwrap();
-            if !told.there {
-                return Err("none".to_owned());
-            }
-            told.opened += 1;
-            Ok(Box::new(Pretended {
-                heard: heard.clone(),
-                due: Instant::now(),
-            }) as Box<dyn Device>)
-        })
-    })
+    thread::spawn(move || play(reader, pretended(heard)))
 }
 
 fn until(what: &str, mut is_so: impl FnMut() -> bool) {
@@ -333,6 +338,46 @@ fn the_device_is_closed_while_nothing_comes() {
     });
     drop(writer);
     playing.join().unwrap();
+}
+
+/// A media process that was taken over can pass the writing end on, so that it stays open after
+/// the process is killed. `writer` stands for that other holder.
+#[test]
+fn a_stop_ends_a_thread_that_sleeps_while_the_writing_end_is_held() {
+    let (reader, mut writer) = ends();
+    // Held by the thread, and dropped when it ends.
+    let token = Arc::new(());
+    let held = token.clone();
+    let mut open = pretended(Default::default());
+    let playing = start(reader, move || {
+        let _ = &held;
+        open()
+    })
+    .expect("a thread");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(Arc::strong_count(&token), 2);
+    drop(playing);
+    until("the thread ends", || Arc::strong_count(&token) == 1);
+    // Its end of the pipe is closed with it.
+    assert!(writer.write_all(&[0]).is_err());
+}
+
+#[test]
+fn a_stop_ends_a_thread_under_a_flood() {
+    let (reader, writer) = ends();
+    let heard = Arc::new(Mutex::new(Heard {
+        there: true,
+        ..Default::default()
+    }));
+    let (_, writing) = counted_flood(writer, Arc::new(Mutex::new(0.5)));
+    let playing = start(reader, pretended(heard.clone())).expect("a thread");
+    until("the flood is heard", || {
+        !heard.lock().unwrap().samples.is_empty()
+    });
+    drop(playing);
+    // The writer goes on until nothing holds the reading end.
+    until("the thread ends", || writing.is_finished());
+    assert_eq!(heard.lock().unwrap().closed, 1);
 }
 
 fn mixer() -> (Arc<Mixer>, Reader) {

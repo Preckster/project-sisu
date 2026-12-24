@@ -14,6 +14,10 @@
 //! length. The reader reads into a buffer of a fixed size, never waits for the writer, and what has
 //! not arrived is silence.
 //!
+//! **The end of the pipe is not the end of the media process.** A media process that has been
+//! taken over can pass the writing end to another process. So the first process also stops
+//! reading when it has ended the media process ([`Playing`]).
+//!
 //! **The clock of the media process** is what the pipe has taken: what was written into it less
 //! what is still in it ([`Stream::delay`]). What the device holds is not in that count.
 
@@ -43,6 +47,8 @@ const QUEUE: usize = 2 * PERIOD_SAMPLES;
 const QUIET_PERIODS: u32 = 100;
 /// How often a device is looked for while there is none.
 const RETRY: Duration = Duration::from_secs(1);
+/// How long a thread that sleeps for bytes takes at most to see that it is to stop.
+const STOP_LOOK: Duration = Duration::from_secs(1);
 
 /// The samples of one period, interleaved.
 pub type Period = [f32; PERIOD_SAMPLES];
@@ -75,6 +81,8 @@ pub struct Reader {
     /// The bytes of a frame that arrived in part, at the start of `bytes`.
     kept: usize,
     muted: Arc<AtomicBool>,
+    /// Set when the [`Playing`] of this reader is dropped.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Reader {
@@ -85,6 +93,7 @@ impl Reader {
             bytes: Box::new([0; PERIOD_BYTES]),
             kept: 0,
             muted: Default::default(),
+            stopped: Default::default(),
         }
     }
 
@@ -135,17 +144,24 @@ impl Reader {
         Some(whole / FRAME_BYTES)
     }
 
-    /// Sleeps until there is something to read or the writer is gone.
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Sleeps until there is something to read, the writer is gone or the reader is to stop.
     fn wait_for_bytes(&self) {
         let mut waited = libc::pollfd {
             fd: self.pipe.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: `poll` writes only into the one entry, which lives through the call.
-        #[expect(unsafe_code)]
-        while unsafe { libc::poll(&mut waited, 1, -1) } < 0 {
-            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        while !self.is_stopped() {
+            // SAFETY: `poll` writes only into the one entry, which lives through the call.
+            #[expect(unsafe_code)]
+            let ready = unsafe { libc::poll(&mut waited, 1, STOP_LOOK.as_millis() as libc::c_int) };
+            if ready > 0 ||
+                (ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+            {
                 return;
             }
         }
@@ -160,7 +176,31 @@ pub trait Device {
     fn play(&mut self, period: &Period) -> Result<(), String>;
 }
 
-/// Gives the device what `reader` takes from the pipe, until the writer is gone. Without a device
+/// The sound of one media process while it is played. Dropping this stops it, also while the
+/// pipe still has a writer: the thread of [`start`] then closes the device and its end.
+#[must_use]
+pub struct Playing(Arc<AtomicBool>);
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// [`play`] on a thread of its own. An error: there is no thread, and nothing reads the pipe.
+pub fn start(
+    reader: Reader,
+    open: impl FnMut() -> Result<Box<dyn Device>, String> + Send + 'static,
+) -> io::Result<Playing> {
+    let playing = Playing(reader.stopped.clone());
+    thread::Builder::new()
+        .name("MediaSound".to_owned())
+        .spawn(move || play(reader, open))?;
+    Ok(playing)
+}
+
+/// Gives the device what `reader` takes from the pipe, until the writer is gone or the
+/// [`Playing`] of the reader is dropped. Without a device
 /// (`open` fails, or the device fails) the sound is taken at its own pace and discarded, so that
 /// the media process's clock goes on; a device is looked for again every second. While nothing
 /// comes for 2 s, the device is closed and the thread sleeps until something does.
@@ -175,6 +215,9 @@ pub fn play(mut reader: Reader, mut open: impl FnMut() -> Result<Box<dyn Device>
         // When the next period is due while there is no device.
         let mut due = Instant::now();
         while quiet < QUIET_PERIODS {
+            if reader.is_stopped() {
+                return;
+            }
             if device.is_none() && looked.is_none_or(|looked| looked.elapsed() >= RETRY) {
                 match open() {
                     Ok(opened) => {

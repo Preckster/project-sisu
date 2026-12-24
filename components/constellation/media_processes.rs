@@ -127,19 +127,6 @@ impl SoundOfAProcess {
     }
 }
 
-/// Plays what comes through the pipe, on a thread of its own, until the media process is gone
-/// and the pipe is empty.
-#[cfg(target_os = "linux")]
-fn play_on_own_thread(read_end: OwnedFd, open: OpenSoundDevice) {
-    let reader = preck_media::sound::Reader::new(read_end);
-    let spawned = thread::Builder::new()
-        .name("MediaSound".to_owned())
-        .spawn(move || preck_media::sound::play(reader, move || open()));
-    if let Err(error) = spawned {
-        warn!("No thread to play the sound of a media process with: {error}");
-    }
-}
-
 fn run(
     registry: PathBuf,
     sound: SoundOfAProcess,
@@ -164,7 +151,7 @@ fn run(
         return;
     };
 
-    // The pipe of the sound: the writing end is the media process's alone (check 19).
+    // The pipe of the sound: the writing end is given to the media process alone (check 19).
     #[cfg(target_os = "linux")]
     let (lockdown, read_end) = match preck_media::sound::pipe() {
         Ok((read_end, write_end)) => (media_lockdown(registry, write_end), read_end),
@@ -177,7 +164,7 @@ fn run(
     #[cfg(not(target_os = "linux"))]
     let lockdown = media_lockdown(registry);
     // The launcher is dropped at the end of this statement, and with it the first process's copy
-    // of the writing end: the pipe ends when the media process does.
+    // of the writing end: the pipe of a media process that kept the end to itself ends with it.
     let spawned = Launcher::new()
         .program(opts::get().content_process_program.clone())
         .lockdown(lockdown)
@@ -194,8 +181,22 @@ fn run(
             return;
         },
     };
+    // Stopped when this function returns, by which time the process is killed. The end of the
+    // pipe is not waited for: a process that was taken over can have passed the writing end on.
     #[cfg(target_os = "linux")]
-    play_on_own_thread(read_end, sound.device);
+    let _playing = {
+        let reader = preck_media::sound::Reader::new(read_end);
+        match preck_media::sound::start(reader, move || (sound.device)()) {
+            Ok(playing) => playing,
+            Err(error) => {
+                // Without a reader the clock of its players would have no pace.
+                warn!("No thread to play the sound of a media process with: {error}");
+                process.kill();
+                failed(&reply);
+                return;
+            },
+        }
+    };
     #[cfg(not(target_os = "linux"))]
     let SoundOfAProcess {} = sound;
 

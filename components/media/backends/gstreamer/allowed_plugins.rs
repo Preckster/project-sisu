@@ -195,7 +195,9 @@ pub(crate) fn remove_all_others() {
     remove(true);
 }
 
-/// As [`remove_all_others`], for a process that makes no element: no plugin is loaded.
+/// As [`remove_all_others`], but no plugin is loaded: for the table of `canPlayType`, which the
+/// first process reads from the registry alone. What the first process makes elements of later, to
+/// play the sound of media processes, is loaded at its first use.
 pub(crate) fn remove_all_others_without_loading() {
     remove(false);
 }
@@ -324,6 +326,17 @@ mod tests {
         let before = devices();
         let table = crate::type_table_without_loading().unwrap();
         assert_eq!(devices(), before, "the first process lost a device");
+        // What was put back makes elements too. Making one opens no device.
+        if let Some(sink) = ["alsasink", "pulsesink", "pipewiresink", "osssink"]
+            .into_iter()
+            .find(|sink| {
+                before
+                    .iter()
+                    .any(|found| found.ends_with(&format!(": {sink}")))
+            })
+        {
+            gstreamer::ElementFactory::make(sink).build().expect(sink);
+        }
         // A media process has no device plug-in.
         remove_devices();
         load_all();
