@@ -213,10 +213,16 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 
     // Issue #1155: what is asked for right after the crash, before the page for a crashed tab
     // is there, is done too.
+    // Only the process of the page may be ended: the loss of one that is on its way out, which
+    // the engine may not have noted yet, is reported for the tab a second time. So the other
+    // tab goes, and each time the processes that pages have left are waited for.
+    assert!(engine.close_tab(1, 0));
     let crash = |engine: &Engine| {
+        until(engine, "one content process", |_| {
+            content_processes(own).len() == 1
+        });
         for pid in content_processes(own) {
-            // One that was on its way out may be gone by now.
-            end(pid);
+            assert!(end(pid));
         }
         until(engine, "the tab is told of a crash", |engine| {
             engine.page().crashed.is_some()
