@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::orb::SniffedMedia;
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -687,6 +688,8 @@ pub struct ProcessRecord {
     held: Mutex<Held>,
     /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
+    /// The addresses whose answer to this process sniffed as audio or video (check 12).
+    pub(crate) media: Arc<SniffedMedia>,
     /// Woken when the process's number is set or the record is closed.
     process_id_known: Condvar,
     /// Woken when the constellation tells the record of a frame or closes a page, and when the
@@ -714,6 +717,7 @@ impl ProcessRecord {
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            media: Arc::default(),
             process_id_known: Condvar::new(),
             frames_changed: Condvar::new(),
             log: true,
@@ -743,6 +747,7 @@ impl ProcessRecord {
             owner: Owner::next(),
             held: Mutex::default(),
             gpu: Mutex::default(),
+            media: Arc::default(),
             process_id_known: Condvar::new(),
             frames_changed: Condvar::new(),
             log: false,

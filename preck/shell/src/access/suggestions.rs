@@ -21,21 +21,44 @@ pub fn suggestion_of(node: NodeId) -> Option<usize> {
         .and_then(|index| usize::try_from(index).ok())
 }
 
-/// The suggestions under the address field while they are open (rule BK11): the name of each
-/// row, and the one that is highlighted.
+/// The panel under the address field while it is open (rules G3 and BK11): the Enter line, what
+/// is said of it when typing pauses, the name of each row, and the one that is highlighted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SuggestionList {
+    pub enter: String,
+    /// Empty until typing has paused (rule A5).
+    pub announced: String,
     pub rows: Vec<String>,
     pub highlighted: Option<usize>,
 }
 
-/// The list of suggestions under the address field (rule BK11): a list box named
-/// "Suggestions", and an option for each row, named as rule A4 of the address field says.
+/// The Enter line and the status that says it, and the list of suggestions under the address
+/// field (rule BK11): a list box named "Suggestions", and an option for each row, named as rule
+/// A4 of the address field says. With no rows there is no list.
 pub(super) fn suggestion_nodes(
     list: &SuggestionList,
     layout: &Layout,
     nodes: &mut Vec<(NodeId, Node)>,
 ) {
+    let mut enter = Node::new(Role::Button);
+    enter.set_label(list.enter.clone());
+    enter.add_action(Action::Click);
+    set_bounds(&mut enter, layout, Part::EnterLine);
+    nodes.push((ENTER_LINE, enter));
+    let mut status = Node::new(Role::Status);
+    status.set_live(Live::Polite);
+    set_bounds(&mut status, layout, Part::EnterLine);
+    if !list.announced.is_empty() {
+        status.set_children(vec![ENTER_STATUS_TEXT]);
+        let mut said = Node::new(Role::Label);
+        said.set_value(list.announced.clone());
+        set_bounds(&mut said, layout, Part::EnterLine);
+        nodes.push((ENTER_STATUS_TEXT, said));
+    }
+    nodes.push((ENTER_STATUS, status));
+    if list.rows.is_empty() {
+        return;
+    }
     let mut node = Node::new(Role::ListBox);
     node.set_label(strings::bookmarks::SUGGESTIONS);
     node.set_children(
