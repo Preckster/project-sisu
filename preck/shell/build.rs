@@ -13,8 +13,11 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs};
+
+include!("src/version_text.rs");
 
 /// The names a `[system-colours]` value may use. `src/look.rs` has the enum of the same names.
 const SYSTEM_NAMES: [&str; 5] = [
@@ -47,6 +50,44 @@ fn main() {
     let code = write(&tables);
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output directory"));
     fs::write(out.join("palette.rs"), code).expect("the output directory can be written");
+    write_version(&manifest, &out);
+}
+
+/// What git prints for `arguments` in the package's directory, if there is git and a repository.
+fn git(manifest: &Path, arguments: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(manifest)
+        .args(arguments)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let text = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The version that the program shows (`src/version.rs`, issue #963).
+fn write_version(manifest: &Path, out: &Path) {
+    println!("cargo:rerun-if-changed=src/version_text.rs");
+    println!("cargo:rerun-if-env-changed=PRECK_RELEASE_TAG");
+    // The files that git writes when another commit is checked out or made. Only those that are
+    // there: cargo runs the script every time for one that is not.
+    let branch = git(manifest, &["symbolic-ref", "-q", "HEAD"]);
+    for name in ["HEAD", "logs/HEAD"].into_iter().chain(branch.as_deref()) {
+        if let Some(path) = git(manifest, &["rev-parse", "--git-path", name]) &&
+            manifest.join(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let number = env::var("CARGO_PKG_VERSION").expect("cargo sets the version");
+    let release_tag = env::var("PRECK_RELEASE_TAG").ok();
+    let commit = git(manifest, &["rev-parse", "--short=10", "HEAD"]);
+    let version = version_text(&number, release_tag.as_deref(), commit.as_deref());
+    fs::write(
+        out.join("version.rs"),
+        format!("const VERSION: &str = {version:?};\n"),
+    )
+    .expect("the output directory can be written");
 }
 
 /// The tables of the file, with the names and the values of each in the order written. A value is

@@ -31,6 +31,10 @@
 //!   the launcher serves the requests from the moment the child exists, on the control pipe
 //!   that the child inherits.
 //!
+//! A child is given no handle to the standard streams of the process that starts it. What it
+//! writes comes through a pipe of its own, and is passed on line by line, marked with the
+//! process (issue #936, the module `output`).
+//!
 //! A child's environment holds the variables on a written list and nothing else (issue #570,
 //! [`set_child_environment`]).
 //!
@@ -83,12 +87,15 @@ mod lockdown_log;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod media_lockdown;
+mod output;
 mod process;
 mod protocol;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod windows_create;
+#[cfg(windows)]
+mod windows_desktop;
 #[cfg(windows)]
 mod windows_lockdown;
 
@@ -104,6 +111,9 @@ pub use crate::environment::set_child_environment;
 pub use crate::error::StartError;
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use crate::lifetime::close_descriptors_one_by_one;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -122,7 +132,8 @@ pub use crate::lockdown_log::LogCalls;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
-pub use crate::process::ChildProcess;
+pub use crate::output::drain_child_output;
+pub use crate::process::{ChildProcess, EndWatch};
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]

@@ -83,7 +83,8 @@ impl StorageThreads {
         let _ = self
             .web_storage_thread
             .send(WebStorageThreadMsg::ListOrigins(sender, storage_type));
-        receiver.recv().unwrap()
+        // Nothing from a thread that has left with its private session.
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_webstorage_for_sites(&self, storage_type: WebStorageType, sites: &[&str]) {

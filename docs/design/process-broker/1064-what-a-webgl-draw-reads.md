@@ -28,7 +28,12 @@ The restart index (255, 65,535 or 4,294,967,295, by the type of the indices) nam
 
 * **A buffer has a number of the thread's own**, which is not used twice. GL uses the name of a deleted buffer again.
 * **A buffer holds indices or other data, never both**, as WebGL has it. So indices change only through `BufferData`, `BufferSubData` and `CopyBufferSubData`, and the thread's copy of them is what GL has.
-* **A command that GL refuses changes nothing here.** It is not passed on, or GL is asked whether it took it.
+* **A command that GL refuses changes nothing here.** It is not passed on, or GL is asked whether it took it. After a `BufferData` that GL refused, the buffer counts as empty; after a `BindBufferBase` or `BindBufferRange` that it refused, nothing counts as bound there (a desktop GL older than 4.2 refuses a range that goes beyond the buffer).
+
+Two more rules follow from what GL is given:
+
+* **A buffer holds at most 2,147,483,647 bytes, and no offset is higher**, because the offsets of a draw go to GL as signed 32-bit numbers. Longer data is refused, and the buffer counts as empty.
+* **When the vertex array that is bound is deleted, the first one is bound again**, in GL and here. GL's own vertex array 0 cannot be used in every context.
 
 This replaces the questions that the thread asked GL before each draw (section 4.1i of [the broker's page](../process-broker.md)).
 
@@ -40,7 +45,7 @@ The issue left the choice open. A context for robust access lets the driver deal
 * **It can be tested.** The rule is asked in a test with the software renderer, and holds for the drivers that we do not have.
 * **It is needed for the uniform blocks in any case**, where WebGL asks for the error.
 
-What it costs is a copy of every index buffer in the memory of the first process, and a pass over the indices of a draw. The highest index of a range is remembered until the buffer changes, for at most 1,024 ranges of each buffer.
+What it costs is a copy of every index buffer in the memory of the first process, and a pass over the indices of a draw. The highest index of a range is remembered until the buffer changes, for at most 16,384 ranges of each buffer.
 
 An error of the thread is not known to the script at once. `getError` asks for it, only after an indexed draw. If the script has an error of its own as well, that one is told first and the thread's next.
 
@@ -58,7 +63,7 @@ Milliseconds for 10,000 draws in one frame, until a read of a pixel says that al
 | Only 1,000 draws: an index changed, then 60,000 indices | 359 (333 to 475) | 657 (592 to 825) |
 
 * **Ordinary draws:** the ranges of the two builds overlap in the first five cases. Only the one with `useProgram` and `vertexAttribPointer` has a higher median with the change, by 1.7 ms for 10,000 draws; that may be a small cost or the other work on the machine.
-* **The worst case costs time:** when the index buffer changes before every draw, all indices of the draw are read again. That is about 0.3 ms for 60,000 indices, and the draw takes 1.8 times as long. Without a change of the buffer the highest index is remembered.
+* **The worst case costs time:** when the index buffer changes before every draw, all indices of the draw are read again. That is about 0.3 ms for 60,000 indices, and the draw takes 1.8 times as long. Without a change of the buffer the highest index is remembered, until a page draws more than 16,384 different ranges of it.
 * **The case with uniform blocks** gave `INVALID_OPERATION` without the change, wrongly, because a range whose offset is not below its size was refused. It was drawn all the same, so its time can be compared.
 
 ## Tests
@@ -71,8 +76,8 @@ Each of these was taken out or changed once, and a test failed:
 
 * **In the script (16):** a uniform buffer that is missing or too short, the size and the offset of its range, `uniformBlockBinding`, the question before `drawArrays` and before `drawArraysInstanced`; a range of size 0, a negative offset, the multiple of 4 and the binding while transform feedback is active; the columns of a matrix and the instances; the question to the thread for its error, and which error is told first; a program whose link failed.
 * **In the thread, uniform blocks and programs:** a block without a buffer or with too short a one, the size and the offset of a range, what GL refuses (alignment, size, a negative offset, a binding that it does not have), an offset or a size longer than 32 bits, `UniformBlockBinding`, a link that failed, a link of a program that is not in use, a program that GL does not take.
-* **In the thread, vertices and indices:** too few vertices, the last vertex of a buffer, packed types, the columns of a matrix, the instances of a divisor, an attribute that the program does not read, one without a buffer, `BindVertexArray`; the restart index in WebGL 2 and in WebGL 1, an index that is not on a multiple of its size, `MAX_ELEMENT_INDEX`, and each of the four places in the thread that ask before a draw.
-* **In the thread, what it remembers:** the ranges after `BufferData` and `BufferSubData`, how many there are, `CopyBufferSubData`, a write outside of the buffer, a `BufferData` that GL refused, indices and other data in one buffer (bound or copied), a target that WebGL does not have, the number of a buffer, and that a refusal is told once.
+* **In the thread, vertices and indices:** too few vertices, the last vertex of a buffer, packed types, the columns of a matrix, a type of attribute that WebGL does not have, the instances of a divisor, an attribute that the program does not read, one without a buffer, `BindVertexArray`; the restart index in WebGL 2 and in WebGL 1, an index that is not on a multiple of its size, `MAX_ELEMENT_INDEX`, and each of the four places in the thread that ask before a draw.
+* **In the thread, what it remembers:** the ranges after `BufferData` and `BufferSubData`, how many there are, `CopyBufferSubData`, a write outside of the buffer, a `BufferData` and a `BufferSubData` that GL refused, a buffer or an offset that is too long, a uniform buffer that GL did not take, the vertex array after the bound one is deleted, indices and other data in one buffer (bound or copied), a target that WebGL does not have, the number of a buffer, and that a refusal is told once.
 
 ## Conformance tests
 
