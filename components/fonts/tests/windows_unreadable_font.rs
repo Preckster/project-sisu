@@ -79,3 +79,43 @@ fn a_face_that_cannot_be_made_is_left_out() {
             .is_none()
     );
 }
+
+/// The first process asks for the file of a font when it has `Paint` load it. A font whose file
+/// has been taken away since it was listed has no handle, and nothing panics (issue #1183).
+#[test]
+fn a_font_whose_file_is_taken_away_has_no_handle() {
+    let path = std::env::temp_dir().join(format!("preck-font-gone-{}.ttf", std::process::id()));
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support/CSSTest/csstest-basic-regular.ttf"),
+        &path,
+    )
+    .expect("a copy of a test font");
+    let file = FontFile::new_from_path(&path).expect("a font file");
+    let collection = FontCollection::from_loader(CustomFontCollectionLoaderImpl::new(&[file]));
+    let descriptor = collection
+        .font_family(0)
+        .expect("a family")
+        .font(0)
+        .expect("a font")
+        .to_descriptor();
+    let identifier = LocalFontIdentifier::new_in(&collection, descriptor, &create_face)
+        .expect("a face that can be made");
+    assert!(
+        identifier
+            .native_font_handle_in(&collection, &create_face)
+            .is_some()
+    );
+    assert!(
+        identifier
+            .native_font_handle_in(&collection, &|_| None)
+            .is_none()
+    );
+
+    std::fs::remove_file(&path).expect("the file is taken away");
+    assert!(
+        identifier
+            .native_font_handle_in(&collection, &create_face)
+            .is_none()
+    );
+}
