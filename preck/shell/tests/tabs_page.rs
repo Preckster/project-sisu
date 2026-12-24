@@ -23,6 +23,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_blocker::Blocker;
 use preck_blocker::hook::Hook;
@@ -190,6 +193,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         first.content = Content::Web;
         first.address = address("one");
     }
+    processes::as_asked();
     let mut engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),
@@ -197,6 +201,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         Url::parse(&address("one")).unwrap(),
         Some(hook),
         None,
+        false,
     )
     .expect("the engine starts");
     for name in ["two", "three"] {

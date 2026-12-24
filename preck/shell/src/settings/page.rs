@@ -132,6 +132,8 @@ pub struct Facts {
     pub notices: Vec<String>,
     /// The window is drawn in the colours of a contrast theme of the system.
     pub contrast_theme: bool,
+    /// The system asks for less motion.
+    pub system_less_motion: bool,
 }
 
 /// A question that holds the keyboard until it is answered (rule EO6).
@@ -400,6 +402,12 @@ impl Page {
         }
         if self.is_greyed(thing.id) {
             lines.push(words::THEME_KAAMOS.to_owned());
+        }
+        if thing.id == "accessibility.motion_pages" &&
+            self.facts.system_less_motion &&
+            self.value(thing.id) == "off"
+        {
+            lines.push(words::MOTION_SYSTEM.to_owned());
         }
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&

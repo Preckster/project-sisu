@@ -18,9 +18,10 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
@@ -32,8 +33,8 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    Preferences, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
+    PrefValue, Preferences, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
     SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
     WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
@@ -902,6 +903,33 @@ pub struct Engine {
     wake: location::Wake,
 }
 
+/// The program that runs the pages, if they are to run in content processes. Unset: they run in
+/// this process.
+static CONTENT_PROCESSES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Has the engine run pages in content processes (`--multiprocess`), each of them `program`
+/// started again, or with `None` the program that is running now. The program must call
+/// [`crate::content_process::run_if_asked`] first in its `main`; the tests name `preck-shell`.
+/// Call it before the engine is started: afterwards it changes nothing.
+pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
+    let _ = CONTENT_PROCESSES.set(program);
+}
+
+/// The engine's options.
+fn options() -> Opts {
+    let Some(program) = CONTENT_PROCESSES.get() else {
+        return Opts::default();
+    };
+    Opts {
+        multiprocess: true,
+        content_process_program: program.clone(),
+        // The default ends the whole program when the process of a page is lost. Without it the
+        // tab shows the page for a crashed tab, and the other tabs go on.
+        hard_fail: false,
+        ..Opts::default()
+    }
+}
+
 impl Engine {
     /// Starts the engine with one page, at `size` physical pixels, showing `url`.
     ///
@@ -913,7 +941,7 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None, None)
+        Engine::with_blocker(wake, size, scale, url, None, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
@@ -923,7 +951,8 @@ impl Engine {
     /// opens at its start is not a way round it.
     ///
     /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
-    /// environment, as `preck-headless` does.
+    /// environment, as `preck-headless` does. `less_motion` is what [`Engine::set_less_motion`]
+    /// takes, given here so that the first page is told from its start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
@@ -931,6 +960,7 @@ impl Engine {
         url: Url,
         blocker: Option<Hook>,
         proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -954,6 +984,7 @@ impl Engine {
         }
         let servo = ServoBuilder::default()
             .preferences(preferences)
+            .opts(options())
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -997,12 +1028,21 @@ impl Engine {
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
         };
+        engine.set_less_motion(less_motion);
         limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
         Ok(engine)
+    }
+
+    /// Whether pages are told that the person wants less motion (the setting
+    /// `accessibility.motion_pages`): `prefers-reduced-motion` then answers `reduce` in every
+    /// page and frame, also in the pages that are open. Off, they are told nothing.
+    pub fn set_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
@@ -1364,23 +1404,32 @@ impl Engine {
             .document
             .set(self.view().shared.document.get() + 1);
         *self.view().shared.failure.borrow_mut() = None;
+        self.leave_crash();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
+            self.leave_crash();
             let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
+            self.leave_crash();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
+        self.leave_crash();
         self.view().webview.reload();
+    }
+
+    /// The window asks for a page again: the tab that is shown is no longer one that crashed.
+    fn leave_crash(&self) {
+        *self.view().shared.crashed.borrow_mut() = None;
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.

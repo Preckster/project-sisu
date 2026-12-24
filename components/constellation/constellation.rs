@@ -139,6 +139,8 @@ use paint_api::{
     WebRenderExternalImageIdManager,
 };
 use pixels::ImageCodec;
+#[cfg(feature = "multiprocess")]
+use preck_media::MediaProcessRequest;
 use profile_traits::mem::ProfilerMsg;
 use profile_traits::{mem, time};
 use rand::rngs::SmallRng;
@@ -202,6 +204,8 @@ use crate::browsingcontext::{
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
 use crate::left_page::left_page_to_discard;
+#[cfg(feature = "multiprocess")]
+use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::Pipeline;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
@@ -365,6 +369,17 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// What content processes say about their media processes, through their gates.
+    #[cfg(feature = "multiprocess")]
+    media_receiver: RoutedReceiver<MediaProcessRequest>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_ipc_sender: GenericSender<MediaProcessRequest>,
+    /// Where it is `None`, content processes are given no media process.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) media_process: Option<MediaProcessSetup>,
+    #[cfg(feature = "multiprocess")]
+    media_processes: MediaProcesses,
 
     /// A [`Vec`] of all [`EventLoop`]s that have been created for this [`Constellation`].
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
@@ -721,6 +736,10 @@ pub struct InitialConstellationState {
 
     /// The wake lock provider for acquiring and releasing OS-level screen wake locks.
     pub wake_lock_provider: Box<dyn WakeLockDelegate>,
+
+    /// What media processes are started with, if content processes are to have them.
+    #[cfg(feature = "multiprocess")]
+    pub media_process: Option<MediaProcessSetup>,
 }
 
 /// The number of warnings to include in each crash report.
@@ -752,6 +771,12 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+
+                #[cfg(feature = "multiprocess")]
+                let (media_ipc_sender, media_ipc_receiver) =
+                    generic_channel::channel().expect("ipc channel failure");
+                #[cfg(feature = "multiprocess")]
+                let media_receiver = media_ipc_receiver.route_preserving_errors();
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -821,6 +846,14 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    media_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    media_process: state.media_process,
+                    #[cfg(feature = "multiprocess")]
+                    media_processes: Default::default(),
                     script_sender: script_ipc_sender,
                     background_hang_monitor_sender: background_hang_monitor_ipc_sender,
                     background_hang_monitor_receiver,
@@ -1343,6 +1376,8 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            #[cfg(feature = "multiprocess")]
+            MediaProcess(MediaProcessRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1369,6 +1404,11 @@ where
         sel.recv(&self.shared_worker_exit_receiver);
         sel.recv(&self.private_sw_manager_receiver);
 
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.media_receiver);
+
+        // The lifelines of the processes come after the receivers above.
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1408,9 +1448,14 @@ where
                     .recv(&self.private_sw_manager_receiver)
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
+                #[cfg(feature = "multiprocess")]
+                7 => oper
+                    .recv(&self.media_receiver)
+                    .expect("Unexpected media process channel panic in constellation")
+                    .map(Request::MediaProcess),
                 _ => {
                     // A process has ended and has been collected.
-                    let process_index = index - 7;
+                    let process_index = index - FIRST_LIFELINE;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
                     Ok(Request::RemoveProcess(process_index))
@@ -1446,6 +1491,8 @@ where
             Request::PipelineNamespace(message) => {
                 self.handle_request_for_pipeline_namespace(message)
             },
+            #[cfg(feature = "multiprocess")]
+            Request::MediaProcess(message) => self.handle_media_process_request(message),
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1460,6 +1507,7 @@ where
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
                 {
+                    self.media_processes.end(event_loop_id);
                     self.handle_event_loop_lost(
                         event_loop_id,
                         "The content process of this page ended unexpectedly".to_string(),
@@ -1468,6 +1516,42 @@ where
             },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
+        }
+    }
+
+    /// A content process asks for a media process, or says that its own is of no more use. The
+    /// gate has written the event loop and the number (check 19).
+    #[cfg(feature = "multiprocess")]
+    fn handle_media_process_request(&mut self, request: MediaProcessRequest) {
+        match request {
+            MediaProcessRequest::Start {
+                event_loop,
+                number,
+                reply,
+            } => {
+                let record = self
+                    .event_loops
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|live| Some(live.id()) == event_loop)
+                    .and_then(|live| live.process_record().cloned());
+                match (event_loop, record, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(setup)) => {
+                        let registry = setup.registry.clone();
+                        self.media_processes
+                            .start(event_loop, number, record, registry, reply)
+                    },
+                    // The content process is gone meanwhile.
+                    _ => {
+                        let _ = reply.send(None);
+                    },
+                }
+            },
+            MediaProcessRequest::Lost { event_loop, .. } => {
+                if let Some(event_loop) = event_loop {
+                    self.media_processes.end(event_loop);
+                }
+            },
         }
     }
 
@@ -2051,6 +2135,19 @@ where
             },
             ScriptToConstellationMessage::ScriptLoadedURLInIFrame(load_info) => {
                 self.handle_script_loaded_url_in_iframe_msg(load_info);
+            },
+            ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
+                browsing_context_id,
+                target_snapshot_params,
+            ) => {
+                // Only the page that embeds the frame says what its `<iframe>` has.
+                if self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
+                {
+                    self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+                }
             },
             ScriptToConstellationMessage::ScriptNewIFrame(load_info) => {
                 self.handle_script_new_iframe(load_info);
@@ -3593,7 +3690,7 @@ where
         for (_, resource_threads, storage_threads) in self.ended_private_sessions.drain(..) {
             Self::retire_private_threads(&resource_threads, &storage_threads);
         }
-        // The first session's thread, if it still runs, leaves too.
+        // The network thread of the private session of now leaves too.
         let _ = self
             .private_resource_threads
             .send(net_traits::CoreResourceMsg::RetirePrivateSession);
@@ -4665,6 +4762,9 @@ where
             ctx.is_private
         };
 
+        // The context's params are not taken from this message: they were taken when the frame
+        // was made and are sent again at each change of its attributes, and this load may have
+        // been asked for before the last change.
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
@@ -4732,6 +4832,7 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
+            target_snapshot_params,
             ..
         } = load_info.info;
 
@@ -4794,6 +4895,18 @@ where
             is_parent_secure,
             parent_upgrade_insecure_navigations_set,
         );
+        self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+    }
+
+    fn set_target_snapshot_params(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        target_snapshot_params: TargetSnapshotParams,
+    ) {
+        match self.browsing_contexts.get_mut(&browsing_context_id) {
+            Some(context) => context.target_snapshot_params = target_snapshot_params,
+            None => warn!("{browsing_context_id}: Target snapshot params for a closed context"),
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -4870,6 +4983,8 @@ where
             new_webview_id,
             new_pipeline_id,
         );
+        // The window's popup sandboxing flag set, which it keeps whatever it loads.
+        let popup_sandboxing_flags = load_data.creation_sandboxing_flag_set;
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -4924,6 +5039,13 @@ where
             is_opener_private,
             is_opener_secure,
             opener_upgrade_insecure_navigations_set,
+        );
+        self.set_target_snapshot_params(
+            new_browsing_context_id,
+            TargetSnapshotParams {
+                sandboxing_flags: popup_sandboxing_flags,
+                ..Default::default()
+            },
         );
         self.set_frame_tree_for_webview(new_webview_id);
     }
@@ -5398,7 +5520,7 @@ where
         source_id: PipelineId,
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
+        mut target_snapshot_params: TargetSnapshotParams,
         asked_by: LoadAskedBy,
     ) -> Option<PipelineId> {
         debug!(
@@ -5430,6 +5552,7 @@ where
             parent_pipeline_id,
             is_private,
             upgrade_insecure_navigations_set,
+            context_sandboxing_flags,
         ) = match self.browsing_contexts.get(&browsing_context_id) {
             Some(ctx) => (
                 ctx.viewport_details,
@@ -5437,6 +5560,7 @@ where
                 ctx.parent_pipeline_id,
                 ctx.is_private,
                 ctx.upgrade_insecure_navigations_set.clone(),
+                ctx.target_snapshot_params.sandboxing_flags,
             ),
             None => {
                 // This should technically never happen (since `load_url` is
@@ -5475,7 +5599,6 @@ where
                     browsing_context_id,
                     load_data,
                     history_handling,
-                    target_snapshot_params,
                 );
                 let result = match self.pipelines.get(&parent_pipeline_id) {
                     Some(parent_pipeline) => parent_pipeline.event_loop.send(msg),
@@ -5513,6 +5636,11 @@ where
 
                 // Being here means either there are no pending changes, or none of the pending
                 // changes would be overridden by changing the subframe associated with source_id.
+
+                // A window that a sandboxed frame opened stays sandboxed, also when its page
+                // does not ask for the load. (A frame's flags are taken by its parent's page.)
+                load_data.creation_sandboxing_flag_set |= context_sandboxing_flags;
+                target_snapshot_params.sandboxing_flags |= context_sandboxing_flags;
 
                 // Create the new pipeline
 
@@ -6176,20 +6304,34 @@ where
                 load_data.history_navigation = true;
                 load_data.reload_navigation = false;
 
-                let (webview_id, old_pipeline_id, parent_pipeline_id, viewport_details, is_private) =
-                    match self.browsing_contexts.get(&browsing_context_id) {
-                        Some(ctx) => (
-                            ctx.webview_id,
-                            ctx.pipeline_id,
-                            ctx.parent_pipeline_id,
-                            ctx.viewport_details,
-                            ctx.is_private,
-                        ),
-                        None => {
-                            warn!("No browsing context to traverse!");
-                            return None;
-                        },
-                    };
+                let (
+                    webview_id,
+                    old_pipeline_id,
+                    parent_pipeline_id,
+                    viewport_details,
+                    is_private,
+                    target_snapshot_params,
+                ) = match self.browsing_contexts.get(&browsing_context_id) {
+                    Some(ctx) => (
+                        ctx.webview_id,
+                        ctx.pipeline_id,
+                        ctx.parent_pipeline_id,
+                        ctx.viewport_details,
+                        ctx.is_private,
+                        ctx.target_snapshot_params,
+                    ),
+                    None => {
+                        warn!("No browsing context to traverse!");
+                        return None;
+                    },
+                };
+                // The document gets what the frame or window that holds it has now, as at a
+                // first load, also in the choice of its event loop. The page shown for a crash
+                // keeps the flags it was made with: they are its own, not the holder's.
+                if load_data.crash.is_none() {
+                    load_data.creation_sandboxing_flag_set =
+                        target_snapshot_params.sandboxing_flags;
+                }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
                     None => None,
@@ -6211,10 +6353,7 @@ where
                     viewport_details,
                     load_data.clone(),
                     is_private,
-                    // TODO(jdm): We need to store the original target snapshot params
-                    // with the pipeline when it's created, so we can support reloading
-                    // a discarded document properly.
-                    TargetSnapshotParams::default(),
+                    target_snapshot_params,
                     None,
                 );
 

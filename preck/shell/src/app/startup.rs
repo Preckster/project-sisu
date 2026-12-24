@@ -149,7 +149,8 @@ impl App {
         // The engine starts with the proxy of the settings, so that nothing leaves before it is
         // told of them.
         let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy)) {
+        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        match Engine::with_blocker(wake, size, 1.0, start, hook, Some(&proxy), less_motion) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);

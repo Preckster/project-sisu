@@ -56,6 +56,7 @@ log = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
+preck-media = { workspace = true }
 preck-process = { workspace = true }
 profile_traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

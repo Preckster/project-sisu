@@ -34,7 +34,7 @@ const PROXY_WORDS: &[&str] = &[
     "firewall",
 ];
 
-pub static THINGS: [Thing; 48] = [
+pub static THINGS: [Thing; 49] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -1022,9 +1022,37 @@ pub static THINGS: [Thing; 48] = [
         usual: Usual::Same("system"),
         no_usual: false,
         free: false,
-        leaves: "Nothing. Pages are not told: the engine answers every page that no wish is known",
+        leaves: "Nothing. Web pages are told only by the setting that asks websites for less motion",
         sent: false,
         words: &["animation", "animations", "moving"],
+        back: Back::Access,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "accessibility.motion_pages",
+        cat: Cat::Accessibility,
+        group: "",
+        kind: Kind::Setting,
+        control: Control::Switch,
+        name: words::MOTION_PAGES_NAME,
+        says: words::MOTION_PAGES_SAYS,
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[("off", "Off"), ("on", "On")],
+        usual: Usual::Same("off"),
+        no_usual: false,
+        free: false,
+        leaves: words::MOTION_PAGES_LEAVES,
+        sent: false,
+        words: &[
+            "motion",
+            "animation",
+            "animations",
+            "reduced motion",
+            "moving",
+        ],
         back: Back::Access,
         hidden: false,
         check: false,
