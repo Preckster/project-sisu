@@ -829,9 +829,10 @@ fn server_that_answers_once() -> (String, Receiver<()>) {
 #[test]
 fn test_navigations_do_not_take_a_tab_past_its_share_for_good() {
     let [first_tab, second_tab, _] = tabs();
+    // All the servers are of one site, whose bound must not be the one that holds.
     let (client, limits) = client_with(
         ProxyConfig::direct(),
-        ConnectionLimits::with_shares(4, 4, 2, 0),
+        ConnectionLimits::with_shares(4, 8, 2, 0),
     );
     let held: Vec<_> = (0..4)
         .map(|_| {
@@ -989,10 +990,12 @@ fn websocket(client: &Arc<Road>, address: &str, tab: WebViewId) -> Receiver<Resp
         events,
         Some(receiver),
     ))));
+    // As `resource_thread` hands it to fetch: `wss:` as `https:`.
     let url = ServoUrl::parse(&format!("wss://{address}/")).unwrap();
+    let as_https = ServoUrl::parse(&format!("https://{address}/")).unwrap();
     let request = RequestBuilder::new(
         Some(tab),
-        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(as_https),
         Referrer::NoReferrer,
     )
     .origin(mock_origin())
