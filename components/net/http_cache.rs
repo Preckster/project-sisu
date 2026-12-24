@@ -1140,6 +1140,28 @@ impl HttpCache {
             .map(|cached| cached.response)
     }
 
+    /// Whether an answer to `request` is stored in memory.
+    #[cfg(feature = "test-util")]
+    pub async fn holds(&self, request: &Request) -> bool {
+        match self.entries.get(&CacheKey::new(request)) {
+            Some(entry) => !entry.read().await.is_empty(),
+            None => false,
+        }
+    }
+
+    /// How many requests wait for the body of a stored answer to `request`.
+    #[cfg(feature = "test-util")]
+    pub async fn waiting_consumers(&self, request: &Request) -> usize {
+        let Some(entry) = self.entries.get(&CacheKey::new(request)) else {
+            return 0;
+        };
+        let cached_resources = entry.read().await;
+        cached_resources
+            .iter()
+            .map(|resource| resource.awaiting_body.lock().len())
+            .sum()
+    }
+
     /// Like [`construct_response`](Self::construct_response), but additionally
     /// reports the [`ValidationStatus`] of the constructed response.
     #[cfg(feature = "test-util")]
