@@ -2861,9 +2861,7 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
-                // Marked before the body is emptied, so that it is never taken for the answer.
-                aborted2.store(true, Ordering::Release);
-                *response_body2.lock() = ResponseBody::Done(vec![]);
+                drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
@@ -2915,8 +2913,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        aborted2.store(true, Ordering::Release);
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
+                        drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::Interrupted,
@@ -3004,6 +3001,21 @@ async fn handle_response_stream(
     }).unwrap_or_else(|end| end);
     // The body is complete by now.
     wake_waiting(&response_body, end);
+}
+
+/// Throw away the body of a cancelled load. The cache shares the body and the mark: the mark is
+/// set first, so that nobody takes the empty body for the whole one.
+fn drop_cancelled_body(
+    body: &Mutex<ResponseBody>,
+    aborted: &AtomicBool,
+    cancellation_listener: &CancellationListener,
+) {
+    aborted.store(true, Ordering::Release);
+    *body.lock() = ResponseBody::Done(vec![]);
+    #[cfg(feature = "test-util")]
+    cancellation_listener.hold_after_dropping_the_body();
+    #[cfg(not(feature = "test-util"))]
+    let _ = cancellation_listener;
 }
 
 struct BackpressureState {

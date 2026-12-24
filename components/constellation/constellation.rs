@@ -2121,6 +2121,14 @@ where
         let (webview_id, source_pipeline_id, content) = message;
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
+        if frame_load::uses_a_number_again(
+            &content,
+            |page| Some(&*self.pipelines.get(&page)?.event_loop),
+            |context| self.browsing_contexts.contains_key(&context),
+        ) {
+            return;
+        }
+
         // A page of an ended private session that has not exited yet: what it sends must not
         // reach the pages, workers or storage of the next one.
         if matches!(
@@ -3014,7 +3022,7 @@ where
     fn service_worker_resource_threads(
         resource_threads: &ResourceThreads,
         origin: &ImmutableOrigin,
-    ) -> (ResourceThreads, Option<Arc<preck_broker::ProcessRecord>>) {
+    ) -> (ResourceThreads, Option<SharedWorkerRecord>) {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             let admitted = preck_broker::admit_worker(

@@ -1414,6 +1414,12 @@ impl WindowProxy {
             );
         }
         let globalscope = self.global();
+        // A browsing context of another script thread is given the pipeline of its page for
+        // questions about it (`set_pipeline_id`), and keeps showing a window of another origin.
+        // Such a window cannot say whether it is a secure context, so no other is made of it.
+        if !globalscope.is::<Window>() {
+            return;
+        }
         let window = DissimilarOriginWindow::new(cx, &globalscope, self);
         self.set_window(cx, window.upcast());
         self.currently_active.set(None);
