@@ -1250,7 +1250,8 @@ mod tests {
     #[test]
     fn undo_goes_with_the_line_of_the_deletion() {
         // Each way to take the line away or to put other words there, after a deletion.
-        let ways: [(&str, fn(&mut Page)); 6] = [
+        type Way = fn(&mut Page);
+        let ways: [(&str, Way); 6] = [
             ("import", |page| page.click(Stop::Import)),
             ("export", |page| page.click(Stop::Export)),
             ("save", |page| {
