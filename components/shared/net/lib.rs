@@ -819,7 +819,8 @@ pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used, and start the time limit of its `keepalive` requests. Only the constellation
+    /// sends this.
     ForgetPreloadsOfPage(PipelineId),
     /// The last private page is closed: cancel every request of private pages and drop all
     /// that is kept for them. Only the constellation sends this.
