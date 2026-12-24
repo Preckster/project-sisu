@@ -86,7 +86,9 @@
           const whileAway = ran.filter(([, time]) => time > away && time < back);
           return who + " ran " + ordered.join(" ") +
             ", async " + (names.length - ordered.length) +
-            ", while away " + whileAway.length;
+            ", while away " + whileAway.length +
+            // For a run that fails: how long after the next page began each of them ran.
+            whileAway.map(([name, time]) => " [" + name + " after " + (time - away) + " ms]").join("");
         });
         fetch("/left-refused-count").then((response) => response.text()).then((count) => {
           state.textContent =
