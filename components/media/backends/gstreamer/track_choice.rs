@@ -83,7 +83,10 @@ mod tests {
             index: 1,
             enabled: true,
         };
-        assert_eq!(choice.change(wanted, || Err("no such track")), Err("no such track"));
+        assert_eq!(
+            choice.change(wanted, || Err("no such track")),
+            Err("no such track")
+        );
         assert!(passed_on(&mut choice, 1, true));
     }
 
