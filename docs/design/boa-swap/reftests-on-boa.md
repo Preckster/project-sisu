@@ -14,7 +14,64 @@
 
 The third item of the plan's check for milestone 4 ([plan](../boa-swap.md), section 5, and section 8 of [milestone 4](milestone-4.md)): the reference tests that contain no script give the same results on both builds, and the differences are listed and explained.
 
-## In brief
+## The run of milestone 5 (24 December 2026)
+
+- **Issue:** [#635](https://github.com/Preckster/project-sisu/issues/635), issue 14 of [milestone 5](milestone-5.md)
+- **Commit:** `dev` at `9651dfb3` (the merge of #915), both builds made from it
+
+The list of milestone 4, with its 22 tests that reached the classic-script stub, run again on both builds. **The sections after this one are the run of milestone 4**, and so is [`reftests-on-boa-differences.tsv`](reftests-on-boa-differences.tsv).
+
+### In brief
+
+| Question | Answer |
+| --- | --- |
+| What share of the list gives the same result on both builds? | RENAMED_SHARE |
+| Is there a crash on either build? | **No.** |
+| What became of the 134 that differed? | All have the same status on both builds. The 22 classic-script tests among them: `PASS` 10 and `FAIL` 12 on both. |
+| What still differs? | No status. **Two screenshots**, of two tests that `FAIL` on both builds: one because Boa has no `location` yet ([#626](https://github.com/Preckster/project-sisu/issues/626)), one seen in one run and not in three more. |
+
+### The results
+
+The full run, under the ids of the list:
+
+| Status | SpiderMonkey | Boa |
+| --- | --- | --- |
+| `PASS` | 14,457 | 14,457 |
+| `FAIL` | 6,589 | 6,589 |
+| `TIMEOUT` | 1 | 1 |
+| `CRASH` | 0 | 0 |
+| ended | 21,047 | 21,047 |
+
+The other 18 ids of the list name files that have been renamed since the list was made (most lost `.tentative` or moved from `css/css-grid` to `css/css-align`, and the one of section 5 lost `.sub`), so no test ran under them. RENAMED_RESULT
+
+Of the 21,047, 21,045 have the same message too (for a `FAIL`, the same two screenshot hashes).
+
+### What still differs
+
+| Test | SpiderMonkey | Boa | Again, three times on each build |
+| --- | --- | --- | --- |
+| `/css/css-viewport/zoom/iframe-zoom.sub.html` | `FAIL`, reference `934fde64...` | `FAIL`, reference `0fc7e0c9...`; the test's picture is the same | the same difference each time |
+| `/css/css-text/overflow-wrap/overflow-wrap-min-content-size-003.html` | `FAIL`, test `a75aaf08...` | `FAIL`, test `99d6c9b2...`; the reference's picture is the same | not seen: Boa drew `a75aaf08...`, as SpiderMonkey, each time |
+
+**`iframe-zoom`** is the Boa build's. The page in its frames, `resources/leaf.html`, reads `location.search` to scale itself, and on Boa it stops there with `location is not defined`, so the frames of the reference that ask for twice the size stay at once. `Location` is [#626](https://github.com/Preckster/project-sisu/issues/626). The test fails on both builds, so the status hides it: a test that fails on both can differ in the picture only.
+
+**`overflow-wrap-min-content-size-003`** has no script. As with `bidi-breaking-003` (section 7), three reruns show that the difference is not constant, not what causes it. `bidi-breaking-003` itself drew the same on both builds this time.
+
+### How it was run
+
+On GitHub's Linux runners, in four parts. Each part took every fourth id, built both (debug, `./mach build` and `./mach build --features boa`) and ran both on the same machine, one after the other:
+
+```sh
+grep -v '^#' docs/design/boa-swap/baseline/script-free-reftests.txt \
+  | grep -v '^/infrastructure/reftest/reftest_timeout.html$' > ids.txt        # 21,065 ids
+./mach test-wpt --legacy --processes 4 --include-file ids.txt --log-raw LOG   # once after each build
+python3 docs/design/boa-swap/measure/reftest_compare.py ids.txt sm.log boa.log --out differences.tsv
+python3 docs/design/boa-swap/measure/reftest_causes.py differences.tsv boa.log --out causes.tsv
+```
+
+The ids that differed in status or message were then run three more times on each build. The tests of one part took 21 to 29 minutes on either build.
+
+## In brief (the run of milestone 4)
 
 | Question | Answer |
 | --- | --- |
