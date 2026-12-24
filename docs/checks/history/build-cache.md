@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # The build cache: figures and measurements
 
 History: figures of issues #403 and #592, as they were written then. How the cache works now is in ["The build cache"](../../checks.md#the-build-cache).
@@ -42,7 +48,7 @@ Where the time went, in one run of each (minutes; the steps that are not listed 
 
 The test steps that remain are linking the test programs and running the tests, which no compiler cache can take away. On Windows the `./mach test-unit` step is still 7.6 minutes.
 
-**The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits above. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, the least recently used first, so the total can stand above 10 GB for a while after a push. Which cache it keeps is its choice, hence the deleting of older caches ([above](../../checks.md#the-build-cache)).
+**The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits of that time, 5 GiB on Linux and 3500 MiB on Windows. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, the least recently used first, so the total can stand above 10 GB for a while after a push. Which cache it keeps is its choice, hence the deleting of older caches (see ["The build cache"](../../checks.md#the-build-cache)).
 
 **Left for later.** `./mach bootstrap` (the system packages, 2 to 10 minutes) could be cached; it was left out because `apt` packages need root to restore and the gain varies with the runner. The `Clippy` job (8 minutes) compiles the same crates with other flags, which `sccache` cannot share; it was left out of this issue's scope, which names the two build jobs.
 
@@ -148,7 +154,7 @@ Before the limit the figures were 88.6% (build) and 88.8 to 89.8% (Boa). The bui
 | Windows `window` | 16.5 min (94) | 40.5 min | 24 min | 1.3 GiB | 1800 MiB |
 | Windows `unit` | 21.2 min (94) | 29.3 min | 8 min | 1.3 GiB | 1800 MiB |
 
-All six keep a store. The other limits are 2 GiB for the Linux `build` and `boa` parts (below) and 1800 MiB for the Windows `boa` part (its folder was 1.2 GiB after a build from nothing). A pull request uploads nothing and keeps the wider limits, 5 GiB on Linux and 3500 MiB on Windows. The new limits have not run on `dev` yet: look at the hit rates of the first runs that fetch stores made under them.
+All six keep a store. The other limits are 2 GiB for the Linux `build` and `boa` parts (why: "Why 2 GiB on Linux", above) and 1800 MiB for the Windows `boa` part (its folder was 1.2 GiB after a build from nothing). A pull request uploads nothing and keeps the wider limits, 5 GiB on Linux and 3500 MiB on Windows. The new limits have not run on `dev` yet: look at the hit rates of the first runs that fetch stores made under them.
 
 ## The longest part, before and after (issue #592)
 

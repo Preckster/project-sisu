@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # How long the checks took
 
 History: times, memory and disk of earlier runs, as they were written then. What the checks do now is in [the automated checks](../../checks.md#automated-checks-and-branch-protection).
