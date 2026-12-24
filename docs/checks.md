@@ -948,7 +948,7 @@ the Windows job does not build Boa.
   with `all` listed calls are written too, and no `clone3`, which the lockdown answers before the mode sees it;
   a child that has a second thread is not started;
   without the variable nothing is.
-- `tests/media_lockdown.rs`: Since issue #460, on Linux, the lockdown of the media process ([`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md), section 8.3) in a real child, under a mount namespace and under Landlock: that the threads of another program of the user do not count against the limit on threads (set in a mount namespace, none under Landlock), and that on a kernel without `MFD_NOEXEC_SEAL` (stood for by a filter) shared memory is made and sent without it (issue #1154); the listed files can be read, also through a link, and no other;
+- `tests/media_lockdown.rs`: Since issue #460, on Linux, the lockdown of the media process ([`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md), section 8.3) in a real child, under a mount namespace and under Landlock: that the threads of another program of the user do not count against the limit on threads (set in a mount namespace, none under Landlock), that under Landlock threads with the default stack end with `EAGAIN` before there are as many as the limit on addresses holds stacks (issue #1236), and that on a kernel without `MFD_NOEXEC_SEAL` (stood for by a filter) shared memory is made and sent without it (issue #1154); the listed files can be read, also through a link, and no other;
   nothing can be written, created, renamed or removed, with the system call filter and without it;
   no program and no new process can be started;
   no socket can be made or connected;
