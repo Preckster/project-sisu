@@ -133,6 +133,8 @@ pub(crate) struct WebViewInner {
     user_content_manager: Option<Rc<UserContentManager>>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     load_status: LoadStatus,
+    /// A reload has been asked for and no page has said anything of a load since.
+    reload_unanswered: bool,
     pending_load_url: Option<Url>,
     status_text: Option<String>,
     page_title: Option<String>,
@@ -190,6 +192,7 @@ impl WebView {
             accessibility_viewport_changed: Cell::new(false),
             hidpi_scale_factor: builder.hidpi_scale_factor,
             load_status: LoadStatus::Started,
+            reload_unanswered: false,
             pending_load_url: None,
             status_text: None,
             page_title: None,
@@ -342,6 +345,16 @@ impl WebView {
     /// to changes in the load status.
     pub fn load_status(&self) -> LoadStatus {
         self.inner().load_status
+    }
+
+    /// What a page says of its load. A page that was shown again repeats its status, which may
+    /// arrive after a reload of it has been asked for and must not end that (issue #1245).
+    pub(crate) fn page_says_load_status(self, status: LoadStatus, shown_again: bool) {
+        if shown_again && self.inner().reload_unanswered {
+            return;
+        }
+        self.inner_mut().reload_unanswered = false;
+        self.set_load_status(status);
     }
 
     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
@@ -585,6 +598,7 @@ impl WebView {
     /// This pushes a new entry onto the navigation history, so the user can navigate
     /// back to the previous page.
     pub fn load(&self, url: Url) {
+        self.inner_mut().reload_unanswered = false;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::LoadUrl(
@@ -598,6 +612,7 @@ impl WebView {
     /// This pushes a new entry onto the navigation history, so the user can navigate
     /// back to the previous page.
     pub fn load_request(&self, url_request: UrlRequest) {
+        self.inner_mut().reload_unanswered = false;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::LoadUrl(
@@ -609,6 +624,7 @@ impl WebView {
     /// Reload the currently loaded page in this [`WebView`].
     pub fn reload(&self) {
         self.inner_mut().load_status = LoadStatus::Started;
+        self.inner_mut().reload_unanswered = true;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::Reload(self.id()))
@@ -658,6 +674,7 @@ impl WebView {
     /// [`WebViewDelegate::notify_traversal_complete`] callback to determine when the
     /// traversal is complete.
     pub fn go_back(&self, amount: usize) -> TraversalId {
+        self.inner_mut().reload_unanswered = false;
         let request = SessionHistoryTraversalRequest::new(
             self.id(),
             TraversalDirection::Back(amount),
@@ -685,6 +702,7 @@ impl WebView {
     /// [`WebViewDelegate::notify_traversal_complete`] callback to determine when the
     /// traversal is complete.
     pub fn go_forward(&self, amount: usize) -> TraversalId {
+        self.inner_mut().reload_unanswered = false;
         let request = SessionHistoryTraversalRequest::new(
             self.id(),
             TraversalDirection::Forward(amount),

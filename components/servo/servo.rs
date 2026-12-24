@@ -754,9 +754,9 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_load_status(load_status);
+                    webview.page_says_load_status(load_status, shown_again);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {

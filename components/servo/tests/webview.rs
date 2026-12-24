@@ -3489,6 +3489,32 @@ fn test_a_kept_page_says_its_own_load_status_when_it_is_shown_again() {
     server.close();
 }
 
+/// A reload right after Forward: what the kept page repeats of its load may arrive after the
+/// reload was asked for, and must not end it (issue #1245).
+#[test]
+fn test_a_reload_right_after_forward_is_not_ended_by_the_kept_page() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    webview.load(slow.url("/b"));
+    answer_page(&servo_test, &slow, "/b", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+
+    webview.go_forward(1);
+    spin_for(&servo_test, "the address of the kept page", || {
+        webview.url() == Some(slow.url("/b"))
+    });
+    webview.reload();
+    slow.wait_for_requests(&servo_test, "/b", 2);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+    server.close();
+}
+
 /// Forward, to a page that had loaded, while the page that is shown still loads.
 #[test]
 fn test_forward_from_a_page_that_loads_says_complete() {

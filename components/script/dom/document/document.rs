@@ -1232,6 +1232,10 @@ impl Document {
     /// history while another one is shown only remembers it, and says it when it is shown again:
     /// the status of the tab is that of the page in it (issue #1245).
     pub(crate) fn report_load_status(&self, status: LoadStatus) {
+        self.tell_load_status(status, false);
+    }
+
+    fn tell_load_status(&self, status: LoadStatus, shown_again: bool) {
         // A body that is put in after the load has ended does not start a load.
         if !self.window.is_top_level() ||
             (status == LoadStatus::HeadParsed && self.load_status.get() == LoadStatus::Complete)
@@ -1243,6 +1247,7 @@ impl Document {
             self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
                 self.webview_id(),
                 status,
+                shown_again,
             ));
         }
     }
@@ -1257,7 +1262,7 @@ impl Document {
         {
             status = LoadStatus::Stopped;
         }
-        self.report_load_status(status);
+        self.tell_load_status(status, true);
     }
 
     pub(crate) fn set_activity(&self, cx: &mut JSContext, activity: DocumentActivity) {
