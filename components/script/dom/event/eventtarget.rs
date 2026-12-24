@@ -237,7 +237,7 @@ impl CompiledEventListener {
     #[expect(unsafe_code)]
     pub(crate) fn associated_global(&self) -> DomRoot<GlobalScope> {
         let obj = match self {
-            CompiledEventListener::Listener(listener) => listener.callback(),
+            CompiledEventListener::Listener(listener) => listener.callback_holder().realm_object(),
             CompiledEventListener::Handler(CommonEventHandler::EventHandler(handler)) => {
                 handler.callback()
             },

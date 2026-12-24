@@ -63,7 +63,7 @@ fn both_ends_sleep_when_there_is_nothing_to_do() {
     let (to_media, from_content) = ipc::channel().unwrap();
     let (to_content, from_media) = ipc::channel().unwrap();
     let world = World::default();
-    let backend = PretendBackend(world.clone());
+    let backend = PretendBackend(world);
     let _server = thread::Builder::new()
         .name("preck-media server".to_owned())
         .spawn(move || {

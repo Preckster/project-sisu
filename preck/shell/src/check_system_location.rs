@@ -417,7 +417,7 @@ pub fn run() -> Result<Vec<String>, String> {
     w.until("the first page", |w| w.engine.page().loads >= 1)?;
     w.wait(500)?;
     let tampere = Place::from_list("Tampere, Finland", 61.4978, 23.761);
-    w.choose_place(Some(tampere.clone()));
+    w.choose_place(Some(tampere));
     let place_line = "It will be told the place you chose: Tampere, Finland. You can change the place in \
          Settings.";
     let host_line = |host: &str| format!("{host} wants to know your location.");
@@ -569,7 +569,7 @@ pub fn run() -> Result<Vec<String>, String> {
         .collect();
     check(
         &format!("the profile does not say which source each answer was given under: {kept:?}"),
-        kept.contains(&(a.clone(), None)) && kept.contains(&(b.clone(), Some("system".to_owned()))),
+        kept.contains(&(a, None)) && kept.contains(&(b.clone(), Some("system".to_owned()))),
     )?;
     // Back to the place: the allowance is not carried out, and is not deleted.
     w.choose_source(Source::Place);
