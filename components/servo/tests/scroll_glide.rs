@@ -434,6 +434,57 @@ fn a_smooth_scroll_ends_where_it_arrives() {
     assert_eq!(page.run("ended.join()"), JSValue::String("50".into()));
 }
 
+/// Make the inner area long, and send it far down by a script. It notes where each of its
+/// scrolls ends.
+fn send_the_inner_box_far(page: &Page) {
+    page.run(&format!(
+        "const inner = {INNER_BOX}; inner.firstElementChild.style.height = '5000px';
+         window.ended = []; inner.onscrollend = () => ended.push(inner.scrollTop);
+         inner.scrollTo({{ top: 4000, behavior: 'smooth' }}); 0"
+    ));
+}
+
+/// A direct scroll takes over the node that it moves, and no other.
+#[test]
+fn a_direct_scroll_of_the_page_leaves_a_smooth_scroll_of_a_box() {
+    let page = Page::open();
+    send_the_inner_box_far(&page);
+    page.wheel(ON_PAGE, 200., false);
+    page.assert_at("scrollY", 200.);
+    page.assert_at(&format!("{INNER_BOX}.scrollTop"), 4000.);
+}
+
+#[test]
+fn a_direct_scroll_of_a_box_takes_it_from_a_script() {
+    let page = Page::open();
+    send_the_inner_box_far(&page);
+    page.wheel(ON_INNER, 10., false);
+    page.wait_for("ended.length > 0");
+    page.rest();
+    let at = page.number(&format!("{INNER_BOX}.scrollTop"));
+    assert!(at < 3999., "the glide went on to {at}");
+}
+
+#[test]
+fn a_smooth_scroll_that_a_finger_stops_ends_there() {
+    let page = Page::open();
+    send_the_inner_box_far(&page);
+    page.wait_for(&format!("{INNER_BOX}.scrollTop > 0"));
+    page.webview
+        .notify_input_event(InputEvent::Touch(TouchEvent::new(
+            TouchEventType::Down,
+            TouchId(1),
+            WebViewPoint::Device(DevicePoint::new(ON_PAGE.0, ON_PAGE.1)),
+            TouchPointerType::Touch,
+        )));
+    page.wait_for("ended.length > 0");
+    page.rest();
+    let at = page.number(&format!("{INNER_BOX}.scrollTop"));
+    assert!(at < 3999., "the glide went on to {at}");
+    assert_eq!(page.number("ended.length"), 1.);
+    assert_eq!(page.number("ended[0]"), at);
+}
+
 #[test]
 fn without_a_glide_a_smooth_scroll_is_there_at_once() {
     let page = Page::open_with(|preferences| preferences.layout_scroll_glide_enabled = false);

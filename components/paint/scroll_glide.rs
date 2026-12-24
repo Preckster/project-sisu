@@ -210,14 +210,22 @@ impl ScrollGlides {
         self.moving.is_empty()
     }
 
-    /// Stop what goes against `delta`, so that turning the wheel back turns the page at once.
-    /// With a `page`, only its glides are stopped: a key of one page, which may be a frame of
-    /// another site, says nothing about the others.
+    /// Stop the person's glides that go against `delta`, so that turning the wheel back turns
+    /// the page at once. With a `page`, only its glides are stopped: a key of one page, which
+    /// may be a frame of another site, says nothing about the others. A smooth scroll of a
+    /// script goes on, unless the step is for its node and takes its place.
     pub(crate) fn turn_back(&mut self, delta: LayoutVector2D, page: Option<PipelineId>) {
         self.moving.retain(|moving| {
-            page.is_some_and(|page| page != moving.pipeline_id) ||
+            moving.movement.source() == Source::Script ||
+                page.is_some_and(|page| page != moving.pipeline_id) ||
                 moving.movement.remaining().dot(delta) >= 0.0
         });
+    }
+
+    /// Stop the person's glides, and leave the smooth scrolls of scripts.
+    pub(crate) fn drop_steps(&mut self) {
+        self.moving
+            .retain(|moving| moving.movement.source() == Source::Script);
     }
 
     /// Whether this node is on its way.
@@ -532,6 +540,23 @@ mod tests {
         assert_eq!(glides.destination(pipeline(), node(0)), None);
         glides.advance(start + Duration::from_millis(10), |_, _, _, _| false);
         assert!(glides.is_empty());
+    }
+
+    #[test]
+    fn a_step_of_the_person_leaves_the_smooth_scrolls_of_scripts() {
+        let start = Instant::now();
+        let mut glides = ScrollGlides::default();
+        glides.go_for_script(pipeline(), node(0), down(0.0), down(100.0), start);
+        glides.go_to(pipeline(), node(1), down(0.0), down(100.0), start);
+
+        glides.turn_back(down(-10.0), None);
+        assert!(glides.is_moving(pipeline(), node(0)));
+        assert!(!glides.is_moving(pipeline(), node(1)));
+
+        glides.go_to(pipeline(), node(1), down(0.0), down(100.0), start);
+        glides.drop_steps();
+        assert!(glides.is_moving(pipeline(), node(0)));
+        assert!(!glides.is_moving(pipeline(), node(1)));
     }
 
     #[test]
