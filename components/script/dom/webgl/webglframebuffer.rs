@@ -1262,10 +1262,13 @@ impl WebGLFramebuffer {
 }
 
 /// What the script knows of the image that is attached. `target` can be a side of a cube map, and
-/// each side has a size and a format of its own.
+/// each side has a size and a format of its own. A target that is not WebGL's (WebXR has one on
+/// macOS) has a single image.
 fn attached_image_info(texture: &WebGLTexture, level: i32, target: u32) -> Option<ImageInfo> {
-    let target = TexImageTarget::from_gl_constant(target)?;
-    texture.image_info_for_target(&target, level as u32)
+    match TexImageTarget::from_gl_constant(target) {
+        Some(target) => texture.image_info_for_target(&target, level as u32),
+        None => texture.image_info_at_face(0, level as u32),
+    }
 }
 
 static INTERESTING_ATTACHMENT_POINTS: &[u32] = &[

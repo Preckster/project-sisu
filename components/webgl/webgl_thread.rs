@@ -7054,7 +7054,8 @@ mod tests {
             TexFormat::Depth32fStencil8,
         ];
 
-        /// How many bytes of `level` of the bound texture are not 0, over all of its images. For a
+        /// How many bytes of `level` of the bound texture are not 0, for each of its images: the
+        /// sides of a cube map, the layers of an array, the slices of a 3D texture. For a
         /// compressed format these are the colors of the texels, as GL unpacks them: the alpha of
         /// a block of zeros can be 1.
         fn bytes_that_are_not_zero(
@@ -7062,7 +7063,7 @@ mod tests {
             target: u32,
             layout: TexelLayout,
             level: i32,
-        ) -> usize {
+        ) -> Vec<usize> {
             let (format, data_type, texel_bytes) = match layout.data_type {
                 Some(data_type) => (layout.format, data_type, layout.bytes),
                 None => (gl::RGBA, gl::UNSIGNED_BYTE, 4),
@@ -7072,10 +7073,17 @@ mod tests {
             } else {
                 target..target + 1
             };
-            let mut found = 0;
+            // The largest level is 12 by 12, with 4 layers or slices.
+            let side = (12_usize >> level).max(1);
+            let slices = match target {
+                gl::TEXTURE_2D_ARRAY => 4,
+                gl::TEXTURE_3D => (4_usize >> level).max(1),
+                _ => 1,
+            };
+            let slice_bytes = side * side * texel_bytes;
+            let mut found = Vec::new();
             for image in images {
-                // As large as the largest level: 12 by 12 by 4.
-                let mut bytes = vec![0u8; 12 * 12 * 4 * texel_bytes];
+                let mut bytes = vec![0u8; slices * slice_bytes];
                 unsafe {
                     context.gl.pixel_store_i32(gl::PACK_ALIGNMENT, 1);
                     context.gl.get_tex_image(
@@ -7086,13 +7094,15 @@ mod tests {
                         glow::PixelPackData::Slice(Some(&mut bytes)),
                     );
                 }
-                found += bytes
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, byte)| {
-                        **byte != 0 && (layout.data_type.is_some() || index % 4 != 3)
-                    })
-                    .count();
+                found.extend(bytes.chunks_exact(slice_bytes).map(|slice| {
+                    slice
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, byte)| {
+                            **byte != 0 && (layout.data_type.is_some() || index % 4 != 3)
+                        })
+                        .count()
+                }));
             }
             found
         }
@@ -7141,11 +7151,10 @@ mod tests {
                         assert_eq!(filled, Ok(()), "{format:?}, target {target:#x}");
                         for level in 0..4 {
                             let found = bytes_that_are_not_zero(&context, target, layout, level);
-                            assert_eq!(
-                                found == 0,
-                                is_zero,
+                            assert!(
+                                found.iter().all(|found| (*found == 0) == is_zero),
                                 "{format:?}, target {target:#x}, level {level}, filled with \
-                                 {byte}: {found} bytes are not 0"
+                                 {byte}: in each image {found:?} bytes are not 0"
                             );
                         }
                         assert_eq!(context.error(), gl::NO_ERROR, "{format:?}, {target:#x}");
@@ -7405,10 +7414,9 @@ mod tests {
                 command(&mut context);
                 let said = warnings::take();
                 assert_eq!(said.len(), 1, "{said:?}");
-                assert!(
-                    said[0].contains("0x500") && said[0].contains(name),
-                    "{said:?}"
-                );
+                // Not the command's own message, which would take the error for its own.
+                let older = format!("older GL error 0x500 before {name}");
+                assert!(said[0].contains(&older), "{said:?}");
                 assert_eq!(context.error(), gl::NO_ERROR, "there is no error left");
             }
 
