@@ -289,6 +289,20 @@ fn a_key_that_turns_back_stops_the_glide() {
 }
 
 #[test]
+fn a_step_of_the_wheel_that_turns_back_stops_the_glide() {
+    let page = Page::open();
+    let handled = page.delegate.input_events_handled.get();
+    page.send_wheel(ON_PAGE, 2000., true);
+    page.send_wheel(ON_PAGE, -100., true);
+    page.servo_test
+        .spin(|| page.delegate.input_events_handled.get() < handled + 2);
+    page.rest();
+    // Had the step only shortened the way, the page would have gone on to 1900.
+    let at = page.number("scrollY");
+    assert!(at < 1899., "the glide went on to {at}");
+}
+
+#[test]
 fn the_keys_that_scroll_glide() {
     let page = Page::open();
     // The page is 3000 pixels and the picture 500, and a page key keeps two lines.
