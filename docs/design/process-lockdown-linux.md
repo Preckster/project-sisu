@@ -104,7 +104,7 @@ When the Boa swap has landed, the feature is the one thing to take out of `js_ji
 
 ### 2.5 The rule over paths
 
-Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
+Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content process could read the first process's environment, proxy password included, through `/proc`, by way of the descriptor of [2.6](#26-the-files-that-describe-the-machine). The mechanism is that of the media process's lockdown ([454-media-process.md, 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)), with a shorter list; [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child) says what was taken over.
 
 - **A new user, mount and network namespace**, with an empty root that holds the listed paths, read-only. Nothing else exists: not `/proc` of any other process, not the user's files.
 - **Landlock** where the system refuses that (Ubuntu's AppArmor does, to an ordinary program). The paths exist and are refused. It also refuses the parts of another process's `/proc` that the kernel guards as it guards a debugger.
@@ -184,7 +184,7 @@ Each call is written **once for each process and each set of those arguments**, 
 
 ### 2.9 The allow list
 
-Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list. Where the kernel does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), the common base also lets `memfd_create` through without it, for `ipc-channel`'s shared memory.
+Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([454-media-process.md, section 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list. Where the kernel does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), the common base also lets `memfd_create` through without it, for `ipc-channel`'s shared memory.
 
 | Beyond the common base | Who needs it |
 | --- | --- |
