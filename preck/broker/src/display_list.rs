@@ -15,7 +15,9 @@
 //! Neither `Reader::item` nor `filter` has a wildcard arm: a new kind of item or filter in
 //! WebRender does not compile here until someone has said what holds for it.
 
-use paint_api::display_list::{PaintDisplayListInfo, ScrollTree, SpatialTreeNodeInfo};
+use paint_api::display_list::{
+    MOST_GRADIENT_STOPS, PaintDisplayListInfo, ScrollTree, SpatialTreeNodeInfo,
+};
 use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
@@ -27,9 +29,6 @@ use webrender_api::{
 /// How deep the spatial nodes, the clips and the stacking contexts of one list may be nested, each
 /// counted apart.
 pub const MOST_NESTED: usize = 512;
-
-/// The most colour stops of one gradient, so that they fit into one row of WebRender's buffer.
-pub const MOST_GRADIENT_STOPS: usize = 720;
 
 /// The spatial nodes that every page has without defining them: its root reference frame and its
 /// root scroll frame.

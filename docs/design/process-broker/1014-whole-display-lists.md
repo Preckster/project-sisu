@@ -29,6 +29,8 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 
 **All of it is checked at the gate, and nothing in the WebRender fork.** The gate knows which process sent the list, so it can refuse and count it; scene building knows neither. The gate also works before anything has been changed in painting, and on a thread that no other page waits for. And the fork stays close to its origin, so that a merge of WebRender does not have to carry these rules along. The gate reads with WebRender's own reader. A new kind of item or filter there does not compile in the gate until it has a rule.
 
+**Layout keeps to the 720 colour stops.** In a colour space other than sRGB it adds stops between the colours of a gradient. `MOST_GRADIENT_STOPS` (`components/shared/paint/display_list.rs`) is the number for both sides. Of a longer list, layout keeps that many stops, spread evenly, the first and the last among them.
+
 **A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too.
 
 ## What it costs
@@ -37,6 +39,6 @@ Not measured yet.
 
 ## Tests
 
-The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate.
+The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate. That layout keeps to the number of colour stops is tested in `components/layout/display_list/gradient.rs`.
 
 The mutants have not run yet.
