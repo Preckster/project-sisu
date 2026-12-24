@@ -249,6 +249,11 @@ impl Images {
     /// Those of `keys` that painting may wait for, in the window of `painter`: the ones that are
     /// deleted are left out, because their next picture does not come.
     ///
+    /// So are those of another window, if the process was given them. A canvas keeps its key when
+    /// a script moves it into a document of another window, and its pictures go to the first one.
+    /// If the message were refused, that document would never be drawn again, because it waits for
+    /// painting's answer.
+    ///
     /// A key that is not used yet stays in. The message that gives it to a canvas goes to another
     /// thread, through another gate, and may be read after this one.
     pub(crate) fn to_wait_for(
@@ -259,8 +264,8 @@ impl Images {
         const MESSAGE: &str = "DelayNewFrameForCanvas";
         let mut there = Vec::new();
         for &key in keys {
-            of_window(MESSAGE, painter, key)?;
             match self.images.get(&key) {
+                Some(_) if PainterId::from(key.0) != painter => {},
                 Some(Image::Unused | Image::Added | Image::Drawn) => there.push(key),
                 Some(Image::Deleted | Image::WindowGone) => {},
                 None => {

@@ -302,7 +302,7 @@ impl Painter {
             webrender_document,
             webrender_gl,
             last_mouse_move_position: None,
-            frame_delayer: Default::default(),
+            frame_delayer: FrameDelayer::new(opts::get().multiprocess),
             canvas_image_timer: CanvasImageTimer {
                 event_loop_waker: paint.event_loop_waker.clone_box(),
                 timer_refresh_driver: (*timer_refresh_driver).clone(),
@@ -351,7 +351,8 @@ impl Painter {
     }
 
     /// Draw the frame that waits for canvas images without them, if it has waited for
-    /// [`CANVAS_IMAGE_WAIT`]. Otherwise make sure that this is looked at again by then.
+    /// [`CANVAS_IMAGE_WAIT`]. Otherwise make sure that this is looked at again by then. With every
+    /// page in this process there is no limit, and this does nothing.
     fn stop_waiting_for_late_canvas_images(&mut self) {
         let now = Instant::now();
         if self.frame_delayer.give_up_on_late_images(now) {
@@ -1670,10 +1671,14 @@ impl Painter {
     }
 }
 
-/// How long a frame waits for the canvas images that belong to it, at most. After that it is drawn
-/// with the pictures that the canvases had before, and the new ones are drawn when they come. The
-/// images come from other threads, at the word of a page's process: a process that announces an
-/// image and does not send it must not stop the window, which other pages share.
+/// How long a frame waits for the canvas images that belong to it, at most, when pages run in
+/// processes of their own. After that it is drawn with the pictures that the canvases had before,
+/// and the new ones are drawn when they come. The images come from other threads, at the word of a
+/// page's process: a process that announces an image and does not send it must not stop the window,
+/// which other pages share.
+///
+/// With every page in this process nobody can do that, and a frame waits as long as it takes: a
+/// slow picture then holds a screenshot back, and is not missing from it.
 const CANVAS_IMAGE_WAIT: Duration = Duration::from_secs(1);
 
 /// A timer that wakes the event loop, so that [`Painter::perform_updates`] looks at how long a
@@ -1709,8 +1714,9 @@ impl CanvasImageTimer {
 /// is then requested if:
 ///
 ///  - The renderer has received a GenerateFrame message from a `ScriptThread`.
-///  - All pending image updates have finished and have been noted in the [`FrameDelayer`], or
-///    the frame has waited for them for [`CANVAS_IMAGE_WAIT`].
+///  - All pending image updates have finished and have been noted in the [`FrameDelayer`], or,
+///    when pages run in processes of their own, the frame has waited for them for
+///    [`CANVAS_IMAGE_WAIT`].
 #[derive(Default)]
 pub(crate) struct FrameDelayer {
     /// The latest [`Epoch`] of canvas images that have been sent to WebRender. Note
@@ -1726,12 +1732,22 @@ pub(crate) struct FrameDelayer {
     pub(crate) pending_frame: bool,
     /// Since when we have a pending frame.
     pending_since: Option<Instant>,
+    /// How long a pending frame waits for canvas images at most. `None`: until they are there.
+    longest_wait: Option<Duration>,
     /// A list of pipelines that should be notified when we are no longer waiting for
     /// canvas images.
     waiting_pipelines: FxHashSet<PipelineId>,
 }
 
 impl FrameDelayer {
+    /// `multiprocess`: whether pages run in processes of their own.
+    fn new(multiprocess: bool) -> Self {
+        Self {
+            longest_wait: multiprocess.then_some(CANVAS_IMAGE_WAIT),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn delete_image(&mut self, image_key: ImageKey) {
         self.image_epochs.remove(&image_key);
         self.pending_canvas_images.remove(&image_key);
@@ -1790,16 +1806,16 @@ impl FrameDelayer {
         self.pending_since = value.then(|| self.pending_since.unwrap_or_else(Instant::now));
     }
 
-    /// When a frame that waits for canvas images is to be drawn without them.
+    /// When a frame that waits for canvas images is to be drawn without them, if ever.
     fn deadline(&self) -> Option<Instant> {
         if self.pending_canvas_images.is_empty() {
             return None;
         }
-        self.pending_since.map(|since| since + CANVAS_IMAGE_WAIT)
+        Some(self.pending_since? + self.longest_wait?)
     }
 
-    /// Stop waiting for the pending canvas images, if a frame has waited for them for
-    /// [`CANVAS_IMAGE_WAIT`]. Returns whether that is so: the frame is then ready.
+    /// Stop waiting for the pending canvas images, if a frame has waited for them until the
+    /// [`Self::deadline`]. Returns whether that is so: the frame is then ready.
     fn give_up_on_late_images(&mut self, now: Instant) -> bool {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return false;
@@ -1914,8 +1930,8 @@ mod tests {
     }
 
     /// A delayer with a frame that waits for the image `key`, of epoch 2.
-    fn delayer_waiting_for(key: ImageKey) -> FrameDelayer {
-        let mut delayer = FrameDelayer::default();
+    fn delayer_waiting_for(key: ImageKey, multiprocess: bool) -> FrameDelayer {
+        let mut delayer = FrameDelayer::new(multiprocess);
         delayer.add_delay(TEST_PIPELINE_ID, Epoch(2), vec![key]);
         delayer.set_pending_frame(true);
         assert!(!delayer.ready_to_generate_frame());
@@ -1926,7 +1942,7 @@ mod tests {
     fn a_frame_waits_for_a_canvas_image_for_a_second_and_not_longer() {
         assert_eq!(CANVAS_IMAGE_WAIT, Duration::from_secs(1));
         let key = ImageKey::new(IdNamespace(1), 1);
-        let mut delayer = delayer_waiting_for(key);
+        let mut delayer = delayer_waiting_for(key, true);
         let since = delayer.pending_since.expect("a frame waits");
         let after = |milliseconds| since + Duration::from_millis(milliseconds);
 
@@ -1947,6 +1963,20 @@ mod tests {
         delayer.set_pending_frame(false);
         assert_eq!(delayer.pending_since, None);
         assert!(!delayer.give_up_on_late_images(after(5000)));
+    }
+
+    #[test]
+    fn with_every_page_in_one_process_a_frame_waits_until_the_image_is_there() {
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let mut delayer = delayer_waiting_for(key, false);
+        let since = delayer.pending_since.expect("a frame waits");
+
+        assert_eq!(delayer.deadline(), None);
+        assert!(!delayer.give_up_on_late_images(since + Duration::from_secs(3600)));
+        assert!(!delayer.ready_to_generate_frame());
+
+        delayer.update_image(key, Epoch(2));
+        assert!(delayer.ready_to_generate_frame());
     }
 
     /// Says when it was woken.
@@ -2005,7 +2035,7 @@ mod tests {
     fn a_canvas_image_that_comes_late_is_drawn() {
         let key = ImageKey::new(IdNamespace(1), 1);
         let late = || {
-            let mut delayer = delayer_waiting_for(key);
+            let mut delayer = delayer_waiting_for(key, true);
             let deadline = delayer.deadline().expect("a frame waits");
             assert!(delayer.give_up_on_late_images(deadline));
             delayer.set_pending_frame(false);

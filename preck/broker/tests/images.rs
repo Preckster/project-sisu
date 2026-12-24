@@ -263,8 +263,29 @@ fn check_18_an_image_is_sent_to_its_own_window() {
         );
         process.assert_refused(&mut refused, 1, name);
     }
-    assert_eq!(process.wait_for(&[elsewhere]), None);
-    process.assert_refused(&mut refused, 1, "a wait in the wrong window");
+}
+
+/// A canvas keeps its key when a script moves it into a document of another window. That document
+/// waits for painting's answer, so the message goes on, without the key.
+#[test]
+fn check_18_a_wait_leaves_out_the_canvas_of_another_window() {
+    install_namespace();
+    let process = process(&[WINDOW, OTHER_WINDOW]);
+    let elsewhere = |number| ImageKey::new(IdNamespace(OTHER_WINDOW), number);
+    let [unused, added, deleted, never_given] = [1, 2, 3, 9].map(elsewhere);
+    let given = [key(1), unused, added, deleted];
+    process.record.hold_image_keys(given);
+    let updates = vec![add(added), add(deleted), delete(deleted)];
+    assert!(process.send_to(OTHER_WINDOW, updates).is_some());
+
+    let mut refused = 0;
+    for other in [unused, added, deleted] {
+        assert_eq!(process.wait_for(&[key(1), other]), Some(vec![key(1)]));
+        assert_eq!(process.wait_for(&[other]), Some(vec![]));
+    }
+    process.assert_refused(&mut refused, 0, "its own keys, of another window");
+    assert_eq!(process.wait_for(&[key(1), never_given]), None);
+    process.assert_refused(&mut refused, 1, "a key that nobody was given");
 }
 
 #[test]
