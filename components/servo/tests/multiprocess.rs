@@ -1513,6 +1513,17 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
     } else {
         ""
     };
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        let mut preferences = prefs::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_servo_helpers_enabled = true;
+        // Going back in the frame loads the page again.
+        preferences.session_history_max_length = 1;
+        builder.opts(opts).preferences(preferences)
+    });
+    // After Servo: a server that is made first starts the async runtime, which Servo then cannot.
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -1565,16 +1576,6 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
         },
     );
 
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        let mut preferences = prefs::Preferences::default();
-        preferences.network_proxy_mode = "none".into();
-        preferences.dom_servo_helpers_enabled = true;
-        // Going back in the frame loads the page again.
-        preferences.session_history_max_length = 1;
-        builder.opts(opts).preferences(preferences)
-    });
     let popups = Rc::new(Popups {
         rendering_context: servo_test.rendering_context.clone(),
         opened: RefCell::new(Vec::new()),
