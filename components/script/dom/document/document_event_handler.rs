@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{
     Cursor, CursorMetadata, EditingAction, EmbedderMsg, ImeEvent, InputEvent, InputEventId,
-    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, LinkLoad,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     TouchEvent as EmbedderTouchEvent, TouchEventType, TouchId, TouchPointerType,
     WheelEvent as EmbedderWheelEvent,
 };
@@ -31,7 +31,7 @@ use log::warn;
 use net_traits::image_cache::{
     Image, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
 };
-use net_traits::request::InternalRequest;
+use net_traits::request::{InternalRequest, Referrer};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -52,7 +52,7 @@ use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::CursorId;
 use servo_config::pref;
 use servo_constellation_traits::{
-    KeyboardScroll, LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage,
 };
 use servo_url::ServoUrl;
 use style::Atom;
@@ -1478,6 +1478,20 @@ impl DocumentEventHandler {
                         &node_click_focusable_area,
                         FocusTrigger::Click,
                     );
+                }
+
+                // The default action of the middle button, unless the page took the press: on a
+                // link it waits for the click, elsewhere the embedder may scroll with it.
+                if mouse_button_event.button == MouseButton::Auxiliary &&
+                    result &&
+                    pointer_event_result &&
+                    !is_compatibility_event_for_touch &&
+                    Self::link_at(cx, node).is_none()
+                {
+                    self.window.send_to_embedder(EmbedderMsg::UnusedMiddlePress(
+                        self.window.webview_id(),
+                        input_event.event.id,
+                    ));
                 }
 
                 // Step 9. If mbutton is the secondary mouse button, then
@@ -3519,12 +3533,9 @@ impl DocumentEventHandler {
         *self.drag_gesture.borrow_mut() = Some(drag_gesture);
     }
 
-    /// Maybe activate a link in this node or one of its ancestors when it is the target
-    /// of an auxiliary click.
-    fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
-        let no_gc = cx.no_gc();
-        let Some((link, url)) = node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
+    /// The link that this node is in, if it is in one, and its address.
+    fn link_at(cx: &mut JSContext, node: &Node) -> Option<(DomRoot<Element>, ServoUrl)> {
+        node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
             .find_map(|node| {
                 let element = node.downcast::<Element>()?;
                 let url = element
@@ -3532,10 +3543,43 @@ impl DocumentEventHandler {
                     .full_href_url_for_user_interface()?;
                 Some((DomRoot::from_ref(element), url))
             })
-        else {
+    }
+
+    /// Maybe activate a link in this node or one of its ancestors when it is the target
+    /// of an auxiliary click.
+    fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
+        let Some((link, url)) = Self::link_at(cx, node) else {
             return;
         };
+        self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
+            self.window.webview_id(),
+            self.window.pipeline_id(),
+            url.clone().into_url(),
+            self.window.get_url().into_url(),
+            self.link_load(&link, url.clone()),
+        ));
         self.open_url_in_new_webview(cx, &link, url);
+    }
+
+    /// What the load of `link` says of this page, for an embedder that opens the link itself. A
+    /// private window says nothing.
+    fn link_load(&self, link: &Element, url: ServoUrl) -> LinkLoad {
+        if ScriptThread::is_private() {
+            return LinkLoad::default();
+        }
+        let relations = LinkRelations::for_element(link);
+        let load = hyperlink_load_data(link, relations, url, &self.window, false);
+        LinkLoad {
+            origin: match load.load_origin {
+                LoadOrigin::Script(origin) => Some(origin),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            },
+            referrer: match load.referrer {
+                Referrer::NoReferrer => None,
+                Referrer::Client(url) | Referrer::ReferrerUrl(url) => Some(url),
+            },
+            referrer_policy: load.referrer_policy.to_string(),
+        }
     }
 
     /// Open the URL of the link or picture `subject` in a new WebView, if possible.

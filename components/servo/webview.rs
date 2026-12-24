@@ -14,9 +14,9 @@ use accesskit::{
 };
 use dpi::PhysicalSize;
 use embedder_traits::{
-    ContextMenuAction, ContextMenuItem, Cursor as CursorInternal, CursorMetadata,
+    AutoscrollAxes, ContextMenuAction, ContextMenuItem, Cursor as CursorInternal, CursorMetadata,
     EmbedderControlId, EmbedderControlRequest, Image, InputEvent, InputEventAndId, InputEventId,
-    JSValue, JavaScriptEvaluationError, LoadStatus, MediaSessionActionType, NamedCursor,
+    JSValue, JavaScriptEvaluationError, LinkLoad, LoadStatus, MediaSessionActionType, NamedCursor,
     NewWebViewDetails, PermissionFeature, ScreenGeometry, ScreenshotCaptureError, Scroll, Theme,
     TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
 };
@@ -37,7 +37,7 @@ use servo_geometry::DeviceIndependentPixel;
 use servo_url::ServoUrl;
 use style_traits::CSSPixel;
 use url::Url;
-use webrender_api::units::{DeviceIntRect, DevicePixel, DevicePoint, DeviceSize};
+use webrender_api::units::{DeviceIntRect, DevicePixel, DevicePoint, DeviceSize, DeviceVector2D};
 
 use crate::clipboard_delegate::{ClipboardDelegate, DefaultClipboardDelegate};
 #[cfg(feature = "gamepad")]
@@ -230,6 +230,7 @@ impl WebView {
             viewport_details,
             user_content_manager_id,
             is_private: builder.private,
+            link: builder.link.take(),
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -809,6 +810,30 @@ impl WebView {
             .adjust_pinch_zoom(self.id(), pinch_zoom_delta, center);
     }
 
+    /// Take hold of the innermost area of the page at `point` that a person can scroll, to
+    /// scroll it at a speed until [`Self::stop_autoscroll`]. Returns the ways it can go, or
+    /// `None` if nothing at the point can scroll. The scrolling is done where the page is
+    /// drawn, by the clock, so it goes on while a script of the page is busy.
+    pub fn start_autoscroll(&self, point: DevicePoint) -> Option<AutoscrollAxes> {
+        self.servo()
+            .paint()
+            .start_autoscroll(self.id(), point)
+            .map(|(sideways, up_and_down)| AutoscrollAxes {
+                sideways,
+                up_and_down,
+            })
+    }
+
+    /// The speed of the autoscroll, in device pixels a second; positive is right and down.
+    pub fn set_autoscroll_speed(&self, speed: DeviceVector2D) {
+        self.servo().paint().set_autoscroll_speed(self.id(), speed);
+    }
+
+    /// End the autoscroll, if there is one.
+    pub fn stop_autoscroll(&self) {
+        self.servo().paint().stop_autoscroll(self.id());
+    }
+
     /// Get the pinch zoom of the [`WebView`].
     pub fn pinch_zoom(&self) -> f32 {
         self.servo().paint().pinch_zoom(self.id())
@@ -1247,6 +1272,7 @@ pub struct WebViewBuilder {
     delegate: Rc<dyn WebViewDelegate>,
     url: Option<Url>,
     private: bool,
+    link: Option<LinkLoad>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     create_new_webview_responder: Option<AutomaticResponder<Option<NewWebViewDetails>>>,
     user_content_manager: Option<Rc<UserContentManager>>,
@@ -1267,6 +1293,7 @@ impl WebViewBuilder {
             rendering_context,
             url: None,
             private: false,
+            link: None,
             hidpi_scale_factor: Scale::new(1.0),
             delegate: Rc::new(DefaultWebViewDelegate),
             create_new_webview_responder: None,
@@ -1298,6 +1325,15 @@ impl WebViewBuilder {
     /// Set the initial URL to load in the [`WebView`] being created.
     pub fn url(mut self, url: Url) -> Self {
         self.url = Some(url);
+        self
+    }
+
+    /// The [`WebView`] loads a link of a page, which
+    /// [`WebViewDelegate::notify_middle_clicked_link`] said: the request says of that page what a
+    /// click on the link would, and nothing of the person. Ignored for a `WebView` that a page
+    /// asked for.
+    pub fn opened_by_link(mut self, link: LinkLoad) -> Self {
+        self.link = Some(link);
         self
     }
 

@@ -33,6 +33,7 @@ use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
+use servo_url::ServoUrl;
 
 use crate::Refused;
 use crate::record::{
@@ -499,8 +500,60 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
         EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::UnusedMiddlePress(webview, _) |
         EmbedderMsg::NotifyFullscreenStateChanged(webview, true) => {
             return window_shows_it(record, name, *webview);
+        },
+        // The window opens a tab for this one, so it takes an activation by the person, as new
+        // as a write to the clipboard needs, and uses it up: one act opens at most one tab.
+        // Without one it is dropped like a late message: an honest page that was busy for longer
+        // says it late too. The window opens a file only from a file, so a document that says it
+        // is one must have been put at that address.
+        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document, load) => {
+            if window_shows_it(record, name, *webview)? == Timing::TooLate {
+                return Ok(Timing::TooLate);
+            }
+            if !record.holds_pipeline_of(*pipeline, *webview) {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it named the page {pipeline:?}, which is not a page of its own in the window {webview:?}"
+                    ),
+                ));
+            }
+            // The constellation passes the origin on to the process of the new tab, which may make
+            // the request for it (check 7), so it is not the sender's to choose.
+            if let Some(origin) = &load.origin &&
+                !record.holds_site_of_origin(origin.immutable())
+            {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it named the origin {}, whose site it does not hold",
+                        origin.immutable().ascii_serialization()
+                    ),
+                ));
+            }
+            if document.scheme() == "file" {
+                // A page that was closed lately is not known any more: its link is dropped.
+                if record.is_frame(*pipeline).is_none() {
+                    return Ok(Timing::TooLate);
+                }
+                let document = ServoUrl::from_url(document.clone());
+                if !record.may_navigate_to_fragment_of(*pipeline, &document) {
+                    return Err(Refused::asked_by_a_page(
+                        name,
+                        format!("the page {pipeline:?} said it is a file that it was not put at"),
+                    ));
+                }
+            }
+            // Only a process that holds a page of a file has a link to a file to say.
+            if link.scheme() == "file" && !record.holds_file_page() {
+                return Ok(Timing::TooLate);
+            }
+            if !record.use_link_act(*webview, WRITE_WINDOW) {
+                return Ok(Timing::TooLate);
+            }
         },
         EmbedderMsg::NotifyFullscreenStateChanged(webview, false) => {
             return window_shows_it_or_did(record, name, *webview);

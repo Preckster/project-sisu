@@ -13,6 +13,8 @@ The constellation marks the load (`LoadData::user_navigation`), and the content 
 - A load that a content process **sends** with the mark is refused (`load_data` in `preck/broker/src/constellation.rs`).
 - A **request** with the mark is passed on only if it is a navigation of a page that the constellation put into the process with a marked load (`only_a_person_says_a_person_asked` in `resource.rs`, `ProcessRecord::is_user_navigation`). Redirects of that navigation keep the mark.
 
+**A tab for a link of a page** has no mark. When the embedder opens a middle-clicked link itself (the window does), the engine's `MiddleClickedLink` says what the load is to say of the page (`LinkLoad`: origin, referrer, policy), the window hands it back (`WebViewBuilder::opened_by_link`), and the constellation makes the load from it. The broker passes the message on only with an origin of a site that the sender holds, because the new tab's process may then make the request for it (check 7); `a_middle_clicked_link_is_refused_with_the_origin_of_another_site` in `preck/broker/tests/embedder.rs`. The referrer and policy are not checked: the broker does not check them on a request either.
+
 **What is left.** The record does not hold the method or the body of the load, so a taken-over process that was given such a page may send its one navigation, to the address that the person chose, with a method of its own.
 
 Tests: `check_8_a_load_that_says_a_person_made_it_is_refused` and `check_8_only_a_page_that_a_person_loaded_says_a_person_asked` in `preck/broker/tests/pages.rs`; the headers at a server in `components/servo/tests/multiprocess/link_headers.rs`.

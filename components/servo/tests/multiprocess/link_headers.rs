@@ -7,7 +7,7 @@
 //! `Referer` of a link, also one opened in a new tab, and `Sec-Fetch-Site` of a navigation that
 //! the person made (issue #1348).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,8 +19,8 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
 use servo::{
-    CreateNewWebViewRequest, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton,
-    NamedKey, WebView, WebViewBuilder, WebViewDelegate,
+    CreateNewWebViewRequest, InputEvent, Key, KeyState, KeyboardEvent, LinkLoad, LoadStatus,
+    MouseButton, NamedKey, WebView, WebViewBuilder, WebViewDelegate,
 };
 use servo_config::opts;
 use url::Url;
@@ -37,18 +37,36 @@ tests![
 /// The path of a request, its `Referer` and its `Sec-Fetch-Site`.
 type Asked = (String, Option<String>, Option<String>);
 
-/// Keeps the pages that a page opens.
+/// Keeps the pages that a page opens. As `window` it is an embedder that opens a middle-clicked
+/// link itself, as the browser's window does, and gives a page no `WebView`.
 struct Opener {
+    window: Cell<bool>,
+    middle_links: RefCell<Vec<(Url, LinkLoad)>>,
     servo_test: Rc<ServoTest>,
     opened: RefCell<Vec<WebView>>,
 }
 
 impl WebViewDelegate for Opener {
     fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        if self.window.get() {
+            return;
+        }
         let webview = request
             .builder(self.servo_test.rendering_context.clone())
             .build();
         self.opened.borrow_mut().push(webview);
+    }
+
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        _document_url: Url,
+        link: LinkLoad,
+    ) {
+        if self.window.get() {
+            self.middle_links.borrow_mut().push((url, link));
+        }
     }
 
     /// A screenshot, which the test waits for before a click, is taken only after a paint.
@@ -145,6 +163,8 @@ fn link_headers(multiprocess: bool) {
 
     let delegate = Rc::new(Opener {
         servo_test: servo_test.clone(),
+        window: Default::default(),
+        middle_links: Default::default(),
         opened: Default::default(),
     });
     let open = |at: Url, private: bool| {
@@ -273,6 +293,36 @@ fn link_headers(multiprocess: bool) {
         found.push((name, asked(name)));
         delegate.opened.borrow_mut().clear();
     }
+    // The browser's window opens a middle-clicked link itself, by what the engine says of it.
+    delegate.window.set(true);
+    for (name, policy, rel, host, private) in [
+        ("window", "", "", "", false),
+        ("window-noreferrer", "", "noreferrer", "", false),
+        ("window-policy", "no-referrer", "", "", false),
+        ("window-origin", "origin", "", "", false),
+        ("window-elsewhere", "", "", "127.0.0.1", false),
+        ("window-private", "unsafe-url", "", "", true),
+    ] {
+        let from = address(&format!("/from?{policy}&{rel}&&{host}&{name}"));
+        let webview = open(from, private);
+        loaded(&webview, "/from");
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
+        click_at_point(&webview, DevicePoint::new(50., 50.), MouseButton::Auxiliary);
+        spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+            delegate.middle_links.borrow().is_empty()
+        });
+        let (link_url, link) = delegate.middle_links.borrow_mut().pop().expect("a link");
+        let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .private(private)
+            .opened_by_link(link)
+            .url(link_url)
+            .build();
+        found.push((name, asked(name)));
+        drop(tab);
+    }
+    delegate.window.set(false);
+
     let page = |name: &str, policy: &str, rest: &str| {
         Some(address(&format!("/from?{policy}&{rest}&{name}")).to_string())
     };
@@ -302,6 +352,13 @@ fn link_headers(multiprocess: bool) {
     // what sends less than the default.
     expect("empty-left", None, "same-origin");
     expect("empty-private", Some(origin.clone()), "cross-site");
+
+    expect("window", page("window", "", "&&"), "same-origin");
+    expect("window-noreferrer", None, "same-origin");
+    expect("window-policy", None, "same-origin");
+    expect("window-origin", Some(origin.clone()), "same-origin");
+    expect("window-elsewhere", Some(origin.clone()), "cross-site");
+    expect("window-private", None, "cross-site");
 
     // What the person does with the browser: a tab's first page, then a typed address, a
     // bookmark or a link from another program (all three are `WebView::load`).

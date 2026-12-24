@@ -9,7 +9,7 @@ use embedder_traits::{
     AlertResponse, AllowOrDeny, AuthenticationResponse, BluetoothDeviceDescription,
     ConfirmResponse, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformation,
     ContextMenuItem, EmbedderControlId, EmbedderControlResponse, FilePickerRequest, FilterPattern,
-    InputEventId, InputEventResult, InputMethodType, LoadStatus, MediaSessionEvent,
+    InputEventId, InputEventResult, InputMethodType, LinkLoad, LoadStatus, MediaSessionEvent,
     NewWebViewDetails, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
     PromptResponse, RgbColor, ScreenGeometry, SelectElementOptionOrOptgroup, SelectElementRequest,
     SimpleDialogRequest, TraversalId, WebResourceRequest, WebResourceResponse,
@@ -1007,6 +1007,24 @@ pub trait WebViewDelegate {
         _webview: WebView,
         _event_id: InputEventId,
         _result: InputEventResult,
+    ) {
+    }
+    /// The middle button was pressed on a part of the page that has no use of its own for it:
+    /// not a link, and the page did not prevent the press. `press` is what
+    /// [`WebView::notify_input_event`] returned for it. An embedder that scrolls with the middle
+    /// button answers with [`WebView::start_autoscroll`].
+    fn notify_unused_middle_press(&self, _webview: WebView, _press: InputEventId) {}
+    /// A person clicked a link with the middle button, and the page did not prevent it. The
+    /// engine also asks [`Self::request_create_new`] for a `WebView` for it; an embedder that
+    /// opens the address itself does not answer that. `document_url` is the address of the
+    /// document that holds the link, which in a frame is not the address of the page. Give `link`
+    /// to [`crate::WebViewBuilder::opened_by_link`] with the address.
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        _url: Url,
+        _document_url: Url,
+        _link: LinkLoad,
     ) {
     }
     /// A pipeline in the webview panicked. First string is the reason, second one is the backtrace.
