@@ -2256,9 +2256,11 @@ impl HTMLMediaElement {
             self.player_use.quiet_fetch.set(false);
         }
         // A player that stopped at its end is at the start already and answers no seek there:
-        // that seek is done without it, and playing starts the player again.
-        let there_already =
-            self.player_use.stopped_at_start.take() && time == self.earliest_possible_position();
+        // that seek is done without it, and playing starts the player again. A looping element
+        // plays on, so its player is told to seek: nothing else would start it again.
+        let there_already = self.player_use.stopped_at_start.take() &&
+            time == self.earliest_possible_position() &&
+            !self.Loop();
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&

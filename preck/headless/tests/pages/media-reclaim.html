@@ -52,6 +52,15 @@
     await ended.play();
     await end;
     await sleep(300);
+    step = "a looping video goes on after its end";
+    var looping = videos[2];
+    looping.scrollIntoView();
+    looping.loop = true;
+    await looping.play();
+    await next(looping, "seeked");
+    await next(looping, "seeked");
+    looping.pause();
+    looping.loop = false;
     for (var i = 2; i < VIDEOS + 2; i++) {
       videos[i].scrollIntoView();
       await videos[i].play();
