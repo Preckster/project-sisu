@@ -54,6 +54,7 @@ These other workflows are **not** among the six and are not required checks:
 - `.github/workflows/codeql.yml`: it scans the code once a week ([Code scanning](#code-scanning)).
 - `.github/workflows/windows-start-loop.yml`: it is started by hand ("The start loop" under [Rules](#rules-that-the-workflows-follow)).
 - `.github/workflows/job.yml`: it is started by hand too and runs one script of a branch ([Jobs by hand](#jobs-by-hand)).
+- `.github/workflows/windows-lockdown.yml` (issue #944): it runs `cargo test -p preck-process` on `windows-11-arm` and `windows-2025`, so that the pieces of the Windows lockdown are shown on Windows 11 and Windows Server 2025 beside the Windows Server 2022 of the Windows check. It runs for a pull request into `dev` or `main` that changes `preck/process/` or the workflow itself, and at no other time. Windows 10 has no runner and is tried by a person.
 
 ### Style
 
@@ -737,7 +738,7 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-js-check -p preck-dom-check` | Linux | JavaScript engine tests, issue #39, and the model of the DOM structs, issue #142, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`. Both builds must pass. The packages and features of both commands are repeated in `preck/dom-check/tests/compile_fail.rs` (`OUTER`); change them together. The doc tests of `preck-js-check` (`borrow_rules`, issue 19) run in it as well. `./mach test-unit` covers none of them. They run on Linux only for now; the Windows job does not build Boa. |
 | `cargo test -p preck-js-measure` | Linux | The program of the measurement of Boa against SpiderMonkey ([`measurements/boa-vs-spidermonkey.md`](measurements/boa-vs-spidermonkey.md), issue #6), built with SpiderMonkey: the tests run it on small files and check what it reports (`ok`, `threw`, `aborted`, the promise jobs of a file, the stand-in for the page). `./mach test-unit` covers none of them. |
 | `cargo test -p preck-js-measure --no-default-features --features boa` | Linux | The same tests with the program built on Boa, so that both engines give the same answers to them. |
-| `cargo test -p preck-media` | Linux | The protocol between a content process and its media process and both ends of it (issue #460, section 8.4 of [`design/process-broker.md`](design/process-broker.md)), with a pretended player and no media library: a clip plays from start to end over the real channel; each end refuses what the other may not send (one test for each limit); a frame block is not written before it is done with; a media process that ends or stops answering gives every player an error, and so does a panic of the thread that reads it or a frame in a block that can still be shrunk; what waits for a player is bounded; both ends sleep while there is nothing to do. |
+| `cargo test -p preck-media` | Linux | The protocol between a content process and its media process and both ends of it (issue #460, section 8.4 of [`design/process-broker.md`](design/process-broker.md)), with a pretended player and no media library: a clip plays from start to end over the real channel; each end refuses what the other may not send (one test for each limit); a frame block is not written before it is done with; a media process that ends or stops answering gives every player an error, and so does a panic of the thread that reads it or a frame in a block that can still be shrunk; what waits for a player is bounded; both ends sleep while there is nothing to do. `tests/starting.rs`: a backend that has its media process started when it is needed does so at the first player and again after one is lost, reports the lost one, gives an error where none can be started, and does not count the time of a start as time without an answer. |
 | `cargo test -p preck-process` | Linux and Windows | The crate through which every child process is started (issue #90, [`design/process-launch.md`](design/process-launch.md)). One item for each test file [below](#cargo-test--p-preck-process). |
 | `cargo test -p preck-process --release --test lockdown_log` | Linux | A release build does not contain that mode (issue #935): neither its lines nor the names of its variables are in a program that has the whole lockdown in it, and a child that is told to log starts and writes nothing. It runs without `sccache`, so that nothing of a release build goes into the build cache; it compiles some 30 small crates, under a minute. |
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
@@ -823,6 +824,7 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
 - `tests/large_answers.rs`: on Windows, a write that fails while the process is still there ends its stream (F31 and F44, issue #510).
 - `tests/late.rs`: messages that are read after the constellation has collected the process (issue #780).
 - `tests/lifeline.rs` (issue #771, Linux and Windows) starts real content processes and watches their lifelines: one that only stays silent is left alone; one that sends into its lifeline, one that closes it and runs on, and one that sends half of a large message (at once, or after the watching has waited a while) are ended, and the half message holds up no message of another process; a reading that fails is a refusal; and the process's number is still held while what is kept under it is let go.
+- `tests/media_process.rs` (check 19, issue #460) holds what a content process may ask about its media process: one at a time, a new one only after the last has ended, at most six starts in a minute, a report only while it has one, and the event loop and number are those that the first process wrote.
 - `tests/memory_profiler.rs`: check 31 against the real memory profiler, which a dead or silent reporter must not stop.
 - `tests/namespace_descriptors.rs`: check 31 and the first process's descriptors (issue #400).
 - `tests/pages.rs`: what a content process may say to the constellation and to painting (checks 13 to 17, issue #396).
@@ -924,11 +926,11 @@ the Windows job does not build Boa.
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
 - `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
-  since issue #270 seven of them are what `--sandbox` uses.
-  For each of 22 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
-  the last of the 22 names no pieces, and is the lockdown that the crate chooses when nobody names one, which is what `--sandbox` gets.
+  since issue #270 the ones that are turned on are what `--sandbox` uses, eight since issue #944.
+  For each of 23 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
+  the last of the 23 names no pieces, and is the lockdown that the crate chooses when nobody names one, which is what `--sandbox` gets.
   The child tries what a lockdown is to refuse (other processes, the user's files and registry, the network, a new program, new machine code, pipes, libraries, a library with a low label, a font from memory, the clipboard) and the step prints what Windows answered to each, on lines that begin `probe|`.
-  Of the child that is started as `--sandbox` starts it, it requires for each of the seven pieces an answer that only that piece gives, and that the same child under the plainest piece answers otherwise (for the piece `low` itself, that the first process is at another level): the level that Windows reports;
+  Of the child that is started as `--sandbox` starts it, it requires for each of the eight pieces an answer that only that piece gives, and that the same child under the plainest piece answers otherwise (for the piece `low` itself, that the first process is at another level): the level that Windows reports;
   the limits of the innermost job, and those on the window system, with the clipboard and a new desktop refused;
   each of the four general policies reported as on, and a library with a low label refused;
   the policy for the system's fonts reported as on, and a font from memory refused;
@@ -953,6 +955,12 @@ the Windows job does not build Boa.
   and that a name that is no piece starts nothing.
   On a runner it puts a word into the clipboard;
   elsewhere it leaves the clipboard alone.
+  Since issue #944 also (section 5.13 of that note): under the piece `desktop` the child is on a desktop that is not the first process's, and a message to a window of the first process is refused;
+  a child that finds itself on another desktop than the one it was told does not enter;
+  no token that the lockdown makes holds a privilege, the starting token included;
+  a child inherits an event that is on the list of handles and not one that is left off it;
+  and every handle that the probe's child holds after `enter` and `start`, under three descriptions (`--sandbox` and the two shapes of section 6 of that note), is on a list written in the test, with no more than two files that cannot be named (standard output and standard error).
+  These tests run in the workflow `Windows lockdown` too, on Windows 11 and Windows Server 2025.
 - `tests/windows_token.rs`: On Windows it also runs the tests of the test token of issue #91 ([decision record 0004](decisions/0004-windows-transport.md)) in a real child, which is started at low integrity: the child reports its integrity level and that `OpenProcess` on the process that started it is refused with "access denied" for `PROCESS_DUP_HANDLE` and for each of fifteen other rights, `PROCESS_TERMINATE` and `SYNCHRONIZE` among them, so that it cannot open that process at all (the same child without the token opens it with every one of them, so the refusals are the token's;
   the step prints both lists);
   its first channel is a handle that it inherited;
@@ -999,6 +1007,7 @@ The engine loads an empty page from a server on the loopback address, and the te
 It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
 A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
 200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
+The time for a frame must grow in line with the number of animations (issue #1043): 800 of them, each on its own element, may take at most 11 times as long as 100 when one is sought or all are, and at most 5 times as long in rendering updates with filled ones; a ratio does not depend on the speed of the machine.
 It needs no display.
 If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
 

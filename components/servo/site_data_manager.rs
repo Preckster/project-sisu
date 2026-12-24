@@ -151,6 +151,17 @@ impl SiteDataManager {
         )
     }
 
+    /// Call `send` with each set of network threads of `kind`, for a message that is answered
+    /// later. A private session that ends now still reads it, so the answer comes.
+    fn send_to_resource_threads(&self, kind: PageKind, send: impl Fn(&ResourceThreads)) {
+        if kind != PageKind::Private {
+            send(&self.public_resource_threads);
+        }
+        if kind != PageKind::Ordinary {
+            self.private.send_to_resource_threads(send);
+        }
+    }
+
     /// The storage threads of the pages of `kind`.
     fn storage_threads(&self, kind: PageKind) -> impl Iterator<Item = StorageThreads> {
         kind.of(
@@ -261,9 +272,7 @@ impl SiteDataManager {
             },
             Some(callback) => {
                 let id = self.expect_responses(kind, callback);
-                for threads in self.resource_threads(kind) {
-                    threads.clear_cookies_async(id);
-                }
+                self.send_to_resource_threads(kind, |threads| threads.clear_cookies_async(id));
             },
         }
     }
@@ -281,9 +290,9 @@ impl SiteDataManager {
             },
             Some(callback) => {
                 let id = self.expect_responses(kind, callback);
-                for threads in self.resource_threads(kind) {
-                    threads.clear_session_cookies_async(id);
-                }
+                self.send_to_resource_threads(kind, |threads| {
+                    threads.clear_session_cookies_async(id)
+                });
             },
         }
     }
