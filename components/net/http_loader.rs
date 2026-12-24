@@ -2608,9 +2608,7 @@ async fn handle_response_stream(
 
             if let ResponseBody::Receiving(ref mut body) = *response_body2.lock() {
                 body.extend_from_slice(&chunk);
-                let guard = backpressure_state
-                    .as_mut()
-                    .and_then(|s| s.guard.take());
+                let guard = backpressure_state.as_mut().and_then(|s| s.guard.take());
                 let _ = done_sender2.send(Data::Payload(chunk, guard));
             }
 
