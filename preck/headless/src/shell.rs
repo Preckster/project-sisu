@@ -22,7 +22,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -120,6 +120,24 @@ pub fn broker_refusals_in(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// The variable that makes the engine say where its WebDriver server listens, and how the line
+/// that says it starts (`components/webdriver_server`).
+const ANNOUNCE_WEBDRIVER_VARIABLE: &str = "PRECK_WEBDRIVER_ANNOUNCE";
+const WEBDRIVER_LISTENING: &str = "preck-webdriver: listening on ";
+/// What the engine logs when it cannot have the port of its WebDriver server.
+const WEBDRIVER_NOT_STARTED: &str = "Unable to start WebDriver HTTP server";
+
+/// The port in the line of `log` with which the engine says where its WebDriver server listens.
+/// Only a whole line counts: the engine may be in the middle of writing it. What content
+/// processes write is passed on behind a mark, so it does not begin like this.
+fn announced_port(log: &str) -> Option<u16> {
+    log.split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .filter_map(|line| line.trim_end().strip_prefix(WEBDRIVER_LISTENING))
+        .find_map(|address| address.parse::<SocketAddr>().ok())
+        .map(|address| address.port())
+}
+
 /// How the shell is started.
 #[derive(Clone, Debug)]
 pub struct ShellOptions {
@@ -132,7 +150,7 @@ pub struct ShellOptions {
     /// off: the state of one run is then seen by the next run that uses the same directory. It
     /// exists to check that the isolation tests can see a leak.
     pub profile_dir: Option<PathBuf>,
-    /// The port of the WebDriver server. When `None`, a free one is chosen.
+    /// The port of the WebDriver server. When `None`, the engine takes a free one itself.
     pub port: Option<u16>,
     /// The address the WebDriver server listens on. The loopback address by default. Any other
     /// address makes the server, which has no password, reachable from other machines.
@@ -216,10 +234,9 @@ impl Shell {
                 .unwrap_or_default()
         };
 
-        let port = match options.port {
-            Some(port) => port,
-            None => free_port()?,
-        };
+        // 0: the engine asks the system for a port while it binds. A port that this program
+        // looked for first could be taken before the engine has it (issue #1371).
+        let port = options.port.unwrap_or(0);
         let log_path = scratch.path().join("servoshell.log");
         let log = fs::File::create(&log_path)?;
 
@@ -259,6 +276,7 @@ impl Shell {
             // The first process says which channel of each content process passed a message
             // (`preck_broker::ANNOUNCE_PASSES_VARIABLE`); the smoke test looks for the lines.
             .env("PRECK_BROKER_ANNOUNCE", "1")
+            .env(ANNOUNCE_WEBDRIVER_VARIABLE, "1")
             .env("HOME", dir_of("home"))
             .env("USERPROFILE", dir_of("home"))
             .env("XDG_CONFIG_HOME", dir_of("config"))
@@ -388,12 +406,22 @@ impl Shell {
                     self.log_tail()
                 )));
             }
-            if TcpStream::connect(self.address()).is_ok() {
-                // The port is open. Ask for the status to be sure the server answers.
+            // Nothing is asked of a port before this engine has said that it listens there:
+            // on a port that is taken, another engine would answer (issue #1371).
+            let log = fs::read_to_string(&self.log_path).unwrap_or_default();
+            if let Some(port) = announced_port(&log) {
+                self.port = port;
                 let mut client = Client::new(self.address(), false);
                 if client.ready().is_ok() {
                     return Ok(());
                 }
+            }
+            if log.contains(WEBDRIVER_NOT_STARTED) {
+                return Err(Error::new(format!(
+                    "servoshell could not start its WebDriver server on port {}. Its output:\n{}",
+                    self.port,
+                    self.log_tail()
+                )));
             }
             if Instant::now() >= deadline {
                 return Err(Error::new(format!(
@@ -1032,15 +1060,24 @@ fn check_program(path: PathBuf) -> Result<PathBuf> {
 }
 
 /// A TCP port on the local machine that nothing is listening on right now.
-fn free_port() -> Result<u16> {
-    let listener =
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot find a free port")?;
-    Ok(listener.local_addr()?.port())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_is_read_from_a_whole_line_of_the_engine() {
+        let line = "preck-webdriver: listening on 127.0.0.1:4321\n";
+        assert_eq!(announced_port(line), Some(4321));
+        assert_eq!(announced_port(&format!("other\n{line}more\n")), Some(4321));
+        assert_eq!(
+            announced_port("preck-webdriver: listening on [::1]:80\r\n"),
+            Some(80)
+        );
+        // Not all of it has been written yet.
+        assert_eq!(announced_port("preck-webdriver: listening on 127.0.0.1:43"), None);
+        // Said by a content process, not by the engine.
+        assert_eq!(announced_port(&format!("[content 7] {line}")), None);
+    }
 
     const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:115C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0
