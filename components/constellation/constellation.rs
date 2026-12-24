@@ -1663,9 +1663,18 @@ where
                 // We implement this by sending out the relevant message to every single globalscope
                 // that we know about. For Window and their corresponding DedicatedWorkerGlobalScope,
                 // that is done by sending a message to the pipeline.
+                //
+                // A private page does not hear of an ordinary registration, nor the other way
+                // round.
                 self.pipelines
                     .values()
-                    .filter(|pipeline| pipeline.url.origin() == origin)
+                    .filter(|pipeline| {
+                        pipeline.url.origin() == origin &&
+                            pipeline.event_loop.is_private() == is_private &&
+                            !pipeline
+                                .event_loop
+                                .is_of_ended_session(self.private_session)
+                    })
                     .for_each(|pipeline| {
                         if pipeline
                             .event_loop
@@ -1681,7 +1690,7 @@ where
                 // For sharedworkers, that is to send a message to the manager for that particular origin,
                 // which then sends the message to each worker.
                 if let Some((_, manager)) =
-                    self.shared_worker_managers.get(&(origin.clone(), false)) &&
+                    self.shared_worker_managers.get(&(origin.clone(), is_private)) &&
                     let Err(error) = manager.send(
                         SharedWorkerManagerMessage::ServiceWorkerUpdateFound(registration_id),
                     )
@@ -1692,7 +1701,7 @@ where
                 }
                 // Lastly we also send a message to each service worker manager for the origin. All globalscopes
                 // will receive the message to search for the corresponding registration id.
-                if let Some(manager) = self.sw_managers.get(&origin) &&
+                if let Some(manager) = self.sw_managers.get(&(origin, is_private)) &&
                     let Err(error) =
                         manager.send(ServiceWorkerMsg::ServiceWorkerUpdateFound(registration_id))
                 {
