@@ -453,7 +453,8 @@ impl Drop for Shell {
 
 impl Shell {
     /// With the test lockdown on, say on standard error what it refused in this run: the lines of
-    /// the log that begin with `preck-lockdown:`, and the panics that followed, since a refusal
+    /// the log that begin with `preck-lockdown:` after the mark of a child
+    /// (`[content 4242] `), and the panics that followed, since a refusal
     /// that the engine does not expect usually ends in one. They are the work list of issues #93
     /// and #94 (docs/design/process-lockdown-linux.md), so they must not be lost with the profile.
     fn report_refusals(&self) {

@@ -18,9 +18,11 @@
 //! * a line of more than [`LONGEST_LINE`] bytes is passed on in pieces, each marked;
 //! * control characters other than a tab are written out (`\x1b`), so that a child cannot move
 //!   the cursor of a terminal, or make a line that looks like one of another process;
-//! * a child that writes more than [`BURST`] bytes, and then more than [`PER_SECOND`] bytes a
-//!   second, has the rest left out, and a line says how many lines that was. Its pipe is read
-//!   all the same, so it is not held up, and it cannot fill a log or keep the others waiting.
+//! * once more than [`BURST`] bytes, and then more than [`PER_SECOND`] bytes a second, would
+//!   be passed on for a child, the rest is left out, and a line says how many lines that was.
+//!   The bytes are those that are written, with the marks, the characters written out and these
+//!   lines (only the last one, when a pipe ends, is not counted). The pipe is read all the
+//!   same, so the child is not held up, and it cannot fill a log or keep the others waiting.
 //!
 //! A line is passed on only when it is whole (or too long, or the child has ended), so a child
 //! that stops in the middle of one keeps nobody else from writing.
@@ -184,7 +186,9 @@ fn pass_on(mark: &str, mut pipe: impl Read, to: impl Write, allowance: &Mutex<Al
     if !line.is_empty() {
         passing.line(&line);
     }
-    passing.say_what_was_left_out();
+    // The last notice is written whatever the allowance says: one for each pipe.
+    let notice = passing.notice();
+    passing.write(&notice);
 }
 
 /// Where the lines of one pipe go.
@@ -198,31 +202,39 @@ struct Passing<'a, W: Write> {
 
 impl<W: Write> Passing<'_, W> {
     fn line(&mut self, line: &[u8]) {
+        // The allowance is for what is written: the marked line with its characters written
+        // out, and the notice before it.
+        let mut text = self.notice();
+        text.push_str(&marked(self.mark, line));
         let allowed = self
             .allowance
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take((self.mark.len() + line.len() + 1) as u64, Instant::now());
+            .take(text.len() as u64, Instant::now());
         if !allowed {
             self.left_out += 1;
             return;
         }
-        self.say_what_was_left_out();
-        // In one write, so that no other line comes between the mark and the text. An error is
-        // that nobody reads the first process's output; the child's pipe is read all the same.
-        let _ = self.to.write_all(marked(self.mark, line).as_bytes());
+        self.left_out = 0;
+        self.write(&text);
     }
 
-    fn say_what_was_left_out(&mut self) {
-        if self.left_out > 0 {
-            let line = format!(
-                "{}preck-process: {} lines of this process's output were left out: it wrote \
-                 more than is passed on\n",
-                self.mark, self.left_out
-            );
-            let _ = self.to.write_all(line.as_bytes());
-            self.left_out = 0;
+    /// The line that says how many lines were left out, or nothing if none was.
+    fn notice(&self) -> String {
+        if self.left_out == 0 {
+            return String::new();
         }
+        format!(
+            "{}preck-process: {} lines of this process's output were left out: it wrote more \
+             than is passed on\n",
+            self.mark, self.left_out
+        )
+    }
+
+    fn write(&mut self, text: &str) {
+        // In one write, so that no other line comes between the mark and the text. An error is
+        // that nobody reads the first process's output; the child's pipe is read all the same.
+        let _ = self.to.write_all(text.as_bytes());
     }
 }
 
@@ -339,6 +351,51 @@ mod tests {
             passed_on(b"aaa\nbbb\nccc\nddd\n", 32),
             "[content 7] aaa\n[content 7] bbb\n[content 7] preck-process: 2 lines of this \
              process's output were left out: it wrote more than is passed on\n"
+        );
+    }
+
+    /// The length of the longest notice that the tests below can cause.
+    const NOTICE: usize = 128;
+
+    #[test]
+    fn what_is_written_out_counts_against_the_allowance() {
+        // A control character is written as four bytes, a byte that is not UTF-8 as three.
+        for byte in [0x01, 0xff] {
+            let most = 100_000;
+            let out = passed_on(&vec![byte; 10 * LONGEST_LINE], most);
+            assert!(out.len() <= most as usize + NOTICE, "{byte}: {}", out.len());
+        }
+    }
+
+    /// Empty lines, one piece every few milliseconds.
+    struct Slowly(u32);
+
+    impl Read for Slowly {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Ok(0);
+            }
+            self.0 -= 1;
+            thread::sleep(Duration::from_millis(5));
+            buffer.fill(b'\n');
+            Ok(buffer.len())
+        }
+    }
+
+    #[test]
+    fn the_notices_count_against_the_allowance() {
+        let (most, per_second) = (2_000, 20_000);
+        let mut written = Vec::new();
+        let start = Instant::now();
+        let allowance = Mutex::new(Allowance::new(most, per_second, start));
+        pass_on("[content 7] ", Slowly(100), &mut written, &allowance);
+        let gained = start.elapsed().as_secs_f64() * per_second as f64;
+        let out = String::from_utf8(written).unwrap();
+        assert!(out.contains("were left out"));
+        assert!(
+            out.len() <= most as usize + gained as usize + NOTICE,
+            "{} bytes, {gained} gained",
+            out.len()
         );
     }
 
