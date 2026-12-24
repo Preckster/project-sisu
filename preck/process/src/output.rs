@@ -343,6 +343,25 @@ mod tests {
     }
 
     #[test]
+    fn draining_waits_for_a_pipe_that_is_still_open() {
+        let (pipe, end) = io::pipe().unwrap();
+        let allowance = Arc::new(Mutex::new(Allowance::new(u64::MAX, 0, Instant::now())));
+        let (ends, _ended) = channel();
+        read_on_a_thread("[content 7] ", pipe, io::sink(), &allowance, ends).unwrap();
+
+        let limit = Duration::from_millis(100);
+        let start = Instant::now();
+        drain_child_output(limit);
+        assert!(start.elapsed() >= limit);
+
+        // And no longer than until the pipe has ended.
+        drop(end);
+        let start = Instant::now();
+        drain_child_output(Duration::from_secs(60));
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
     fn the_allowance_comes_back_with_time() {
         let start = Instant::now();
         let mut allowance = Allowance::new(100, 10, start);
