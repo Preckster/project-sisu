@@ -181,7 +181,6 @@ use crate::runtime::script_runtime::{
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
-use crate::tasks::task::TaskBox;
 use crate::tasks::task_queue::TaskQueue;
 use crate::tasks::task_source::TaskSourceName;
 
@@ -4607,11 +4606,11 @@ impl ScriptThread {
 
         match message {
             FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
-                self.handle_fetch_metadata(cx, pipeline_id, metadata)
+                self.handle_fetch_metadata(cx, pipeline_id, metadata);
                 self.end_discarded_navigation_fetch(pipeline_id);
             },
             FetchResponseMsg::ProcessResponseChunk(_request_id, chunk) => {
-                self.handle_fetch_chunk(cx, pipeline_id, chunk)
+                self.handle_fetch_chunk(cx, pipeline_id, chunk);
                 self.end_discarded_navigation_fetch(pipeline_id);
             },
             FetchResponseMsg::ProcessResponseEOF(_request_id, eof, timing) => {
