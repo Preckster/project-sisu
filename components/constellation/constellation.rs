@@ -5634,28 +5634,27 @@ where
                 // A frame of another event loop asks for itself. The parent's event loop only
                 // makes the number of the new page, and is told nothing of the load: it may be
                 // the process of another site. A `javascript:` URL is run by the parent's thread.
-                let (load_data, frame_request) =
-                    if what == FrameLoad::AskParent {
-                        self.last_frame_request += 1;
-                        let request = self.last_frame_request;
-                        parent_loop.expect_frame_load(browsing_context_id, request);
-                        self.asked_frame_loads.insert(
-                            browsing_context_id,
-                            AskedFrameLoad {
-                                request,
-                                source_id,
-                                load_data,
-                                history_handling: history_handling.clone(),
-                                target_snapshot_params,
-                            },
-                        );
-                        let nothing = LoadData::new_for_new_unrelated_webview(
-                            ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
-                        );
-                        (nothing, Some(request))
-                    } else {
-                        (load_data, None)
-                    };
+                let (load_data, frame_request) = if what == FrameLoad::AskParent {
+                    self.last_frame_request += 1;
+                    let request = self.last_frame_request;
+                    parent_loop.expect_frame_load(browsing_context_id, request);
+                    self.asked_frame_loads.insert(
+                        browsing_context_id,
+                        AskedFrameLoad {
+                            request,
+                            source_id,
+                            load_data,
+                            history_handling: history_handling.clone(),
+                            target_snapshot_params,
+                        },
+                    );
+                    let nothing = LoadData::new_for_new_unrelated_webview(
+                        ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
+                    );
+                    (nothing, Some(request))
+                } else {
+                    (load_data, None)
+                };
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
                 parent_loop.carry_body(browsing_context_id, &load_data);
