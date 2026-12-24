@@ -17,7 +17,10 @@ use std::thread;
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
-use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
+use paint_api::{
+    ImageBundle, ImageUpdate, PaintMessage, SerializableImageData, unused_font_instance_key,
+    unused_font_key,
+};
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
@@ -1047,6 +1050,29 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         "an iframe that another process's page embeds"
     );
 
+    // What an iframe's element has is said by the page that embeds it.
+    assert!(
+        constellation::check_named(
+            &known,
+            &message(M::SetFrameTargetSnapshotParams(
+                in_group_context,
+                Default::default()
+            ))
+        )
+        .is_ok()
+    );
+    assert!(
+        constellation::check_named(
+            &known,
+            &message(M::SetFrameTargetSnapshotParams(
+                outside_context,
+                Default::default()
+            ))
+        )
+        .is_err(),
+        "an iframe that another process's page embeds"
+    );
+
     // An iframe that is loaded into: its old page is in the group.
     let mut load = iframe_load(
         world.page,
@@ -1444,6 +1470,25 @@ fn check_18_the_keys_of_a_font_are_of_the_window_that_the_message_is_for() {
         instance_of(elsewhere, 2),
         font_of(painter, 1)
     )));
+}
+
+#[test]
+fn check_18_a_font_or_instance_under_the_key_of_no_font_is_refused() {
+    // `paint::check` (#1031): what a process that is out of keys is answered with.
+    let world = world();
+    let record = &world.record;
+    let painter = PainterId::from(world.webview);
+    let passes = |message| paint::rule(record, message).is_some();
+    assert!(!passes(add_font(painter, unused_font_key(painter))));
+    let font = font_of(painter, 1);
+    assert!(passes(add_font(painter, font)));
+    assert!(!passes(add_instance(
+        painter,
+        unused_font_instance_key(painter),
+        font
+    )));
+    assert!(passes(add_instance(painter, instance_of(painter, 2), font)));
+    assert_eq!(record.refused(), 2);
 }
 
 #[test]

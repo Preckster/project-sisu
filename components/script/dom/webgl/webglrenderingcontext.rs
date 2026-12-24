@@ -260,6 +260,8 @@ pub(crate) struct WebGLRenderingContext {
     #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
     #[no_trace]
     last_error: Cell<Option<WebGLError>>,
+    /// Whether an indexed draw was sent since the WebGL thread was asked for its errors.
+    indexed_draw_sent: Cell<bool>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -336,6 +338,7 @@ impl WebGLRenderingContext {
                 limits: ctx_data.limits,
                 canvas,
                 last_error: Cell::new(None),
+                indexed_draw_sent: Cell::new(false),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -1388,7 +1391,7 @@ impl WebGLRenderingContext {
             return Err(InvalidValue);
         }
 
-        let current_program = self.current_program.get().ok_or(InvalidOperation)?;
+        let current_program = self.linked_program_for_draw()?;
 
         let required_len = if count > 0 {
             first
@@ -1398,16 +1401,17 @@ impl WebGLRenderingContext {
         } else {
             0
         };
+        let instances = if count > 0 { primcount as u32 } else { 0 };
 
         match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).validate_for_draw(
                 required_len,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).validate_for_draw(
                 required_len,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
         };
@@ -1472,7 +1476,7 @@ impl WebGLRenderingContext {
             return Err(InvalidOperation);
         }
 
-        let current_program = self.current_program.get().ok_or(InvalidOperation)?;
+        let current_program = self.linked_program_for_draw()?;
         let array_buffer = match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).element_array_buffer().get(),
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).element_array_buffer().get(),
@@ -1487,16 +1491,18 @@ impl WebGLRenderingContext {
             }
         }
 
-        // TODO(nox): Pass the correct number of vertices required.
+        // Which vertices the indices name is checked by the WebGL thread, which has the indices.
+        // It refuses the draw if one is not in its buffer, and `getError` asks it.
+        let instances = if count > 0 { primcount as u32 } else { 0 };
         match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).validate_for_draw(
                 0,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).validate_for_draw(
                 0,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
         };
@@ -1525,8 +1531,28 @@ impl WebGLRenderingContext {
                 primcount,
             }
         });
+        self.indexed_draw_sent.set(true);
         self.mark_as_dirty();
         Ok(())
+    }
+
+    /// The program in use. After a link of it that failed, nothing is drawn with it:
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#CURRENT_PROGRAM_INVALIDATED>
+    fn linked_program_for_draw(&self) -> WebGLResult<DomRoot<WebGLProgram>> {
+        self.current_program
+            .get()
+            .filter(|program| program.is_linked())
+            .ok_or(InvalidOperation)
+    }
+
+    /// Whether the WebGL thread refused an indexed draw since this was last asked.
+    fn take_draw_error(&self) -> Option<WebGLError> {
+        if !self.indexed_draw_sent.replace(false) {
+            return None;
+        }
+        let (sender, receiver) = webgl_channel()?;
+        self.send_command(WebGLCommand::TakeDrawError(sender));
+        receiver.recv().ok()?.then_some(InvalidOperation)
     }
 
     pub(crate) fn vertex_attrib_divisor(&self, cx: &mut JSContext, index: u32, divisor: u32) {
@@ -2941,7 +2967,8 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn GetError(&self) -> u32 {
-        let error_code = if let Some(error) = self.last_error.get() {
+        let error = self.last_error.take().or_else(|| self.take_draw_error());
+        if let Some(error) = error {
             match error {
                 WebGLError::InvalidEnum => constants::INVALID_ENUM,
                 WebGLError::InvalidFramebufferOperation => constants::INVALID_FRAMEBUFFER_OPERATION,
@@ -2952,9 +2979,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             }
         } else {
             constants::NO_ERROR
-        };
-        self.last_error.set(None);
-        error_code
+        }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.2>
@@ -3384,7 +3409,8 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 return self.webgl_error(InvalidOperation);
             };
             let format = internal_format.to_unsized();
-            let len = width as usize * height as usize * bytes_per_pixel(format, data_type) as usize;
+            let len =
+                width as usize * height as usize * bytes_per_pixel(format, data_type) as usize;
             let zeros = TexPixels::from_array(
                 GenericSharedMemory::from_byte(0, len),
                 size,
