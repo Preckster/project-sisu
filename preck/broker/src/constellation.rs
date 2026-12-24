@@ -168,6 +168,28 @@ fn load_data(
             ));
         },
     }
+    // What a load carries besides is held to what an honest page can say.
+    if load.js_eval_result.is_some() && !record.holds_site_of_url(&load.url) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it gave the result of a script as the page at {}, whose site it does not hold",
+                load.url
+            ),
+        ));
+    }
+    if load.crash.is_some() {
+        return Err(Refused::new(
+            message,
+            "it said that the page had crashed".to_owned(),
+        ));
+    }
+    if load.is_initial_about_blank && load.url.as_str() != "about:blank" {
+        return Err(Refused::new(
+            message,
+            format!("it called a load of {} the initial about:blank", load.url),
+        ));
+    }
     match load.creator_pipeline_id {
         Some(creator) => own_pipeline(record, message, creator),
         None => Ok(()),

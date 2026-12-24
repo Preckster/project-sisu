@@ -217,7 +217,7 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::{frame_load, webdriver_cookies};
+use crate::{frame_load, load_checks, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     /// The request that the embedder was asked about.
@@ -2236,7 +2236,9 @@ where
                 history_handling,
                 target_snapshot_params,
             ) => {
-                if !self.was_asked_to_close(source_pipeline_id) {
+                if !self.was_asked_to_close(source_pipeline_id) &&
+                    self.may_load_in_place_of(source_pipeline_id, &load_data)
+                {
                     self.schedule_navigation(
                         webview_id,
                         source_pipeline_id,
@@ -4861,6 +4863,16 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        } else if load_data.js_eval_result.is_some() {
+            // What a frame asked for itself, above, was looked at when it asked.
+            let shown = self
+                .browsing_contexts
+                .get(&browsing_context_id)
+                .map(|context| context.pipeline_id);
+            if !shown.is_some_and(|shown| self.may_load_in_place_of(shown, &load_data)) {
+                self.settle_frame(browsing_context_id);
+                return;
+            }
         }
 
         // A frame has the kind of its parent, whatever the parent's process says.
@@ -5081,7 +5093,8 @@ where
             response_sender,
         } = load_info;
 
-        if self.was_asked_to_close(opener_pipeline_id) {
+        // A new window has no document whose place a script's result could take.
+        if self.was_asked_to_close(opener_pipeline_id) || load_data.js_eval_result.is_some() {
             let _ = response_sender.send(None);
             return;
         }
@@ -5510,6 +5523,33 @@ where
         }
     }
 
+    /// Whether a load that a content process sends may take the place of the page of `shown`. A
+    /// load that is the result of a `javascript:` URL has the address that the document there
+    /// has (`load_checks::is_address_of_a_page`); any other load passes.
+    fn may_load_in_place_of(&self, shown: PipelineId, load_data: &LoadData) -> bool {
+        if load_data.js_eval_result.is_none() {
+            return true;
+        }
+        let Some(event_loop) = self
+            .pipelines
+            .get(&shown)
+            .map(|pipeline| pipeline.event_loop.id())
+        else {
+            return false;
+        };
+        let may = load_checks::is_address_of_a_page(
+            &load_data.url,
+            self.pipelines
+                .values()
+                .filter(|pipeline| pipeline.event_loop.id() == event_loop)
+                .map(|pipeline| &pipeline.url),
+        );
+        if !may {
+            warn!("{shown}: Dropped a script's result that is not at the document's address");
+        }
+        may
+    }
+
     /// Schedule a navigation(via load_url).
     /// 1: Ask the embedder for permission.
     /// 2: Store the details of the navigation, pending approval from the embedder.
@@ -5522,7 +5562,8 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
     ) {
-        if self.stopping.contains(&source_id) && !load_data.is_initial_about_blank {
+        let is_initial_about_blank = load_checks::is_initial_about_blank(&load_data);
+        if self.stopping.contains(&source_id) && !is_initial_about_blank {
             return;
         }
         // The first reload that a page asks for after the person asked for one is the person's.
@@ -5555,8 +5596,7 @@ where
             },
         };
 
-        if load_data.is_initial_about_blank {
-            assert_eq!(load_data.url.as_str(), "about:blank");
+        if is_initial_about_blank {
             // The initial about:blank is not a navigation; the embedder only
             // cares about a navigation that follows it.
             self.handle_allow_navigation_response(source_id, number, true);
