@@ -345,6 +345,19 @@ struct SharedWorkerChannels {
     script_to_constellation: ScriptToConstellationSender,
 }
 
+/// Whether a browsing context shows the document of this pipeline.
+fn is_shown(
+    pipelines: &FxHashMap<PipelineId, Pipeline>,
+    browsing_contexts: &FxHashMap<BrowsingContextId, BrowsingContext>,
+    pipeline_id: PipelineId,
+) -> bool {
+    pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+        browsing_contexts
+            .get(&pipeline.browsing_context_id)
+            .is_some_and(|context| context.pipeline_id == pipeline_id)
+    })
+}
+
 /// The `Constellation` itself. In the servo browser, there is one
 /// constellation, which maintains all of the browser global data.
 /// In embedded applications, there may be more than one constellation,
@@ -4068,7 +4081,6 @@ where
             replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
             new_browsing_context_info: None,
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::History,
         });
@@ -4330,7 +4342,6 @@ where
                 upgrade_insecure_navigations_set: HashSet::new(),
             }),
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
         });
@@ -4733,6 +4744,9 @@ where
             name,
         );
 
+        // A new address for a frame that history is loading again ends the whole traversal: the
+        // new page follows the ones that are shown.
+        let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             warn!("Could not find WebView for script-loaded iframe: ({webview_id:?})");
             return;
@@ -4752,13 +4766,13 @@ where
             // Browsing context for iframe already exists.
             new_browsing_context_info: None,
             viewport_details: load_info.viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Page(None),
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
         }
+        self.close_ended_pipelines(webview_id, ended_pipelines);
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -5351,7 +5365,6 @@ where
             replace: None,
             new_browsing_context_info: Some(new_browsing_context_info),
             viewport_details,
-            entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
         });
@@ -5600,14 +5613,13 @@ where
                     None,
                 );
 
+                // An address given while history loads the tab's page again ends that traversal:
+                // the new page follows the one that is shown.
+                let ended_pipelines = self.end_replaced_traversal(webview_id, browsing_context_id);
+
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     let superseded_pending_changes =
                         webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-                    let history_distance = superseded_pending_changes
-                        .iter()
-                        .map(|change| change.history_distance)
-                        .find(|distance| *distance != 0)
-                        .unwrap_or(0);
                     webview.add_pending_change(SessionHistoryChange {
                         webview_id,
                         browsing_context_id,
@@ -5616,10 +5628,7 @@ where
                         // `load_url` is always invoked on an existing browsing context.
                         new_browsing_context_info: None,
                         viewport_details,
-                        entry_behind: superseded_pending_changes
-                            .iter()
-                            .find_map(SessionHistoryChange::entry_behind_replacement),
-                        history_distance,
+                        history_distance: 0,
                         asked_by,
                     });
                     // Closed only now: with no change pending, a waiting screenshot would be
@@ -5627,6 +5636,7 @@ where
                     for change in superseded_pending_changes {
                         self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
                     }
+                    self.close_ended_pipelines(webview_id, ended_pipelines);
                 } else {
                     warn!("Could not find WebView for URL load: ({webview_id:?})");
                 }
@@ -5810,7 +5820,7 @@ where
 
         // A traversal ends a pending load, which leaves the history on the entry of the document
         // that is shown. From there it goes to the entry that was asked for.
-        let (distance, pipelines_to_close) = self.end_pending_load(webview_id);
+        let (distance, pipelines_to_close) = self.end_pending_load(webview_id, top_level);
         let distance_to_go = distance + delta;
         let pipelines_awaiting_activation = if distance_to_go == 0 {
             Default::default()
@@ -5820,9 +5830,7 @@ where
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for change in &mut webview.pending_changes {
-                if change.browsing_context_id == top_level &&
-                    pipelines_awaiting_activation.contains(&change.new_pipeline_id)
-                {
+                if pipelines_awaiting_activation.contains(&change.new_pipeline_id) {
                     change.history_distance = distance_to_go;
                 }
             }
@@ -6008,11 +6016,51 @@ where
         pipelines_awaiting_activation
     }
 
-    /// End the load of a tab that is still pending, if there is one, and move the history back to
-    /// the entry of the document that the tab shows. Returns how far it was from there, and the
-    /// pipelines of the ended load, which the caller closes. A tab whose first page has not come
-    /// has no document to go back to, and is left alone.
-    fn end_pending_load(&mut self, webview_id: WebViewId) -> (isize, Vec<PipelineId>) {
+    /// A new load is about to take the place of what is pending for `browsing_context_id`. If
+    /// that is a document that history loads again, the traversal ends and the history moves back
+    /// to the entry it was on before, so that the new document follows the ones shown there.
+    /// Returns the pipelines of the ended loads, which the caller closes.
+    ///
+    /// A frame of the traversal that has already arrived is taken back with the others, because
+    /// one place in the history covers all frames: it leaves the page from history and shows the
+    /// earlier one again, loading it if it was not kept. The same goes for a frame whose document
+    /// was still alive, and for an entry that the page pushed, which gets a second `popstate`.
+    ///
+    /// A new address for a frame does not end a traversal that also loads the tab's own page: a
+    /// page cannot cancel the person's way back. Only the load of the frame is replaced then.
+    fn end_replaced_traversal(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<PipelineId> {
+        let replaces_traversal = self.webviews.get(&webview_id).is_some_and(|webview| {
+            let top_level = BrowsingContextId::from(webview_id);
+            let is_loaded_again = |context: BrowsingContextId| {
+                webview.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == context && change.history_distance != 0
+                })
+            };
+            is_loaded_again(browsing_context_id) &&
+                (browsing_context_id == top_level || !is_loaded_again(top_level))
+        });
+        if !replaces_traversal {
+            return Default::default();
+        }
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id, browsing_context_id);
+        self.notify_history_changed(webview_id);
+        self.set_frame_tree_for_webview(webview_id);
+        pipelines_to_close
+    }
+
+    /// End the load of a browsing context that is still pending, if there is one, and move the
+    /// history back to the entry of the documents that are shown. Returns how far it was from
+    /// there, and the pipelines of the ended loads, which the caller closes. A tab whose first
+    /// page has not come has no document to go back to, and is left alone.
+    fn end_pending_load(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+    ) -> (isize, Vec<PipelineId>) {
         let top_level = BrowsingContextId::from(webview_id);
         if !self.browsing_contexts.contains_key(&top_level) {
             return Default::default();
@@ -6020,7 +6068,7 @@ where
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return Default::default();
         };
-        let changes = webview.remove_pending_changes_for_browsing_context_id(top_level);
+        let changes = webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
         let distance = changes
             .iter()
             .map(|change| change.history_distance)
@@ -6257,7 +6305,6 @@ where
                     // Browsing context must exist at this point.
                     new_browsing_context_info: None,
                     viewport_details,
-                    entry_behind: None,
                     history_distance: 0,
                     asked_by: LoadAskedBy::History,
                 });
@@ -6414,8 +6461,8 @@ where
     }
 
     /// The document of `pipeline_id` added an entry to the history. Only a page that is shown
-    /// runs scripts and follows links, so the history is now on an entry of the shown document,
-    /// wherever a pending traversal had moved it.
+    /// runs scripts and follows links, so the history is now on an entry of the shown documents,
+    /// wherever a pending traversal of the tab or of a frame had moved it.
     fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
         let Some(webview_id) = self
             .pipelines
@@ -6424,13 +6471,9 @@ where
         else {
             return;
         };
-        let top_level = BrowsingContextId::from(webview_id);
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for change in &mut webview.pending_changes {
-                if change.browsing_context_id == top_level {
-                    change.history_distance = 0;
-                    change.entry_behind = None;
-                }
+                change.history_distance = 0;
             }
         }
     }
@@ -6489,7 +6532,8 @@ where
         };
 
         // What is pending ends, and the page that is shown is loaded again.
-        let (_, pipelines_to_close) = self.end_pending_load(webview_id);
+        let (_, pipelines_to_close) =
+            self.end_pending_load(webview_id, BrowsingContextId::from(webview_id));
         if !pipelines_to_close.is_empty() {
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
@@ -7148,17 +7192,18 @@ where
 
                     match replace_reloader {
                         NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
-                        NeedsToReload::Yes(..) => (None, None),
+                        // The page shown until now stays if the history holds it.
+                        NeedsToReload::Yes(..) => (
+                            (!webview.session_history.holds(old_pipeline_id))
+                                .then(|| vec![old_pipeline_id]),
+                            None,
+                        ),
                     }
                 } else {
-                    let past_entry = change
-                        .entry_behind
-                        .unwrap_or(NeedsToReload::No(old_pipeline_id));
-                    let kept_pipeline_id = past_entry.alive_pipeline_id();
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: past_entry,
+                        old_reloader: NeedsToReload::No(old_pipeline_id),
                     };
 
                     let mut pipelines_to_close = vec![];
@@ -7169,13 +7214,18 @@ where
                         match diff {
                             SessionHistoryDiff::BrowsingContext { new_reloader, .. } => {
                                 // A traversal that has to load a document again moves the
-                                // history before that document is there. A navigation in that
-                                // time finds the page still shown among the future entries. It
-                                // stays open only if it is the page of the new past entry: an
-                                // address typed during a traversal of the whole tab follows the
-                                // entry that the history is on instead.
+                                // history before that document is there. A navigation elsewhere
+                                // in that time finds the page still shown among the future
+                                // entries. It is closed when the one from history takes its
+                                // place. The one that this load replaces is held by the new past
+                                // entry, so it stays too.
                                 if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
-                                    Some(pipeline_id) != kept_pipeline_id
+                                    pipeline_id != old_pipeline_id &&
+                                    !is_shown(
+                                        &self.pipelines,
+                                        &self.browsing_contexts,
+                                        pipeline_id,
+                                    )
                                 {
                                     pipelines_to_close.push(pipeline_id);
                                 }
@@ -7324,12 +7374,7 @@ where
             // A traversal that has to load a document again moves the history before that
             // document is there. Until then the frame goes on showing the page it had, which
             // counts as a future or past entry already. It is trimmed when the new one activates.
-            let shown = self.pipelines.get(&evicted_id).is_some_and(|pipeline| {
-                self.browsing_contexts
-                    .get(&pipeline.browsing_context_id)
-                    .is_some_and(|context| context.pipeline_id == evicted_id)
-            });
-            if shown {
+            if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
