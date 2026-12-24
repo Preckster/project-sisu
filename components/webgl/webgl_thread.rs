@@ -86,7 +86,7 @@ pub(crate) struct GLContextData {
 
 /// The syncs of one context, by numbers that this thread hands out. GL's own name of a sync is a
 /// pointer: a content process is never told it, and a number that it sends reaches the driver only
-/// as the sync that it stands for here (docs/design/process-broker.md, section 4.1y).
+/// as the sync that it stands for here (docs/design/process-broker/858-two-waits-of-webgl.md).
 #[derive(Debug, Default)]
 struct Syncs {
     fences: FxHashMap<WebGLSyncId, NativeFence>,
