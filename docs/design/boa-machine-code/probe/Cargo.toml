@@ -1,0 +1,74 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The probe behind docs/design/boa-machine-code.md. It is evidence, not part of the
+# browser: it is its own workspace, so it never touches the browser's
+# Cargo.lock, and nothing in the browser depends on it.
+
+[package]
+name = "boa-machine-code-probe"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "way"
+path = "src/bin/way/main.rs"
+required-features = ["boa"]
+
+[features]
+default = ["boa"]
+boa = ["dep:boa_engine"]
+# The existing back end that the note compares: `compile-time` then uses it as well.
+cranelift = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:target-lexicon",
+]
+
+[dependencies]
+# The fork's branch `preck-0.22` of 24 December 2026.
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "cf047c85617ef2dce031a9ef416b7933d21498b5", default-features = false, features = [
+    "annex-b",
+    "float16",
+    "xsum",
+], optional = true }
+# The versions that the browser's Wasmtime (48.0.12) brings.
+cranelift-codegen = { version = "=0.135.12", default-features = false, features = [
+    "std",
+    "x86",
+    "unwind",
+], optional = true }
+cranelift-frontend = { version = "=0.135.12", optional = true }
+target-lexicon = { version = "0.13", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+debug = false
+lto = "fat"
+codegen-units = 1
+strip = true

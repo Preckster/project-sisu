@@ -8,7 +8,7 @@
 
 A release that publishes a ready-to-run build hands people a program, and not only source. The program has to carry the licences of its parts and say where its source is, and what the release says of itself has to be true. This page is the list of steps for that, to be ticked for each release (issue #192, from the licence review, #173). Each step names the command or the file that shows it is done; steps 10 to 13, whose release check is not written yet, name the test of the specification that will show it.
 
-How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases). How its build is made and attached is in [checks.md](checks.md#releases). This page repeats neither.
+How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases). How its build is made and attached is in [checks/releases.md](checks/releases.md#releases). This page repeats neither.
 
 - **Every release publishes a build.** Since issue #234, publishing a release starts the workflow that attaches the Windows zip of the browser window. A pre-release gets the zip in the same way (`v0.2.0-rc.1` did), so the list is gone through for a pre-release too.
 - **The package** is what a person downloads: today the one zip, `shell-<version>-windows-x64.zip`. When a release has more than one package, each step is gone through for each of them.
@@ -104,7 +104,7 @@ unzip -p "$zip" "$page" | grep -c 'PLACEHOLDER'                    # must print:
 unzip -p "$zip" "$page" | grep -o 'at the tag or commit [^<]*'     # must print: at the tag or commit <the tag>.
 ```
 
-The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. It is the line that shows the tag was filled in: the pages that are checked in say `at the tag or commit named in the release that holds this build.`, which holds no placeholder, so the third line passes on a page that was never filled. The release build closes that gap itself: `python3 etc/ci/licence_pages.py fill <tag>` fails unless each page holds that phrase exactly once, the build then checks that `preck/shell/LICENCES.html` holds `at the tag or commit <tag>.`, and the step that opens the zip fails unless `LICENCES.html` in it names the tag and holds no `PLACEHOLDER` ([checks.md](checks.md#releases)).
+The last line prints what stands where the tag belongs, to be read: a count of the lines that hold the tag would also pass a page that names `v0.2.0-rc.1` for the release `v0.2.0`. It is the line that shows the tag was filled in: the pages that are checked in say `at the tag or commit named in the release that holds this build.`, which holds no placeholder, so the third line passes on a page that was never filled. The release build closes that gap itself: `python3 etc/ci/licence_pages.py fill <tag>` fails unless each page holds that phrase exactly once, the build then checks that `preck/shell/LICENCES.html` holds `at the tag or commit <tag>.`, and the step that opens the zip fails unless `LICENCES.html` in it names the tag and holds no `PLACEHOLDER` ([checks/releases.md](checks/releases.md#releases)).
 
 **That the page is the one for this build, and not an older one,** is shown by the check that issue #189 added: the pages stay checked in, and `python3 etc/ci/licence_pages.py check`, which the `Dependencies` check runs on every pull request, fails when a page is not what `cargo-about` writes for the current `Cargo.lock`, manifests, `about.toml` and `etc/about.hbs` ([how the pages are made](building.md#how-the-licence-pages-are-made)). There is one page for each program (`resources/resource_protocol/license.html` for servoshell, `preck/shell/LICENCES.html`, `preck/headless/LICENCES.html`), each made from the packages and features of that program. Before the tag, run that check on the tip of the release branch (`git switch --detach "$release" && python3 etc/ci/licence_pages.py check`, which needs `cargo-about`), and `git show "$release:preck/shell/LICENCES.html" | grep -c 'Servo Project</a>'` must print `0`.
 
@@ -150,7 +150,7 @@ unzip -p "$zip" LICENSE | sha256sum
 git show "$tag:LICENSE" | sha256sum
 ```
 
-The release build fails without the file ([checks.md](checks.md#releases), point 6), so a zip that is attached has it; the two lines show that it is the right one.
+The release build fails without the file ([checks/releases.md](checks/releases.md#releases), point 6), so a zip that is attached has it; the two lines show that it is the right one.
 
 ### 6. The terms of use and the privacy notice in the package are the approved ones
 
@@ -213,7 +213,7 @@ The command prints each address of that kind in the note, to be read: a count wo
 
 ### 9. `SOURCE.txt`, the folder `licences`, and the licence check of the build
 
-**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build is, and says that the programs are built without GStreamer (issue #269), and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/`, all but the note that Visual Studio ships for the Visual C++ runtime, which the build takes from the runner (issue #122; [checks.md](checks.md#the-windows-download), "Licences in the download").
+**Rule.** The Windows zip holds `SOURCE.txt`, which names the tag, the commit and where the source of the build is, and says that the programs are built without GStreamer (issue #269), and a folder `licences` with the licence text of every library that lies beside the program. The texts and their index are kept in `docs/third-party-licences/windows-build/`, all but the note that Visual Studio ships for the Visual C++ runtime, which the build takes from the runner (issue #122; [checks/windows-download.md](checks/windows-download.md#the-windows-download), "Licences in the download").
 
 **Shown by.** The line that the build's licence check printed, and the files in the zip:
 
@@ -226,7 +226,7 @@ unzip -Z1 "$zip" | grep -c -i '\.dll$'                                         #
 unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)'                  # must print nothing: no GStreamer, no FFmpeg
 ```
 
-The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if anything of GStreamer is in the zip or imported by the program (`etc/ci/collect-windows-build.ps1`, [checks.md](checks.md#the-windows-download)). A zip made before issue #269 (such as the one of `v0.2.0-rc.1`) has 91 DLLs and a `gstreamer-version:` line in its index, and does not pass this step.
+The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if anything of GStreamer is in the zip or imported by the program (`etc/ci/collect-windows-build.ps1`, [checks/windows-download.md](checks/windows-download.md#the-windows-download)). A zip made before issue #269 (such as the one of `v0.2.0-rc.1`) has 91 DLLs and a `gstreamer-version:` line in its index, and does not pass this step.
 
 ## The version
 
@@ -249,7 +249,7 @@ job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[] | select(.name =
 gh api "repos/$repo/actions/jobs/$job/logs" | grep -o 'preck-shell.exe --version says: .*'   # must show: preck-shell <the number of the tag>
 ```
 
-The release build fails, and attaches nothing, if the tag and the version differ or the program says anything else ([checks.md](checks.md#releases)).
+The release build fails, and attaches nothing, if the tag and the version differ or the program says anything else ([checks/releases.md](checks/releases.md#releases)).
 
 ## The security policy
 
@@ -367,7 +367,7 @@ Steps 10 to 13 have nothing to be tried on: the program in that zip is from befo
 
 ## What this list does not hold
 
-- **How to cut, merge and publish a release,** and what to do when the build fails: [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases) and [checks.md](checks.md#releases).
+- **How to cut, merge and publish a release,** and what to do when the build fails: [`CONTRIBUTING.md`](../CONTRIBUTING.md#branches-and-releases) and [checks/releases.md](checks/releases.md#releases).
 - **The checks of a release that other specifications ask for and that this list does not name,** for instance [test UT9 of own requests](design/own-requests.md#129-ut9-release-checks). They come with the features they test.
 - **The name and the logo.** The browser has no name yet ([README](../README.md#name-and-logo)).
 
