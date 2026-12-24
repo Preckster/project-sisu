@@ -368,14 +368,23 @@ mod tests {
     use super::{gate_late, gate_late_with_claims};
     use crate::record::ProcessRecord;
 
+    /// Gates work with several processes. The options are set once for the whole test program,
+    /// whichever test comes first.
+    fn several_processes() {
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            opts::initialize_options(Opts {
+                multiprocess: true,
+                ..Default::default()
+            });
+        });
+    }
+
     /// A message with a claim on a blob URL is written again to be passed on: the claim is the
     /// receiver's, and the gate's copy of it revokes nothing (#788).
     #[test]
     fn a_claim_on_a_blob_url_that_is_passed_on_is_not_revoked_by_the_gate() {
-        opts::initialize_options(Opts {
-            multiprocess: true,
-            ..Default::default()
-        });
+        several_processes();
         let record = ProcessRecord::quiet("claim");
         let blob = Uuid::new_v4();
         let address =
@@ -451,10 +460,7 @@ mod tests {
     /// process has ended, not for another reason (#780).
     #[test]
     fn a_message_turned_away_for_another_reason_is_counted_after_the_close() {
-        opts::initialize_options(Opts {
-            multiprocess: true,
-            ..Default::default()
-        });
+        several_processes();
         let record = ProcessRecord::quiet("turned away");
         let (target, port) = channel::<Ask>().expect("a channel");
         let gate = gate_late(
