@@ -238,12 +238,15 @@ struct Open {
 }
 
 impl Open {
-    /// Whether what it does now is for the page of a tab.
+    /// Whether what it does now is for the page of a tab. A navigation that became a download
+    /// is no page any more.
     fn serves_a_page(&self) -> bool {
         if self.requests.is_empty() {
             self.idle_since.is_none() && self.for_page
         } else {
-            self.requests.iter().any(|(_, asker)| asker.own_page)
+            self.requests
+                .iter()
+                .any(|(_, asker)| asker.own_page && !asker.is_download())
         }
     }
 
@@ -300,7 +303,8 @@ struct Plan {
     shares: HashMap<Option<Share>, usize>,
     /// Those that may be closed: first the idle ones, oldest first, then those of gone pages.
     spare: Vec<u64>,
-    /// Busy ones, of no page, of a tab or site that is over its share, oldest first.
+    /// Busy ones, of no page, of a tab or site that is over its share: the oldest first, those
+    /// of a download last.
     over: Vec<u64>,
     close: Vec<u64>,
     steps: usize,
@@ -585,12 +589,17 @@ impl ConnectionLimits {
                 !open.closer.is_closing() &&
                     !open.is_idle() &&
                     !open.serves_a_page() &&
+                    // What another tab has on it is not cut for this one's share.
+                    open.requests
+                        .iter()
+                        .all(|(_, asker)| asker.share == open.share) &&
                     (plan.sites[&open.site] > self.per_site ||
                         plan.shares[&open.share] > self.per_share)
             })
             .map(|(&id, _)| id)
             .collect();
-        plan.over.sort_unstable();
+        plan.over
+            .sort_unstable_by_key(|&id| (state.open[&id].serves_a_download(), id));
 
         for page in state.pages.values() {
             plan.steps += 1;
@@ -678,7 +687,7 @@ impl ConnectionLimits {
         }
     }
 
-    /// The oldest busy connection that is still over a share, as the plan stands.
+    /// The first busy connection that is still over a share, as the plan stands.
     fn over_a_share(&self, state: &State, plan: &Plan) -> Option<u64> {
         plan.over.iter().copied().find(|id| {
             let open = &state.open[id];
@@ -701,19 +710,24 @@ impl ConnectionLimits {
                 // longer: there may always be another one like that.
                 None
             } else {
-                state
-                    .open
-                    .iter()
-                    .filter(|(id, open)| !open.closer.is_closing() && !plan.close.contains(id))
-                    .min_by_key(|&(&id, open)| {
-                        (
-                            open.serves_a_page(),
-                            open.is_idle(),
-                            open.serves_a_download(),
-                            id,
-                        )
-                    })
-                    .map(|(&id, _)| id)
+                // What is over a share goes before the work of a tab that is within its own.
+                self.over_a_share(state, plan).or_else(|| {
+                    state
+                        .open
+                        .iter()
+                        .filter(|(id, open)| {
+                            !open.closer.is_closing() && !plan.close.contains(id)
+                        })
+                        .min_by_key(|&(&id, open)| {
+                            (
+                                open.serves_a_download(),
+                                open.serves_a_page(),
+                                open.is_idle(),
+                                id,
+                            )
+                        })
+                        .map(|(&id, _)| id)
+                })
             };
             let Some(victim) = victim else {
                 return false;
@@ -1549,6 +1563,85 @@ mod tests {
             cancel: Some(cancel),
             ..asker
         }
+    }
+
+    #[test]
+    fn downloads_beyond_a_share_give_way_when_others_wait() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(4, 4, 2, 0);
+            let mut held = Vec::new();
+            for site in ["a", "b", "c", "d"] {
+                let connection = place_of(&limits, site, page("one")).await.unwrap();
+                connection.handle().established();
+                let request = connection.handle().begin_request(download(page("one")));
+                held.push((connection, request));
+            }
+            let waiting = tokio::spawn(limits.clone().place_for("e".into(), of("two")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert_eq!(closing(&held), [true, false, false, false]);
+            waiting.abort();
+        });
+    }
+
+    #[test]
+    fn a_download_is_the_last_of_what_is_over_a_share() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(4, 4, 2, 0);
+            let mut held = Vec::new();
+            for site in ["a", "b", "c", "d"] {
+                let connection = place_of(&limits, site, page("one")).await.unwrap();
+                connection.handle().established();
+                let asker = if site == "a" {
+                    download(of("one"))
+                } else {
+                    of("one")
+                };
+                let request = connection.handle().begin_request(asker);
+                held.push((connection, request));
+            }
+            let waiting = tokio::spawn(limits.clone().place_for("e".into(), of("two")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert_eq!(closing(&held), [false, true, false, false]);
+            waiting.abort();
+        });
+    }
+
+    #[test]
+    fn a_page_closes_what_is_over_a_share_before_the_work_of_another_tab() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(5, 5, 2, 0);
+            let other = place_of(&limits, "x", of("two")).await.unwrap();
+            other.handle().established();
+            let _work = other.handle().begin_request(of("two"));
+            let held = over(&limits, ["a", "b", "c", "d"]).await;
+            let waiting = tokio::spawn(limits.clone().place_for("e".into(), page("three")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert!(!other.closer.is_closing());
+            assert_eq!(closing(&held), [true, false, false, false]);
+            waiting.abort();
+        });
+    }
+
+    #[test]
+    fn work_of_another_tab_is_not_closed_for_a_share_that_is_over() {
+        run(async {
+            let limits = ConnectionLimits::with_shares(4, 4, 2, 0);
+            let mut held = Vec::new();
+            for site in ["a", "b", "c", "d"] {
+                let connection = place_of(&limits, site, page("one")).await.unwrap();
+                connection.handle().established();
+                held.push(connection);
+            }
+            // The pool put a request of tab two on the oldest.
+            let _guest = held[0].handle().begin_request(of("two"));
+            let handles = [1, 2, 3].map(|index| held[index].handle());
+            let _own = handles.map(|handle| handle.begin_request(of("one")));
+            let waiting = tokio::spawn(limits.clone().place_for("e".into(), of("three")));
+            tokio::time::sleep(LOOK_AGAIN * 3).await;
+            assert!(!held[0].closer.is_closing());
+            assert!(held[1].closer.is_closing());
+            waiting.abort();
+        });
     }
 
     #[test]
