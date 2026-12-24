@@ -158,7 +158,7 @@ fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
     })
 }
 
-/// **Check 49, what a load of a content process holds.** The constellation hands the headers and
+/// **Check 51, what a load of a content process holds.** The constellation hands the headers and
 /// the crash report of a load to the process of the new page, which sends the headers to the
 /// server and shows the report in place of the page. The engine's script writes the type of a
 /// form's body, or of what a `javascript:` address gave, and nothing else; only the constellation
@@ -294,6 +294,26 @@ fn iframe(
     load_data(record, message, &load.load_data)
 }
 
+/// An answer to the constellation's question for a new page for an iframe whose frame, in another
+/// process, asked for a load. The process says that it is one with a number, and the
+/// constellation then loads what the frame asked for, in the frame's name. So it must be a
+/// question that the constellation asked this process, for that iframe, and has not had an answer
+/// to: otherwise a process could say when a frame of another site loads.
+fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
+    match load.info.frame_request {
+        Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
+            Err(Refused::new(
+                "ScriptLoadedURLInIFrame",
+                format!(
+                    "it answered for a load of the frame {:?} that nobody asked for",
+                    load.info.browsing_context_id
+                ),
+            ))
+        },
+        _ => Ok(()),
+    }
+}
+
 /// **Check 44, what the tab shows now**, for the messages that change what a tab shows, open a
 /// window for it or show something with it: whether the tab shows the page that one is sent for,
 /// and how much is needed for it to go on. `None` for every other message.
@@ -425,6 +445,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::ChangeWorkerAnimationFrameProviderState(..) |
         M::LoadFinished { .. } |
         M::AbortLoadUrl |
+        M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
         M::LogEntry(..) |
@@ -489,7 +510,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
-            iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
+            iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)?;
+            asked_frame_load(record, load)
         },
         M::ScriptNewIFrame(load) => iframe(record, "ScriptNewIFrame", webview, load, true),
         M::CreateAuxiliaryWebView(request) => {
@@ -655,6 +677,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LoadFinished { .. } |
         M::LoadUrl(..) |
         M::AbortLoadUrl |
+        M::Stopped |
         M::NavigatedToFragment(..) |
         M::TraverseHistory(_) |
         M::PushHistoryState(..) |
@@ -921,6 +944,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::LoadFinished { .. } |
         M::LoadUrl(..) |
         M::AbortLoadUrl |
+        M::Stopped |
         M::NavigatedToFragment(..) |
         M::TraverseHistory(_) |
         M::PushHistoryState(..) |
@@ -971,7 +995,10 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
 /// site of the workers' origin and the pages that connected to it.
 pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
     if worker_may_send(&message.2) {
-        return rule(record, message);
+        // A shared worker goes on to speak for the page that made it after that page has gone.
+        // It is refused, and that is not the manager's fault (check 50).
+        let breaks_a_rule = !record.has_gone(message.1);
+        return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(
         CHANNEL,
@@ -1001,8 +1028,38 @@ fn stamp_bodies(
     }
 }
 
+/// Whether `message` would make a new page for one that the constellation is closing. A new page
+/// takes back that the process was told to end (check 50), so a process whose pages are all
+/// closing could keep itself. An honest page may do this while it unloads: the message is dropped
+/// and is no refusal.
+fn makes_a_page_for_a_closing_one(record: &ProcessRecord, message: &Message) -> bool {
+    use ScriptToConstellationMessage as M;
+    match &message.2 {
+        M::ScriptNewIFrame(load) | M::ScriptLoadedURLInIFrame(load) => {
+            record.is_closing_pipeline(load.info.parent_pipeline_id)
+        },
+        M::CreateAuxiliaryWebView(request) => {
+            record.is_closing_pipeline(request.opener_pipeline_id)
+        },
+        M::LoadUrl(..) => record.is_closing_pipeline(message.1),
+        // It names no page: the sender could be any number that the process made.
+        M::TraverseHistory(_) => record.told_to_end().is_some(),
+        _ => false,
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
+pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
+    rule_as(record, message, true)
+}
+
+/// [`rule`], saying whether a refusal counts towards the end of the process
+/// ([`ProcessRecord::refuse_as`]).
+fn rule_as(
+    record: &std::sync::Arc<ProcessRecord>,
+    mut message: Message,
+    breaks_a_rule: bool,
+) -> Option<Message> {
     use ScriptToConstellationMessage as M;
     match check(record, &message) {
         Ok(()) if too_late(record, &message) => {
@@ -1010,12 +1067,22 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             None
         },
         Ok(()) => {
+            if makes_a_page_for_a_closing_one(record, &message) {
+                answer_refusal(message.2);
+                return None;
+            }
             the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
                 &message
             {
                 record.note_history_address(*pipeline, url);
+            }
+            // A question is answered once.
+            if let M::ScriptLoadedURLInIFrame(load) = &message.2 &&
+                let Some(request) = load.info.frame_request
+            {
+                record.use_up_frame_load(load.info.browsing_context_id, request);
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).
@@ -1030,7 +1097,7 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
                     ) {
                         Ok(reply) => M::CreateCanvasPaintThread(size, reply),
                         Err(refused) => {
-                            record.refuse(CHANNEL, refused.message, refused.reason);
+                            record.turn_away(CHANNEL, &refused);
                             return None;
                         },
                     }
@@ -1040,7 +1107,12 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             Some((webview, pipeline, content))
         },
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.refuse_as(
+                CHANNEL,
+                refused.message,
+                refused.reason,
+                breaks_a_rule && refused.counts,
+            );
             answer_refusal(message.2);
             None
         },

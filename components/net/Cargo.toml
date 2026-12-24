@@ -103,6 +103,9 @@ walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 # Rule XP14 of docs/design/proxy.md: the roots that the system holds.
 [target.'cfg(windows)'.dependencies]
 schannel = { workspace = true }
@@ -135,6 +138,11 @@ workspace = true
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+# Its own program: it starts a resource thread of its own.
+[[test]]
+name = "cancelled_fetch"
+path = "tests/cancelled_fetch.rs"
 
 # Its own program: it changes the proxy preferences of the whole process again and again.
 [[test]]

@@ -255,7 +255,7 @@ impl LoadData {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigation-supporting-concepts:navigationhistorybehavior>
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub enum NavigationHistoryBehavior {
     /// The default value, which will be converted very early in the navigate algorithm into "push"
     /// or "replace". Usually it becomes "push", but under certain circumstances it becomes
@@ -552,6 +552,11 @@ pub struct IFrameLoadInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub name: Option<String>,
+    /// Set when this load is the answer to a `NavigateIframe` of the constellation for a
+    /// navigation that the frame asked for from another event loop: the number that came with
+    /// it. The constellation then loads what the frame asked for, and nothing that this message
+    /// says about the load.
+    pub frame_request: Option<u64>,
 }
 
 /// Specifies the information required to load a URL in an iframe.
@@ -592,6 +597,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// Whether the chain of those who started the worker ends at a window. If it does not (a
+    /// worker of a shared worker), the worker can outlive the page of `pipeline_id`.
+    pub owned_by_a_page: bool,
     /// The address of the tab's page that the worker was started for, for the requests of the
     /// worker (`RequestClient::top_level_url`).
     pub top_level_url: Option<ServoUrl>,
@@ -829,6 +837,9 @@ pub enum ScriptToConstellationMessage {
     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
     /// Abort loading after sending a LoadUrl message.
     AbortLoadUrl,
+    /// The answer to `ScriptThreadMessage::Stop`: every navigation that the page asked for
+    /// before it was stopped has been sent.
+    Stopped,
     /// Post a message to the currently active window of a given browsing context.
     PostMessage {
         /// The target of the posted message.
@@ -874,8 +885,9 @@ pub enum ScriptToConstellationMessage {
     /// Discard the document.
     DiscardDocument,
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
-    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
-    /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
+    /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of
+    /// the sender, if that page is still away, so that it is loaded again when it is shown, with
+    /// the frames of other sites in it.
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,

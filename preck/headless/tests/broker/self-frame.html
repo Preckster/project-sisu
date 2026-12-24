@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that navigates itself</title>
+<!-- The innermost frame of `self-navigation.html` (issue #843). It does what the page tells it,
+     itself: the load is one that this frame asks for. The test server writes into the script how
+     this document was asked for. -->
+<a id="link" href="?p=link">link</a>
+<form id="get" action="self-frame.html"><input name="p" value="form"></form>
+<form id="post" method="post" action="self-frame.html?p=post"><input name="q" value="sent"></form>
+<script>
+  const p = new URLSearchParams(location.search).get("p");
+  const say = kind =>
+    top.postMessage({ kind, p, how: "{{METHOD}} {{BODY}}", length: history.length }, "*");
+  const otherName = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  const acts = {
+    reload: () => location.reload(),
+    link: () => document.getElementById("link").click(),
+    get: () => document.getElementById("get").submit(),
+    post: () => document.getElementById("post").submit(),
+    location: () => { location.href = "?p=loc"; },
+    away: () => {
+      location.href = "http://" + otherName + ":" + location.port + "/self-frame.html?p=away";
+    },
+    // Two loads, the second before the first one's page has arrived.
+    twice: () => {
+      location.href = "?p=one&delay=1000";
+      setTimeout(() => { location.href = "?p=two"; }, 100);
+    },
+    // One load that the server takes a second to answer.
+    left: () => { location.href = "?p=one&delay=1000"; },
+    ping: () => say("here"),
+  };
+  addEventListener("message", event => acts[event.data.act]());
+  addEventListener("load", () => say("loaded"));
+</script>

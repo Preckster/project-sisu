@@ -24,7 +24,7 @@ use net::test::parse_hostsfile;
 use net::test_util::{Server, make_body, make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
-use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
+use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply, RelativePos};
 use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
 use net_traits::{
     BlobTokenRefreshRequest, CookieSource, CoreResourceThread, FetchChannels, FetchResponseMsg,
@@ -524,6 +524,53 @@ fn test_calls_to_a_network_thread_that_leaves_return_nothing() {
     }
 }
 
+/// The calls that a worker's script waits for on a blob give an error when the network thread
+/// has left, or leaves before it reads the question (#1141).
+#[test]
+fn test_blob_calls_to_a_network_thread_that_leaves_fail() {
+    let origin = example_url().origin();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let profiler = || ProfilerChan(Some(time_sender.clone()));
+    let slice = |threads: &ResourceThreads, id| {
+        threads.add_sliced_blob_url_entry(id, RelativePos::full_range(), origin.clone(), profiler())
+    };
+
+    // What the calls give while the thread is there.
+    let (public, private, _directory) = network_threads();
+    let id = promote_blob(&private);
+    let threads = ResourceThreads::new(private.clone());
+    assert!(threads.activate_blob_url(id, origin.clone(), profiler()));
+    assert_eq!(
+        threads.read_blob_file(id, origin.clone(), profiler()),
+        Ok(b"x".to_vec())
+    );
+    assert!(slice(&threads, id).is_some());
+    threads.revoke_blob_url(id, origin.clone(), profiler());
+
+    let calls: [&dyn Fn(&ResourceThreads); 4] = [
+        &|threads| assert!(!threads.activate_blob_url(id, origin.clone(), profiler())),
+        &|threads| {
+            let bytes = threads.read_blob_file(id, origin.clone(), profiler());
+            assert_eq!(bytes, Err(()));
+        },
+        &|threads| assert_eq!(slice(threads, id), None),
+        &|threads| threads.revoke_blob_url(id, origin.clone(), profiler()),
+    ];
+    exit(&public);
+    retire(&private);
+    for call in calls {
+        // Asked while it leaves: the question waits behind the order to leave, or comes after.
+        let (public, private, _directory) = network_threads();
+        private.send(CoreResourceMsg::EndPrivateSession).unwrap();
+        private.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+        call(&ResourceThreads::new(private.clone()));
+        // Asked after it has left.
+        retire(&private);
+        call(&ResourceThreads::new(private));
+        exit(&public);
+    }
+}
+
 /// A request to a network thread that has left fails, and the requests to other threads go on.
 #[test]
 fn test_request_to_a_network_thread_that_has_left() {
@@ -533,6 +580,58 @@ fn test_request_to_a_network_thread_that_has_left() {
     assert!(!answered(&private, &url));
     assert!(answered(&public, &url));
     exit(&public);
+}
+
+/// What a page that is gone still asks for is cancelled at once, such as the next source of a
+/// web font after the first one was cancelled with the page (#743).
+#[test]
+fn test_a_web_font_asked_for_after_its_page_is_gone_is_cancelled() {
+    // Takes connections into its backlog and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    thread
+        .send(CoreResourceMsg::ForgetPreloadsOfPage(TEST_PIPELINE_ID))
+        .unwrap();
+
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        Referrer::NoReferrer,
+    )
+    .destination(Destination::Font)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let callback = GenericCallback::new(move |message| {
+        if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = message {
+            let _ = sender.send(result);
+        }
+    })
+    .unwrap();
+    thread
+        .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
+        .unwrap();
+
+    let result = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the request was not cancelled");
+    assert!(result.is_err(), "{result:?}");
 }
 
 /// A server for one request: it takes the request, sends `answer` and then says nothing more.
