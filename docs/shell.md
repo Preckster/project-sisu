@@ -334,6 +334,24 @@ First figures, from a release build on a GitHub Linux runner (4 cores, no graphi
 
 What cost most was the window's own drawing with `tiny-skia`, at every size; it grew with the number of pixels. The copy was small.
 
+The same on a GitHub Windows runner (4 cores, no graphics card: Microsoft Basic Render Driver; screen 64 Hz). Wheel steps glided already, the window was still drawn by the processor, before `wgpu`, and the wheel steps at the end of the page were still timed ([run](https://github.com/preck-dev/project-sisu/actions/runs/51641157009)).
+
+| Windows, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| pictures shown a second | 28.3 | 23.6 | 7.1 |
+| between two pictures | 24.3 / 55.2 | 41.7 / 65.1 | 141.3 / 239.7 |
+| input to picture | 33.1 / 71.1 | 77.6 / 147.7 | 284.9 / 419.6 |
+| engine's drawing (median) | 0.8 | 0.8 | 1.7 |
+| copy (median) | 7.4 | 11.0 | 35.1 |
+| window's drawing (median) | 11.5 | 27.8 | 106.6 |
+
+| Windows, pictures a second / input to picture (median) | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| opening and closing a tab | 48.9 / 41.4 | 30.1 / 67.5 | 9.6 / 229.5 |
+| opening and closing the menu | 64.0 / 12.4 | 37.7 / 45.5 | 10.3 / 190.1 |
+
+Here too the window's own drawing cost most at every size. The copy came second and was not small: 35 ms at 3840x2160.
+
 With `wgpu`, "the window's drawing" is the time until the picture is handed over: it can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step of the wheel that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers.
 
 ### The content blocker (issue #248)

@@ -141,7 +141,10 @@ impl Script {
                 }
                 self.tick(now, loaded, record)
             },
-            Stage::Scrolling { since, down: before } => {
+            Stage::Scrolling {
+                since,
+                down: before,
+            } => {
                 let gone = now.saturating_sub(since);
                 if gone >= SCROLL {
                     record.turn(now);
