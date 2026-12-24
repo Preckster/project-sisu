@@ -58,12 +58,10 @@ const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/w
 pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
 /// The same video, which the HTTP cache may keep.
 pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
-/// The page of the check that a clip plays (issue #460), and the clip: two seconds of green. It is
-/// the web platform tests' `media/2x2-green.webm` 21 times in a row
-/// (`ffmpeg -stream_loop 20 -i 2x2-green.webm -c copy`), because the player does not always report
-/// the end of a clip as short as that one (0.1 s).
+/// The page of the check that a clip plays (issue #460), and the clip: green, one of the web
+/// platform tests' files.
 const VIDEO_PLAYS_PAGE: &str = include_str!("../tests/broker/video-plays.html");
-const VIDEO_PLAYS_CLIP: &[u8] = include_bytes!("../tests/broker/video-plays.webm");
+const VIDEO_PLAYS_CLIP: &[u8] = include_bytes!("../../../tests/wpt/tests/media/2x2-green.webm");
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
