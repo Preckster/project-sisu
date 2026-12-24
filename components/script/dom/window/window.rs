@@ -2513,21 +2513,17 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         let document = self.Document();
 
         // https://html.spec.whatwg.org/multipage/#document-tree-child-navigable-target-name-property-set
-        // The child navigables whose target name is `name`, in tree order.
-        let frames: Vec<_> = document
+        // Step 2. The first child navigable whose target name is `name`, in tree order. The standard's set of
+        // supported names leaves out a frame of another origin; Chrome, Firefox and Safari all give it (WPT
+        // frameElement.sub.html), and sites expect that, so its origin is not asked.
+        let frame = document
             .iframes()
             .iter()
             .filter_map(|iframe| iframe.GetContentWindow())
-            .filter(|window| window.get_name() == name)
-            .collect();
-
-        // The first of them alone decides whether the frames make the name a supported one: it must be of
-        // this window's origin. A document of another origin in another script thread is not found at all.
-        let frame_name_is_supported = frames.first().is_some_and(|window| {
-            window
-                .document()
-                .is_some_and(|child| child.origin().same_origin(&document.origin()))
-        });
+            .find(|window| window.get_name() == name);
+        if let Some(frame) = frame {
+            return Some(NamedPropertyValue::WindowProxy(frame));
+        }
 
         let name = Atom::from(name);
 
@@ -2545,16 +2541,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .filter(|elem| is_named_element_with_id_attribute(elem));
 
         let mut elements = name_iter.chain(id_iter);
-        let first_element = elements.next();
-
-        // Step 2. A name that is supported at all gives the frame, whatever the origin of its document.
-        if let Some(frame) = frames.first() &&
-            (frame_name_is_supported || first_element.is_some())
-        {
-            return Some(NamedPropertyValue::WindowProxy(frame.clone()));
-        }
-
-        let first = first_element?;
+        let first = elements.next()?;
 
         // The same element can be in both lists, by its `name` and by its `id`.
         if elements.all(|other| other == first) {
