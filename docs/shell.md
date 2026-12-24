@@ -316,6 +316,24 @@ Send the lines from `=== smoothness report` to `=== to here ===`: they hold the 
 
 What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
 
+First figures, from a release build on a GitHub Linux runner (4 cores, no graphics card: the processor draws both the page and the window). They were measured before wheel steps glided (issue #1222). Times are in milliseconds, median / slowest 1%.
+
+| Linux, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| pictures shown a second | 43.4 | 24.9 | 6.2 |
+| between two pictures | 21.1 / 40.6 | 39.7 / 58.1 | 151.3 / 253.0 |
+| input to picture | 33.2 / 60.2 | 75.9 / 121.1 | 308.5 / 487.8 |
+| engine's drawing (median) | 7.6 | 10.4 | 39.1 |
+| copy (median) | 0.7 | 2.2 | 4.0 |
+| window's drawing (median) | 11.1 | 27.1 | 105.4 |
+
+| Linux, pictures a second / input to picture (median) | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| opening and closing a tab | 55.2 / 30.8 | 30.8 / 61.9 | 7.9 / 248.6 |
+| opening and closing the menu | 61.5 / 11.4 | 41.4 / 40.0 | 10.7 / 180.4 |
+
+What costs most is the window's own drawing, at every size; it grows with the number of pixels. The copy is small.
+
 ### The content blocker (issue #248)
 
 ```sh
