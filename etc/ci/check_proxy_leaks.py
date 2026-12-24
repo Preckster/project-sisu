@@ -608,7 +608,7 @@ def self_test() -> int:
             f"12    connect(7, {{sa_family=AF_INET6, sin6_port=htons(443), sin6_flowinfo=htonl(0), "
             f'inet_pton(AF_INET6, "{far}", &sin6_addr), sin6_scope_id=0}}, 28) = 0\n',
             f"13    sendmmsg(8, [{{msg_hdr={{msg_name=NULL, msg_iov=[{{iov_base=\"{query('one.invalid')}\", "
-            f"iov_len=30}}]}}}}, {{msg_hdr={{msg_iov=[{{iov_base=\"{query('two.invalid.lan')}\"}}]}}}}], 2, 0) = 2\n",
+            f"iov_len=30}}]}}}}, {{msg_hdr={{msg_iov=[{{iov_base=\"{query('two.invalid.search')}\"}}]}}}}], 2, 0) = 2\n",
             f'14    sendto(9, "{query("frame.onion")}", 29, 0, {internet("192.0.2.53", 53)}, 16) = 29\n',
             f"15    connect(3, {local('/var/run/nscd/socket')}, 110) = -1 ENOENT (No such file or directory)\n",
             f"16    connect(3, {local('/run/systemd/resolve/io.systemd.Resolve')}, 42) = 0\n",
@@ -617,7 +617,7 @@ def self_test() -> int:
     )
     expected = Trace(
         {("127.0.0.1", 4000), ("192.0.2.7", 80), ("2001:db8::1", 443), ("192.0.2.53", 53)},
-        {"one.invalid", "two.invalid.lan", "frame.onion"},
+        {"one.invalid", "two.invalid.search", "frame.onion"},
         {"/run/systemd/resolve/io.systemd.Resolve"},
     )
     rows = [Row("one.invalid"), Row("two.invalid"), Row("four.invalid"), Row("frame.onion", looked_up=False)]
