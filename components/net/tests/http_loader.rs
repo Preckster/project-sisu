@@ -768,11 +768,12 @@ fn a_kept_body_goes_along_in_a_message_and_needs_no_writer() {
     sender.send(body).unwrap();
     let body = receiver.recv().unwrap();
 
-    let handler = move |request: HyperRequest<Incoming>,
-                        response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-        assert_eq!(request.size_hint().exact(), Some(5));
-        *response.body_mut() = make_body(b"Yay!".to_vec());
-    };
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            assert_eq!(request.size_hint().exact(), Some(5));
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
     let (server, url) = make_server(handler);
 
     let mut request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)

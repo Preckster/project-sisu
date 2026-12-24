@@ -477,8 +477,7 @@ fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
         record.hold_url(&own);
         record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
         record.close();
-        let (stream, _unread) =
-            ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+        let (stream, _unread) = ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
         let body = RequestBody::new(stream, BodySource::Object, Some(1));
         if kept {
             body.keep(b"x");
@@ -495,7 +494,11 @@ fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
             &record,
             CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
         );
-        assert_eq!(ruled.is_some(), passed, "keepalive {keep_alive}, kept {kept}");
+        assert_eq!(
+            ruled.is_some(),
+            passed,
+            "keepalive {keep_alive}, kept {kept}"
+        );
         if let Some(CoreResourceMsg::Fetch(builder, _)) = ruled {
             let body = builder.body.expect("the body is still there");
             assert!(body.clone_stream().lock().is_none(), "the stream is closed");
