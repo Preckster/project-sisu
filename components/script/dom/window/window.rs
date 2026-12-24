@@ -4306,9 +4306,11 @@ impl Window {
             .iter()
             .map(|svg| svg.upcast::<Node>().to_opaque())
             .collect();
-        let outdated_svgs = self
-            .Document()
-            .take_outdated_inline_svg_pictures(cx.no_gc(), &restyled);
+        let document = self.Document();
+        let outdated_svgs =
+            document
+                .inline_svg_pictures()
+                .find_outdated(cx.no_gc(), &document, &restyled);
         for svg in outdated_svgs {
             update(cx, &svg);
         }
