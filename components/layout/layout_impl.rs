@@ -24,12 +24,12 @@ use fonts_traits::{StylesheetWebFontLoadFinishedCallback, WebFontSetDifference};
 use icu_locale_core::subtags::Language;
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes, Layout,
-    LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
-    OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
-    ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
-    ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
-    node_id_from_scroll_id, with_layout_state,
+    ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes,
+    LCPCandidate, Layout, LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode,
+    NodeRenderingType, OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun,
+    ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult,
+    ReflowStatistics, ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity,
+    TrustedNodeAddress, node_id_from_scroll_id, with_layout_state,
 };
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
@@ -249,6 +249,10 @@ pub struct LayoutThread {
     /// Paint receives only their [`servo_base::id::ContainerTimingID`]s, via the display
     /// list, and hands them back once it knows the frame's real paint time.
     pending_container_timing_records: RefCell<Vec<ContainerTimingRecord>>,
+
+    /// The new Largest Contentful Paint candidate of the display list that was just built. It
+    /// goes to script once, with the result of that reflow.
+    pending_lcp_candidate: RefCell<Option<LCPCandidate>>,
 
     /// Whether accessibility is active for this Layout.
     accessibility_active: Cell<bool>,
@@ -872,6 +876,14 @@ impl Layout for LayoutThread {
     }
 
     fn handle_accessibility_action(&self, action_request: ActionRequest) {
+        // There is no tree while accessibility is off, as it is in a page that has been left.
+        if !self.accessibility_active() {
+            warn!(
+                "Ignoring accessibility action {:?} for a tree that is gone: {:?}",
+                action_request.action, action_request.target_tree
+            );
+            return;
+        }
         self.pending_accessibility_actions
             .borrow_mut()
             .push(action_request);
@@ -957,6 +969,7 @@ impl LayoutThread {
             top_layer: Default::default(),
             paint_timing_handler: Default::default(),
             pending_container_timing_records: Default::default(),
+            pending_lcp_candidate: Default::default(),
             user_stylesheets: config.user_stylesheets,
             accessibility_active: Cell::new(false),
             accessibility_tree: Default::default(),
@@ -1208,13 +1221,6 @@ impl LayoutThread {
             let pending_svg_elements_for_serialization =
                 std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
 
-            let lcp_candidate = self
-                .paint_timing_handler
-                .borrow()
-                .as_ref()
-                .map(|handler| handler.largest_contentful_paint_candidate())
-                .unwrap_or_default();
-
             let scroll_box_nodes = reflow_phases_run
                 .contains(ReflowPhasesRun::BuiltDisplayList)
                 .then(|| self.scroll_box_nodes());
@@ -1227,7 +1233,7 @@ impl LayoutThread {
                 pending_svg_elements_for_serialization,
                 iframe_sizes: Some(iframe_sizes),
                 changed_web_fonts,
-                lcp_candidate,
+                lcp_candidate: self.pending_lcp_candidate.take(),
                 container_timing_records: std::mem::take(
                     &mut *self.pending_container_timing_records.borrow_mut(),
                 ),
@@ -1765,6 +1771,7 @@ impl LayoutThread {
         } else {
             stacking_context_tree.paint_info.lcp_candidate = None;
         }
+        *self.pending_lcp_candidate.borrow_mut() = lcp_candidate;
 
         // Paint only needs the IDs in order to attach a paint time to them; the records
         // themselves go to script on the `ReflowResult`.
