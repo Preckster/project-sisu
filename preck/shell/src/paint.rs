@@ -105,6 +105,17 @@ impl Paint {
         }
     }
 
+    /// The room inside a button that is a whole row of words, such as the switch of the site
+    /// panel. In high contrast every button has a line round it, which the words must not
+    /// touch; elsewhere the row has no face at rest and its words stand in line with the rest.
+    pub fn row_button_padding(self) -> f32 {
+        if self.colours.high_contrast() {
+            look::GAP
+        } else {
+            0.0
+        }
+    }
+
     /// Whether a window with no title bar draws a border of its own: only in high contrast,
     /// where nothing else marks its edge.
     pub fn has_window_edge(self) -> bool {
@@ -803,6 +814,12 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn the_words_of_a_row_that_is_a_button_keep_off_its_line_in_high_contrast() {
+        assert_eq!(paint(Variant::Light).row_button_padding(), 0.0);
+        assert_eq!(paint(Variant::HighContrast).row_button_padding(), look::GAP);
     }
 
     #[test]

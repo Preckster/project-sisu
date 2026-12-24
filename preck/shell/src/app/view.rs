@@ -490,10 +490,19 @@ impl App {
                     .on_press(Message::ClosePanel),
             );
             page = page.push(page_area::hung(
-                container(site_view::panel(paint, open, focus, Message::PanelPressed))
-                    .padding(look::GAP)
-                    .align_left(Fill)
-                    .align_top(Fill),
+                container(site_view::panel(
+                    paint,
+                    open,
+                    scale,
+                    focus,
+                    Message::PanelPressed,
+                ))
+                .padding(iced::Padding {
+                    left: page_area::under_the_button(self.window_width, look::SITE_PANEL_WIDTH),
+                    ..iced::Padding::new(look::GAP)
+                })
+                .align_left(Fill)
+                .align_top(Fill),
                 inset,
             ));
         }
@@ -504,11 +513,15 @@ impl App {
                 container(question_view::card(
                     paint,
                     question,
+                    scale,
                     focus,
                     Message::QuestionAnswer,
                     crate::toolbar::rows_are_stacked(self.window_width),
                 ))
-                .padding(look::GAP)
+                .padding(iced::Padding {
+                    left: page_area::under_the_button(self.window_width, look::QUESTION_WIDTH),
+                    ..iced::Padding::new(look::GAP)
+                })
                 .align_left(Fill)
                 .align_top(Fill),
                 inset,
