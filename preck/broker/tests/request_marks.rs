@@ -323,7 +323,9 @@ fn check_43_a_method_that_no_script_may_write_is_refused() {
         for (name, message) in every_way(&with_method(method)) {
             let reason = passed(&record, message).expect_err(name);
             assert!(
-                reason.contains(&format!("with the method {method}, which no script may use")),
+                reason.contains(&format!(
+                    "with the method {method}, which no script may use"
+                )),
                 "{name}, {method}: {reason}"
             );
         }
@@ -340,7 +342,10 @@ fn check_43_a_method_that_no_script_may_write_is_refused() {
         for (name, message) in every_way(&with_values(header, values)) {
             let reason = passed(&record, message).expect_err(name);
             assert!(
-                reason.contains(&format!("the header {} and a method", header.to_lowercase())),
+                reason.contains(&format!(
+                    "the header {} and a method",
+                    header.to_lowercase()
+                )),
                 "{name}, {header}: {values:?}: {reason}"
             );
         }
