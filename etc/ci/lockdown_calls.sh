@@ -49,10 +49,21 @@ else
 fi
 ./mach build --locked -p preck-headless
 
+# ours PATTERN: the processes that match and run a program of this checkout. Other checkouts of
+# the same machine have processes of the same names, which are not ours to count or to end.
+ours() {
+    local pid
+    for pid in $(pgrep -f -- "$1" || true); do
+        if [[ $(readlink "/proc/${pid}/exe" 2> /dev/null) == "$(pwd -P)"/target/* ]]; then
+            echo "${pid}"
+        fi
+    done
+}
+
 # The peaks of the content processes, five times a second.
 (
     while true; do
-        for pid in $(pgrep -f -- '[-]-content-process' || true); do
+        for pid in $(ours '[-]-content-process'); do
             awk '/^(VmPeak|VmHWM):/ { print $1, $2 } /^Threads:/ { print $1, $2 }' \
                 "/proc/${pid}/status" 2> /dev/null || true
         done
@@ -105,7 +116,9 @@ for directory in "${directories[@]}"; do
         ./mach test-wpt --processes 4 --bin target/debug/servoshell --binary target/debug/servoshell \
         --binary-arg=--multiprocess --binary-arg=--sandbox --log-raw "${work}/${name}.raw" \
         "tests/wpt/tests/${directory}" > "${work}/${name}.out" 2>&1 || status=$?
-    pkill -KILL -f -- 'target/debug/servoshell' || true
+    for pid in $(ours 'target/debug/servoshell'); do
+        kill -KILL "${pid}" 2> /dev/null || true
+    done
     touch "${work}/${name}.raw"
     grep -ahE 'preck-lockdown(-log)?: ' "${work}/${name}.raw" > "${work}/${name}.wpt-log" || true
     echo "- ${directory}: exit status ${status} after $(($(date +%s) - began)) s," \
