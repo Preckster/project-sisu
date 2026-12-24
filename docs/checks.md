@@ -47,6 +47,7 @@ Do not rename a job without changing the branch protection with it.
 The parts have names of their own (`Linux part (unit tests)` and so on) that are not required: the job that waits for them is.
 
 None of the six has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The six therefore run on every pull request, whatever it changes, a change to documents included. For a pull request that changes only documents, the three that build say so and pass without building ([Documents only](#documents-only)).
+A draft runs only part of the two builds, under other names ([Drafts](#drafts)).
 
 A seventh workflow, `.github/workflows/release-build.yml`, is **not** one of the six and is not a required check: it does not run for pull requests or pushes, only when a release is published (or by hand), and it attaches a Windows zip of the browser window to that release ([Releases](#releases)).
 An eighth, `.github/workflows/codeql.yml`, is not a required check either: it scans the code once a week ([Code scanning](#code-scanning)).
@@ -272,6 +273,26 @@ In every other case everything is built, as before: a push to `dev` or `main`, a
 **What a skip looks like.** On Linux and Windows the parts show as skipped; in `Clippy` the steps that lint do. The check that the rulesets require still runs, passes, and says "Nothing was built" and why, in a notice and in its summary. On Linux and Windows it passes in that case only if the first job succeeded and said `build=false` and the parts were skipped. **A first job (in `Clippy`: the step that decides) that fails or is cancelled makes the check fail or be cancelled**, neither of which passes, and no build starts. A check that GitHub skips counts as passed by a ruleset, which is why the required check is never skipped while its run goes on.
 
 **The documents that are read.** The tests compare some documents with the code, for example the table of [`design/ux/commands.md`](design/ux/commands.md). The step `python3 etc/ci/builds_needed.py check` of `Style` reads the code (all of it outside `docs/`, and the programs in `docs/` that this code names) and fails when it names a document that would be skipped. Add the document to `READ_BY_TESTS`; if the code only names it, in a message for instance, add the file and the name to `ONLY_NAMED`. The check reads names written in the code. It does not see a name inside a longer string with spaces in Rust or Python (`"cat docs/design/proxy.md"`), a program that lists a folder of `docs/` and reads what it finds, or one that puts a name together from pieces: add the documents of such a program to `READ_BY_TESTS` by hand. **Run it yourself**, from the root of any checkout: `python3 etc/ci/builds_needed.py check`.
+
+### Drafts
+
+**Why (issue #1120).** A draft needs to know whether it compiles and whether its tests pass, and not yet everything on both systems. On 24 December 2026 at 09:57, 38 of the 66 Linux and Windows builds that ran or waited were for drafts, and finished pull requests waited behind them.
+
+**What a draft runs.** For a draft pull request into `dev`:
+
+- `Style`, `Dependencies`, `Sign-off` and `Clippy`, whole;
+- on Linux the parts `build` (the build, the smoke tests and the window) and `unit`; the parts `engines`, `pages` and `boa` and the comparison of the two builds' pictures are left out;
+- on Windows the part `unit`, and only if the change concerns Windows. With it goes `window` for a change in `preck/shell` or `preck/uia-check`, and `build` for one in another crate under `preck/`, because the unit tests of our own crates are steps of those parts. If nothing concerns Windows, no Windows part runs.
+
+A change **concerns Windows** when a changed file is `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` of the root, `build-linux.yml` or `build-windows.yml`, a `.ps1` file, or has `windows` in its path; when it is Rust that chooses code by the system (`cfg(windows)`, `cfg(unix)`, `target_os = "windows"` or `"linux"`, `target_family`, `windows_sys`, `winapi`), before or after the change; or when its crate is built differently by system (its `Cargo.toml` has a `[target.…]` section for one, or its `build.rs` chooses code by the system). It is a guess from the text: what it misses is found when the pull request is marked ready.
+
+The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts, the matrix of the job `parts`.
+
+**The required checks do not pass from a short run.** In a short run the last job of each build workflow is called `Linux build and test (draft)` or `Windows build and test (draft)`. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
+
+**The whole.** Marking the pull request ready runs everything on the same head (`ready_for_review`). A draft gets the whole with the label `full-checks`: adding it starts the builds again (`labeled`), and every later push runs the whole while the label is there. From a command line: `gh api repos/preck-dev/project-sisu/issues/<number>/labels -f 'labels[]=full-checks'`. GitHub cannot start a workflow for one label only, so adding any other label to a pull request starts its two build workflows again too (and cancels the runs in progress). Taking the label off starts nothing.
+
+Pushes to `dev` and `main` and pull requests into `main` run everything.
 
 ### The parts of the two build jobs
 
@@ -1063,7 +1084,7 @@ a count above zero fails the test.
 
 ## What runs on every pull request, and what does not
 
-**On every pull request** that changes more than documents ([Documents only](#documents-only)) (and every push to `dev` or `main`), in the six checks above:
+**On every pull request** that changes more than documents ([Documents only](#documents-only)) and is not a draft ([Drafts](#drafts)) (and every push to `dev` or `main`), in the six checks above:
 
 | What | Where | Why it is on every pull request |
 | --- | --- | --- |
@@ -1142,7 +1163,7 @@ They are the rules of the six checks' workflows.
 Two workflows have other triggers and a wider permission, and give their own rules: `release-build.yml` (issue #234, [Releases](#releases)) and `codeql.yml` (issue #681, [Code scanning](#code-scanning)).
 Neither uses a third-party action.
 
-- **Triggers.** `pull_request` with `branches: [main, dev]`, and `push` with `branches: [main, dev]`. Nothing else: no `pull_request_target`, `workflow_run`, `issue_comment`, schedule or manual trigger. A pull request that targets another branch starts nothing, and neither does a push to another branch.
+- **Triggers.** `pull_request` with `branches: [main, dev]` (the two build workflows also name the types `opened`, `synchronize`, `reopened`, `ready_for_review` and `labeled`, [Drafts](#drafts)), and `push` with `branches: [main, dev]`. Nothing else: no `pull_request_target`, `workflow_run`, `issue_comment`, schedule or manual trigger. A pull request that targets another branch starts nothing, and neither does a push to another branch.
 - **Permissions.** `permissions: contents: read` at the top of each file. The one thing wider in these workflows is `actions: write` for the two jobs that delete older build caches after a push to `dev` ([The build cache](#the-build-cache)); `job.yml`, which is no check, also gives its job `Plan` `actions: read` ([Jobs by hand](#jobs-by-hand)). The repository's default token is read-only as well (`gh api repos/preck-dev/project-sisu/actions/permissions/workflow` says `"default_workflow_permissions":"read"`).
 - **No secrets.** The workflows use none, and the repository has none. `actions/checkout` is told not to keep the token (`persist-credentials: false`).
 - **One cache, and artefacts.** The two build workflows keep their compiled crates between runs ([The build cache](#the-build-cache));
