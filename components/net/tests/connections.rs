@@ -519,6 +519,7 @@ fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
     )
     .method(http::Method::PUT)
     .mode(RequestMode::CorsMode)
+    .use_cors_preflight(true)
     .origin(mock_origin())
     .policy_container(Default::default())
     .build();
