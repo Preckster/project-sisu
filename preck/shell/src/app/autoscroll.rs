@@ -77,12 +77,13 @@ impl App {
         let links = engine.take_middle_links();
         let scale = self.pixel_scale();
         if unused && let Some((x, y)) = self.middle.model.waiting_at() {
-            let axes = engine
-                .start_autoscroll(x * scale, y * scale)
-                .map(|(sideways, up_and_down)| Axes {
-                    sideways,
-                    up_and_down,
-                });
+            let axes =
+                engine
+                    .start_autoscroll(x * scale, y * scale)
+                    .map(|(sideways, up_and_down)| Axes {
+                        sideways,
+                        up_and_down,
+                    });
             self.middle.model.start(axes);
             if let Some((_, axes)) = self.middle.model.sign() {
                 let (side, pixels) = sign_picture(scale, axes);
@@ -157,8 +158,7 @@ impl App {
     fn autoscroll_place(&self) -> Option<(TabId, u64)> {
         let tab = self.tabs.active();
         let engine = self.engine.as_ref()?;
-        (tab.content == Content::Web && self.ours().is_none())
-            .then(|| (tab.id, engine.document()))
+        (tab.content == Content::Web && self.ours().is_none()).then(|| (tab.id, engine.document()))
     }
 
     fn send_autoscroll_speed(&self) {

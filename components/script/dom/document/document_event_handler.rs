@@ -3541,11 +3541,10 @@ impl DocumentEventHandler {
         let Some(url) = Self::link_url_at(cx, node) else {
             return;
         };
-        self.window
-            .send_to_embedder(EmbedderMsg::MiddleClickedLink(
-                self.window.webview_id(),
-                url.clone().into_url(),
-            ));
+        self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
+            self.window.webview_id(),
+            url.clone().into_url(),
+        ));
         self.open_url_in_new_webview(cx, url);
     }
 

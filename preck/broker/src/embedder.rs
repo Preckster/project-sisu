@@ -498,8 +498,19 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
         EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::UnusedMiddlePress(webview) |
         EmbedderMsg::NotifyFullscreenStateChanged(webview, true) => {
             return window_shows_it(record, name, *webview);
+        },
+        // The window opens a tab for this one, so it takes an act of the person, as new as a
+        // write to the clipboard needs. Without one it is dropped like a late message: an honest
+        // page that was busy for longer says it late too.
+        EmbedderMsg::MiddleClickedLink(webview, _) => {
+            if window_shows_it(record, name, *webview)? == Timing::TooLate ||
+                !record.user_acted_on_webview(*webview, WRITE_WINDOW)
+            {
+                return Ok(Timing::TooLate);
+            }
         },
         EmbedderMsg::NotifyFullscreenStateChanged(webview, false) => {
             return window_shows_it_or_did(record, name, *webview);

@@ -29,7 +29,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 
 | Message | Asked before | Asks now | In the 10 seconds |
 | --- | --- | --- | --- |
-| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect` | a page of the tab (26) | the tab shows a page of the process | dropped |
+| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect`, `UnusedMiddlePress`, `MiddleClickedLink` | a page of the tab (26) | the tab shows a page of the process | dropped |
 | `NotifyFullscreenStateChanged` | a page of the tab (26) | the same | into fullscreen: dropped. **Out of it: passed on.** A page leaves fullscreen while it is unloaded, and the window would stay in it |
 | `AllowProtocolHandlerRequest`, `AllowUnload` | a page of the tab (26) | the same | dropped: "deny", and "allow" the unloading |
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |

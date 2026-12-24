@@ -261,6 +261,21 @@ fn all_that_show(
             Embedder(EmbedderMsg::SetCursor(tab, Cursor::default())),
         ),
         (
+            "UnusedMiddlePress",
+            AnyPage,
+            false,
+            Embedder(EmbedderMsg::UnusedMiddlePress(tab)),
+        ),
+        (
+            "MiddleClickedLink",
+            AnyPage,
+            false,
+            Embedder(EmbedderMsg::MiddleClickedLink(
+                tab,
+                url(OWN).into_url(),
+            )),
+        ),
+        (
             "NotifyFullscreenStateChanged, into it",
             AnyPage,
             false,
@@ -532,6 +547,8 @@ fn check_44_another_page_does_not_speak_for_one_that_was_left() {
         "MoveTo",
         "ResizeTo",
         "SetCursor",
+        "UnusedMiddlePress",
+        "MiddleClickedLink",
         "NotifyFullscreenStateChanged, into it",
         "NotifyFullscreenStateChanged, out of it",
         "AllowProtocolHandlerRequest",

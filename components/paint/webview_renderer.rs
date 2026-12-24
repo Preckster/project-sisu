@@ -998,8 +998,7 @@ impl WebViewRenderer {
                     .scrollable_node_or_ancestor(hit_test_result.external_scroll_id)
             });
             if let Some((node, sideways, up_and_down)) = found {
-                self.scroll_glides
-                    .drive(pipeline_id, node, Instant::now());
+                self.scroll_glides.drive(pipeline_id, node, Instant::now());
                 return Some((sideways, up_and_down));
             }
         }
@@ -1022,32 +1021,33 @@ impl WebViewRenderer {
     pub(crate) fn advance_scroll_glides(&mut self, now: Instant) -> Vec<ScrollResult> {
         let pipelines = &mut self.pipelines;
         let mut scroll_results = Vec::new();
-        self.scroll_glides.advance(now, |pipeline_id, node, change| {
-            let Some(details) = pipelines.get_mut(&pipeline_id) else {
-                return false;
-            };
-            let Some(offset) = details.scroll_tree.scroll_offset(node).and_then(|offset| {
-                details
-                    .scroll_tree
-                    .set_scroll_offset_for_node_with_external_scroll_id(
-                        node,
-                        change.applied_to(offset),
-                        ScrollType::InputEvents,
-                    )
-            }) else {
-                return false;
-            };
-            scroll_results.push(ScrollResult {
-                hit_test_result: PaintHitTestResult {
-                    pipeline_id,
-                    point_in_viewport: Default::default(),
+        self.scroll_glides
+            .advance(now, |pipeline_id, node, change| {
+                let Some(details) = pipelines.get_mut(&pipeline_id) else {
+                    return false;
+                };
+                let Some(offset) = details.scroll_tree.scroll_offset(node).and_then(|offset| {
+                    details
+                        .scroll_tree
+                        .set_scroll_offset_for_node_with_external_scroll_id(
+                            node,
+                            change.applied_to(offset),
+                            ScrollType::InputEvents,
+                        )
+                }) else {
+                    return false;
+                };
+                scroll_results.push(ScrollResult {
+                    hit_test_result: PaintHitTestResult {
+                        pipeline_id,
+                        point_in_viewport: Default::default(),
+                        external_scroll_id: node,
+                    },
                     external_scroll_id: node,
-                },
-                external_scroll_id: node,
-                offset,
+                    offset,
+                });
+                true
             });
-            true
-        });
         for scroll_result in &scroll_results {
             self.send_scroll_positions_to_layout_for_pipeline(
                 scroll_result.hit_test_result.pipeline_id,

@@ -32,10 +32,9 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue,
-    KeyboardEvent,
-    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
-    PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest,
+    PixelFormat, PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
     SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
     WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };

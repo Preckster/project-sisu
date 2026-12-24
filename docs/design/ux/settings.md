@@ -289,7 +289,7 @@ About
 Put all settings back  [button, at the end of General]
 ```
 
-Forty-eight things have a place on the page: thirty-four settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, the palette, #550, and #852). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-seven that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
+Forty-eight things have a place on the page: thirty-four settings, five lists, and nine lines, buttons and pages (changed with the proxy, #539, the palette, #550, and #852). The button at the end of General is the last line of the tree and is not counted among them. A build shows those of the forty-eight that it can carry out ([EE10](#41-the-rules)). Two more have a place and are in no build yet. The tree names the kind of each thing; the tables of section 5 name its control.
 
 ### 3.4 Beside the other browsers
 

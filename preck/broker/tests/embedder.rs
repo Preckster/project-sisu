@@ -32,6 +32,7 @@ use preck_broker::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
     UserInput, WRITE_WINDOW, embedder,
 };
+use preck_broker::embedder::Timing;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -249,6 +250,17 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::SetCursor(webview, Cursor::default()),
         ),
         (
+            "UnusedMiddlePress",
+            EmbedderMsg::UnusedMiddlePress(webview),
+        ),
+        (
+            "MiddleClickedLink",
+            EmbedderMsg::MiddleClickedLink(
+                webview,
+                url("http://www.own.example/next.html").into_url(),
+            ),
+        ),
+        (
             "SetFavicon",
             EmbedderMsg::SetFavicon(webview, Some(image())),
         ),
@@ -431,6 +443,7 @@ const WINDOW_ONLY: &[&str] = &[
     "AllowUnload",
     "RegisterCursor",
     "SetCursor",
+    "UnusedMiddlePress",
     "SetFavicon",
     "ClearCursors",
     "GetWindowRect",
@@ -462,9 +475,10 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "StartGeolocationWatch",
     "ShowNotification",
     "AccessibilityTreeUpdate",
+    "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (31 of the 33
+/// The list is of every kind of message that the engine builds without the gamepad (33 of the 35
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -472,8 +486,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 31);
-    assert_eq!(unique.len(), 31, "{names:?}");
+    assert_eq!(names.len(), 33);
+    assert_eq!(unique.len(), 33, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -490,8 +504,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 }
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
-/// listed, the two that were checked, and the two that the list left out (the cursors), 33 in all,
-/// and 31 of them built here (the other two, the gamepad's, only with its feature).
+/// listed, the two that were checked, the two that the list left out (the cursors), and the two
+/// of the middle button, 35 in all, and 33 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -516,8 +530,8 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        33,
-        "29 listed by F3, 2 checked, 2 cursors: {row_names:?}"
+        35,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -625,6 +639,18 @@ fn check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of() 
     let last = refusals.last().expect("a refusal");
     assert_eq!(last.channel, "embedder");
     assert_eq!(last.message, "SetCursor");
+}
+
+/// A link that was clicked with the middle button opens a tab, so the message is passed on only
+/// after an act of the person (issue #1227). Without one it is dropped and not counted.
+#[test]
+fn a_middle_clicked_link_takes_an_act_of_the_person() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.

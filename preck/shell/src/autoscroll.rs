@@ -141,8 +141,8 @@ impl<Button: Copy + PartialEq, Place: PartialEq> Autoscroll<Button, Place> {
     pub fn moved(&mut self, to: (f32, f32)) {
         if let State::Pressed(press) | State::Scrolling(press, _) = &mut self.state {
             press.pointer = to;
-            let away = (to.0 - press.anchor.0).abs() > STILL ||
-                (to.1 - press.anchor.1).abs() > STILL;
+            let away =
+                (to.0 - press.anchor.0).abs() > STILL || (to.1 - press.anchor.1).abs() > STILL;
             press.dragged |= press.held && away;
         }
     }
@@ -209,9 +209,8 @@ fn sign_colour(x: f32, y: f32, axes: Axes) -> [u8; 4] {
         return [0; 4];
     }
     // An arrowhead whose tip is 13 from the middle and whose base, 10 wide, is 8 from it.
-    let arrow = |along: f32, across: f32| {
-        (8.0..=13.0).contains(&along) && across.abs() <= 13.0 - along
-    };
+    let arrow =
+        |along: f32, across: f32| (8.0..=13.0).contains(&along) && across.abs() <= 13.0 - along;
     if radius > SIGN_SIZE / 2.0 - 1.5 ||
         radius <= 2.5 ||
         axes.up_and_down && arrow(y.abs(), x) ||
@@ -230,9 +229,8 @@ pub fn sign_picture(scale: f32, axes: Axes) -> (u32, Vec<u8>) {
     let from_middle = |pixel: u32| (pixel as f32 + 0.5) / scale - SIGN_SIZE / 2.0;
     let pixels = (0..side)
         .flat_map(|row| {
-            (0..side).flat_map(move |column| {
-                sign_colour(from_middle(column), from_middle(row), axes)
-            })
+            (0..side)
+                .flat_map(move |column| sign_colour(from_middle(column), from_middle(row), axes))
         })
         .collect();
     (side, pixels)
