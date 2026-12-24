@@ -86,6 +86,21 @@ pub fn group_folded(name: &str, folded: bool) -> String {
     format!("Tab group {name} {done}.")
 }
 
+/// The menu of a tab (rule GR3): its name for a screen reader, and its entries.
+pub const TAB_MENU: &str = "Tab menu";
+pub const TAB_MENU_NEW_GROUP: &str = "Add to new group";
+pub const TAB_MENU_REMOVE: &str = "Remove from group";
+pub const TAB_MENU_CLOSE: &str = "Close tab";
+
+pub fn tab_menu_add_to(group: &str) -> String {
+    format!("Add to group \u{201c}{group}\u{201d}")
+}
+
+/// What the status says when a group was made (rule GR13).
+pub fn group_made(name: &str) -> String {
+    format!("Tab group {name} made.")
+}
+
 /// What the status says when a group cannot fold (rule GR8).
 pub const GROUP_CANNOT_FOLD: &str = "Every tab is in this group, so it cannot be folded.";
 

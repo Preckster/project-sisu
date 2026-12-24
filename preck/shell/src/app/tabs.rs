@@ -450,7 +450,7 @@ impl App {
     }
 
     /// Moves what goes with a tab that the list has moved.
-    fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
+    pub(super) fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
