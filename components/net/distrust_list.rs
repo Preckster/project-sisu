@@ -20,7 +20,6 @@ use std::ffi::{CStr, c_void};
 use std::{io, ptr, slice};
 
 use log::warn;
-
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Cryptography::{
     CALG_MD5, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, CERT_CHAIN_CONTEXT, CERT_CHAIN_DISABLE_AIA,
