@@ -2932,9 +2932,15 @@ impl ProcessRecord {
             .report()
     }
 
-    /// Say that a message was not passed on: keep it, count it, and write it to the log.
+    /// Say that a message was not passed on: keep it, count it, and write it to the log. A
+    /// message that the first process could not take for a cause of its own (no descriptor or
+    /// memory left) is kept and logged and does not count towards ending the process, which did
+    /// nothing wrong (issue #1372). Every gate comes through here with its `(unreadable)`.
     pub fn refuse(&self, channel: &'static str, message: &'static str, reason: String) {
-        self.refuse_as(channel, message, reason, true);
+        // Only for `(unreadable)`, whose reason is the transport's: another reason may quote
+        // what a process sent.
+        let our_own = message == "(unreadable)" && reason.contains(ipc_channel::RECEIVERS_FAULT);
+        self.refuse_as(channel, message, reason, !our_own);
     }
 
     /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine
