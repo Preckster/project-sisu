@@ -470,6 +470,14 @@ fn take_first<T>(list: &mut VecDeque<T>, is: impl Fn(&T) -> bool) -> bool {
     }
 }
 
+/// The questions about one iframe that have not been answered: every number above `answered`, up
+/// to `asked`.
+struct FrameLoad {
+    context: BrowsingContextId,
+    answered: u64,
+    asked: u64,
+}
+
 /// Keep `most` at the most: the oldest is forgotten first.
 fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) {
     if list.len() >= most {
@@ -588,9 +596,9 @@ struct Held {
     /// for).
     initiators: VecDeque<Initiator>,
     /// The iframes that the constellation has asked this process to make a new page for, because
-    /// the frame asked for a load from elsewhere, each with the number of the question. The
-    /// answer is passed on once.
-    frame_loads: VecDeque<(BrowsingContextId, u64)>,
+    /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
+    /// been answered. One entry for each iframe, however often its frame asks.
+    frame_loads: VecDeque<FrameLoad>,
     /// Who wrote the bodies of those navigations (issue #835).
     body_writers: VecDeque<BodyWriter>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
@@ -799,28 +807,52 @@ impl ProcessRecord {
 
     /// The constellation asks the process for a new page for its iframe `browsing_context`,
     /// whose frame, in another process, asked for a load: an answer with the number `request`
-    /// is the answer to that question.
+    /// is the answer to that question. The numbers only grow.
+    ///
+    /// The frame decides how often this happens, also while the parent answers nothing, so the
+    /// questions of one iframe take one entry: they cannot push out those of another.
     pub fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
-        keep_newest(
-            &mut self.held().frame_loads,
-            MOST_NAMED_PAGES,
-            (browsing_context, request),
-        );
-    }
-
-    /// Whether the constellation asked the question `request` for `browsing_context`, and it has
-    /// not been answered.
-    pub fn expects_frame_load(&self, browsing_context: BrowsingContextId, request: u64) -> bool {
-        self.held()
+        let mut held = self.held();
+        let at = held
             .frame_loads
-            .contains(&(browsing_context, request))
+            .iter()
+            .position(|load| load.context == browsing_context);
+        let mut load = at
+            .and_then(|at| held.frame_loads.remove(at))
+            .unwrap_or(FrameLoad {
+                context: browsing_context,
+                answered: request.saturating_sub(1),
+                asked: request,
+            });
+        load.asked = request;
+        keep_newest(&mut held.frame_loads, MOST_NAMED_PAGES, load);
     }
 
-    /// The question has been answered.
+    /// Whether an answer with the number `request` for `browsing_context` is one to a question
+    /// that has not been answered: above the last number answered and not above the newest
+    /// asked. A number in between that was asked about another iframe passes too; the
+    /// constellation drops it, as it does every answer but the one to its newest question.
+    pub fn expects_frame_load(&self, browsing_context: BrowsingContextId, request: u64) -> bool {
+        self.held().frame_loads.iter().any(|load| {
+            load.context == browsing_context && load.answered < request && request <= load.asked
+        })
+    }
+
+    /// The question has been answered, and with it those before it.
     pub fn use_up_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
-        take_first(&mut self.held().frame_loads, |asked| {
-            *asked == (browsing_context, request)
-        });
+        let mut held = self.held();
+        let Some(at) = held
+            .frame_loads
+            .iter()
+            .position(|load| load.context == browsing_context)
+        else {
+            return;
+        };
+        if request < held.frame_loads[at].asked {
+            held.frame_loads[at].answered = request;
+        } else {
+            held.frame_loads.remove(at);
+        }
     }
 
     /// The constellation names `origin` as the **initiator** of the navigation of `pipeline`'s

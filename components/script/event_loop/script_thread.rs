@@ -1731,8 +1731,7 @@ impl ScriptThread {
                 .0
                 .borrow_mut()
                 .retain(|&(id, _)| id != pipeline_id);
-            // A frame of another site cannot be loaded again by itself: the whole page is asked
-            // for again. The task below is for a page that is shown again before that is heard.
+            // The whole page is asked for again, not only the frame of another site. The task below is for a page that is shown again before that is heard.
             if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                 window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
             }

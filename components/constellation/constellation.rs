@@ -5523,10 +5523,16 @@ where
                     return None;
                 };
                 let parent_loop = parent_pipeline.event_loop.clone();
+                let asks_for_itself = source.event_loop.id() != parent_loop.id();
+                // As for a tab below: a page that the frame has left cannot take the frame back.
+                // Its process may still be there, and send this late or after it was taken over.
+                if asks_for_itself && self.get_activity(source_id) == DocumentActivity::Inactive {
+                    return None;
+                }
                 // A frame of another event loop asks for itself. The parent's event loop only
                 // makes the number of the new page, and is told nothing of the load: it may be
                 // the process of another site. A `javascript:` URL is run by the parent's thread.
-                let (load_data, frame_request) = if source.event_loop.id() != parent_loop.id() &&
+                let (load_data, frame_request) = if asks_for_itself &&
                     load_data.url.scheme() != "javascript"
                 {
                     self.last_frame_request += 1;

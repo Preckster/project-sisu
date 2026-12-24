@@ -1135,8 +1135,14 @@ fn check_frame_navigates_itself(
         "frame {}: first: first GET - length 2 events 1; reload: first GET - length 2 events 2; \
          link: link GET - length 3 events 3; get: form GET - length 4 events 4; post: post POST \
          q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
-         7 events 7; back: loc GET - length 7 events 7.",
-        chain.replace(',', " in ")
+         7 events 7; back: loc GET - length 7 events 7{}.",
+        chain.replace(',', " in "),
+        // Two loads asked for in a row: the second alone is shown.
+        if chain == "b" {
+            "; twice: two GET - length 7 events 8"
+        } else {
+            ""
+        }
     );
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {

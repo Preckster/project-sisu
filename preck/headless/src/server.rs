@@ -378,6 +378,7 @@ fn handle(
         let page = SELF_FRAME_PAGE
             .replace("{{METHOD}}", if method == "POST" { "POST" } else { "GET" })
             .replace("{{BODY}}", &sent);
+        thread::sleep(pause);
         return respond(
             &mut stream,
             200,

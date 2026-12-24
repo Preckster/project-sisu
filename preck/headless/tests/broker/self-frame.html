@@ -28,6 +28,11 @@
     away: () => {
       location.href = "http://" + otherName + ":" + location.port + "/self-frame.html?p=away";
     },
+    // Two loads, the second before the first one's page has arrived.
+    twice: () => {
+      location.href = "?p=one&delay=1000";
+      setTimeout(() => { location.href = "?p=two"; }, 100);
+    },
     ping: () => say("here"),
   };
   addEventListener("message", event => acts[event.data.act]());
