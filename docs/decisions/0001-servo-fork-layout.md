@@ -669,6 +669,28 @@ git diff <merge base> "$NEW" -- components/shared |
 
 Do not search for `Sender` and `Callback` only. Both ways round our gates that this month brought, the handle of a cache and the body of an opaque answer, are callbacks behind a name of their own (`CacheHandle`, `OpaqueResponseBody`).
 
+### What the merge of 24 December 2026 taught
+
+From the merge of `cb2a5f0` ([#678](https://github.com/preck-dev/project-sisu/issues/678), pull request 1264). The target was from the same day and not a day old, as "How often" asks; that was decided for this merge, and its `Result` had passed. The rule stays.
+
+Each of these came from code that merged without a conflict, or compiled after one.
+
+**1. A message can keep its name and change its meaning.** Servo's [`03a2bfd`](https://github.com/servo/servo/commit/03a2bfd81a36ad2441e15fc4179d7aa8cdf1db76) lets the constellation report the load status, and reports "started" when a navigation is asked for. Until then it was said when the new document came, and our window forgets what belongs to the old document at that moment: the answers about permissions, the watch of the position, the page for a failure, the count of blocked requests. In the merge "started" is again said when the document arrives; WebDriver is told at once, as in Servo. So for each message to the embedder that Servo sends from another place or at another time, read who listens to it in `preck/shell` and what each listener takes it to mean.
+
+**2. When a gate begins to refuse a message, look for our own senders of it.** Two lines of ours still sent the load status from the page (#1112 and #826). They compile, and the gate would have refused them and counted an offence.
+
+```sh
+git grep -n '<name of the message>' -- components preck
+```
+
+**3. Both sides can add the same thing in the same week.** Servo and we both added a stop for a tab, with the same names. Git reports only some of the places: `script_thread.rs` had two functions `handle_stop` and no conflict. Take one side as a whole, keep the tests of both, and search for the name afterwards.
+
+**4. A new loop over the pages in the constellation needs our two questions**: is the page of the same kind of session (private or not), and has its session ended? Servo has neither. The compiler finds only a changed key of a map.
+
+**5. A new version of a library whose work we count is a new count.** The limit for SVG pictures (`components/net/svg_drawing.rs`) follows what `resvg` does. Compare the sources of the two releases, not only the names that no longer compile.
+
+**6. The licence pages change with nearly every merge.** `python3 etc/ci/licence_pages.py write` belongs in the first job, together with the lock file, and the pages in the same push. The `Dependencies` check shows only the first lines of the difference.
+
 ## What was run to check this record
 
 The command blocks were taken out of this file by a script and run in scratch clones, in two set-ups. Nothing was pushed to GitHub in either; the list of branches on GitHub was read before and after each run and was the same.
