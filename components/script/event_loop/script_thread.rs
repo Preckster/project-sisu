@@ -89,7 +89,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
-    NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
+    LeftPage, NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -2137,6 +2137,9 @@ impl ScriptThread {
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
+            ScriptThreadMessage::HidePage(pipeline_id, left) => {
+                self.handle_hide_page(cx, pipeline_id, left)
+            },
             ScriptThreadMessage::SetVisiblePart(id, visible_part) => {
                 self.handle_set_visible_part(id, visible_part)
             },
@@ -3511,7 +3514,14 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
-            document.unload(cx, false);
+            document.unload(cx);
+        }
+    }
+
+    fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId, left: LeftPage) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document {
+            document.hide_page(cx, left);
         }
     }
 

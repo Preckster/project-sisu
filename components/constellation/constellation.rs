@@ -149,7 +149,7 @@ use rand::seq::IndexedRandom;
 use rand::{RngExt, SeedableRng, make_rng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{
-    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, MouseButtons,
+    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, LeftPage, MouseButtons,
     NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason,
 };
 use servo_background_hang_monitor::HangMonitorRegister;
@@ -4494,6 +4494,10 @@ where
         // descendants given document.
 
         // Step 3. Remove browsingContext.
+        // The page hears of its end when its pipeline exits, its frames are told here.
+        if let Some(context) = self.browsing_contexts.get(&browsing_context_id) {
+            self.hide_frames(context.pipeline_id);
+        }
         self.close_browsing_context(webview_id, browsing_context_id);
 
         // Step 4. Remove traversable from the user interface (e.g., close or
@@ -7875,6 +7879,9 @@ where
                 return warn!("{pipeline_id}: Discarding after closure of {webview_id}",);
             },
         };
+        // A page that closes itself asks for this before it asks for its tab to be closed.
+        // Frames that were told before are not told again.
+        self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
@@ -7911,9 +7918,41 @@ where
         }
     }
 
+    /// Tells the frames of a page that is left or closed, on every level, the innermost first.
+    /// Nothing is waited for: a frame whose process does not answer holds nothing up. Between
+    /// processes there is therefore no order.
+    #[servo_tracing::instrument(skip_all)]
+    fn hide_frames(&self, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        let left = LeftPage {
+            browsing_context_id: pipeline.browsing_context_id,
+            pipeline_id,
+        };
+        self.hide_frames_of(pipeline, left);
+    }
+
+    /// [`Self::hide_frames`] for the frames of `pipeline`, which is `left` or one of its frames.
+    fn hide_frames_of(&self, pipeline: &Pipeline, left: LeftPage) {
+        for browsing_context_id in &pipeline.children {
+            let Some(context) = self.browsing_contexts.get(browsing_context_id) else {
+                continue;
+            };
+            let Some(frame) = self.pipelines.get(&context.pipeline_id) else {
+                continue;
+            };
+            self.hide_frames_of(frame, left);
+            let _ = frame
+                .event_loop
+                .send(ScriptThreadMessage::HidePage(frame.id, left));
+        }
+    }
+
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
+        self.hide_frames(pipeline_id);
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.set_has_active_document(false);
             let _ = pipeline
