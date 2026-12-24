@@ -12,6 +12,8 @@
 //! The window holds one of these from the start, whether or not a tab shows the page: it is what
 //! the star, the command and the address field's suggestions ask.
 
+use std::collections::BTreeSet;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{Bookmarks, Item, Path, Removed, can_keep, name_for};
@@ -35,8 +37,12 @@ pub enum Stop {
     Leave,
     /// The button that takes back the last deletion.
     Undo,
-    /// The name of a kept page: pressing it opens the page.
+    /// The row of a kept page or of a folder: pressing it opens the page, or opens and closes
+    /// the folder in place.
     Open(Path),
+    /// The three dots of a row, which open its menu.
+    More(Path),
+    /// The two entries of that menu.
     Edit(Path),
     Delete(Path),
     /// The fields and buttons of the form that edits a row.
@@ -90,6 +96,8 @@ pub struct Editing {
     pub address: String,
     /// The folder it will be in: the top is the empty path.
     pub folder: Path,
+    /// It will be in the bookmarks bar, whose folder is not made yet.
+    pub to_bar: bool,
     /// Why Save refused, in words.
     pub error: Option<String>,
 }
@@ -124,7 +132,12 @@ pub struct Row {
     pub path: Path,
     pub indent: usize,
     pub in_folders: Vec<String>,
+    /// Whether it stands under "Bookmarks bar". Not said of the results of a search.
+    pub bar: bool,
 }
+
+/// What a closed folder is known by. Its place changes when something before it is deleted.
+type Folded = (u64, String);
 
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -143,6 +156,9 @@ pub struct Page {
     /// Whether the system's file window is open, asked for by [`Stop::Choose`] and not yet
     /// answered by [`Page::chosen`]: a second press asks for nothing more.
     pub choosing: bool,
+    /// The row whose menu is open.
+    pub menu: Option<Path>,
+    closed: BTreeSet<Folded>,
     changed: bool,
     open: Option<String>,
     request: Option<Request>,
@@ -161,6 +177,8 @@ impl Page {
             line: None,
             unreadable,
             choosing: false,
+            menu: None,
+            closed: BTreeSet::new(),
             changed: false,
             open: None,
             request: None,
@@ -180,6 +198,8 @@ impl Page {
         self.transfer = None;
         self.removed = None;
         self.line = None;
+        self.menu = None;
+        self.closed.clear();
         self.focus = Stop::Search;
         match at {
             OpenAt::Top => {},
@@ -239,7 +259,7 @@ impl Page {
         let Some(path) = self.bookmarks.add_link(&[], &name, address, now) else {
             return Kept::Refused;
         };
-        self.line = Some(words::kept(&name));
+        self.say(Some(words::kept(&name)));
         self.changed = true;
         Kept::New(path)
     }
@@ -249,8 +269,19 @@ impl Page {
         self.bookmarks.find_page(address)
     }
 
-    /// The rows of the list, in the order of reading: every item with its folder around it, or,
-    /// with something typed in the search field, the pages found, flat (rule BK8).
+    /// Whether a folder is shown open: all are, until the person closes one.
+    pub fn is_open(&self, folder: &[usize]) -> bool {
+        match self.bookmarks.get(folder) {
+            Some(Item::Folder(folder)) => {
+                !self.closed.contains(&(folder.added, folder.name.clone()))
+            },
+            _ => false,
+        }
+    }
+
+    /// The rows of the page, in the order of reading: what is in the bookmarks bar, then the
+    /// rest, each with its folder around it unless that is closed; or, with something typed in
+    /// the search field, the pages found, flat (rule BK8).
     pub fn rows(&self) -> Vec<Row> {
         if !self.search.trim().is_empty() {
             return self
@@ -261,18 +292,42 @@ impl Page {
                     path: found.path,
                     indent: 0,
                     in_folders: found.folders,
+                    bar: false,
                 })
                 .collect();
         }
-        self.bookmarks
-            .walk()
-            .into_iter()
-            .map(|(path, depth, _)| Row {
+        let bar = self.bookmarks.bar();
+        let mut on_bar = Vec::new();
+        let mut other = Vec::new();
+        // The depth of the closed folder whose contents are being passed over.
+        let mut passing = None;
+        for (path, depth, _) in self.bookmarks.walk() {
+            if passing.is_some_and(|closed| depth > closed) {
+                continue;
+            }
+            passing = None;
+            let in_bar = Some(path[0]) == bar;
+            // The folder of the bar is the heading, and not a row.
+            if in_bar && depth == 0 {
+                continue;
+            }
+            if matches!(self.bookmarks.get(&path), Some(Item::Folder(_))) && !self.is_open(&path) {
+                passing = Some(depth);
+            }
+            let row = Row {
+                indent: if in_bar { depth - 1 } else { depth },
                 path,
-                indent: depth,
                 in_folders: Vec::new(),
-            })
-            .collect()
+                bar: in_bar,
+            };
+            if in_bar {
+                on_bar.push(row);
+            } else {
+                other.push(row);
+            }
+        }
+        on_bar.append(&mut other);
+        on_bar
     }
 
     /// Every stop of the keyboard, in the order of Tab.
@@ -289,23 +344,41 @@ impl Page {
             stops.push(Stop::Undo);
         }
         for row in self.rows() {
-            let is_link = matches!(self.bookmarks.get(&row.path), Some(Item::Link(_)));
-            if is_link {
-                stops.push(Stop::Open(row.path.clone()));
+            stops.push(Stop::Open(row.path.clone()));
+            stops.push(Stop::More(row.path.clone()));
+            if self.menu.as_ref() == Some(&row.path) {
+                stops.extend(menu_stops(&row.path));
             }
-            stops.push(Stop::Edit(row.path.clone()));
-            stops.push(Stop::Delete(row.path.clone()));
             if let Some(editing) = &self.editing &&
                 editing.path == row.path
             {
                 stops.push(Stop::Name);
-                if is_link {
+                if matches!(self.bookmarks.get(&row.path), Some(Item::Link(_))) {
                     stops.push(Stop::Address);
                 }
                 stops.extend([Stop::Folder, Stop::Save, Stop::Cancel]);
             }
         }
         stops
+    }
+
+    /// Closes the menu of a row when the keyboard is no longer on the row's dots or in the menu.
+    pub fn close_menu_if_left(&mut self) {
+        let Some(path) = &self.menu else {
+            return;
+        };
+        let inside =
+            self.focus == Stop::More(path.clone()) || menu_stops(path).contains(&self.focus);
+        if !inside {
+            self.menu = None;
+        }
+    }
+
+    /// A press outside the open menu closes it and does nothing else.
+    pub fn close_menu(&mut self) {
+        if let Some(path) = self.menu.take() {
+            self.focus = Stop::More(path);
+        }
     }
 
     /// Puts the keyboard on a stop, or on the search field if the stop is not there.
@@ -332,6 +405,7 @@ impl Page {
                     (at + order.len() - 1) % order.len()
                 };
                 self.focus = order[next].clone();
+                self.close_menu_if_left();
                 true
             },
             Key::Up | Key::Down => {
@@ -339,8 +413,11 @@ impl Page {
                 true
             },
             Key::Escape => {
-                if let Some(editing) = self.editing.take() {
-                    self.go_to(Stop::Edit(editing.path));
+                if let Some(path) = self.menu.take() {
+                    self.focus = Stop::More(path);
+                    true
+                } else if let Some(editing) = self.editing.take() {
+                    self.go_to(Stop::More(editing.path));
                     true
                 } else if self.transfer.is_some() {
                     self.leave_transfer();
@@ -380,9 +457,21 @@ impl Page {
         }
     }
 
-    /// Up and Down move between the names of the pages, and from the search field to the first
-    /// of them.
+    /// Up and Down move between the rows, and from the search field to the first of them; in an
+    /// open menu, between its entries.
     fn arrow(&mut self, down: bool) {
+        if let Some(path) = &self.menu {
+            let entries = menu_stops(path);
+            if let Some(at) = entries.iter().position(|stop| *stop == self.focus) {
+                let next = if down {
+                    (at + 1).min(entries.len() - 1)
+                } else {
+                    at.saturating_sub(1)
+                };
+                self.focus = entries[next].clone();
+                return;
+            }
+        }
         let opens: Vec<Stop> = self
             .stops()
             .into_iter()
@@ -400,6 +489,7 @@ impl Page {
         };
         if let Some(stop) = next {
             self.focus = stop;
+            self.close_menu_if_left();
         }
     }
 
@@ -412,6 +502,7 @@ impl Page {
         match self.focus {
             Stop::Search => {
                 self.search.push_str(&typed);
+                self.menu = None;
                 // The form that was open is not among the results any more, perhaps.
                 self.editing = None;
             },
@@ -461,6 +552,7 @@ impl Page {
         }
         self.focus = stop.clone();
         self.activate(stop);
+        self.close_menu_if_left();
     }
 
     /// Presses the stop: nothing for a field.
@@ -479,20 +571,59 @@ impl Page {
             Stop::Go => self.submit_transfer(),
             Stop::Leave => self.leave_transfer(),
             Stop::Undo => self.undo(),
-            Stop::Open(path) => {
-                if let Some(Item::Link(link)) = self.bookmarks.get(&path) {
-                    self.open = Some(link.url.clone());
+            Stop::Open(path) => match self.bookmarks.get(&path) {
+                Some(Item::Link(link)) => self.open = Some(link.url.clone()),
+                Some(Item::Folder(folder)) => {
+                    let folded = (folder.added, folder.name.clone());
+                    if !self.closed.remove(&folded) {
+                        self.closed.insert(folded);
+                        // A form inside it would be out of sight.
+                        if self.editing.as_ref().is_some_and(|editing| {
+                            editing.path != path && editing.path.starts_with(&path)
+                        }) {
+                            self.editing = None;
+                        }
+                    }
+                },
+                None => {},
+            },
+            Stop::More(path) => {
+                if self.menu.take().as_ref() != Some(&path) {
+                    self.focus = Stop::Edit(path.clone());
+                    self.menu = Some(path);
                 }
             },
-            Stop::Edit(path) => self.start_edit(&path),
-            Stop::Delete(path) => self.delete(&path),
+            Stop::Edit(path) => {
+                self.menu = None;
+                self.start_edit(&path);
+            },
+            Stop::Delete(path) => {
+                self.menu = None;
+                self.delete(&path);
+            },
             Stop::Folder => self.next_folder(),
             Stop::Save => self.save(),
             Stop::Cancel => {
                 if let Some(editing) = self.editing.take() {
-                    self.go_to(Stop::Edit(editing.path));
+                    self.go_to(Stop::More(editing.path));
                 }
             },
+        }
+    }
+
+    /// Puts other words in the line under the page, or takes it away. "Undo" stands beside
+    /// the line of a deletion and is drawn only with it, so it goes too.
+    fn say(&mut self, line: Option<String>) {
+        self.line = line;
+        self.removed = None;
+    }
+
+    /// Opens the folders round an item.
+    fn open_round(&mut self, path: &[usize]) {
+        for end in 1..path.len() {
+            if let Some(Item::Folder(folder)) = self.bookmarks.get(&path[..end]) {
+                self.closed.remove(&(folder.added, folder.name.clone()));
+            }
         }
     }
 
@@ -505,12 +636,16 @@ impl Page {
             Item::Link(link) => (link.title.clone(), link.url.clone()),
             Item::Folder(folder) => (folder.name.clone(), String::new()),
         };
+        // So that the form is seen.
+        self.open_round(path);
         self.transfer = None;
+        self.menu = None;
         self.editing = Some(Editing {
             path: path.to_vec(),
             name,
             address,
             folder: path[..path.len() - 1].to_vec(),
+            to_bar: false,
             error: None,
         });
         // A result of a search is shown flat, so the form is where the row is.
@@ -532,7 +667,7 @@ impl Page {
         };
         if let Some(why) = refused {
             self.transfer = None;
-            self.line = Some(why.to_owned());
+            self.say(Some(why.to_owned()));
             return;
         }
         let file = match mode {
@@ -540,7 +675,8 @@ impl Page {
             Mode::Export => super::transfer::default_export_path().display().to_string(),
         };
         self.editing = None;
-        self.line = None;
+        self.menu = None;
+        self.say(None);
         self.transfer = Some(Transfer {
             mode,
             file,
@@ -588,13 +724,14 @@ impl Page {
         self.removed = None;
         self.changed = true;
         self.line = Some(words::imported(links, &name, skipped));
-        self.go_to(Stop::Edit(path));
+        self.menu = None;
+        self.go_to(Stop::More(path));
     }
 
     /// The bookmarks were written to a file.
     pub fn exported(&mut self, place: &str) {
         self.transfer = None;
-        self.line = Some(words::exported(self.bookmarks.count(), place));
+        self.say(Some(words::exported(self.bookmarks.count(), place)));
         self.go_to(Stop::Export);
     }
 
@@ -607,8 +744,7 @@ impl Page {
         };
         self.search.clear();
         self.changed = true;
-        self.removed = None;
-        self.line = None;
+        self.say(None);
         self.start_edit(&path);
     }
 
@@ -634,19 +770,27 @@ impl Page {
         };
         let path = self.bookmarks.restore(removed);
         self.line = None;
+        self.menu = None;
         self.changed = true;
+        self.open_round(&path);
         // With a search going, the item may not be among the results: the keyboard is then on
         // the search field.
-        self.go_to(Stop::Edit(path));
+        self.go_to(Stop::More(path));
     }
 
-    /// The places the open form can put its item in: the top, and every folder that is not the
-    /// item itself or inside it.
-    fn folder_choices(&self, editing: &Editing) -> Vec<Path> {
-        let mut choices: Vec<Path> = vec![Vec::new()];
+    /// The places the open form can put its item in: the top ("Other bookmarks"), the
+    /// bookmarks bar, and every folder that is not the item itself or inside it. The second
+    /// value says the bar before its folder is made.
+    fn folder_choices(&self, editing: &Editing) -> Vec<(Path, bool)> {
+        let bar = self.bookmarks.bar();
+        let mut choices = vec![(Vec::new(), false)];
+        choices.push(match bar {
+            Some(at) => (vec![at], false),
+            None => (Vec::new(), true),
+        });
         for (path, _) in self.bookmarks.folders() {
-            if !path.starts_with(&editing.path) {
-                choices.push(path);
+            if !path.starts_with(&editing.path) && !(path.len() == 1 && Some(path[0]) == bar) {
+                choices.push((path, false));
             }
         }
         choices
@@ -660,17 +804,23 @@ impl Page {
         let choices = self.folder_choices(&editing);
         let at = choices
             .iter()
-            .position(|path| *path == editing.folder)
+            .position(|(path, bar)| *path == editing.folder && *bar == editing.to_bar)
             .unwrap_or(0);
         if let Some(editing) = &mut self.editing {
-            editing.folder = choices[(at + 1) % choices.len()].clone();
+            let (path, bar) = choices[(at + 1) % choices.len()].clone();
+            editing.folder = path;
+            editing.to_bar = bar;
         }
     }
 
     /// What the folder button says: the names of the folders on the way to the chosen one, and
     /// its own.
-    pub fn folder_names(&self, folder: &[usize]) -> Vec<String> {
-        self.bookmarks.folder_path_names(folder)
+    pub fn folder_names(&self, editing: &Editing) -> Vec<String> {
+        if editing.to_bar {
+            vec![words::BAR.to_owned()]
+        } else {
+            self.bookmarks.folder_path_names(&editing.folder)
+        }
     }
 
     /// Saves the form (rule BK6): the name, the address of a page, and the folder.
@@ -702,16 +852,28 @@ impl Page {
             None => return,
         }
         let mut path = editing.path.clone();
-        if editing.folder != path[..path.len() - 1] &&
-            let Some(moved) = self.bookmarks.move_to(&path, &editing.folder)
+        let folder = if editing.to_bar {
+            self.bookmarks.ensure_bar(words::BAR, super::now())
+        } else {
+            editing.folder.clone()
+        };
+        if folder != path[..path.len() - 1] &&
+            let Some(moved) = self.bookmarks.move_to(&path, &folder)
         {
             path = moved;
         }
         self.editing = None;
-        self.line = None;
+        self.say(None);
         self.changed = true;
-        self.go_to(Stop::Edit(path));
+        // The row is shown, also where its folder was closed.
+        self.open_round(&path);
+        self.go_to(Stop::More(path));
     }
+}
+
+/// The entries of the menu of a row, in their order.
+fn menu_stops(path: &[usize]) -> [Stop; 2] {
+    [Stop::Edit(path.to_vec()), Stop::Delete(path.to_vec())]
 }
 
 #[cfg(test)]
@@ -730,6 +892,14 @@ mod tests {
         for c in text.chars() {
             page.text(&c.to_string());
         }
+    }
+
+    /// "Edit" and "Delete" are in the menu of the row's dots.
+    fn choose(page: &mut Page, stop: Stop) {
+        if let Stop::Edit(path) | Stop::Delete(path) = &stop {
+            page.click(Stop::More(path.clone()));
+        }
+        page.click(stop);
     }
 
     fn tab_to(page: &mut Page, stop: Stop) {
@@ -770,9 +940,9 @@ mod tests {
         assert_eq!(page.focus, Stop::Search);
         let stops = page.stops();
         assert_eq!(stops[..2], [Stop::Search, Stop::NewFolder]);
-        // A folder has no name to open; a page has.
+        // Every row has its stop, a folder's too.
         assert!(stops.contains(&Stop::Open(vec![0])));
-        assert!(!stops.contains(&Stop::Open(vec![1])));
+        assert!(stops.contains(&Stop::Open(vec![1])));
         assert!(stops.contains(&Stop::Open(vec![1, 0])));
         page.press(Key::ShiftTab);
         assert_eq!(page.focus, stops.last().cloned().unwrap());
@@ -788,9 +958,12 @@ mod tests {
         page.press(Key::Down);
         assert_eq!(page.focus, Stop::Open(vec![0]));
         page.press(Key::Down);
+        assert_eq!(page.focus, Stop::Open(vec![1]));
+        page.press(Key::Down);
         assert_eq!(page.focus, Stop::Open(vec![1, 0]));
         page.press(Key::Down);
         assert_eq!(page.focus, Stop::Open(vec![1, 0]));
+        page.press(Key::Up);
         page.press(Key::Up);
         page.press(Key::Up);
         assert_eq!(page.focus, Stop::Search);
@@ -819,7 +992,7 @@ mod tests {
     #[test]
     fn editing_a_name_and_an_address_is_kept_and_a_bad_address_is_refused() {
         let mut page = page();
-        page.click(Stop::Edit(vec![0]));
+        choose(&mut page, Stop::Edit(vec![0]));
         assert_eq!(page.focus, Stop::Name);
         // Backspace takes whole characters.
         for _ in 0.."The Rust Book".chars().count() {
@@ -845,7 +1018,7 @@ mod tests {
         assert_eq!(page.editing.as_ref().unwrap().error, None);
         page.press(Key::Enter);
         assert!(page.editing.is_none());
-        assert_eq!(page.focus, Stop::Edit(vec![0]));
+        assert_eq!(page.focus, Stop::More(vec![0]));
         assert!(page.take_changed());
         let Some(Item::Link(link)) = page.bookmarks.get(&[0]) else {
             panic!("a link");
@@ -857,7 +1030,7 @@ mod tests {
     #[test]
     fn an_empty_name_is_refused_and_escape_leaves_the_form() {
         let mut page = page();
-        page.click(Stop::Edit(vec![0]));
+        choose(&mut page, Stop::Edit(vec![0]));
         for _ in 0..40 {
             page.backspace();
         }
@@ -868,7 +1041,7 @@ mod tests {
         );
         assert!(page.press(Key::Escape));
         assert!(page.editing.is_none());
-        assert_eq!(page.focus, Stop::Edit(vec![0]));
+        assert_eq!(page.focus, Stop::More(vec![0]));
         assert!(!page.take_changed());
         assert_eq!(
             page.bookmarks.get(&[0]).map(Item::name),
@@ -879,10 +1052,13 @@ mod tests {
     #[test]
     fn the_folder_button_moves_a_page_and_never_a_folder_into_itself() {
         let mut page = page();
-        page.click(Stop::Edit(vec![0]));
+        choose(&mut page, Stop::Edit(vec![0]));
         tab_to(&mut page, Stop::Folder);
-        // The top is where it is; the next place is "Reading".
+        // The top is where it is; the next places are the bar, then "Reading".
         page.press(Key::Enter);
+        assert!(page.editing.as_ref().unwrap().to_bar);
+        page.press(Key::Enter);
+        assert!(!page.editing.as_ref().unwrap().to_bar);
         assert_eq!(page.editing.as_ref().unwrap().folder, vec![1]);
         page.press(Key::Tab);
         assert_eq!(page.focus, Stop::Save);
@@ -892,18 +1068,21 @@ mod tests {
             panic!("the folder is first now");
         };
         assert_eq!(folder.items.len(), 2);
-        assert_eq!(page.focus, Stop::Edit(vec![0, 1]));
-        // The folder's own form offers the top only.
-        page.click(Stop::Edit(vec![0]));
+        assert_eq!(page.focus, Stop::More(vec![0, 1]));
+        // The folder's own form offers the top and the bar only.
+        choose(&mut page, Stop::Edit(vec![0]));
         tab_to(&mut page, Stop::Folder);
         page.press(Key::Enter);
+        assert!(page.editing.as_ref().unwrap().to_bar);
+        page.press(Key::Enter);
+        assert!(!page.editing.as_ref().unwrap().to_bar);
         assert_eq!(page.editing.as_ref().unwrap().folder, Vec::<usize>::new());
     }
 
     #[test]
     fn delete_takes_it_away_at_once_and_undo_puts_it_back() {
         let mut page = page();
-        page.click(Stop::Delete(vec![1, 0]));
+        choose(&mut page, Stop::Delete(vec![1, 0]));
         assert_eq!(page.bookmarks.count(), 1);
         assert_eq!(page.line.as_deref(), Some("Deleted: Example Domain"));
         assert_eq!(page.focus, Stop::Undo);
@@ -911,9 +1090,9 @@ mod tests {
         page.press(Key::Enter);
         assert_eq!(page.bookmarks.count(), 2);
         assert_eq!(page.line, None);
-        assert_eq!(page.focus, Stop::Edit(vec![1, 0]));
+        assert_eq!(page.focus, Stop::More(vec![1, 0]));
         // A folder takes its pages with it, and says how many.
-        page.click(Stop::Delete(vec![1]));
+        choose(&mut page, Stop::Delete(vec![1]));
         assert_eq!(
             page.line.as_deref(),
             Some("Deleted: Reading and 1 bookmark")
@@ -935,7 +1114,7 @@ mod tests {
         type_into(&mut page, "Later");
         page.press(Key::Enter);
         assert_eq!(page.bookmarks.get(&[2]).map(Item::name), Some("Later"));
-        page.click(Stop::Delete(vec![2]));
+        choose(&mut page, Stop::Delete(vec![2]));
         assert!(page.removed.is_some());
         page.open(OpenAt::Top);
         assert!(page.removed.is_none() && page.line.is_none());
@@ -944,6 +1123,185 @@ mod tests {
         page.open(OpenAt::Edit(vec![0]));
         assert_eq!(page.focus, Stop::Name);
         assert_eq!(page.editing.as_ref().unwrap().name, "The Rust Book");
+    }
+
+    fn paths(page: &Page) -> Vec<Path> {
+        page.rows().into_iter().map(|row| row.path).collect()
+    }
+
+    #[test]
+    fn the_dots_open_a_menu_and_leaving_it_closes_it() {
+        let mut page = page();
+        assert!(!page.stops().contains(&Stop::Edit(vec![0])));
+        page.click(Stop::More(vec![0]));
+        assert_eq!(page.menu, Some(vec![0]));
+        assert_eq!(page.focus, Stop::Edit(vec![0]));
+        // Up and Down stay in the menu.
+        page.press(Key::Down);
+        page.press(Key::Down);
+        assert_eq!(page.focus, Stop::Delete(vec![0]));
+        page.press(Key::Up);
+        page.press(Key::Up);
+        assert_eq!(page.focus, Stop::Edit(vec![0]));
+        assert!(page.press(Key::Escape));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(vec![0]))
+        );
+        // The dots again close it.
+        page.click(Stop::More(vec![0]));
+        page.click(Stop::More(vec![0]));
+        assert_eq!(page.menu, None);
+        // Tab: on the dots the menu stays, past them it goes.
+        page.click(Stop::More(vec![0]));
+        page.press(Key::ShiftTab);
+        assert_eq!(page.focus, Stop::More(vec![0]));
+        assert_eq!(page.menu, Some(vec![0]));
+        page.press(Key::ShiftTab);
+        assert_eq!(page.menu, None);
+        // A press elsewhere on the page, typing in the search field, and a press outside.
+        page.click(Stop::More(vec![0]));
+        page.click(Stop::Search);
+        assert_eq!(page.menu, None);
+        page.click(Stop::More(vec![0]));
+        page.focus = Stop::Search;
+        page.text("r");
+        assert_eq!(page.menu, None);
+        page.backspace();
+        page.click(Stop::More(vec![0]));
+        page.close_menu();
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(vec![0]))
+        );
+        // A page shown afresh has no menu open.
+        page.click(Stop::More(vec![0]));
+        page.open(OpenAt::Top);
+        assert_eq!(page.menu, None);
+    }
+
+    #[test]
+    fn a_folder_closes_and_opens_in_place() {
+        let mut page = page();
+        assert_eq!(paths(&page), [vec![0], vec![1], vec![1, 0]]);
+        page.click(Stop::Open(vec![1]));
+        assert!(!page.is_open(&[1]));
+        assert_eq!(paths(&page), [vec![0], vec![1]]);
+        assert!(page.take_open().is_none() && !page.take_changed());
+        // It stays closed when something before it is deleted.
+        choose(&mut page, Stop::Delete(vec![0]));
+        assert!(!page.is_open(&[0]));
+        page.click(Stop::Undo);
+        page.click(Stop::Open(vec![1]));
+        assert_eq!(paths(&page).len(), 3);
+        // A search finds what a closed folder holds, and editing it opens the folder.
+        page.click(Stop::Open(vec![1]));
+        page.open(OpenAt::Edit(vec![1, 0]));
+        assert!(page.is_open(&[1]));
+        assert_eq!(page.focus, Stop::Name);
+        // Closing the folder takes the form inside it along.
+        page.click(Stop::Open(vec![1]));
+        assert!(page.editing.is_none());
+    }
+
+    #[test]
+    fn the_folder_button_offers_the_bar_and_what_is_put_there_comes_first() {
+        let mut page = page();
+        assert!(page.rows().iter().all(|row| !row.bar));
+        choose(&mut page, Stop::Edit(vec![0]));
+        tab_to(&mut page, Stop::Folder);
+        let label = |page: &Page| page.folder_names(page.editing.as_ref().unwrap());
+        assert!(label(&page).is_empty(), "the top, which is Other bookmarks");
+        page.press(Key::Enter);
+        assert_eq!(label(&page), [words::BAR]);
+        // Choosing it makes nothing: only "Save" does.
+        assert_eq!(page.bookmarks.bar(), None);
+        page.press(Key::Tab);
+        page.press(Key::Enter);
+        let bar = page.bookmarks.bar().expect("the folder of the bar");
+        assert_eq!(page.focus, Stop::More(vec![bar, 0]));
+        let rows = page.rows();
+        assert_eq!(rows[0].path, vec![bar, 0]);
+        assert_eq!((rows[0].bar, rows[0].indent), (true, 0));
+        assert!(rows[1..].iter().all(|row| !row.bar));
+        // The folder itself is no row, and the form names it once among the places.
+        assert!(!page.stops().contains(&Stop::Open(vec![bar])));
+        choose(&mut page, Stop::Edit(vec![bar, 0]));
+        tab_to(&mut page, Stop::Folder);
+        let mut places = vec![label(&page)];
+        for _ in 0..2 {
+            page.press(Key::Enter);
+            places.push(label(&page));
+        }
+        assert_eq!(
+            places,
+            [
+                vec![words::BAR.to_owned()],
+                vec!["Reading".to_owned()],
+                Vec::new()
+            ]
+        );
+        page.press(Key::Tab);
+        page.press(Key::Enter);
+        assert!(page.rows().iter().all(|row| !row.bar));
+        assert_eq!(page.bookmarks.count(), 2);
+    }
+
+    #[test]
+    fn undo_goes_with_the_line_of_the_deletion() {
+        // Each way to take the line away or to put other words there, after a deletion.
+        type Way = fn(&mut Page);
+        let ways: [(&str, Way); 6] = [
+            ("import", |page| page.click(Stop::Import)),
+            ("export", |page| page.click(Stop::Export)),
+            ("save", |page| {
+                choose(page, Stop::Edit(vec![0]));
+                page.click(Stop::Save);
+            }),
+            ("exported", |page| page.exported("/tmp/bookmarks.html")),
+            ("kept", |page| {
+                page.keep(Some("New"), "https://example.net/", 4);
+            }),
+            ("new folder", |page| page.click(Stop::NewFolder)),
+        ];
+        for (name, way) in ways {
+            let mut page = page();
+            choose(&mut page, Stop::Delete(vec![1, 0]));
+            assert!(page.stops().contains(&Stop::Undo), "{name}");
+            way(&mut page);
+            assert!(!page.stops().contains(&Stop::Undo), "{name}");
+        }
+        // The refusals of import and of export say why in the same line.
+        let mut unreadable = Page::new(page().bookmarks, Some("it is damaged".to_owned()));
+        choose(&mut unreadable, Stop::Delete(vec![0]));
+        unreadable.click(Stop::Import);
+        assert_eq!(unreadable.line.as_deref(), Some(words::CANNOT_IMPORT));
+        assert!(!unreadable.stops().contains(&Stop::Undo));
+        let mut emptied = page();
+        choose(&mut emptied, Stop::Delete(vec![1]));
+        choose(&mut emptied, Stop::Delete(vec![0]));
+        emptied.click(Stop::Export);
+        assert_eq!(emptied.line.as_deref(), Some(words::NOTHING_TO_EXPORT));
+        assert!(!emptied.stops().contains(&Stop::Undo));
+    }
+
+    #[test]
+    fn saving_into_a_closed_folder_and_undo_in_one_show_the_row() {
+        let mut page = page();
+        choose(&mut page, Stop::Delete(vec![1, 0]));
+        page.click(Stop::Open(vec![1]));
+        page.click(Stop::Undo);
+        assert!(page.is_open(&[1]));
+        assert_eq!(page.focus, Stop::More(vec![1, 0]));
+        page.click(Stop::Open(vec![1]));
+        choose(&mut page, Stop::Edit(vec![0]));
+        tab_to(&mut page, Stop::Folder);
+        // The top, the bar, then "Reading".
+        page.press(Key::Enter);
+        page.press(Key::Enter);
+        page.click(Stop::Save);
+        assert!(page.is_open(&[0]));
+        assert_eq!(page.focus, Stop::More(vec![0, 1]));
     }
 
     #[test]
