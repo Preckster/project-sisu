@@ -90,15 +90,19 @@ impl App {
         let hung = match surface {
             // The panel hangs below the toolbar, at the right, under the button that opened it
             // (rule DL6).
-            Surface::Downloads(screen) => container(self.risen(way, kind, download_view::panel(
-                paint,
-                screen,
-                match focus {
-                    Focus::Download(index) => Some(index),
-                    _ => None,
-                },
-                Message::DownloadsPanelPressed,
-            )))
+            Surface::Downloads(screen) => container(self.risen(
+                way,
+                kind,
+                download_view::panel(
+                    paint,
+                    screen,
+                    match focus {
+                        Focus::Download(index) => Some(index),
+                        _ => None,
+                    },
+                    Message::DownloadsPanelPressed,
+                ),
+            ))
             .padding(look::GAP)
             .align_right(Fill)
             .align_top(Fill),
@@ -113,49 +117,55 @@ impl App {
                         self.tabs.get(place)?.site_icon().cloned()
                     })
                     .collect();
-                container(self.risen(way, kind, suggest_view::panel(
-                    paint,
-                    panel,
-                    &icons,
-                    suggest_view::Place {
-                        window_width: self.window_width,
-                        scale,
-                    },
-                    Message::SuggestionPressed,
-                    Message::Command(Command::GoToAddress),
-                    Message::SuggestionsHeld,
-                )))
+                container(self.risen(
+                    way,
+                    kind,
+                    suggest_view::panel(
+                        paint,
+                        panel,
+                        &icons,
+                        suggest_view::Place {
+                            window_width: self.window_width,
+                            scale,
+                        },
+                        Message::SuggestionPressed,
+                        Message::Command(Command::GoToAddress),
+                        Message::SuggestionsHeld,
+                    ),
+                ))
                 .align_top(Fill)
             },
             // The panel hangs below the toolbar, and the button that opened it stays in view.
-            Surface::Panel(open) => container(self.risen(way, kind, site_view::panel(
-                paint,
-                open,
-                focus,
-                Message::PanelPressed,
-            )))
+            Surface::Panel(open) => container(self.risen(
+                way,
+                kind,
+                site_view::panel(paint, open, focus, Message::PanelPressed),
+            ))
             .padding(look::GAP)
             .align_left(Fill)
             .align_top(Fill),
             // The question hangs from the site button, under the toolbar, and does not stop the
             // page: a click outside it reaches the page (rule PK9).
-            Surface::Question(question) => container(self.risen(way, kind, question_view::card(
-                paint,
-                question,
-                focus,
-                Message::QuestionAnswer,
-            )))
+            Surface::Question(question) => container(self.risen(
+                way,
+                kind,
+                question_view::card(paint, question, focus, Message::QuestionAnswer),
+            ))
             .padding(look::GAP)
             .align_left(Fill)
             .align_top(Fill),
             // The card that shows a notification stands over the lower right corner of the page,
             // and does not stop the page: a click outside it reaches the page.
-            Surface::Notification(shown) => container(self.risen(way, kind, notification_view::card(
-                paint,
-                shown,
-                focus == Focus::Notification,
-                Message::NotificationClose,
-            )))
+            Surface::Notification(shown) => container(self.risen(
+                way,
+                kind,
+                notification_view::card(
+                    paint,
+                    shown,
+                    focus == Focus::Notification,
+                    Message::NotificationClose,
+                ),
+            ))
             .padding(look::GAP)
             .align_right(Fill)
             .align_bottom(Fill),
@@ -163,23 +173,24 @@ impl App {
             // whatever hangs over that (rule MN12).
             Surface::Menu(menu) => {
                 // What hangs over the page is in from the window's edge.
-                let width = crate::menu::width(
-                    look::MENU_WIDTH,
-                    self.window_width,
-                    page_area::PAGE_INSET,
-                );
-                container(self.risen(way, kind, menu_view::menu(
-                    paint,
-                    menu,
-                    match focus {
-                        Focus::Menu(stop) => stop,
-                        _ => None,
-                    },
-                    width,
-                    scale,
-                    Message::MenuPressed,
-                    Message::InMenu,
-                )))
+                let width =
+                    crate::menu::width(look::MENU_WIDTH, self.window_width, page_area::PAGE_INSET);
+                container(self.risen(
+                    way,
+                    kind,
+                    menu_view::menu(
+                        paint,
+                        menu,
+                        match focus {
+                            Focus::Menu(stop) => stop,
+                            _ => None,
+                        },
+                        width,
+                        scale,
+                        Message::MenuPressed,
+                        Message::InMenu,
+                    ),
+                ))
                 .align_right(Fill)
                 .align_top(Fill)
             },

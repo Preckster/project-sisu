@@ -312,9 +312,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Faded<'_, Message> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) |
             Event::Touch(touch::Event::FingerPressed { .. }) => state.pressed = over,
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) |
-            Event::Touch(
-                touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. },
-            ) => state.pressed = false,
+            Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+                state.pressed = false
+            },
             _ => {},
         }
         let level = self.level(state.pressed, over);
@@ -424,12 +424,7 @@ pub struct Switch<'a, Message> {
 
 impl<'a, Message> Switch<'a, Message> {
     /// `toggler` is the switch of `key`, `on` or off.
-    pub fn new(
-        toggler: impl Into<Element<'a, Message>>,
-        on: bool,
-        paint: Paint,
-        key: u64,
-    ) -> Self {
+    pub fn new(toggler: impl Into<Element<'a, Message>>, on: bool, paint: Paint, key: u64) -> Self {
         Switch {
             toggler: toggler.into(),
             on,
@@ -568,9 +563,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
     ) {
         let state = tree.state.downcast_ref::<KnobState>();
         let at = state.now.map_or(self.end(), |now| state.at.value(now))[0];
-        let looks = [false, true].map(|on| {
-            self.paint.switch()(theme, toggler::Status::Active { is_toggled: on })
-        });
+        let looks = [false, true]
+            .map(|on| self.paint.switch()(theme, toggler::Status::Active { is_toggled: on }));
         let blend = |off: Color, on: Color| mix([1.0 - at, at, 0.0], [off, on, Color::TRANSPARENT]);
         let flat = |background: Background| match background {
             Background::Color(colour) => colour,
@@ -1048,7 +1042,9 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
         }
         for (slot, _) in before.into_iter().flatten() {
             // Its top and height are not kept: everything that can go is a tab's size.
-            let [x, width] = state.now.map_or(slot.drawn.target(), |now| slot.drawn.value(now));
+            let [x, width] = state
+                .now
+                .map_or(slot.drawn.target(), |now| slot.drawn.value(now));
             state.gone.push((Tween::at([x, width]), 0.0, self.height));
         }
     }
@@ -1236,9 +1232,9 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
             let moved = Vector::new((x - place.x).round(), 0.0);
             let cut = place.clips && width < place.width - 0.5;
             if moved.x == 0.0 && !cut {
-                content.as_widget().draw(
-                    tree, renderer, theme, style, layout, cursor, viewport,
-                );
+                content
+                    .as_widget()
+                    .draw(tree, renderer, theme, style, layout, cursor, viewport);
                 continue;
             }
             let seen = Rectangle {
@@ -1316,9 +1312,7 @@ impl Running {
 
     fn phase(state: &RunningState) -> f32 {
         match (state.start, state.now) {
-            (Some(start), Some(now)) => {
-                motion::loading_phase(now.saturating_duration_since(start))
-            },
+            (Some(start), Some(now)) => motion::loading_phase(now.saturating_duration_since(start)),
             _ => 0.0,
         }
     }
@@ -1505,7 +1499,11 @@ mod tests {
     }
 
     fn shares(held: &Held<'_>, now: Instant) -> [f32; 3] {
-        held.tree.state.downcast_ref::<FadeState>().shares.value(now)
+        held.tree
+            .state
+            .downcast_ref::<FadeState>()
+            .shares
+            .value(now)
     }
 
     #[test]
@@ -1517,7 +1515,10 @@ mod tests {
         assert!(held.picture(start + MS, over), "it fades in");
         let part = shares(&held, start + 30 * MS);
         assert!(part[HOVER] > 0.0 && part[HOVER] < 1.0, "{part:?}");
-        assert!(!held.picture(start + 200 * MS, over), "and then it is there");
+        assert!(
+            !held.picture(start + 200 * MS, over),
+            "and then it is there"
+        );
         assert_eq!(shares(&held, start + 200 * MS), only(HOVER));
 
         held.tell(pressed(), over);
@@ -1694,7 +1695,10 @@ mod tests {
         held = held.view(row(&[2, 3], 0.0, true));
         assert!(held.picture(start + 600 * MS, None));
         assert_eq!(drawn(&held, 3, start + 600 * MS), [200.0, 100.0]);
-        assert!(!held.picture(start + 800 * MS, None), "and then all is still");
+        assert!(
+            !held.picture(start + 800 * MS, None),
+            "and then all is still"
+        );
         assert_eq!(drawn(&held, 3, start + 800 * MS), [100.0, 100.0]);
     }
 

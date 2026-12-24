@@ -75,15 +75,20 @@ pub fn menu_button<'a, M: Clone + 'static>(
     scale: f32,
     press: M,
 ) -> Element<'a, M> {
-    let face = crate::animate::button(paint, button(center(Picture::new(
-        Icon::Menu,
-        look::MENU_BUTTON_ICON,
-        scale,
-    )))
-    .width(look::TARGET)
-    .height(look::TARGET)
-    .padding(0)
-    .on_press(press), paint.tool_button(look::BUTTON_RADIUS), true);
+    let face = crate::animate::button(
+        paint,
+        button(center(Picture::new(
+            Icon::Menu,
+            look::MENU_BUTTON_ICON,
+            scale,
+        )))
+        .width(look::TARGET)
+        .height(look::TARGET)
+        .padding(0)
+        .on_press(press),
+        paint.tool_button(look::BUTTON_RADIUS),
+        true,
+    );
     let tip: Element<'a, M> = if open {
         Space::new().into()
     } else {
@@ -145,11 +150,16 @@ fn zoom_button<'a, M: Clone + 'static>(
     ringed(
         paint,
         stop,
-        crate::animate::button(paint, button(container(face).center_y(Fill))
-            .width(width)
-            .height(look::MENU_ZOOM_TARGET)
-            .padding([0.0, side])
-            .on_press_maybe(usable.then(|| press(stop))), paint.button(), usable),
+        crate::animate::button(
+            paint,
+            button(container(face).center_y(Fill))
+                .width(width)
+                .height(look::MENU_ZOOM_TARGET)
+                .padding([0.0, side])
+                .on_press_maybe(usable.then(|| press(stop))),
+            paint.button(),
+            usable,
+        ),
         focused,
     )
 }
@@ -176,13 +186,16 @@ fn entry<'a, M: Clone + 'static>(
         }
         face = face.push(keys);
     }
-    container(
-        crate::animate::button(paint, button(container(face).center_y(Fill))
+    container(crate::animate::button(
+        paint,
+        button(container(face).center_y(Fill))
             .width(Fill)
             .height(look::MENU_ROW)
             .padding([0.0, look::MENU_ROW_SIDE])
-            .on_press_maybe(item.enabled.then(|| press(stop))), paint.menu_row(keyboard == Some(stop)), item.enabled),
-    )
+            .on_press_maybe(item.enabled.then(|| press(stop))),
+        paint.menu_row(keyboard == Some(stop)),
+        item.enabled,
+    ))
     .id(stop_id(stop))
     .into()
 }
@@ -211,10 +224,15 @@ pub fn menu<'a, M: Clone + 'static>(
             said = said.push(ringed(
                 paint,
                 Stop::Update,
-                crate::animate::button(paint, button(container(text(kind.label()).size(look::TEXT)).center_y(Fill))
-                    .height(look::MENU_LINE_BUTTON)
-                    .padding([0.0, look::BUTTON_SIDE])
-                    .on_press(press(Stop::Update)), paint.button(), true),
+                crate::animate::button(
+                    paint,
+                    button(container(text(kind.label()).size(look::TEXT)).center_y(Fill))
+                        .height(look::MENU_LINE_BUTTON)
+                        .padding([0.0, look::BUTTON_SIDE])
+                        .on_press(press(Stop::Update)),
+                    paint.button(),
+                    true,
+                ),
                 keyboard == Some(Stop::Update),
             ));
         }

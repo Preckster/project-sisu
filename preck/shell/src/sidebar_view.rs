@@ -13,13 +13,12 @@ use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Padding};
 
 use crate::animate::{self, Origin};
-use crate::surfaces;
 use crate::icons::Picture;
 use crate::paint::Paint;
 use crate::repaint::repainted;
 use crate::sidebar::{Entry, LIBRARY, Sidebar};
 use crate::strings::sidebar as words;
-use crate::{fonts, look, tap};
+use crate::{fonts, look, surfaces, tap};
 
 /// The id of the scrolling column of the wide sidebar, so that the window can bring the row with
 /// the keyboard into view in a low window.
@@ -230,11 +229,13 @@ pub fn beside<'a, M: Clone + 'static>(
     let mut rows = library(paint, sidebar, focused, false, scale, send);
     rows.push(heading(paint, words::SETTINGS, false));
     rows.extend(categories(paint, sidebar, focused, false, scale, send));
-    let column = animate::come(column_of(paint, rows), Origin::Left, surfaces::SIDEBAR, coming);
-    row![column, page]
-        .width(Fill)
-        .height(Fill)
-        .into()
+    let column = animate::come(
+        column_of(paint, rows),
+        Origin::Left,
+        surfaces::SIDEBAR,
+        coming,
+    );
+    row![column, page].width(Fill).height(Fill).into()
 }
 
 fn categories<'a, M: Clone + 'static>(

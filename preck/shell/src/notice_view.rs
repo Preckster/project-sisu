@@ -19,9 +19,9 @@ use iced::widget::{Space, button, column, container, row, text};
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
+use crate::animate::Running;
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
-use crate::animate::Running;
 use crate::{fonts, loading, look};
 
 const LINE_ID: &str = "line";
@@ -92,12 +92,15 @@ pub fn page<M: Clone + 'static>(
         let buttons = row(screen.buttons.iter().enumerate().map(|(index, action)| {
             ringed(
                 paint,
-                container(
-                    crate::animate::button(paint, button(text(action.words()).size(look::TEXT))
+                container(crate::animate::button(
+                    paint,
+                    button(text(action.words()).size(look::TEXT))
                         .height(look::TARGET)
                         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .on_press(press(index)), paint.button(), true),
-                )
+                        .on_press(press(index)),
+                    paint.button(),
+                    true,
+                ))
                 .id(ours_button_id(index)),
                 focus == Some(index),
             )
@@ -152,12 +155,15 @@ pub fn line<M: Clone + 'static>(
     for (index, shown_button) in shown.buttons.iter().enumerate() {
         items = items.push(ringed(
             paint,
-            container(
-                crate::animate::button(paint, button(text(shown_button.words()).size(look::TEXT))
+            container(crate::animate::button(
+                paint,
+                button(text(shown_button.words()).size(look::TEXT))
                     .height(look::TARGET)
                     .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .on_press(press(index)), paint.button(), true),
-            )
+                    .on_press(press(index)),
+                paint.button(),
+                true,
+            ))
             .id(line_button_id(index)),
             focus == Some(index),
         ));

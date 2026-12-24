@@ -282,10 +282,15 @@ pub fn button_with<'a, M: Clone + 'a>(
     ]
     .spacing(look::SIDE_NARROW_GAP)
     .align_y(iced::Center);
-    let face = crate::animate::button(paint, button(container(face).center_y(Fill))
-        .height(look::LIST_BUTTON)
-        .padding([0.0, look::BUTTON_SIDE])
-        .on_press(press), paint.button(), true);
+    let face = crate::animate::button(
+        paint,
+        button(container(face).center_y(Fill))
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .on_press(press),
+        paint.button(),
+        true,
+    );
     sidebar_view::ringed(paint, face, keyboard)
 }
 
@@ -310,11 +315,16 @@ pub fn icon_button_sized<'a, M: Clone + 'a>(
     press: M,
 ) -> Element<'a, M> {
     let picture = container(Picture::new(icon, size, scale)).style(paint.quiet(true));
-    let face = crate::animate::button(paint, button(center(picture))
-        .width(look::LIST_BUTTON)
-        .height(look::LIST_BUTTON)
-        .padding(0)
-        .on_press(press), paint.tool_button(look::BUTTON_RADIUS), true);
+    let face = crate::animate::button(
+        paint,
+        button(center(picture))
+            .width(look::LIST_BUTTON)
+            .height(look::LIST_BUTTON)
+            .padding(0)
+            .on_press(press),
+        paint.tool_button(look::BUTTON_RADIUS),
+        true,
+    );
     sidebar_view::ringed(paint, face, keyboard)
 }
 
@@ -364,12 +374,17 @@ pub fn menu_entry<'a, M: Clone + 'a>(
         face = face.push(container(picture).style(paint.quiet(true)));
     }
     let face = face.push(text(words).size(look::TEXT));
-    crate::animate::button(paint, button(container(face).center_y(Fill))
-        .width(Fill)
-        .height(look::MENU_ROW)
-        .padding([0.0, look::MENU_ROW_SIDE])
-        .on_press(press), paint.menu_row(keyboard), true)
-        .into()
+    crate::animate::button(
+        paint,
+        button(container(face).center_y(Fill))
+            .width(Fill)
+            .height(look::MENU_ROW)
+            .padding([0.0, look::MENU_ROW_SIDE])
+            .on_press(press),
+        paint.menu_row(keyboard),
+        true,
+    )
+    .into()
 }
 
 /// The menu of a row, round its entries.
@@ -406,10 +421,15 @@ pub fn undo<'a, M: Clone + 'a>(
     keyboard: bool,
     press: M,
 ) -> Element<'a, M> {
-    let face = crate::animate::button(paint, button(container(text(words).size(look::TEXT).font(fonts::BOLD)).center_y(Fill))
-        .height(look::LIST_BUTTON)
-        .padding([0.0, look::BUTTON_SIDE])
-        .on_press(press), paint.bar_button(), true);
+    let face = crate::animate::button(
+        paint,
+        button(container(text(words).size(look::TEXT).font(fonts::BOLD)).center_y(Fill))
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .on_press(press),
+        paint.bar_button(),
+        true,
+    );
     container(face)
         .padding(look::RING_WIDTH)
         .style(paint.bar_ring(keyboard))

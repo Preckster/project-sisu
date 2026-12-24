@@ -265,10 +265,15 @@ fn item<'a, M: Clone + 'static>(
             };
             stop(
                 paint,
-                crate::animate::button(paint, button(face)
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .on_press(press(item.act.clone())), paint.button(), true),
+                crate::animate::button(
+                    paint,
+                    button(face)
+                        .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                        .on_press(press(item.act.clone())),
+                    paint.button(),
+                    true,
+                ),
                 keyboard,
             )
         },
@@ -306,29 +311,39 @@ fn item<'a, M: Clone + 'static>(
         // While the list is open, the ring is on the value that the arrows are on.
         Kind::Choice { open } => stop(
             paint,
-            crate::animate::button(paint, button(
-                row![
-                    text(item.label.clone()).size(look::TEXT).width(Fill),
-                    Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
-                ]
-                .spacing(look::GAP)
-                .align_y(iced::Center),
-            )
-            .width(look::CHOICE_WIDTH)
-            .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))), paint.button(), !item.disabled),
+            crate::animate::button(
+                paint,
+                button(
+                    row![
+                        text(item.label.clone()).size(look::TEXT).width(Fill),
+                        Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
+                    ]
+                    .spacing(look::GAP)
+                    .align_y(iced::Center),
+                )
+                .width(look::CHOICE_WIDTH)
+                .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
+                paint.button(),
+                !item.disabled,
+            ),
             keyboard && !open,
         ),
         Kind::Option { current, .. } => stop(
             paint,
-            crate::animate::button(paint, button(text(item.name.clone()).size(look::TEXT).font(if current {
-                fonts::BOLD
-            } else {
-                fonts::REGULAR
-            }))
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .on_press(press(item.act.clone())), paint.button(), true),
+            crate::animate::button(
+                paint,
+                button(text(item.name.clone()).size(look::TEXT).font(if current {
+                    fonts::BOLD
+                } else {
+                    fonts::REGULAR
+                }))
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press(press(item.act.clone())),
+                paint.button(),
+                true,
+            ),
             keyboard,
         ),
         Kind::ModeGroup => text(item.name.clone())

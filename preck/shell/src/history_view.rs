@@ -87,12 +87,17 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
 
     /// A button of the form, or of the head.
     fn worded(&self, index: usize) -> Element<'a, M> {
-        let face = crate::animate::button(self.paint, button(
-            container(text(self.items[index].label.clone()).size(look::TEXT)).center_y(Fill),
-        )
-        .height(look::LIST_BUTTON)
-        .padding([0.0, look::BUTTON_SIDE])
-        .on_press(self.press(index)), self.paint.button(), true);
+        let face = crate::animate::button(
+            self.paint,
+            button(
+                container(text(self.items[index].label.clone()).size(look::TEXT)).center_y(Fill),
+            )
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .on_press(self.press(index)),
+            self.paint.button(),
+            true,
+        );
         self.placed(
             index,
             sidebar_view::ringed(self.paint, face, self.keyboard(index)),
@@ -244,10 +249,15 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
             // The row is the button of its page, so the ring goes round the row. Its own
             // buttons keep their presses.
             Some(open) => {
-                let face = crate::animate::button(self.paint, button(line)
-                    .width(Fill)
-                    .padding(0)
-                    .on_press(self.press(open)), self.paint.menu_row(self.keyboard(open)), true);
+                let face = crate::animate::button(
+                    self.paint,
+                    button(line)
+                        .width(Fill)
+                        .padding(0)
+                        .on_press(self.press(open)),
+                    self.paint.menu_row(self.keyboard(open)),
+                    true,
+                );
                 self.placed(head, self.placed(open, face))
             },
             None => self.placed(head, line),

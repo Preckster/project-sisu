@@ -191,10 +191,13 @@ mod tests {
         assert!(surfaces.slides(FIND));
         assert!(surfaces.gone().is_empty());
         surfaces.note(Vec::new(), 1, true);
-        assert_eq!(surfaces.gone(), [Gone {
-            serial: 1,
-            surface: find("ab")
-        }]);
+        assert_eq!(
+            surfaces.gone(),
+            [Gone {
+                serial: 1,
+                surface: find("ab")
+            }]
+        );
         assert!(!surfaces.slides(FIND));
         surfaces.done(1);
         assert!(surfaces.gone().is_empty());

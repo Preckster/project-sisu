@@ -198,5 +198,4 @@ mod tests {
         }
         assert!(first[1] > 1, "the line is shown");
     }
-
 }
