@@ -680,7 +680,7 @@ fn fetch_for(
     .client(RequestClient {
         preloaded_resources: Default::default(),
         policy_container: Default::default(),
-        origin: Origin::Origin(ServoUrl::parse(url).unwrap().origin()),
+        origin: Origin::Origin(mock_origin()),
         is_nested_browsing_context: false,
         insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
         upgrade_insecure_navigations_set: Default::default(),
@@ -989,7 +989,7 @@ fn websocket(client: &Arc<Road>, address: &str, tab: WebViewId) -> Receiver<Resp
         events,
         Some(receiver),
     ))));
-    let url = ServoUrl::parse(&format!("http://{address}/")).unwrap();
+    let url = ServoUrl::parse(&format!("wss://{address}/")).unwrap();
     let request = RequestBuilder::new(
         Some(tab),
         UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
