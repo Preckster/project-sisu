@@ -35,7 +35,7 @@ Section 5.6 of [The first process checks what a content process asks for](../pro
 | `GetWindowRect` | **Yes** | window (26); a refused request is answered with the empty rectangle |
 | `GetScreenMetrics` | **Yes** | window (26); a refused request is answered with the default metrics |
 | `NotifyFullscreenStateChanged` | **Yes, the window only** | window (26). Entering fullscreen is not gated on an act of the user here: the page's script gates it (`has_transient_activation`), and a process that has been taken over can put its own window into fullscreen (F29) |
-| `NotifyLoadStatusChanged` | **Yes** | window (26); a page at the top that is the window's page now or is loading (`Started` comes before the constellation makes the page the window's), as `ChangePageTitle` (26) |
+| `NotifyLoadStatusChanged` | **Yes** | only the first process sends it (27, since #678) |
 | `GetSelectedBluetoothDevice` | **Yes** | only the first process sends it (27); answered "none chosen" |
 | `RequestGeolocationPosition` | **Yes** | window (26); the window allowed the position to a page of the process (29); a refused request is answered `permission_denied` |
 | `StartGeolocationWatch` | **Yes** | the watch is a page of the process in the window that it names (26); the window allowed the position (29); a refused request is answered `permission_denied` |
