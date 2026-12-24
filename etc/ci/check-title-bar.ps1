@@ -289,7 +289,7 @@ function Title-Of {
     return $text.ToString()
 }
 
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
 try {
     # A debug build takes a while to open its window.
     & $Uia --pid $script:process.Id --wait 120 expect Button Minimize
