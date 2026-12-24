@@ -60,6 +60,15 @@ pub const GO_TO_LAST_TAB_COMMAND: &str = "Go to the last tab";
 /// the command close it for an assistive tool).
 pub const CLOSE_TAB_BUTTON: &str = "Close tab";
 
+// The colours of a group of tabs (`docs/design/ux/tab-groups.md`, rule GR2). A group with no name
+// is called by its colour's.
+pub const GROUP_BLUE: &str = "Blue";
+pub const GROUP_GREEN: &str = "Green";
+pub const GROUP_ORANGE: &str = "Orange";
+pub const GROUP_PURPLE: &str = "Purple";
+pub const GROUP_PINK: &str = "Pink";
+pub const GROUP_TEAL: &str = "Teal";
+
 /// The label of the command that goes to the tab with this number (1 to 8).
 pub fn go_to_tab(number: u8) -> &'static str {
     match number {
@@ -102,7 +111,23 @@ pub const NAVIGATION: &str = "Navigation";
 pub const OVERLAY_DEMO: &str = "This panel is drawn by the window, over the page.";
 
 pub const NOTHING_TYPED: &str = "Type an address.";
-pub const NOT_AN_ADDRESS: &str = "That is not an address. Type a web address such as example.org, or the path of a file. There is no search yet.";
+pub const NOT_AN_ADDRESS: &str =
+    "That is not an address. Type a web address such as example.org, or the path of a file.";
+/// Rule S3 of the address field: what is said of a `javascript:` address.
+pub const NO_SCRIPTS: &str = "The address field does not run scripts.";
+/// The Enter line (section 4.2 of the address field): its bold first word, and what follows.
+pub const ENTER: &str = "Enter:";
+pub const ENTER_SEARCH: &str = "search with {engine} for “{text}”";
+pub const ENTER_GO: &str = "go to";
+pub const ENTER_SWITCH: &str = "switch to the tab “{title}”";
+pub const USER_DROPPED: &str =
+    "The part before @ is a user name, not the site. It will not be sent.";
+/// The kind of a row that goes to a tab that is open (rule G9).
+pub const SWITCH_TO_TAB: &str = "Switch to tab";
+/// How many rows stand under the Enter line, as a screen reader hears it (rule A5).
+pub const NO_SUGGESTIONS: &str = "No suggestions.";
+pub const ONE_SUGGESTION: &str = "1 suggestion.";
+pub const SOME_SUGGESTIONS: &str = "{count} suggestions.";
 
 // The new tab page (section 5.5 of the UX direction).
 pub const NEW_TAB_SITES: &str = "Your sites";

@@ -24,31 +24,39 @@
 //!   Boa's default one reads the files below the directory that the browser was started in, which a
 //!   page could then `import()`.
 //!
+//! The hooks also ask the host whether script may compile a string (`eval`, `Function`), and what text an object
+//! given to `eval` stands for ([`check_compiled_strings_with`]): `script` sets `JSSecurityCallbacks` for these on
+//! SpiderMonkey.
+//!
 //! SpiderMonkey has neither as such: `script` gives it a job queue of its own (`JS::SetJobQueue`) and a
 //! rejection callback (`SetPromiseRejectionTrackerCallback`), which are milestone 4's. So these are Boa's
 //! names, not `mozjs`'s.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{self, Poll, Waker};
 
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
-use boa_engine::context::HostHooks;
 #[cfg(target_pointer_width = "64")]
 use boa_engine::context::intrinsics::Intrinsics;
+use boa_engine::context::{CompilationType as BoaCompilationType, CompileStrings, HostHooks};
 use boa_engine::job::{
     FinalizationRegistryCleanupJob, GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob,
 };
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{Context, JsNativeError, JsResult};
+use boa_engine::realm::Realm;
+use boa_engine::vm::ActiveRunnable;
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, Script, Source};
+use boa_gc::{Finalize, Trace};
 
 use super::context::{JSContext, in_native_function};
 use super::gc::Heap;
-use super::jsapi::JSObject;
+use super::jsapi::{CompilationType, JSObject};
 use super::object::object_to_raw;
 
 /// A job executor: a queue of the jobs that the engine enqueues, run by whoever calls `run_jobs` (the
@@ -188,6 +196,59 @@ pub fn refuse_modules_with(cx: &mut JSContext, refuse: fn(&mut JSContext)) {
     runtime_jobs(cx).refuse_modules.set(Some(refuse));
 }
 
+/// What script asks to compile from strings, as SpiderMonkey's `contentSecurityPolicyAllows` is told it.
+pub struct StringsToCompile {
+    /// `eval`, direct or not, or a function constructor.
+    pub compilation_type: CompilationType,
+    /// The parameters of a constructor; none for `eval`.
+    pub parameter_strings: Vec<String>,
+    /// The body of a constructor, or the text given to `eval`.
+    pub body_string: String,
+    /// The whole source text: `function anonymous(a\n) {\nbody\n}` for a constructor, the body for `eval`.
+    pub code_string: String,
+    /// For each parameter as script passed it, the object, or null if it is not one. Alive during the call.
+    pub parameter_objects: Vec<*mut JSObject>,
+    /// The body as script passed it, if it is an object; null if not. Alive during the call.
+    pub body_object: *mut JSObject,
+}
+
+/// What the host said about compiling strings ([`check_compiled_strings_with`]).
+#[derive(Clone, Copy)]
+struct StringChecks {
+    allows: fn(&mut JSContext, &StringsToCompile) -> bool,
+    code_of: fn(&mut JSContext, *mut JSObject) -> Option<String>,
+}
+
+/// Has every `eval` and function constructor of the runtime ask `allows` before it compiles, and every `eval` of an
+/// object ask `code_of` for the text that the object stands for (`None`: `eval` returns the object). Both are
+/// called in the realm of the `eval` or the constructor. Where `allows` says no, or leaves an exception pending,
+/// an `EvalError` is thrown and nothing is compiled.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn check_compiled_strings_with(
+    cx: &mut JSContext,
+    allows: fn(&mut JSContext, &StringsToCompile) -> bool,
+    code_of: fn(&mut JSContext, *mut JSObject) -> Option<String>,
+) {
+    runtime_jobs(cx)
+        .string_checks
+        .set(Some(StringChecks { allows, code_of }));
+}
+
+fn string_checks(context: &Context) -> Option<StringChecks> {
+    context
+        .get_data::<RuntimeJobs>()
+        .and_then(|jobs| jobs.string_checks.get())
+}
+
+/// The pointer of `value` if it is an object, and null if not.
+fn object_of(value: &JsValue) -> *mut JSObject {
+    value
+        .as_object()
+        .map_or(std::ptr::null_mut(), |object| object_to_raw(&object))
+}
+
 /// What the host's rejection hook was told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -218,14 +279,24 @@ pub struct Hooks {
     tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
     /// The files of the classic scripts with muted errors that were compiled on this thread.
     muted: RefCell<HashSet<String>>,
+    /// An empty script that stands for the last muted one: what code belongs to that is made from a string while no
+    /// script is running and the host names no other ([`run_for`]).
+    stand_in: RefCell<Option<ActiveRunnable>>,
+    /// The script that the host names at this moment ([`run_for`]).
+    named: RefCell<Option<ActiveRunnable>>,
+    /// The realm that the context started in. The stand-in belongs to it, so that it keeps no window alive.
+    first_realm: RefCell<Option<Realm>>,
     /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
     pub(crate) pending_global: RefCell<Option<super::dom::PendingGlobal>>,
-    /// Whether the realm that is being made for a `Window`'s global is to have a plain object for its `this`, and
-    /// the object once the hook has made it (`MaybeUnreflectedDom::reflect_as_window_global`).
+    /// The window proxy that is to be the `this` of the realm that is being made for a `Window`'s global, until
+    /// the hook has taken it (`MaybeUnreflectedDom::reflect_as_window_global`).
     #[cfg(target_pointer_width = "64")]
-    pub(crate) window_this: RefCell<super::dom::ThisRequest>,
+    pub(crate) window_this: RefCell<Option<JsObject>>,
+    /// The proxy that the next window's realm is to have again (`js::dom::reuse_window_proxy`).
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) reused_window_this: RefCell<Option<JsObject>>,
 }
 
 impl Hooks {
@@ -276,11 +347,59 @@ impl HostHooks for Hooks {
         }
     }
 
-    /// The `this` of the realm of a window's global is a plain object that points at the global object (the object
-    /// that a `WindowProxy` is made from, issue 6 of milestone 4); any other realm's is its global object.
+    /// The `this` of the realm of a window's global is its window proxy (decision D3 of milestone 5); any other
+    /// realm's is its global object.
     #[cfg(target_pointer_width = "64")]
-    fn create_global_this(&self, intrinsics: &Intrinsics) -> Option<JsObject> {
-        super::dom::make_window_this(&mut self.window_this.borrow_mut(), intrinsics)
+    fn create_global_this(&self, _intrinsics: &Intrinsics) -> Option<JsObject> {
+        self.window_this.borrow_mut().take()
+    }
+
+    fn ensure_can_compile_strings(
+        &self,
+        _realm: Realm,
+        strings: &CompileStrings<'_>,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let Some(checks) = string_checks(context) else {
+            return Ok(());
+        };
+        let compilation_type = match strings.compilation_type {
+            BoaCompilationType::DirectEval => CompilationType::DirectEval,
+            BoaCompilationType::IndirectEval => CompilationType::IndirectEval,
+            BoaCompilationType::Function => CompilationType::Function,
+        };
+        // A lone surrogate becomes U+FFFD, as where SpiderMonkey's build makes UTF-8 of these strings.
+        let text = JsString::to_std_string_lossy;
+        let asked = StringsToCompile {
+            compilation_type,
+            parameter_strings: strings.parameter_strings.iter().map(text).collect(),
+            body_string: text(strings.body_string),
+            code_string: text(strings.code_string),
+            parameter_objects: strings.parameter_args.iter().map(object_of).collect(),
+            body_object: object_of(strings.body_arg),
+        };
+        // An exception that the host leaves (a default policy that throws) is an `EvalError` too.
+        match in_native_function(context, |cx| (checks.allows)(cx, &asked)) {
+            Ok(true) => Ok(()),
+            _ => {
+                let sink = match compilation_type {
+                    CompilationType::Function => "Function",
+                    _ => "eval",
+                };
+                Err(JsNativeError::eval()
+                    .with_message(format!("call to {sink}() blocked by CSP"))
+                    .into())
+            },
+        }
+    }
+
+    fn get_code_for_eval(&self, argument: &JsObject, context: &mut Context) -> Option<JsString> {
+        let checks = string_checks(context)?;
+        let object = object_to_raw(argument);
+        in_native_function(context, |cx| (checks.code_of)(cx, object))
+            .ok()
+            .flatten()
+            .map(|code| JsString::from(code.as_str()))
     }
 
     fn promise_rejection_tracker(
@@ -319,30 +438,79 @@ impl HostHooks for Hooks {
 }
 
 impl Hooks {
-    /// From now on the host is not told of a promise that is rejected or handled while a script of `filename` is
-    /// the innermost one running, nor, from then on, while code made from a string is.
-    pub(crate) fn mute(&self, filename: &str) {
+    /// From now on the host is not told of a promise that is rejected or handled while code of the script of
+    /// `filename` is the innermost one running.
+    pub(crate) fn mute(&self, context: &mut Context, filename: &str) {
         self.muted.borrow_mut().insert(filename.to_owned());
+        let source = Source::from_bytes("").with_path(Path::new(filename));
+        let realm = self.first_realm.borrow().clone();
+        let script = Script::parse(source, realm, context).expect("an empty script parses");
+        *self.stand_in.borrow_mut() = Some(ActiveRunnable::Script(script));
+        self.set_fallback(context);
     }
 
-    /// Whether the innermost script that is running has muted errors, or may have.
+    /// Tells the engine whose code a string is that is compiled while no script is running: the script that the host
+    /// names, or else the stand-in for a muted one.
+    fn set_fallback(&self, context: &mut Context) {
+        let named = self.named.borrow().clone();
+        context.set_fallback_script_or_module(named.or_else(|| self.stand_in.borrow().clone()));
+    }
+
+    /// Whether the code that is running has muted errors, or may have.
     ///
-    /// The code of `eval` and `new Function` has the muted errors of the script that made it, which Boa does not
-    /// keep. So once a muted script was compiled on this thread, all such code counts as muted, the page's own
-    /// too: the page is told too little, never too much. The file of a caller further out must not decide, as it
-    /// may be the page's own while the function is a muted script's.
+    /// The innermost call answers, by the script that its code belongs to (`CallFrame::script_or_module`): the
+    /// code of `eval` and `new Function` belongs to the script that made it, also when another script calls it, and
+    /// the engine gives a job the script that added it. A string that the host has compiled, as in
+    /// `setTimeout(eval, 0, text)`, belongs to the script that the host names ([`run_for`]), or else to a muted one.
+    /// Code that still belongs to none may be a muted script's: it counts as muted once one was compiled on this
+    /// thread. The page is then told too little, never too much.
     fn runs_muted(&self, context: &Context) -> bool {
         let muted = self.muted.borrow();
         !muted.is_empty() &&
-            context
-                .stack_trace()
-                .map(|frame| frame.position().path.to_string())
-                // A native function and `JSON.parse` are no script.
-                .find(|name| !name.starts_with("native") && !name.starts_with("json at"))
-                .is_some_and(|name| {
-                    super::script::values::rust::is_no_file(&name) || muted.contains(&name)
+            context.stack_trace().next().is_some_and(|frame| {
+                frame.script_or_module().is_none_or(|maker| {
+                    maker
+                        .path()
+                        .and_then(|path| path.to_str())
+                        .is_some_and(|path| muted.contains(path))
                 })
+            })
     }
+}
+
+/// The script or module that was running when the host was handed a callback ([`initiator`]), to be named while
+/// the host calls it ([`run_for`]). One that is kept on the collector's heap must be traced.
+#[derive(Clone, Default, Finalize, Trace)]
+pub struct Initiator(Option<ActiveRunnable>);
+
+/// The script or module that is running now: none if the host itself is.
+///
+/// Not a name of `mozjs`.
+pub fn initiator(cx: &mut JSContext) -> Initiator {
+    Initiator(cx.state().ctx.get_active_script_or_module())
+}
+
+/// Runs `run`, in which the host calls a callback that `initiator` handed to it. The callback may be `eval` or
+/// `Function` itself, with a text to compile: that code belongs to `initiator`. With no initiator
+/// (`Initiator::default`) it belongs to a muted script, if one was compiled on this thread, also inside an outer
+/// call of this function. The script named before is named again afterwards.
+///
+/// Not a name of `mozjs`.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn run_for<R>(
+    cx: &mut JSContext,
+    initiator: &Initiator,
+    run: impl FnOnce(&mut JSContext) -> R,
+) -> R {
+    let hooks = runtime_jobs(cx).hooks.clone();
+    let before = hooks.named.replace(initiator.0.clone());
+    hooks.set_fallback(&mut cx.state().ctx);
+    let result = run(cx);
+    hooks.named.replace(before);
+    hooks.set_fallback(&mut cx.state().ctx);
+    result
 }
 
 /// Starts keeping the promises that the rejection hook is told about, for [`take_tracked_promises`]
@@ -386,6 +554,8 @@ pub(crate) struct RuntimeJobs {
     pub(crate) hooks: Rc<Hooks>,
     /// What throws the exception that an `import()` rejects with ([`refuse_modules_with`]).
     refuse_modules: Cell<Option<fn(&mut JSContext)>>,
+    /// What decides what `eval` and the function constructors compile ([`check_compiled_strings_with`]).
+    string_checks: Cell<Option<StringChecks>>,
 }
 
 impl RuntimeJobs {
@@ -402,10 +572,12 @@ impl RuntimeJobs {
             .module_loader(Rc::new(NoModules))
             .build()
             .expect("a context");
+        *hooks.first_realm.borrow_mut() = Some(context.realm().clone());
         context.insert_data(RuntimeJobs {
             jobs,
             hooks,
             refuse_modules: Cell::new(None),
+            string_checks: Cell::new(None),
         });
         context
     }

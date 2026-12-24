@@ -183,16 +183,16 @@ target/debug/preck-headless smoke
 ```
 
 ```console
-ok    fetch.html
-ok    hello.html
-ok    layout.html
-ok    text.html
-ok    a page that cannot be loaded is reported as an error
-ok    isolation: a second run shares no cookies, storage or cache
+ok    fetch.html (1.4 s)
+ok    hello.html (1.1 s)
+ok    layout.html (1.1 s)
+ok    text.html (1.1 s)
+ok    a page that cannot be loaded is reported as an error (0.6 s)
+ok    isolation: a second run shares no cookies, storage or cache (2.0 s)
 smoke: 6 passed, 0 failed
 ```
 
-Exit code **0**: every check passed. **1**: a check failed (the lines above say which and why). **2**: the test could not run (no servoshell, no pages, a mistake in the command). The run takes a few seconds.
+The time at the end of a line is what that check took, so a check that has become slower shows in the log. Exit code **0**: every check passed. **1**: a check failed (the lines above say which and why). **2**: the test could not run (no servoshell, no pages, a mistake in the command). The run takes a few seconds.
 
 `smoke` starts a local web server for the pages in `preck/headless/tests/pages/` and loads each `name.html` in a new engine. Each page has a `name.expect` file next to it with the rules for its text and screenshot:
 

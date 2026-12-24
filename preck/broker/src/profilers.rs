@@ -40,6 +40,7 @@ use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
+use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::{NAMESPACE_RATE, NamespaceRate, ProcessRecord};
 
 pub const MEMORY_PROFILER: &str = "memory-profiler";
@@ -74,20 +75,22 @@ fn reporter_names() -> std::sync::MutexGuard<'static, HashSet<String>> {
 /// process registers its system reporter before the constellation has returned from starting it.
 const PROCESS_ID_WAIT: Duration = Duration::from_secs(10);
 
-/// Let go of a reporter name that a process held, when the constellation has collected the process
-/// and taken the reporter out of the profiler itself (`system-content-<number>`): the name is the
-/// number that the system gave the process, and the system gives it again to a later process.
+/// Let go of a reporter name that a process held, when the first process is done with the process
+/// and has taken the reporter out of the profiler itself (`system-content-<number>`): the name is
+/// the number that the system gave the process, and the system gives it again to a later process.
 /// Call it after the profiler was told, so that a registration of the name that follows reaches
 /// the profiler after the removal.
 pub fn release_reporter_name(name: &str) {
     reporter_names().remove(name);
 }
 
-/// The constellation has collected the process that `record` stands for: take every reporter that
-/// the process registered out of the profiler, and let their names go. The record is closed
-/// first, so that a registration still on its way through the gate is refused and none is left
-/// behind. The names are let go after the profiler was told, so that a registration of the same
-/// name that follows reaches the profiler after the removal. A reporter of a process that is
+/// The process that `record` stands for has ended or is being ended, and is about to be
+/// collected: take every reporter that the process registered out of the profiler, and let their
+/// names go. The record is closed
+/// first, so that a registration still on its way through the gate is not passed on and none is
+/// left behind (it is not counted either, if the process had the right to it). The names are let
+/// go after the profiler was told, so that a registration of the same name that follows reaches
+/// the profiler after the removal. A reporter of a process that is
 /// gone answers nobody, and the profiler keeps its sender (a descriptor) until it is removed.
 /// The record remembers the names, for the process's own `UnregisterReporter` of each, which may
 /// not have been read yet.
@@ -169,6 +172,23 @@ fn name_may_be_made_by(record: &ProcessRecord, name: &str) -> Result<(), String>
     ))
 }
 
+/// A message of the memory profiler that was read after the record was closed, and turned away
+/// for the sender in it ([`crate::gate::Late`]). An honest one is a `RegisterReporter` of a name
+/// that the process may register: it was on its way when the process was collected. Its name is
+/// remembered, for the `UnregisterReporter` that follows it.
+pub(crate) fn late_memory(record: &ProcessRecord, message: &mut mem::ProfilerMsg) -> bool {
+    match message {
+        mem::ProfilerMsg::RegisterReporter(name, _) => {
+            name_may_be_made_by(record, name).is_ok() &&
+                !reporter_names().contains(name) &&
+                record.note_late_reporter(name)
+        },
+        mem::ProfilerMsg::UnregisterReporter(_) |
+        mem::ProfilerMsg::Exit |
+        mem::ProfilerMsg::Report(_) => check_memory(record, message).is_ok(),
+    }
+}
+
 /// What the rule would do with `message`, with nothing used up: [`memory_rule`] is what passes it
 /// on (or, for the late unregistration of a collected reporter, drops it without a refusal). A
 /// name stays taken after the process that registered it is lost, because its reporter stays in
@@ -222,6 +242,10 @@ pub fn memory_rule(
                     ))
                 } else if let Err(reason) = record.add_reporter(name) {
                     reporter_names().remove(name);
+                    // The process was collected between the gate's read and here.
+                    if record.note_late_reporter(name) {
+                        return None;
+                    }
                     Some(Refused::new("RegisterReporter", reason))
                 } else {
                     None
@@ -445,6 +469,8 @@ pub fn namespace_gate_at(
                         },
                     };
                     match (received, scope.turned_away()) {
+                        // Late: every process may ask, and this one has ended.
+                        (Ok(_), Some(why)) if why == PROCESS_HAS_ENDED => return,
                         (Ok(request), Some(why)) => {
                             // Read whole; refused whole (the process has as many senders that
                             // the first process answers into as it may).

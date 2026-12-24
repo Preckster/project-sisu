@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use content_security_policy::Destination;
 use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use http::StatusCode;
@@ -21,15 +22,20 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::connector::CACertificates;
+use net::download::is_download;
 use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
 use net::resource_thread::new_core_resource_thread;
 use net::test_util::make_server;
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     InsecureRequestsPolicy, Origin, Referrer, RequestBuilder, RequestClient, RequestMode,
     RequestPurpose,
 };
-use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
+use net_traits::response::Response;
+use net_traits::{
+    CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceFetchTiming, ResourceTimingType,
+};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
@@ -94,6 +100,7 @@ fn test_pages_own_request_has_no_marks() {
     assert!(!seen.is_background_refresh);
     assert!(!seen.keeps_connection_open);
     assert!(!seen.is_redirect);
+    assert!(!seen.is_own_download);
     assert_eq!(seen.redirect_url, None);
     assert!(!seen.is_already_refused);
     // No document made it, so none names a page.
@@ -145,6 +152,104 @@ fn test_request_carries_the_page_of_its_document() {
     assert_eq!(requests.recv_timeout(WAIT).unwrap().page_url, Some(page));
     // A client that does not know the page says none.
     assert_eq!(requests.recv_timeout(WAIT).unwrap().page_url, None);
+}
+
+/// The tab's own document is the answer to a navigation of the tab's page, and nothing else that
+/// says it is for a document: the window lets it go without asking its blocker (BQ5). A frame that
+/// follows a link asks for a document too, and a process can write the word on any request
+/// (check 42 of `docs/design/process-broker.md`).
+#[test]
+fn test_only_a_navigation_of_the_tabs_page_is_for_the_main_frame() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+    for (mode, is_nested_browsing_context, expected) in [
+        (RequestMode::Navigate, false, true),
+        (RequestMode::Navigate, true, false),
+        (RequestMode::SameOrigin, false, false),
+        (RequestMode::NoCors, false, false),
+    ] {
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+            .origin(url.origin())
+            .policy_container(Default::default())
+            .mode(mode.clone())
+            .destination(Destination::Document)
+            .client(RequestClient {
+                preloaded_resources: Default::default(),
+                policy_container: Default::default(),
+                origin: Origin::Origin(url.origin()),
+                is_nested_browsing_context,
+                insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                upgrade_insecure_navigations_set: Default::default(),
+                has_trustworthy_ancestor_origin: false,
+                network_partition_key: None,
+                top_level_url: None,
+            })
+            .build();
+        fetch_with_context(request, &mut context);
+        let seen = requests.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            seen.is_for_main_frame, expected,
+            "{mode:?}, in a frame: {is_nested_browsing_context}"
+        );
+    }
+    let _ = server.close();
+}
+
+/// Only the navigation of a tab's own page can be a download, whatever else says that it is for a
+/// document (check 42 of `docs/design/process-broker.md`, rule DL1 of `docs/design/ux/downloads.md`).
+#[test]
+fn test_only_a_navigation_of_a_top_level_page_is_a_download() {
+    let url = ServoUrl::parse("https://www.example/file").unwrap();
+    let mut attachment = Response::new(
+        url.clone(),
+        ResourceFetchTiming::new(ResourceTimingType::Navigation),
+    );
+    attachment.headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"a.zip\""),
+    );
+    let request = |mode, destination, is_nested_browsing_context: Option<bool>| {
+        let builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(url.origin())
+        .mode(mode)
+        .destination(destination);
+        match is_nested_browsing_context {
+            Some(is_nested_browsing_context) => builder.client(RequestClient {
+                preloaded_resources: Default::default(),
+                policy_container: Default::default(),
+                origin: Origin::Origin(url.origin()),
+                is_nested_browsing_context,
+                insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                upgrade_insecure_navigations_set: Default::default(),
+                has_trustworthy_ancestor_origin: false,
+                network_partition_key: None,
+                top_level_url: None,
+            }),
+            None => builder,
+        }
+        .build()
+    };
+    use Destination::{Document, IFrame};
+    use RequestMode::{CorsMode, Navigate, NoCors, SameOrigin};
+    assert!(is_download(
+        &request(Navigate, Document, Some(false)),
+        &attachment
+    ));
+    for (what, request) in [
+        ("same-origin", request(SameOrigin, Document, Some(false))),
+        ("cors", request(CorsMode, Document, Some(false))),
+        ("no-cors", request(NoCors, Document, Some(false))),
+        ("a frame's", request(Navigate, Document, Some(true))),
+        ("for a frame", request(Navigate, IFrame, Some(false))),
+        ("no client", request(Navigate, Document, None)),
+    ] {
+        assert!(!is_download(&request, &attachment), "{what}");
+    }
 }
 
 /// What the engine fetches while it reads ahead is marked, and what the page asks for
@@ -235,6 +340,28 @@ fn test_purpose_is_kept_by_the_builder() {
             .purpose,
         RequestPurpose::BackgroundRefresh
     );
+}
+
+/// The embedder's own download says that it is one, so that the window does not put it to the
+/// content blocker (issue #787).
+#[test]
+fn test_own_download_is_marked() {
+    let (server, url) = make_server(plain_page_handler);
+    let (embedder_proxy, requests) = recording_embedder();
+    let mut context = new_fetch_context(None, Some(embedder_proxy), None);
+
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .purpose(RequestPurpose::OwnDownload)
+        .build();
+    let response = fetch_with_context(request, &mut context);
+    let _ = server.close();
+    assert!(!response.is_network_error());
+
+    let seen = requests.recv_timeout(WAIT).unwrap();
+    assert!(seen.is_own_download);
+    assert!(!seen.is_background_refresh && !seen.is_reading_ahead);
 }
 
 /// When the engine serves a kept copy and fetches a fresh one in the background, the

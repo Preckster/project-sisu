@@ -9,7 +9,9 @@ use http::header::{IF_RANGE, RANGE};
 use http::{HeaderMap, HeaderValue};
 use net::download::{DownloadEvent, DownloadHead};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{CredentialsMode, Referrer, RequestBuilder, ServiceWorkersMode};
+use net_traits::request::{
+    CredentialsMode, Referrer, RequestBuilder, RequestPurpose, ServiceWorkersMode,
+};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_constellation_traits::EmbedderToConstellationMessage;
@@ -161,7 +163,8 @@ impl NetworkManager {
             .origin(origin)
             .headers(headers)
             .credentials_mode(CredentialsMode::Include)
-            .service_workers_mode(ServiceWorkersMode::None);
+            .service_workers_mode(ServiceWorkersMode::None)
+            .purpose(RequestPurpose::OwnDownload);
         let id = builder.id;
 
         let (events, receiver) = channel();

@@ -569,22 +569,29 @@ fn check_31_the_reporters_of_a_collected_process_are_all_unregistered() {
     // The names are free: another process may register them.
     let other = running(ScriptEventLoopId::new());
     assert!(mem_rule(&other, register(&worker)).is_some());
-    // And nothing more is registered for the collected process, which cannot answer.
+    // And nothing more is registered for the collected process, which cannot answer: a
+    // registration that was on its way is dropped, and not counted.
+    let late = unique_name("dedicated-worker-reporter-late");
+    assert!(mem_rule(&record, register(&late)).is_none());
+    assert!(!record.holds_reporter(&late));
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
     assert!(
-        mem_rule(
-            &record,
-            register(&unique_name("dedicated-worker-reporter-late"))
-        )
-        .is_none()
+        mem_rule(&other, register(&late)).is_some(),
+        "the name is free"
     );
-    assert!(
-        record
-            .refusals()
-            .last()
-            .is_some_and(|refusal| refusal.reason.contains("collected")),
-        "{:?}",
-        record.refusals()
-    );
+}
+
+/// The same, when the process is collected after the gate has read the message and before the
+/// rule has taken it.
+#[test]
+fn check_31_a_registration_that_meets_the_collection_in_the_rule_is_dropped_and_not_counted() {
+    let record = running(ScriptEventLoopId::new());
+    record.close();
+    let name = unique_name("dedicated-worker-reporter-meets");
+    assert!(mem_rule(&record, register(&name)).is_none());
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    assert!(mem_rule(&record, unregister(&name)).is_none());
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 
 /// The order of issue #738, through the process's own gate: the process registers, ends, and the
@@ -980,7 +987,7 @@ fn check_31_the_constellation_gives_numbers_at_the_rate_the_gate_allows() {
             .unwrap_or_else(|_| panic!("an answer"));
     }
     gated
-        .send(PipelineNamespaceRequest(reply.clone()))
+        .send(PipelineNamespaceRequest(reply))
         .expect("the gate takes it");
     assert!(
         answers

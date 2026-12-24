@@ -20,13 +20,15 @@ use iced::widget::{
 use iced::{Element, Fill, Padding};
 
 use crate::icons::{Icon, Picture};
+use crate::look::{Colours, Role, Scheme, System, Variant};
 use crate::paint::Paint;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
 use crate::settings::page::{Page, Stop};
+use crate::settings::place;
 use crate::sidebar::{Entry, Sidebar};
-use crate::strings::{settings as words, sidebar as sidebar_words};
-use crate::{fonts, look, sidebar_view};
+use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
+use crate::{fonts, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -73,7 +75,7 @@ pub fn caret_line<'a>(words: String) -> Text<'a> {
 /// end, where the caret is, in view.
 /// The area that takes the press lies over the field: round it, a finger's press would be taken
 /// by the scrolling line first.
-pub fn search_field<'a, M: Clone + 'a>(
+pub fn search_field<'a, M: Clone + 'static>(
     paint: Paint,
     words: String,
     scale: f32,
@@ -98,10 +100,8 @@ pub fn search_field<'a, M: Clone + 'a>(
 }
 
 /// A switch with its word, "On" or "Off", beside it, so that colour and the knob's place are
-/// not the only sign (rule EE7). The switch is drawn lower than the smallest press area, so the
-/// word, the switch and the room round them take a press; the rest of the row does not, so that
-/// a finger that scrolls the page turns nothing there.
-pub fn switch<'a, M: Clone + 'a>(
+/// not the only sign (rule EE7). The press area of a switch is its whole row (`cards_of`).
+pub fn switch<'a, M: Clone + 'static>(
     paint: Paint,
     on: bool,
     word: String,
@@ -111,18 +111,46 @@ pub fn switch<'a, M: Clone + 'a>(
     let drawn = toggler(on)
         .size(look::SWITCH_HEIGHT)
         .style(paint.switch())
-        .on_toggle({
-            let press = press.clone();
-            move |_| press.clone()
-        });
-    let both = row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
+        .on_toggle(move |_| press.clone());
+    row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
         .spacing(look::GAP)
-        .align_y(iced::Center);
-    mouse_area(both).on_press(press).into()
+        .align_y(iced::Center)
+        .into()
+}
+
+/// The name of the text field of "Add a site" or of the place, if it is open where the keyboard
+/// is and the arrows are not on a town.
+fn open_field(page: &Page) -> Option<&'static str> {
+    match page.focus {
+        Stop::Thing("site_data.keep_for_sites") if page.adding.is_some() => Some(words::ADD_FIELD),
+        Stop::Thing(place::ID) => page
+            .placing
+            .as_ref()
+            .filter(|field| field.chosen.is_none())
+            .map(|_| location_words::PLACE_FIELD),
+        _ => None,
+    }
+}
+
+/// The small sample of a palette: its background, surface, raised and accent colours, in the
+/// light or dark that the window would draw it in.
+fn sample<'a, M: 'a>(scheme: Scheme, variant: Variant) -> Element<'a, M> {
+    let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+    row(
+        [Role::Background, Role::Panel, Role::Strip, Role::Check].map(|role| {
+            container(Space::new())
+                .width(look::SWATCH)
+                .height(look::SWATCH)
+                .style(paint.swatch(role))
+                .into()
+        }),
+    )
+    .spacing(look::GAP)
+    .into()
 }
 
 /// One item as a widget, or nothing for the items that are only in the tree.
-fn item<'a, M: Clone + 'a>(
+fn item<'a, M: Clone + 'static>(
     paint: Paint,
     page: &Page,
     index: usize,
@@ -130,7 +158,15 @@ fn item<'a, M: Clone + 'a>(
     send: fn(Act) -> M,
     around: &Around<M>,
 ) -> Option<Element<'a, M>> {
-    let keyboard = around.active && has_keyboard(page, item);
+    // While a text field is open it has the keyboard, and the button that opened it has no
+    // ring (one ring for each stop); a town that the arrows are on has the ring instead.
+    let open_field = open_field(page);
+    let keyboard = around.active &&
+        has_keyboard(page, item) &&
+        !(open_field.is_some() &&
+            item.kind == Kind::Button &&
+            !matches!(item.act, Act::Town(_)));
+    let field_keyboard = around.active && open_field == Some(item.name.as_str());
     let press = move |act: Act| send(act);
     let line =
         |words: &str, size: f32| -> Element<'a, M> { text(words.to_owned()).size(size).into() };
@@ -156,7 +192,7 @@ fn item<'a, M: Clone + 'a>(
             heading.into()
         },
         Kind::Heading(_) => text(item.name.clone())
-            .size(look::TEXT)
+            .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
         // A line that is a stop of the keyboard (the version) has the ring when it has it.
@@ -178,7 +214,10 @@ fn item<'a, M: Clone + 'a>(
                 around.scale,
                 press(item.act.clone()),
             );
-            stop(paint, field, keyboard)
+            container(field)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(keyboard))
+                .into()
         },
         Kind::Row => line(&item.name, look::TEXT),
         Kind::Button => {
@@ -250,7 +289,7 @@ fn item<'a, M: Clone + 'a>(
             .height(look::TARGET)
             .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
             .style(paint.button())
-            .on_press(press(item.act.clone())),
+            .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
             keyboard && !open,
         ),
         Kind::Option { current, .. } => stop(
@@ -265,7 +304,7 @@ fn item<'a, M: Clone + 'a>(
             .on_press(press(item.act.clone())),
             keyboard,
         ),
-        Kind::ModeGroup => text(words::MODE_GROUP)
+        Kind::ModeGroup => text(item.name.clone())
             .size(look::SUBHEADING)
             .font(fonts::BOLD)
             .into(),
@@ -286,12 +325,13 @@ fn item<'a, M: Clone + 'a>(
                     text(line.clone()).size(look::SMALL_TEXT).into()
                 });
             }
-            stop(
-                paint,
-                mouse_area(row![circle, about].spacing(look::ROW_SIDE))
-                    .on_press(press(item.act.clone())),
-                keyboard,
-            )
+            let mut both = row![circle, about].spacing(look::ROW_SIDE);
+            if let Act::Choose("appearance.palette", id) = &item.act &&
+                let Some(scheme) = Scheme::parse(id)
+            {
+                both = both.push(sample(scheme, around.sample));
+            }
+            stop(paint, both, keyboard)
         },
         Kind::CheckBox { ticked } => stop(
             paint,
@@ -306,11 +346,16 @@ fn item<'a, M: Clone + 'a>(
                 }),
             keyboard,
         ),
-        Kind::Field => container(caret_line(format!("{}|", item.value)))
-            .padding([0.0, look::PANEL_PADDING])
-            .width(Fill)
-            .style(paint.panel())
-            .into(),
+        Kind::Field => {
+            let body = container(caret_line(format!("{}|", item.value)))
+                .padding([0.0, look::PANEL_PADDING])
+                .width(Fill)
+                .style(paint.panel());
+            container(body)
+                .padding(look::RING_WIDTH + look::RING_GAP)
+                .style(paint.field_ring(field_keyboard))
+                .into()
+        },
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
     let widget: Element<'a, M> = if item.depth > 2 && item.region != Region::Side {
@@ -324,14 +369,16 @@ fn item<'a, M: Clone + 'a>(
 /// The category as the design has it: headings, and cards of rows. A row has the name and what
 /// is said of it at the left and its control at the right; a row that holds a list or a field has
 /// them under one another.
-pub fn cards_of<'a, M: Clone + 'a>(
+pub fn cards_of<'a, M: Clone + 'static>(
     paint: Paint,
     items: &'a [Item],
     mut widgets: Vec<Option<Element<'a, M>>>,
     send: fn(Act) -> M,
     ringed_row: Option<usize>,
 ) -> Vec<Element<'a, M>> {
-    // The room of a row's ring, taken from the row's own, so that nothing moves.
+    // The room of a row's ring, taken from the row's own, so that nothing moves. What is a
+    // stop of the keyboard has that room round it; the rest outside the rows is given the same,
+    // so that all of it begins at one line.
     let ring = look::RING_WIDTH + look::RING_GAP;
     let mut parts: Vec<Element<'a, M>> = Vec::new();
     for block in cards::blocks(items) {
@@ -345,9 +392,13 @@ pub fn cards_of<'a, M: Clone + 'a>(
                         .padding(Padding {
                             top: look::GROUP_TOP,
                             bottom: look::GROUP_BOTTOM,
-                            ..Padding::ZERO
+                            left: ring,
+                            right: ring,
                         })
                         .into(),
+                    _ if items[index].stop.is_none() => {
+                        container(widget).padding([0.0, ring]).into()
+                    },
                     _ => widget,
                 });
             },
@@ -362,26 +413,23 @@ pub fn cards_of<'a, M: Clone + 'a>(
                                 .style(paint.rule()),
                         );
                     }
-                    let head = &items[range.start];
+                    let taps = cards::taps(&items[range.clone()]);
                     let keyboard = ringed_row == Some(range.start);
                     let body = container(row_of(paint, items, range, &mut widgets))
                         .padding([look::ROW_PAD - ring, look::ROW_SIDE - ring])
                         .width(Fill);
                     let line = stop(paint, body, keyboard);
-                    card = card.push(if cards::opens(head) {
-                        Element::from(mouse_area(line).on_press(send(head.act.clone())))
-                    } else {
-                        line
+                    card = card.push(match taps {
+                        Some(item) => Element::from(tap::area(line, Some(send(item.act.clone())))),
+                        None => line,
                     });
                 }
                 // The room of the line, so that the rules of the rows do not cover it.
-                parts.push(
-                    container(card)
-                        .padding(look::EDGE_WIDTH)
-                        .width(Fill)
-                        .style(paint.panel())
-                        .into(),
-                );
+                let card = container(card)
+                    .padding(look::EDGE_WIDTH)
+                    .width(Fill)
+                    .style(paint.panel());
+                parts.push(container(card).padding([0.0, ring]).into());
             },
         }
     }
@@ -395,7 +443,7 @@ fn said<'a, M: 'a>(paint: Paint, words: String) -> Element<'a, M> {
         .into()
 }
 
-fn row_of<'a, M: Clone + 'a>(
+fn row_of<'a, M: Clone + 'static>(
     paint: Paint,
     items: &'a [Item],
     range: Range<usize>,
@@ -441,6 +489,12 @@ fn row_of<'a, M: Clone + 'a>(
             );
             right = right.extend(widgets[head].take());
         },
+        // What is said of a group of choices, below them: quiet, as other sentences are.
+        Kind::Text | Kind::Status if items[head].depth > 1 => {
+            if let Some(widget) = widgets[head].take() {
+                left = left.push(container(widget).style(paint.quiet(true)));
+            }
+        },
         // The widget of a mode holds its circle, its name and its sentences.
         _ => left = left.extend(widgets[head].take()),
     }
@@ -479,6 +533,8 @@ pub struct Around<M> {
     pub scale: f32,
     /// Whether the keyboard is on the page, so that its stop has the ring.
     pub active: bool,
+    /// Light or dark: what the samples of the palettes are drawn in.
+    pub sample: Variant,
     pub press: fn(Entry) -> M,
 }
 
@@ -486,7 +542,7 @@ pub struct Around<M> {
 /// search field and the filter at the top, and the category (or the results
 /// of a search, or a question). The category scrolls. In a narrow window the sidebar is rows
 /// under the search field and over the category, and all of it scrolls as one.
-pub fn page<'a, M: Clone + 'a>(
+pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     state: &'a Page,
     items: &'a [Item],
@@ -530,8 +586,12 @@ pub fn page<'a, M: Clone + 'a>(
     let main = column(cards_of(paint, items, main, send, empty_list))
         .spacing(look::GAP)
         .width(Fill);
-    let main = container(main)
-        .padding(look::PAGE_PADDING / 2.0)
+    // The room of the page is half round the column and half round what is
+    // in it. A stop of the keyboard has the room of its ring besides.
+    let half = look::PAGE_PADDING / 2.0;
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    let main = container(tap::area(main, None))
+        .padding([half, half - ring])
         .max_width(look::PAGE_COLUMN * 1.5);
     let library = match &around.sidebar {
         Some(side) => sidebar_view::library(
@@ -560,10 +620,6 @@ pub fn page<'a, M: Clone + 'a>(
         );
     }
     let main = scrollable(main).id(MAIN_ID).width(Fill).height(Fill);
-    // The room of the page is half round the column and half round what is
-    // in it. A stop of the keyboard has the room of its ring besides.
-    let half = look::PAGE_PADDING / 2.0;
-    let ring = look::RING_WIDTH + look::RING_GAP;
     let top = container(top)
         .padding([0.0, half - ring])
         .max_width(look::PAGE_COLUMN * 1.5);
@@ -584,3 +640,6 @@ pub fn page<'a, M: Clone + 'a>(
         .height(Fill)
         .into()
 }
+
+#[cfg(test)]
+mod tests;

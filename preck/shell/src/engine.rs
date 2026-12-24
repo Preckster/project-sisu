@@ -33,21 +33,24 @@ use servo::{
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
     NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, StringRequest, TraversalId,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext, StringRequest,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
+    WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
 use crate::notification::Incoming;
-use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
+use crate::switch::WindowKind;
 
 mod clear;
 mod find;
@@ -364,6 +367,27 @@ impl Shared {
 /// goes to the blocker, if there is one (issue #248, BQ1).
 struct Delegate(Rc<Shared>, Option<Hook>);
 
+/// The requests that no open tab is there for: a page whose tab has been closed can still have a
+/// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
+/// too (issue #787). There is no page on screen for which a stop would be counted. The page of
+/// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
+/// not know it.
+struct NoTab(Option<Hook>, Rc<RefCell<ClosedTabs<WebViewId>>>);
+
+impl ServoDelegate for NoTab {
+    fn load_web_resource(&self, load: WebResourceLoad) {
+        if let Some(hook) = &self.0 {
+            let tab = load.request().webview_id.and_then(|id| {
+                self.1
+                    .borrow_mut()
+                    .page_of(&id, Instant::now())
+                    .map(str::to_owned)
+            });
+            hook.intercept(load, tab.as_deref());
+        }
+    }
+}
+
 /// What says which site an address is of, for its icon: the scheme, the host and the port.
 type Site = (String, Option<String>, Option<u16>);
 
@@ -389,13 +413,17 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
             pixels
-                .chunks_exact_mut(4)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
                 .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image
             .data()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         PixelFormat::K8 => image
@@ -405,7 +433,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
             .collect(),
         PixelFormat::KA8 => image
             .data()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
     };
@@ -583,6 +613,11 @@ const ERROR_TITLE: &str = "Error loading page";
 /// The title of the engine's page for a certificate that was not accepted (`badcert.html`).
 const CERTIFICATE_TITLE: &str = "Certificate error";
 
+/// Set in the environment, the window says on standard error why a page could not be loaded. It
+/// is for the checks of the window (docs/checks.md, issue #833) and is off otherwise, because the
+/// engine's reason may name what the person tried to open.
+const PRINT_LOAD_ERRORS: &str = "PRECK_PRINT_LOAD_ERRORS";
+
 /// Reads the engine's own page for a load that failed, as `preck-headless` does
 /// (`LOAD_ERROR_SCRIPT`), because the engine does not say that a load failed: it shows a page and
 /// reports that the load completed. Nothing is run unless the load is complete and the title is
@@ -619,6 +654,10 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if let Ok(JSValue::String(text)) = result &&
             let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
         {
+            let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
+            if let Some(line) = load_error_line(&failure, wanted) {
+                eprintln!("{line}");
+            }
             *shared.failure.borrow_mut() = Some(failure);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
@@ -823,6 +862,8 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The pages of the tabs that have been closed, for the blocker.
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -882,6 +923,8 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
+        let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(blocker.clone(), closed.clone())));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -902,6 +945,7 @@ impl Engine {
             servo,
             context,
             blocker,
+            closed,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -968,15 +1012,31 @@ impl Engine {
     }
 
     /// Closes the page with this number. The page that is shown stays shown; if it was this one,
-    /// the page that took its number is, or the last one. The last page cannot be closed (the
-    /// window closes instead): that answers `false`.
-    pub fn close_tab(&mut self, index: usize) -> bool {
+    /// the page that has the number `coming` once this one is gone is shown. That page is shown
+    /// before this one is closed, and no other: a page in a folded group may not be shown, not
+    /// even for a moment (rule GR9 of `docs/design/ux/tab-groups.md`). The last page cannot be
+    /// closed (the window closes instead): that answers `false`.
+    pub fn close_tab(&mut self, index: usize, coming: usize) -> bool {
         if self.views.len() < 2 || index >= self.views.len() {
             return false;
         }
+        if index == self.active {
+            // The number it has while the closed page is still in the list.
+            self.select_tab(coming + usize::from(coming >= index));
+        }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
-        drop(self.views.remove(index));
+        let view = self.views.remove(index);
+        // What it sent may still be on the way. There are no private windows yet.
+        if let Some(url) = view.webview.url() {
+            self.closed.borrow_mut().remember(
+                view.webview.id(),
+                url.to_string(),
+                WindowKind::Ordinary,
+                Instant::now(),
+            );
+        }
+        drop(view);
         if index < self.active {
             self.active -= 1;
         }

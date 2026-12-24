@@ -2,15 +2,18 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::cmp::min;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::{mem, thread_local};
 
 use embedder_traits::resources::ResourceBytes;
+use flate2::read::GzDecoder;
 use imsz::imsz_from_reader;
 use log::{debug, error, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf as MallocSizeOfTrait, MallocSizeOfOps};
@@ -28,7 +31,7 @@ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use parking_lot::Mutex;
 use pixels::{
     CorsStatus, DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat,
-    RasterImage, load_from_memory,
+    RasterImage, load_from_memory, svg_entities_are_within_limit, svg_entity_growth,
 };
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
@@ -48,8 +51,20 @@ use crate::svg_circles::without_circles;
 
 const MAX_SVG_DEPTH: u32 = 500;
 
+/// The largest number of bytes that the source of one SVG picture may have: unpacked, with what its
+/// entities add, and with the SVG pictures in `data:` addresses inside of it.
+///
+/// `usvg` needs many times the size of the source in memory. The figures are in
+/// `docs/measurements/svg-image-limits.md`.
+const MAX_SVG_SOURCE: usize = 32 * 1024 * 1024;
+
 thread_local! {
     pub static SUPPRESS_ABORT_IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
+
+    /// How much of [`MAX_SVG_SOURCE`] is left to the picture that this thread parses, or `None` once
+    /// something in the picture was too large. `usvg` parses the pictures inside of a picture on the
+    /// same thread.
+    static SVG_SOURCE_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Returns `true` if embedder's custom panic hook handler should *not* treat the panic
@@ -95,26 +110,77 @@ fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), &'static str> {
-    parse_svg_tree(bytes, &usvg_options)
+    SVG_SOURCE_LEFT.set(Some(MAX_SVG_SOURCE));
+    let source = svg_source(bytes)?;
+    let result = parse_svg_tree(&source, &usvg_options)
         .inspect_err(|error| {
             warn!("Error when parsing SVG data: {error}");
         })
-        .map_err(|_| "Not a valid SVG document")
+        .map_err(|_| "Not a valid SVG document");
+    // `usvg` leaves out a picture inside of this one that is refused, and goes on.
+    if SVG_SOURCE_LEFT.get().is_none() {
+        return Err("An SVG picture inside of the SVG document is too large");
+    }
+    result
+}
+
+/// Unpack the source of an SVG document if it is compressed, and refuse it if it is too large or its
+/// entities could make it so. To be asked before the document is parsed.
+fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
+    const TOO_LARGE: &str = "The SVG document is too large";
+    const GZIP_MAGIC_NUMBER: &[u8] = &[0x1f, 0x8b];
+
+    let left = SVG_SOURCE_LEFT.take().ok_or(TOO_LARGE)?;
+    let source = if bytes.starts_with(GZIP_MAGIC_NUMBER) {
+        let mut unpacked = Vec::new();
+        let result = GzDecoder::new(bytes)
+            .take(left as u64 + 1)
+            .read_to_end(&mut unpacked);
+        if result.is_err() {
+            SVG_SOURCE_LEFT.set(Some(left));
+            return Err("Cannot unpack the SVG document");
+        }
+        // `usvg` would unpack this again, without a limit.
+        if unpacked.starts_with(GZIP_MAGIC_NUMBER) {
+            return Err("The SVG document is compressed twice");
+        }
+        Cow::Owned(unpacked)
+    } else {
+        Cow::Borrowed(bytes)
+    };
+
+    if !svg_entities_are_within_limit(&source) {
+        warn!("The entities of an SVG document are too large");
+        return Err(TOO_LARGE);
+    }
+    let Some(left) = left.checked_sub(source.len() + svg_entity_growth(&source)) else {
+        warn!("An SVG document is too large");
+        return Err(TOO_LARGE);
+    };
+    SVG_SOURCE_LEFT.set(Some(left));
+    Ok(source)
+}
+
+/// What `usvg` calls for the pictures in `data:` addresses. The limits hold for SVG in them too.
+fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
+    let resolve = usvg::ImageHrefResolver::default_data_resolver();
+    Box::new(move |mime, data, options| {
+        // `usvg` reads `text/plain` as SVG if it is no other picture.
+        if !matches!(mime, "image/svg+xml" | "text/plain") {
+            return resolve(mime, data, options);
+        }
+        let unpacked = match svg_source(&data).ok()? {
+            Cow::Owned(unpacked) => Some(Arc::new(unpacked)),
+            Cow::Borrowed(_) => None,
+        };
+        resolve(mime, unpacked.unwrap_or(data), options)
+    })
 }
 
 fn parse_svg_tree(
     bytes: &[u8],
     usvg_options: &usvg::Options,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), usvg::Error> {
-    // `usvg` decompresses these itself and does not hand out the document, so the size of the
-    // tree has to do.
-    const GZIP_MAGIC_NUMBER: &[u8] = &[0x1f, 0x8b];
-    if bytes.starts_with(GZIP_MAGIC_NUMBER) {
-        let svg_tree = usvg::Tree::from_data(bytes, usvg_options)?;
-        let natural_size = natural_size_of_svg_tree(&svg_tree);
-        return Ok((svg_tree, natural_size));
-    }
-
     // This is what `usvg::Tree::from_data` does as well.
     let text = std::str::from_utf8(bytes).map_err(|_| usvg::Error::NotAnUtf8Str)?;
     let parsing_options = usvg::roxmltree::ParsingOptions {
@@ -930,7 +996,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
 
         let opt = usvg::Options {
             image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+                resolve_data: svg_data_resolver(),
                 resolve_string: image_string_href_resolver,
             },
             font_resolver: usvg_font_resolver,
