@@ -89,7 +89,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
-    NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
+    LeftPage, NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -185,7 +185,8 @@ use crate::navigation::{InProgressLoad, NavigationListener};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
-    IntroductionType, Runtime, ScriptThreadEventCategory, ThreadSafeJSContext, get_reports,
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ScriptThreadEventCategory, ThreadSafeJSContext,
+    get_reports,
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
@@ -566,7 +567,7 @@ impl ScriptThreadFactory for ScriptThread {
         let script_thread_id = state.id;
         thread::Builder::new()
             .name(format!("Script#{script_thread_id}"))
-            .stack_size(8 * 1024 * 1024) // 8 MiB stack to be consistent with other browsers.
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
@@ -2081,7 +2082,9 @@ impl ScriptThread {
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
-            ScriptThreadMessage::HidePage(pipeline_id) => self.handle_hide_page(cx, pipeline_id),
+            ScriptThreadMessage::HidePage(pipeline_id, left) => {
+                self.handle_hide_page(cx, pipeline_id, left)
+            },
             ScriptThreadMessage::SetVisiblePart(id, visible_part) => {
                 self.handle_set_visible_part(id, visible_part)
             },
@@ -2716,7 +2719,7 @@ impl ScriptThread {
             ImageCacheResponseMessage::VectorImageRasterizationComplete(response) => {
                 let window = self.documents.borrow().find_window(response.pipeline_id);
                 if let Some(ref window) = window {
-                    window.handle_image_rasterization_complete_notification(cx.no_gc(), response);
+                    window.handle_image_rasterization_complete_notification(cx, response);
                 }
             },
         };
@@ -3453,10 +3456,10 @@ impl ScriptThread {
         }
     }
 
-    fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+    fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId, left: LeftPage) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
-            document.hide_page(cx);
+            document.hide_page(cx, left);
         }
     }
 

@@ -69,7 +69,7 @@ use script_bindings::interfaces::DocumentHelpers;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::tasks::NonSendTaskBox;
 use script_bindings::trace::CustomTraceable;
-use script_traits::{DocumentActivity, ProgressiveWebMetricType};
+use script_traits::{DocumentActivity, LeftPage, ProgressiveWebMetricType};
 use servo_arc::Arc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSend;
@@ -191,6 +191,7 @@ use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
+use crate::dom::html::htmlobjectelement::HTMLObjectElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
@@ -228,6 +229,7 @@ use crate::dom::touchlist::TouchList;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::types::{HTMLCanvasElement, VisibilityStateEntry};
 use crate::dom::uievent::UIEvent;
+use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
 use crate::dom::window::{PerformReflow, Window};
 use crate::dom::windowproxy::WindowProxy;
@@ -675,6 +677,9 @@ pub(crate) struct Document {
     /// - <https://bugzilla.mozilla.org/show_bug.cgi?id=1596992>
     /// - <https://github.com/w3c/csswg-drafts/issues/4518>
     resize_observers: DomRefCell<Vec<Dom<ResizeObserver>>>,
+    /// The screen wake locks that are not released yet, oldest first.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-activelocks>
+    wake_locks: DomRefCell<Vec<Dom<WakeLockSentinel>>>,
     /// The set of all fonts loaded by this document.
     /// <https://drafts.csswg.org/css-font-loading/#font-face-source>
     fonts: MutNullableDom<FontFaceSet>,
@@ -1235,6 +1240,9 @@ impl Document {
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
 
         if activity != DocumentActivity::FullyActive {
+            // A frame of a page that is left is not unloaded, so it learns it only here.
+            self.release_all_wake_locks(cx);
+
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
@@ -2544,24 +2552,62 @@ impl Document {
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>, for this document and,
     /// before it, for its frames. The frame stays as it is otherwise, it may come back from the
     /// history with its page: no `unload` event is fired and nothing is cleaned up.
-    pub(crate) fn hide_page(&self, cx: &mut JSContext) {
+    pub(crate) fn hide_page(&self, cx: &mut JSContext, left: LeftPage) {
         if self.window_detached() {
             return;
         }
         self.incr_ignore_opens_during_unload_counter();
-        self.hide_frames(cx);
-        self.fire_pagehide(cx);
+        self.hide_frames(cx, left);
+        Self::while_left(cx, left, |cx| self.fire_pagehide(cx));
         self.decr_ignore_opens_during_unload_counter();
+    }
+
+    /// Calls `tell`, which tells a frame of `left`, so that what the frame does to that page
+    /// through `parent` or `top` reaches it, and not the page that comes after it. The
+    /// `WindowProxy` of the two is one, and may show the new page by now: it is turned back for
+    /// the call, or made that of another origin where this script thread does not have the left
+    /// page. Opening and navigating the left page are ignored meanwhile.
+    fn while_left(cx: &mut JSContext, left: LeftPage, tell: impl FnOnce(&mut JSContext)) {
+        let left_document = ScriptThread::find_document(left.pipeline_id);
+        let window_proxy =
+            ScriptThread::window_proxies().find_window_proxy(left.browsing_context_id);
+        let next = window_proxy.as_ref().and_then(|window_proxy| {
+            let shown = window_proxy.currently_active()?;
+            (shown != left.pipeline_id).then_some(shown)
+        });
+
+        if let Some(document) = &left_document {
+            document.incr_ignore_opens_during_unload_counter();
+        }
+        if next.is_some() &&
+            let Some(window_proxy) = &window_proxy
+        {
+            match &left_document {
+                Some(document) => window_proxy.set_currently_active(cx, document.window()),
+                None => window_proxy.unset_currently_active(cx),
+            }
+        }
+
+        tell(cx);
+
+        if let Some(window_proxy) = &window_proxy &&
+            let Some(document) = next.and_then(ScriptThread::find_document)
+        {
+            window_proxy.set_currently_active(cx, document.window());
+        }
+        if let Some(document) = &left_document {
+            document.decr_ignore_opens_during_unload_counter();
+        }
     }
 
     /// [`Self::hide_page`] for the frames whose documents this script thread has. The
     /// constellation tells the others.
-    fn hide_frames(&self, cx: &mut JSContext) {
+    fn hide_frames(&self, cx: &mut JSContext, left: LeftPage) {
         // A handler can change the frames of the page, so they are collected first.
         let iframes: Vec<_> = self.iframes().iter().collect();
         for iframe in &iframes {
             if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
-                document.hide_page(cx);
+                document.hide_page(cx, left);
             }
         }
     }
@@ -2602,7 +2648,11 @@ impl Document {
         self.incr_ignore_opens_during_unload_counter();
         // The frames are told first:
         // <https://html.spec.whatwg.org/multipage/#unload-a-document-and-its-descendants>
-        self.hide_frames(cx);
+        let left = LeftPage {
+            browsing_context_id: self.window.window_proxy().browsing_context_id(),
+            pipeline_id: self.window.pipeline_id(),
+        };
+        self.hide_frames(cx, left);
         self.fire_pagehide(cx);
         // Step 7
         if !self.fired_unload.get() {
@@ -3147,6 +3197,7 @@ impl Document {
         // Step 6. Run any unloading document cleanup steps for document that
         // are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
+        self.release_wake_locks_of_destroyed_document();
 
         // Step 7. Remove any tasks whose document is document from any task queue
         // (without running those tasks).
@@ -3667,6 +3718,68 @@ impl Document {
 
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
         &self.id_map
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    pub(crate) fn add_wake_lock(&self, lock: &WakeLockSentinel) {
+        let mut locks = self.wake_locks.borrow_mut();
+        // The constellation counts pages that hold a lock, not locks.
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::AcquireWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        locks.push(Dom::from_ref(lock));
+    }
+
+    /// Releases the oldest wake lock, without telling the page.
+    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+        let mut locks = self.wake_locks.borrow_mut();
+        if locks.is_empty() {
+            return None;
+        }
+        let lock = DomRoot::from_ref(&*locks[0]);
+        locks.remove(0);
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        lock.set_released();
+        Some(lock)
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
+        while let Some(lock) = self.take_wake_lock() {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Like [`Self::release_all_wake_locks`], for a frame that is being destroyed. No script
+    /// may run while its element is taken out of the tree, and the frame runs no task any more,
+    /// so the page around it, which may hold the lock object, fires the events.
+    fn release_wake_locks_of_destroyed_document(&self) {
+        let parent = self
+            .window
+            .undiscarded_window_proxy()
+            .and_then(|proxy| proxy.parent()?.document());
+        while let Some(lock) = self.take_wake_lock() {
+            let Some(parent) = parent.as_ref() else {
+                continue;
+            };
+            let lock = Trusted::new(&*lock);
+            parent
+                .window()
+                .as_global_scope()
+                .task_manager()
+                .dom_manipulation_task_source()
+                .queue(task!(fire_wake_lock_release_event: move |cx| {
+                    lock.root().fire_release_event(cx);
+                }));
+        }
     }
 
     /// <https://drafts.csswg.org/resize-observer/#lifetime>
@@ -4696,6 +4809,7 @@ impl Document {
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
+            wake_locks: Default::default(),
             fonts: Default::default(),
             // TODO: This is intended to workaround the issue where `visibilityState`
             // is always hidden. This should really be hooked with system visibility
@@ -5824,6 +5938,11 @@ impl Document {
 
         // Step 6 Run any page visibility change steps which may be defined in other specifications, with visibility
         // state and document. Any other specs' visibility steps will go here.
+
+        // <https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility>
+        if visibility_state == DocumentVisibilityState::Hidden {
+            self.release_all_wake_locks(cx);
+        }
 
         // <https://www.w3.org/TR/geolocation/#dfn-request-a-position>
         // Position requests made while the document was hidden resume once it becomes visible.
@@ -7410,23 +7529,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         }
         impl CollectionFilter for DocumentNamedGetter {
             fn filter(&self, elem: &Element, _root: &Node) -> bool {
-                let type_ = match elem.upcast::<Node>().type_id() {
-                    NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
-                    _ => return false,
-                };
-                match type_ {
-                    HTMLElementTypeId::HTMLFormElement | HTMLElementTypeId::HTMLIFrameElement => {
-                        elem.get_name().as_ref() == Some(&self.name)
-                    },
-                    HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
-                    }),
-                    // TODO handle <embed> and <object>; these depend on whether the element is
-                    // “exposed”, a concept that doesn’t fully make sense until embed/object
-                    // behaviour is actually implemented
-                    _ => false,
-                }
+                (is_named_element_with_name_attribute(elem) &&
+                    elem.get_name().as_ref() == Some(&self.name)) ||
+                    (is_named_element_with_id_attribute(elem) &&
+                        elem.get_id().as_ref() == Some(&self.name))
             }
         }
         let collection = HTMLCollection::create(
@@ -8118,22 +8224,20 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
         _ => return false,
     };
-    match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
-        // TODO handle <embed> and <object>; these depend on whether the element is
-        // “exposed”, a concept that doesn’t fully make sense until embed/object
-        // behaviour is actually implemented
-        _ => false,
-    }
+    matches!(
+        type_,
+        HTMLElementTypeId::HTMLEmbedElement |
+            HTMLElementTypeId::HTMLFormElement |
+            HTMLElementTypeId::HTMLIFrameElement |
+            HTMLElementTypeId::HTMLImageElement |
+            HTMLElementTypeId::HTMLObjectElement
+    )
 }
 
+/// An `object` is named by its `id` too, and so is an `img` that also has a `name`.
 fn is_named_element_with_id_attribute(elem: &Element) -> bool {
-    // TODO handle <embed> and <object>; these depend on whether the element is
-    // “exposed”, a concept that doesn’t fully make sense until embed/object
-    // behaviour is actually implemented
-    elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
+    elem.is::<HTMLObjectElement>() ||
+        elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
 }
 
 impl DocumentHelpers for Document {

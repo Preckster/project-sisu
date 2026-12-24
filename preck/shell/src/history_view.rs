@@ -11,19 +11,19 @@
 //! the bar are those of every list (`list_view.rs`).
 
 use iced::advanced::widget::Id;
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
-use crate::bookmarks::describe::Kind;
+use crate::bookmarks::describe::{Kind, is_said};
 use crate::check_box::check_box;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
+pub use crate::list_view::Around;
 use crate::paint::Paint;
 use crate::popup::Popup;
-use crate::repaint::repainted;
-use crate::{fonts, list_view, look, sidebar_view, tap};
+use crate::{fonts, list_view, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -39,16 +39,6 @@ pub fn wanted(_state: &State, items: usize) -> Vec<(Id, Part)> {
     (0..items)
         .map(|index| (item_id(index), Part::History(index)))
         .collect()
-}
-
-/// What of the window the page needs to draw itself.
-pub struct Around<M> {
-    /// Whether the window is too narrow for two columns.
-    pub narrow: bool,
-    /// Physical pixels to a logical one.
-    pub scale: f32,
-    /// What a press outside the open menu of a row sends.
-    pub close: M,
 }
 
 /// What draws the items: the page, and what is the same for each of them.
@@ -176,18 +166,17 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
         }
         line = line.push(list_view::tile(self.paint, Icon::Site, self.around.scale));
         if let (Some(open), Some(address)) = (open, address) {
-            let one =
-                |words: String, size: f32| text(words).size(size).wrapping(text::Wrapping::None);
             let under = container(self.placed(
                 address,
-                one(self.items[address].label.clone(), look::SMALL_TEXT),
+                list_view::line(
+                    self.items[address].label.clone(),
+                    look::SMALL_TEXT,
+                    fonts::REGULAR,
+                ),
             ))
             .style(self.paint.quiet(true));
-            let words = column![
-                one(self.items[open].label.clone(), look::TEXT).font(fonts::BOLD),
-                under,
-            ];
-            line = line.push(container(words).width(Fill).clip(true));
+            let title = list_view::line(self.items[open].label.clone(), look::TEXT, fonts::BOLD);
+            line = line.push(column![title, under].width(Fill));
         }
         let mut buttons = row![].align_y(iced::Center);
         if let Some(index) = more {
@@ -215,7 +204,7 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
                             index,
                             list_view::menu_entry(
                                 self.paint,
-                                icon,
+                                Some(icon),
                                 self.items[index].label.clone(),
                                 self.around.scale,
                                 self.keyboard(index),
@@ -293,7 +282,7 @@ pub fn page<'a, M: Clone + 'static>(
     let mut sentence = None;
     let mut search = None;
     let mut clear = None;
-    let mut body = column![];
+    let mut body = Vec::new();
     let mut said = None;
     let mut undo = None;
     let mut index = 0;
@@ -342,11 +331,11 @@ pub fn page<'a, M: Clone + 'static>(
                     ),
                 ));
             },
-            (Kind::Status, _) if state.line.as_ref() == Some(&item.name) => {
+            (kind, _) if is_said(*kind, &item.name, state.line.as_deref()) => {
                 said = Some(draw.words(index, look::TEXT));
             },
             (Kind::Group, _) => {
-                body = body.push(draw.form(index));
+                body.push(draw.form(index));
                 // The line under the form is the last item there may be.
                 if let Some(line) = items.iter().rposition(|item| item.kind == Kind::Status) {
                     said = Some(draw.words(line, look::TEXT));
@@ -364,15 +353,19 @@ pub fn page<'a, M: Clone + 'static>(
                     index += 1;
                     heading = heading.push(draw.quiet(index, look::SMALL_TEXT));
                 }
-                body = body.push(container(heading).padding(Padding {
-                    top: if body_has_days(items, index) {
-                        look::LIST_GROUP_TOP
-                    } else {
-                        0.0
-                    },
-                    bottom: look::LIST_GROUP_BOTTOM,
-                    ..Padding::ZERO
-                }));
+                body.push(
+                    container(heading)
+                        .padding(Padding {
+                            top: if body_has_days(items, index) {
+                                look::LIST_GROUP_TOP
+                            } else {
+                                0.0
+                            },
+                            bottom: look::LIST_GROUP_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                );
             },
             (Kind::List, _) => {
                 let mut lines = Vec::new();
@@ -385,61 +378,24 @@ pub fn page<'a, M: Clone + 'static>(
                     lines.push(draw.line(at..end));
                     at = end;
                 }
-                body = body.push(draw.placed(index, list_view::card(paint, lines)));
+                body.push(draw.placed(index, list_view::card(paint, lines)));
                 index = at;
                 continue;
             },
-            _ => body = body.push(draw.quiet(index, look::TEXT)),
+            _ => body.push(draw.quiet(index, look::TEXT)),
         }
         index += 1;
     }
-    let mut content = column![].width(Fill);
-    if let Some(search) = search {
-        content = content.push(container(search).padding(Padding {
-            bottom: look::LIST_SEARCH_BOTTOM,
-            ..Padding::ZERO
-        }));
-    }
-    let title = title.unwrap_or_else(|| Space::new().into());
-    let sentence = sentence.unwrap_or_else(|| Space::new().into());
-    content = content.push(
-        container(list_view::head(
-            title,
-            sentence,
-            clear.into_iter().collect(),
-            narrow,
-        ))
-        .padding(Padding {
-            bottom: look::LIST_HEAD_BOTTOM,
-            ..Padding::ZERO
-        }),
-    );
-    content = content.push(body);
-    let side = if narrow {
-        look::SIDE_NARROW_EDGE
-    } else {
-        look::LIST_SIDE
+    let parts = list_view::Parts {
+        search,
+        title,
+        sentence,
+        buttons: clear.into_iter().collect(),
+        body,
+        said,
+        undo,
     };
-    let content = container(content)
-        .padding([look::LIST_TOP, side])
-        .max_width(look::PAGE_COLUMN * 1.5);
-    let bar = said.map(|said| {
-        container(list_view::bar(paint, said, undo))
-            .padding([look::GAP, side])
-            .max_width(look::PAGE_COLUMN * 1.5)
-    });
-    let scrolling: Element<'a, M> = match rows {
-        Some(rows) => sidebar_view::narrow_page(MAIN_ID, rows, content),
-        None => repainted(
-            scrollable(tap::area(content, None))
-                .id(MAIN_ID)
-                .width(Fill)
-                .height(Fill),
-        ),
-    };
-    let mut page = column![scrolling].width(Fill).height(Fill);
-    page = page.extend(bar.map(Element::from));
-    page.into()
+    list_view::frame(paint, MAIN_ID, parts, rows, narrow)
 }
 
 /// Whether a day stands over the one whose heading (or date) is at `index`.

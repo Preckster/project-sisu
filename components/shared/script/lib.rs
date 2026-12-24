@@ -160,6 +160,13 @@ pub enum UpdatePipelineIdReason {
     Reload,
 }
 
+/// The document that is left or closed, of which a frame is told.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct LeftPage {
+    pub browsing_context_id: BrowsingContextId,
+    pub pipeline_id: PipelineId,
+}
+
 /// Messages sent to the `ScriptThread` event loop from the `Constellation`, `Paint`, and (for
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
@@ -198,7 +205,7 @@ pub enum ScriptThreadMessage {
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
-    HidePage(PipelineId),
+    HidePage(PipelineId, LeftPage),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
     /// Notifies the script that the whole thread should be closed.

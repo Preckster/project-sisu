@@ -7,7 +7,6 @@ use std::cell::{Cell, OnceCell};
 use std::cmp::min;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::{mem, thread_local};
 
@@ -29,7 +28,8 @@ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use parking_lot::Mutex;
 use pixels::{
     CorsStatus, DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat,
-    RasterImage, load_from_memory, svg_entities_are_within_limit, svg_entity_growth,
+    RasterImage, catch_decoder_panic, is_catching_decoder_panic, load_from_memory,
+    svg_entities_are_within_limit, svg_entity_growth,
 };
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
@@ -45,6 +45,7 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::svg_drawing::{MAX_SVG_DRAWING, svg_drawing_work};
 use crate::svg_work::{
     GZIP_MAGIC_NUMBER, MAX_SVG_WORK, is_svg_source_simple, is_svg_type, take_svg_work, unpack_svg,
 };
@@ -59,8 +60,6 @@ const MAX_SVG_DEPTH: u32 = 500;
 const MAX_SVG_SOURCE: usize = 32 * 1024 * 1024;
 
 thread_local! {
-    pub static SUPPRESS_ABORT_IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
-
     /// How much of [`MAX_SVG_SOURCE`] is left to the picture that this thread parses, or `None` once
     /// something in the picture was too large. `usvg` parses the pictures inside of a picture on the
     /// same thread.
@@ -70,11 +69,11 @@ thread_local! {
 /// Returns `true` if embedder's custom panic hook handler should *not* treat the panic
 /// as a fatal error that requires termination of the engine.
 ///
-/// This is needed to catch and silence panics in `resvg` crate. `servoshell
-/// registers a custom panic hook that aborts the process in `hard_fail` mode
-/// even when using `catch_unwind`.
+/// This is needed to catch and silence panics in the decoders of pictures and in the `resvg`
+/// crate. `servoshell` registers a custom panic hook that aborts the process in `hard_fail`
+/// mode even when using `catch_unwind`.
 pub fn should_panic_hook_suppress_termination() -> bool {
-    SUPPRESS_ABORT_IN_PANIC_HOOK.get()
+    is_catching_decoder_panic()
 }
 
 // We bake in rippy.png as a fallback, in case the embedder does not provide a broken
@@ -90,6 +89,10 @@ const FALLBACK_RIPPY: &[u8] = include_bytes!("resources/rippy.png");
 /// test uses very large values for viewBox. Hence, we just clamp the maximum
 /// width/height of the pixmap allocated for rasterization.
 const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
+
+/// Rasterizing an SVG at this size panics, for the test of what happens then.
+#[cfg(feature = "test-util")]
+pub const SIZE_THAT_PANICS: DeviceIntSize = DeviceIntSize::new(4999, 1);
 
 //
 // TODO(gw): Remaining work on image cache:
@@ -265,24 +268,28 @@ fn decode_bytes_sync(
         ) == (mime::IMAGE, mime::SVG, Some(mime::XML))
     });
 
-    let image = if is_svg_document {
-        match parse_svg_document_in_memory(bytes, usvg_options) {
-            Ok((svg_tree, natural_size)) => Ok(RasterOrVectorImage::Vector(VectorImageData {
-                natural_size,
-                svg_tree: Arc::new(svg_tree),
-                cors_status: cors,
-            })),
-            Err(SvgError::Invalid(error)) => {
-                warn!("Error when parsing SVG data: {error}");
-                Err(None)
-            },
-            Err(SvgError::Refused(reason)) => Err(Some(reason)),
+    // A picture that cannot be decoded is a broken picture, also if the decoder panics.
+    let image = catch_decoder_panic(|| {
+        if is_svg_document {
+            match parse_svg_document_in_memory(bytes, usvg_options) {
+                Ok((svg_tree, natural_size)) => Ok(RasterOrVectorImage::Vector(VectorImageData {
+                    natural_size,
+                    svg_tree: Arc::new(svg_tree),
+                    cors_status: cors,
+                })),
+                Err(SvgError::Invalid(error)) => {
+                    warn!("Error when parsing SVG data: {error}");
+                    Err(None)
+                },
+                Err(SvgError::Refused(reason)) => Err(Some(reason)),
+            }
+        } else {
+            load_from_memory(image_decoder, bytes, cors)
+                .map(RasterOrVectorImage::Raster)
+                .ok_or(None)
         }
-    } else {
-        load_from_memory(image_decoder, bytes, cors)
-            .map(RasterOrVectorImage::Raster)
-            .ok_or(None)
-    };
+    })
+    .unwrap_or(Err(None));
 
     DecoderMsg { key, image }
 }
@@ -575,6 +582,8 @@ struct RasterizationTask {
     #[ignore_malloc_size_of = "Fn is difficult to measure"]
     listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
     result: Option<RasterImage>,
+    /// A message for the page's console, if the picture is not drawn. The first listener gets it.
+    refusal: Option<String>,
 }
 
 /// Used for storing images that do not have a `WebRenderImageKey` yet.
@@ -653,11 +662,13 @@ impl SvgRasterizationTaskStore {
     }
 }
 
-/// Tell these listeners that the rasterization they wait for has ended.
+/// Tell these listeners that the rasterization they wait for has ended. Only the first one gets the
+/// `refusal`, so that the page's console has it once.
 fn notify_rasterization_listeners(
     listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
     image_id: PendingImageId,
     requested_size: DeviceIntSize,
+    refusal: &mut Option<String>,
 ) {
     for (pipeline_id, callback) in listeners {
         callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
@@ -665,6 +676,7 @@ fn notify_rasterization_listeners(
                 pipeline_id,
                 image_id,
                 requested_size,
+                refusal: refusal.take(),
             },
         ));
     }
@@ -691,6 +703,9 @@ struct ImageCacheStore {
 
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
+
+    /// The vector images that were too much work to draw at some size.
+    refused_drawings: FxHashSet<PendingImageId>,
 
     /// The [`RasterImage`] used for the broken image icon, initialized lazily, only when necessary.
     #[conditional_malloc_size_of]
@@ -830,16 +845,43 @@ impl ImageCacheStore {
         pending_image_id: PendingImageId,
         requested_size: DeviceIntSize,
     ) {
-        let listeners = {
-            self.rasterized_vector_images
-                .get_mut(&(pending_image_id, requested_size))
-                .map(|task| {
-                    task.result = Some(rasterized_image);
-                    std::mem::take(&mut task.listeners)
-                })
-                .unwrap_or_default()
+        let Some(task) = self
+            .rasterized_vector_images
+            .get_mut(&(pending_image_id, requested_size))
+        else {
+            return;
         };
-        notify_rasterization_listeners(listeners, pending_image_id, requested_size);
+        task.result = Some(rasterized_image);
+        notify_rasterization_listeners(
+            std::mem::take(&mut task.listeners),
+            pending_image_id,
+            requested_size,
+            &mut task.refusal,
+        );
+    }
+
+    /// Keep a message for the page's console: this picture is too much work to draw at this size.
+    /// The page gets one for each picture, not one for each size.
+    fn refuse_drawing(&mut self, image_id: PendingImageId, requested_size: DeviceIntSize) {
+        let task = self
+            .rasterized_vector_images
+            .get_mut(&(image_id, requested_size));
+        let (Some(task), true) = (task, self.refused_drawings.insert(image_id)) else {
+            return;
+        };
+        // The address of an inline SVG holds the whole picture.
+        let address: String = self
+            .completed_loads
+            .iter()
+            .find(|(_, load)| load.id == image_id)
+            .map(|((url, ..), _)| url.as_str().chars().take(200).collect())
+            .unwrap_or_default();
+        let message = format!(
+            "The SVG picture {address} is not shown at {} x {} pixels: it is too much work to draw.",
+            requested_size.width, requested_size.height
+        );
+        warn!("{message}");
+        task.refusal = Some(message);
     }
 
     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
@@ -928,7 +970,7 @@ impl ImageCacheStore {
                 self.evict_image_from_keycache(image_id, device_size);
                 // Nothing will come of this rasterization any more. Whoever waits for it would wait
                 // forever, and hold up screenshots and its own next picture.
-                notify_rasterization_listeners(entry.listeners, *image_id, *device_size);
+                notify_rasterization_listeners(entry.listeners, *image_id, *device_size, &mut None);
             }
         } else {
             // If there is no corresponding rasterized_vector_image result,
@@ -1042,6 +1084,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 webview_id,
                 key_cache: KeyCache::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
+                refused_drawings: FxHashSet::default(),
             })),
             inline_svg_users: Arc::new(Mutex::new(FxHashMap::default())),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
@@ -1203,31 +1246,33 @@ impl ImageCache for ImageCacheImpl {
         requested_size: DeviceIntSize,
         callback: ImageCacheResponseCallback,
     ) {
-        {
+        let refusal = {
             let mut store = self.store.lock();
             let key = (image_id, requested_size);
+            // Nothing will come of an image or a task that is unknown, for example because the
+            // rasterization has failed. Whoever asks is told so at once, and does not wait.
             if !store.vector_images.contains_key(&image_id) {
                 warn!("Unknown image requested for rasterization for key {key:?}");
-                return;
-            };
-
-            let Some(task) = store.rasterized_vector_images.get_mut(&key) else {
+                None
+            } else if let Some(task) = store.rasterized_vector_images.get_mut(&key) {
+                // If `result` is `None`, the task is still pending.
+                if task.result.is_none() {
+                    task.listeners.push((pipeline_id, callback));
+                    return;
+                }
+                task.refusal.take()
+            } else {
                 warn!("Image rasterization task not found in the cache for key {key:?}");
-                return;
-            };
-
-            // If `result` is `None`, the task is still pending.
-            if task.result.is_none() {
-                task.listeners.push((pipeline_id, callback));
-                return;
+                None
             }
-        }
+        };
 
         callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
             RasterizationCompleteResponse {
                 pipeline_id,
                 image_id,
                 requested_size,
+                refusal,
             },
         ));
     }
@@ -1308,41 +1353,50 @@ impl ImageCache for ImageCacheImpl {
                 tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
                 tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
             );
-            let mut pixmap = tiny_skia::Pixmap::new(
-                tinyskia_requested_size.width(),
-                tinyskia_requested_size.height(),
-            )
-            .unwrap();
 
             // Some SVG documents, primarily ones created by fuzzers, can cause resvg to fail
             // assertions and panic. We catch any panics in `resvg::render` here so that we don't
             // crash the whole engine for such cases. In case of a panic, the completion listeners
-            // added for this request will never get called.
+            // are called all the same, and find that there is no image.
             //
-            // We also need to set `SUPPRESS_ABORT_IN_PANIC_HOOK` for the duration of the call
-            // because servoshell registers a custom hook that intercepts the panic and crashes
-            // the process when run in hard_fail mode.
+            // `catch_decoder_panic` also tells servoshell's custom panic hook not to end the
+            // process, as it would when run in hard_fail mode.
             //
-            // `AssertUnwindSafe` should be safe here since we will remove the `vector_image`
+            // Catching should be safe here since we will remove the `vector_image`
             // from `store.vector_images` and won't use it again. This assumes `resvg::render`
             // doesn't use internal global state that could become invalid after the panic.
-            SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
-            let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
+            let resvg_result = catch_decoder_panic(|| {
+                #[cfg(feature = "test-util")]
+                assert_ne!(requested_size, SIZE_THAT_PANICS, "wanted by a test");
+
+                let (mut width, mut height) = tinyskia_requested_size.dimensions();
+                let is_refused = svg_drawing_work(
+                    &vector_image.svg_tree,
+                    transform,
+                    width,
+                    height,
+                    MAX_SVG_DRAWING,
+                )
+                .is_err();
+                if is_refused {
+                    // One transparent pixel takes the place of the picture.
+                    (width, height) = (1, 1);
+                }
+                let mut pixmap = tiny_skia::Pixmap::new(width, height).unwrap();
+                if !is_refused {
+                    resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
+                }
 
                 let bytes = pixmap.take();
                 let frame = ImageFrame {
                     delay: None,
                     byte_range: 0..bytes.len(),
-                    width: tinyskia_requested_size.width(),
-                    height: tinyskia_requested_size.height(),
+                    width,
+                    height,
                 };
 
-                RasterImage {
-                    metadata: ImageMetadata {
-                        width: tinyskia_requested_size.width(),
-                        height: tinyskia_requested_size.height(),
-                    },
+                let image = RasterImage {
+                    metadata: ImageMetadata { width, height },
                     format: PixelFormat::RGBA8,
                     frames: vec![frame],
                     bytes: Arc::new(bytes),
@@ -1351,27 +1405,30 @@ impl ImageCache for ImageCacheImpl {
                     load_time: None,
                     is_opaque: false,
                     loop_count: None,
-                }
-            }));
-            SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
+                };
+                (image, is_refused)
+            });
 
             match resvg_result {
-                Ok(rasterized_image) => {
+                Some((rasterized_image, is_refused)) => {
                     let mut store = store.lock();
+                    if is_refused {
+                        store.refuse_drawing(image_id, requested_size);
+                    }
                     store.load_image_with_keycache(PendingKey::Svg((
                         image_id,
                         rasterized_image,
                         requested_size,
                     )));
                 },
-                Err(_) => {
+                None => {
                     warn!("resvg panicked while rasterizing SVG image {image_id:?} at {requested_size:?}");
                     let mut store = store.lock();
                     // Clean up data for this rasterization request.
                     store
                         .svg_rasterization_task_store
                         .remove_being_rasterized(image_id, requested_size);
-                    store
+                    let task = store
                         .rasterized_vector_images
                         .remove(&(image_id, requested_size));
 
@@ -1381,6 +1438,17 @@ impl ImageCache for ImageCacheImpl {
                     // a different `requested_size` will also fail, but the panics in resvg so far
                     // seem indepenent of the size, so this should be good enough.
                     store.vector_images.remove(&image_id);
+                    drop(store);
+
+                    // Whoever waits for this rasterization would wait forever.
+                    if let Some(task) = task {
+                        notify_rasterization_listeners(
+                            task.listeners,
+                            image_id,
+                            requested_size,
+                            &mut None,
+                        );
+                    }
                 },
             }
         });
@@ -1417,6 +1485,7 @@ impl ImageCache for ImageCacheImpl {
 
         store.completed_loads.remove(&key);
         store.vector_images.remove(&image_id);
+        store.refused_drawings.remove(&image_id);
         let images_to_remove = store
             .rasterized_vector_images
             .keys()
@@ -1633,6 +1702,7 @@ impl ImageCacheStore {
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
         self.svg_rasterization_task_store = Default::default();
+        self.refused_drawings = Default::default();
         self.pending_loads = Default::default();
         self.key_cache = Default::default();
 
