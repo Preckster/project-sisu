@@ -28,10 +28,32 @@ const LEAD: Duration = Duration::from_millis(8);
 /// A way shorter than this, in page pixels, is gone in one move.
 const NEAR_ENOUGH: f32 = 0.5;
 
+/// How the offset of a node changes from one picture to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Move {
+    /// By this much.
+    By(LayoutVector2D),
+    /// To this offset. A step ends so: the sum of the moves on the way is rounded, and would
+    /// leave the node a hair short of its place.
+    To(LayoutVector2D),
+}
+
+impl Move {
+    /// The offset after this move of a node at `offset`.
+    pub(crate) fn applied_to(self, offset: LayoutVector2D) -> LayoutVector2D {
+        match self {
+            Move::By(delta) => offset + delta,
+            Move::To(destination) => destination,
+        }
+    }
+}
+
 /// How a node moves.
 pub(crate) enum Movement {
     /// A distance, gone over [`DURATION`]: fast at the start and slower towards the end.
     Distance {
+        /// The offset where the way ends.
+        destination: LayoutVector2D,
         distance: LayoutVector2D,
         done: LayoutVector2D,
         start: Instant,
@@ -48,9 +70,11 @@ pub(crate) enum Movement {
 }
 
 impl Movement {
-    fn distance(distance: LayoutVector2D, now: Instant) -> Self {
+    /// The way of a node that is at `offset` to `destination`.
+    fn distance(offset: LayoutVector2D, destination: LayoutVector2D, now: Instant) -> Self {
         Movement::Distance {
-            distance,
+            destination,
+            distance: destination - offset,
             done: LayoutVector2D::zero(),
             start: now.checked_sub(LEAD).unwrap_or(now),
         }
@@ -64,10 +88,11 @@ impl Movement {
         }
     }
 
-    /// How far it moved since it was last asked.
-    fn advance(&mut self, now: Instant) -> LayoutVector2D {
+    /// How it moved since it was last asked, if it did.
+    fn advance(&mut self, now: Instant) -> Option<Move> {
         match self {
             Movement::Distance {
+                destination,
                 distance,
                 done,
                 start,
@@ -80,12 +105,19 @@ impl Movement {
                 }
                 let moved = position - *done;
                 *done = position;
-                moved
+                if moved == LayoutVector2D::zero() {
+                    None
+                } else if position == *distance {
+                    Some(Move::To(*destination))
+                } else {
+                    Some(Move::By(moved))
+                }
             },
             Movement::Speed { per_second, last } => {
                 let passed = now.saturating_duration_since(*last).as_secs_f32();
                 *last = now;
-                *per_second * passed
+                let moved = *per_second * passed;
+                (moved != LayoutVector2D::zero()).then_some(Move::By(moved))
             },
         }
     }
@@ -116,32 +148,35 @@ impl ScrollGlides {
             .retain(|moving| moving.movement.remaining().dot(delta) >= 0.0);
     }
 
-    /// The way that the node still has to go.
-    pub(crate) fn remaining(
+    /// The offset where the node's way ends, if it is on a way that has an end.
+    pub(crate) fn destination(
         &self,
         pipeline_id: PipelineId,
         node: ExternalScrollId,
-    ) -> LayoutVector2D {
+    ) -> Option<LayoutVector2D> {
         self.0
             .iter()
             .find(|moving| moving.pipeline_id == pipeline_id && moving.node == node)
-            .map_or_else(LayoutVector2D::zero, |moving| moving.movement.remaining())
+            .and_then(|moving| match moving.movement {
+                Movement::Distance { destination, .. } => Some(destination),
+                Movement::Speed { .. } => None,
+            })
     }
 
-    /// Send the node `distance` further than where it is going already.
-    pub(crate) fn add(
+    /// Send the node, which is at `offset`, to `destination`.
+    pub(crate) fn go_to(
         &mut self,
         pipeline_id: PipelineId,
         node: ExternalScrollId,
-        distance: LayoutVector2D,
+        offset: LayoutVector2D,
+        destination: LayoutVector2D,
         now: Instant,
     ) {
-        let distance = self.remaining(pipeline_id, node) + distance;
         self.cancel(pipeline_id, node);
         self.0.push(MovingNode {
             pipeline_id,
             node,
-            movement: Movement::distance(distance, now),
+            movement: Movement::distance(offset, destination, now),
         });
     }
 
@@ -159,11 +194,12 @@ impl ScrollGlides {
     pub(crate) fn advance(
         &mut self,
         now: Instant,
-        mut scroll: impl FnMut(PipelineId, ExternalScrollId, LayoutVector2D) -> bool,
+        mut scroll: impl FnMut(PipelineId, ExternalScrollId, Move) -> bool,
     ) {
         self.0.retain_mut(|moving| {
-            let moved = moving.movement.advance(now);
-            if moved != LayoutVector2D::zero() && !scroll(moving.pipeline_id, moving.node, moved) {
+            if let Some(change) = moving.movement.advance(now) &&
+                !scroll(moving.pipeline_id, moving.node, change)
+            {
                 return false;
             }
             !moving.movement.finished()
@@ -202,8 +238,9 @@ mod tests {
 
     /// Advance, and add what each node moved to its place in `places`.
     fn advance(glides: &mut ScrollGlides, now: Instant, places: &mut [LayoutVector2D]) {
-        glides.advance(now, |_, node, moved| {
-            places[node.0 as usize] += moved;
+        glides.advance(now, |_, node, change| {
+            let place = &mut places[node.0 as usize];
+            *place = change.applied_to(*place);
             true
         });
     }
@@ -213,7 +250,7 @@ mod tests {
     fn way(rate: u64, times: &[u64]) -> Vec<f32> {
         let start = Instant::now();
         let mut glides = ScrollGlides::default();
-        glides.add(pipeline(), node(0), down(76.0), start);
+        glides.go_to(pipeline(), node(0), down(0.0), down(76.0), start);
         let mut places = [down(0.0)];
         let mut picture = 0;
         times
@@ -254,24 +291,40 @@ mod tests {
         assert_eq!(way[5], 76.0);
     }
 
+    /// The sum of the rounded moves on the way from 54 is 129.99998, which a page reads as 129.
+    #[test]
+    fn a_step_ends_exactly_at_its_destination() {
+        let start = Instant::now();
+        let mut glides = ScrollGlides::default();
+        let mut places = [down(54.0)];
+        glides.go_to(pipeline(), node(0), places[0], down(130.0), start);
+        for picture in 0..30 {
+            let now = start + Duration::from_micros(picture * 1_000_000 / 144);
+            advance(&mut glides, now, &mut places);
+        }
+        assert_eq!(places[0], down(130.0));
+        assert!(glides.is_empty());
+    }
+
     #[test]
     fn a_further_step_extends_the_way_without_a_jump() {
         let start = Instant::now();
         let later = start + Duration::from_millis(40);
         let mut glides = ScrollGlides::default();
         let mut places = [down(0.0)];
-        glides.add(pipeline(), node(0), down(76.0), start);
+        glides.go_to(pipeline(), node(0), places[0], down(76.0), start);
         advance(&mut glides, later, &mut places);
         let before = places[0].y;
 
-        glides.add(pipeline(), node(0), down(76.0), later);
-        assert!((glides.remaining(pipeline(), node(0)).y - (152.0 - before)).abs() < 0.001);
+        assert_eq!(glides.destination(pipeline(), node(0)), Some(down(76.0)));
+        glides.go_to(pipeline(), node(0), places[0], down(152.0), later);
+        assert_eq!(glides.destination(pipeline(), node(0)), Some(down(152.0)));
         advance(&mut glides, later, &mut places);
         assert!(places[0].y > before);
         assert!(places[0].y - before < 0.25 * (152.0 - before));
 
         advance(&mut glides, later + DURATION, &mut places);
-        assert!((places[0].y - 152.0).abs() < 0.001, "{places:?}");
+        assert_eq!(places[0].y, 152.0);
         assert!(glides.is_empty());
     }
 
@@ -281,7 +334,7 @@ mod tests {
         let later = start + Duration::from_millis(30);
         let mut glides = ScrollGlides::default();
         let mut places = [down(0.0)];
-        glides.add(pipeline(), node(0), down(76.0), start);
+        glides.go_to(pipeline(), node(0), places[0], down(76.0), start);
         advance(&mut glides, later, &mut places);
         let turned_at = places[0].y;
 
@@ -289,14 +342,12 @@ mod tests {
         assert!(!glides.is_empty());
         glides.turn_back(down(-76.0));
         assert!(glides.is_empty());
-        glides.add(pipeline(), node(0), down(-76.0), later);
+        let back = down(turned_at - 76.0);
+        glides.go_to(pipeline(), node(0), places[0], back, later);
         advance(&mut glides, later, &mut places);
         assert!(places[0].y < turned_at);
         advance(&mut glides, later + DURATION, &mut places);
-        assert!(
-            (places[0].y - (turned_at - 76.0)).abs() < 0.001,
-            "{places:?}"
-        );
+        assert_eq!(places[0], back);
     }
 
     #[test]
@@ -304,13 +355,13 @@ mod tests {
         let start = Instant::now();
         let mut glides = ScrollGlides::default();
         let mut places = [down(0.0), down(0.0)];
-        glides.add(pipeline(), node(0), down(10.0), start);
-        glides.add(pipeline(), node(1), down(20.0), start);
+        glides.go_to(pipeline(), node(0), down(0.0), down(10.0), start);
+        glides.go_to(pipeline(), node(1), down(0.0), down(20.0), start);
         advance(&mut glides, start, &mut places);
         assert!(places[0].y > 0.0 && places[1].y > places[0].y);
 
         glides.cancel(pipeline(), node(0));
-        assert_eq!(glides.remaining(pipeline(), node(0)), down(0.0));
+        assert_eq!(glides.destination(pipeline(), node(0)), None);
         glides.advance(start + Duration::from_millis(10), |_, _, _| false);
         assert!(glides.is_empty());
     }

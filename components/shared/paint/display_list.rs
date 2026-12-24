@@ -635,23 +635,26 @@ impl ScrollTree {
         result
     }
 
-    /// Which node [`ScrollTree::scroll_node_or_ancestor`] would scroll by `delta`, and by how
-    /// much, if every node were `pending` further than it is. Nothing is moved.
+    /// Which node [`ScrollTree::scroll_node_or_ancestor`] would scroll by `delta`, and to which
+    /// offset, if every node that has a `pending` offset were there already. Nothing is moved.
     pub fn scroll_target(
         &self,
         external_id: ExternalScrollId,
         delta: LayoutVector2D,
         context: ScrollType,
-        pending: impl Fn(ExternalScrollId) -> LayoutVector2D,
+        pending: impl Fn(ExternalScrollId) -> Option<LayoutVector2D>,
     ) -> Option<(ExternalScrollId, LayoutVector2D)> {
         let mut next = self.node_with_external_scroll_node_id(external_id);
         while let Some(id) = next {
             let node = self.get_node(id);
             if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
-                let from = info.offset + pending(info.external_id);
-                let moved = info.clamped_offset(from, from + delta, context) - from;
-                if moved != LayoutVector2D::zero() {
-                    return Some((info.external_id, moved));
+                // The content may have shrunk since the node set out.
+                let from = pending(info.external_id).map_or(info.offset, |pending| {
+                    info.clamped_offset(info.offset, pending, context)
+                });
+                let to = info.clamped_offset(from, from + delta, context);
+                if to != from {
+                    return Some((info.external_id, to));
                 }
             }
             next = node.parent;

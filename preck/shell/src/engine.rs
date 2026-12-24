@@ -139,6 +139,11 @@ impl PageWheel {
     fn is_a_step(self) -> bool {
         matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
     }
+
+    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
+    fn glides(self, less_motion: bool) -> bool {
+        !less_motion && self.is_a_step()
+    }
 }
 
 /// One picture of the page, ready to be shown.
@@ -1478,7 +1483,7 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        event.glide = !less_motion && wheel.is_a_step();
+        event.glide = wheel.glides(less_motion);
         let _ = self
             .view()
             .webview
@@ -1732,6 +1737,10 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+
+        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
+        assert!(step.glides(false));
+        assert!(!step.glides(true));
     }
 }
 

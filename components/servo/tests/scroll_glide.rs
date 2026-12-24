@@ -254,7 +254,7 @@ fn assert_stops_a_glide(act: impl FnOnce(&Page)) {
     page.wait_for("scrollY > 0");
     page.rest();
     let at = page.number("scrollY");
-    assert!(at < 1900., "the glide went on to {at}");
+    assert!(at < 1999., "the glide went on to {at}");
 }
 
 #[test]

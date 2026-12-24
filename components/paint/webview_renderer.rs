@@ -969,10 +969,13 @@ impl WebViewRenderer {
                 hit_test_result.external_scroll_id,
                 delta,
                 step.scroll_type,
-                |node| self.scroll_glides.remaining(pipeline_id, node),
+                |node| self.scroll_glides.destination(pipeline_id, node),
             );
-            if let Some((node, distance)) = target {
-                self.scroll_glides.add(pipeline_id, node, distance, now);
+            if let Some((node, destination)) = target &&
+                let Some(offset) = details.scroll_tree.scroll_offset(node)
+            {
+                self.scroll_glides
+                    .go_to(pipeline_id, node, offset, destination, now);
                 return;
             }
         }
@@ -982,7 +985,7 @@ impl WebViewRenderer {
     pub(crate) fn advance_scroll_glides(&mut self, now: Instant) -> Vec<ScrollResult> {
         let pipelines = &mut self.pipelines;
         let mut scroll_results = Vec::new();
-        self.scroll_glides.advance(now, |pipeline_id, node, moved| {
+        self.scroll_glides.advance(now, |pipeline_id, node, change| {
             let Some(details) = pipelines.get_mut(&pipeline_id) else {
                 return false;
             };
@@ -991,7 +994,7 @@ impl WebViewRenderer {
                     .scroll_tree
                     .set_scroll_offset_for_node_with_external_scroll_id(
                         node,
-                        offset + moved,
+                        change.applied_to(offset),
                         ScrollType::InputEvents,
                     )
             }) else {
