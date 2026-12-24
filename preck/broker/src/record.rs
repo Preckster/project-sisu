@@ -2352,7 +2352,15 @@ impl ProcessRecord {
 
     /// As [`ProcessRecord::hold_font_key`], for a font instance key.
     pub fn hold_font_instance_key(&self, key: FontInstanceKey) {
-        self.fonts().given_instances.insert(key);
+        let mut fonts = self.fonts();
+        fonts.given_instances.insert(key);
+        fonts.drawable.insert(key);
+    }
+
+    /// The font service answered the process with `key`, the instance of a system font: the
+    /// process may draw text with it (#1238), and add nothing under it.
+    pub(crate) fn hold_system_font_instance(&self, key: FontInstanceKey) {
+        self.fonts().drawable.insert(key);
     }
 
     /// **Check 19.** The process asks for a media process: its number, counted from 1, if the

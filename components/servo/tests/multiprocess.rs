@@ -44,6 +44,7 @@ mod multiprocess {
     pub(crate) mod notify_crashed;
     pub(crate) mod preference_observer;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod text_of_its_own;
     pub(crate) mod webrtc_proxy;
 }
 
