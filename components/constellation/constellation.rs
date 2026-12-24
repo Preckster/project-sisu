@@ -2154,6 +2154,19 @@ where
             ScriptToConstellationMessage::ScriptLoadedURLInIFrame(load_info) => {
                 self.handle_script_loaded_url_in_iframe_msg(load_info);
             },
+            ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
+                browsing_context_id,
+                target_snapshot_params,
+            ) => {
+                // Only the page that embeds the frame says what its `<iframe>` has.
+                if self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
+                {
+                    self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+                }
+            },
             ScriptToConstellationMessage::ScriptNewIFrame(load_info) => {
                 self.handle_script_new_iframe(load_info);
             },
@@ -4767,6 +4780,9 @@ where
             ctx.is_private
         };
 
+        // The context's params are not taken from this message: they were taken when the frame
+        // was made and are sent again at each change of its attributes, and this load may have
+        // been asked for before the last change.
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
@@ -4834,6 +4850,7 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
+            target_snapshot_params,
             ..
         } = load_info.info;
 
@@ -4897,6 +4914,18 @@ where
             is_parent_secure,
             parent_upgrade_insecure_navigations_set,
         );
+        self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+    }
+
+    fn set_target_snapshot_params(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        target_snapshot_params: TargetSnapshotParams,
+    ) {
+        match self.browsing_contexts.get_mut(&browsing_context_id) {
+            Some(context) => context.target_snapshot_params = target_snapshot_params,
+            None => warn!("{browsing_context_id}: Target snapshot params for a closed context"),
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -4973,6 +5002,8 @@ where
             new_webview_id,
             new_pipeline_id,
         );
+        // The window's popup sandboxing flag set, which it keeps whatever it loads.
+        let popup_sandboxing_flags = load_data.creation_sandboxing_flag_set;
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
@@ -5027,6 +5058,13 @@ where
             is_opener_private,
             is_opener_secure,
             opener_upgrade_insecure_navigations_set,
+        );
+        self.set_target_snapshot_params(
+            new_browsing_context_id,
+            TargetSnapshotParams {
+                sandboxing_flags: popup_sandboxing_flags,
+                ..Default::default()
+            },
         );
         self.set_frame_tree_for_webview(new_webview_id);
     }
@@ -5501,7 +5539,7 @@ where
         source_id: PipelineId,
         mut load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
-        target_snapshot_params: TargetSnapshotParams,
+        mut target_snapshot_params: TargetSnapshotParams,
         asked_by: LoadAskedBy,
     ) -> Option<PipelineId> {
         debug!(
@@ -5533,6 +5571,7 @@ where
             parent_pipeline_id,
             is_private,
             upgrade_insecure_navigations_set,
+            context_sandboxing_flags,
         ) = match self.browsing_contexts.get(&browsing_context_id) {
             Some(ctx) => (
                 ctx.viewport_details,
@@ -5540,6 +5579,7 @@ where
                 ctx.parent_pipeline_id,
                 ctx.is_private,
                 ctx.upgrade_insecure_navigations_set.clone(),
+                ctx.target_snapshot_params.sandboxing_flags,
             ),
             None => {
                 // This should technically never happen (since `load_url` is
@@ -5578,7 +5618,6 @@ where
                     browsing_context_id,
                     load_data,
                     history_handling,
-                    target_snapshot_params,
                 );
                 let result = match self.pipelines.get(&parent_pipeline_id) {
                     Some(parent_pipeline) => parent_pipeline.event_loop.send(msg),
@@ -5616,6 +5655,11 @@ where
 
                 // Being here means either there are no pending changes, or none of the pending
                 // changes would be overridden by changing the subframe associated with source_id.
+
+                // A window that a sandboxed frame opened stays sandboxed, also when its page
+                // does not ask for the load. (A frame's flags are taken by its parent's page.)
+                load_data.creation_sandboxing_flag_set |= context_sandboxing_flags;
+                target_snapshot_params.sandboxing_flags |= context_sandboxing_flags;
 
                 // Create the new pipeline
 
@@ -6279,20 +6323,34 @@ where
                 load_data.history_navigation = true;
                 load_data.reload_navigation = false;
 
-                let (webview_id, old_pipeline_id, parent_pipeline_id, viewport_details, is_private) =
-                    match self.browsing_contexts.get(&browsing_context_id) {
-                        Some(ctx) => (
-                            ctx.webview_id,
-                            ctx.pipeline_id,
-                            ctx.parent_pipeline_id,
-                            ctx.viewport_details,
-                            ctx.is_private,
-                        ),
-                        None => {
-                            warn!("No browsing context to traverse!");
-                            return None;
-                        },
-                    };
+                let (
+                    webview_id,
+                    old_pipeline_id,
+                    parent_pipeline_id,
+                    viewport_details,
+                    is_private,
+                    target_snapshot_params,
+                ) = match self.browsing_contexts.get(&browsing_context_id) {
+                    Some(ctx) => (
+                        ctx.webview_id,
+                        ctx.pipeline_id,
+                        ctx.parent_pipeline_id,
+                        ctx.viewport_details,
+                        ctx.is_private,
+                        ctx.target_snapshot_params,
+                    ),
+                    None => {
+                        warn!("No browsing context to traverse!");
+                        return None;
+                    },
+                };
+                // The document gets what the frame or window that holds it has now, as at a
+                // first load, also in the choice of its event loop. The page shown for a crash
+                // keeps the flags it was made with: they are its own, not the holder's.
+                if load_data.crash.is_none() {
+                    load_data.creation_sandboxing_flag_set =
+                        target_snapshot_params.sandboxing_flags;
+                }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
                     None => None,
@@ -6314,10 +6372,7 @@ where
                     viewport_details,
                     load_data.clone(),
                     is_private,
-                    // TODO(jdm): We need to store the original target snapshot params
-                    // with the pipeline when it's created, so we can support reloading
-                    // a discarded document properly.
-                    TargetSnapshotParams::default(),
+                    target_snapshot_params,
                     None,
                 );
 
