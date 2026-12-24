@@ -552,6 +552,11 @@ impl GlobalScope {
                 task_source: task_source.clone(),
             }),
             network_timing_handler: Box::new(FontNetworkTimingHandler { task_source }),
+            // Not for a worker that can outlive the page of its pipeline id.
+            pipeline_id: self
+                .downcast::<WorkerGlobalScope>()
+                .is_none_or(WorkerGlobalScope::owned_by_a_page)
+                .then(|| self.pipeline_id()),
         }
     }
 

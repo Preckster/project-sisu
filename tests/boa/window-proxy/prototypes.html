@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The prototypes of the window (issue #1011): the window and its named properties object refuse a new one, and
+     a look-up of a name ends when a page has made a circle of the chain with a Proxy. run.py loads this page.
+     Every line "W1011 ..." that it logs must say PASS, and the last one DONE. It passes on both engines. -->
+<meta charset="utf-8">
+<title>prototypes</title>
+<body>
+<iframe></iframe>
+<script>
+function say(name, ok) { console.log("W1011 " + (ok ? "PASS " : "FAIL ") + name); }
+function tried(name, f) {
+  try { say(name, f() === true); } catch (e) { say(name + " threw " + e, false); }
+}
+function typeError(f) {
+  try { f(); } catch (e) { return e.name === "TypeError"; }
+  return false;
+}
+const properties = Object.getPrototypeOf(Window.prototype);
+const setter = Object.getOwnPropertyDescriptor(Object.prototype, "__proto__").set;
+const frame = document.querySelector("iframe").contentWindow;
+for (const [name, object] of [["window", window], ["a frame's window", frame], ["the named properties object", properties]]) {
+  const prototype = Object.getPrototypeOf(object);
+  const kept = () => Object.getPrototypeOf(object) === prototype;
+  tried(name + ": Reflect.setPrototypeOf gives false", () =>
+    !Reflect.setPrototypeOf(object, {}) && !Reflect.setPrototypeOf(object, null) && kept());
+  tried(name + ": Object.setPrototypeOf and __proto__ throw", () =>
+    typeError(() => Object.setPrototypeOf(object, {})) && typeError(() => { object.__proto__ = {}; }) &&
+    typeError(() => setter.call(object, {})) && kept());
+  tried(name + ": the prototype that it has is taken", () =>
+    Reflect.setPrototypeOf(object, prototype) && Object.setPrototypeOf(object, prototype) === object);
+}
+const first = Object.getPrototypeOf(window);
+tried("__proto__ by a name alone, sloppy and strict", () =>
+  typeError(() => { __proto__ = {}; }) && typeError(() => { "use strict"; __proto__ = {}; }) &&
+  typeError(() => { (function () { "use strict"; __proto__ = {}; })(); }) && Object.getPrototypeOf(window) === first);
+
+// SpiderMonkey's "too much recursion" is an InternalError, Boa's "Maximum call stack size exceeded" a RangeError.
+function ends(f) {
+  try { f(); } catch (e) { return e.name === "RangeError" || e.name === "InternalError"; }
+  return false;
+}
+// What the page puts into the chain: a Proxy that leads back into it, or one whose traps ask the window again.
+const proxies = {
+  "back into the chain": () => new Proxy(Window.prototype, {}),
+  "whose traps ask the window": () => new Proxy({}, { get: (t, k) => window[k], has: (t, k) => k in window }),
+};
+for (const [where, object] of [["EventTarget.prototype", EventTarget.prototype], ["Window.prototype", Window.prototype]]) {
+  for (const [kind, make] of Object.entries(proxies)) {
+    const name = "a Proxy " + kind + " above " + where;
+    const prototype = Object.getPrototypeOf(object);
+    if (!Reflect.setPrototypeOf(object, make())) {
+      say(name + " was not taken", false);
+      continue;
+    }
+    tried(name + ": every look-up ends in an error", () =>
+      ends(() => nothingHasThis) && ends(() => typeof nothingHasThis) && ends(() => "nothingHasThis" in window) &&
+      ends(() => window.nothingHasThis) && ends(() => { nothingHasThat = 1; }));
+    Reflect.setPrototypeOf(object, prototype);
+    tried(name + ": the window works after it", () => typeof nothingHasThis === "undefined");
+  }
+}
+console.log("W1011 DONE");
+</script>
+</body>
