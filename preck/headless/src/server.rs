@@ -45,6 +45,14 @@ const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// A page that plays a video of another site, and the video: ten seconds of white, one of the
+/// web platform tests' files (`tests/wpt/tests/LICENSE.md`).
+const CROSS_SITE_VIDEO_PAGE: &str = include_str!("../tests/broker/cross-site-video.html");
+const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/white.webm");
+/// The address of that video.
+pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
+/// The same video, which the HTTP cache may keep.
+pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -119,6 +127,8 @@ pub struct Hit {
     /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
     /// `If-Modified-Since`). That means the client kept a copy from before.
     pub conditional: bool,
+    /// Where the part that was asked for begins, for a request with `Range: bytes=START-`.
+    pub part_from: Option<usize>,
 }
 
 pub struct Server {
@@ -229,6 +239,7 @@ fn handle(
     let mut conditional = false;
     let mut content_length = 0usize;
     let mut sec_fetch_site = None;
+    let mut part_from = None;
     let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
@@ -243,6 +254,13 @@ fn handle(
             "if-modified-since" => conditional = true,
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
             "sec-fetch-site" => sec_fetch_site = Some(value.trim().to_owned()),
+            "range" => {
+                part_from = value
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .and_then(|range| range.strip_suffix('-'))
+                    .and_then(|start| start.parse::<usize>().ok())
+            },
             _ => {},
         }
     }
@@ -251,6 +269,7 @@ fn handle(
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
             conditional,
+            part_from,
         });
     }
 
@@ -350,6 +369,38 @@ fn handle(
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
         ),
+        "/cross-site-video.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_VIDEO_PAGE.as_bytes(),
+        ),
+        // A video that can be asked for in parts, as a media element does: the whole file from
+        // `START` on (`Range: bytes=START-`).
+        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
+            let length = CROSS_SITE_VIDEO.len();
+            let type_ = "video/webm";
+            let caching = if path == CROSS_SITE_VIDEO_PATH {
+                ("Cache-Control", "no-store")
+            } else {
+                ("Cache-Control", "max-age=3600")
+            };
+            match part_from.filter(|&start| start < length) {
+                Some(start) => {
+                    let range = format!("bytes {start}-{}/{length}", length - 1);
+                    let headers = [caching, ("Content-Range", range.as_str())];
+                    respond(
+                        &mut stream,
+                        206,
+                        type_,
+                        &headers,
+                        &CROSS_SITE_VIDEO[start..],
+                    )
+                },
+                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
+            }
+        },
         "/cross-site-answers.html" => respond(
             &mut stream,
             200,
@@ -798,6 +849,7 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        206 => "Partial Content",
         302 => "Found",
         304 => "Not Modified",
         307 => "Temporary Redirect",
