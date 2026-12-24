@@ -359,7 +359,10 @@ fn a_page_that_had_not_finished_loading_is_told_when_taken_out_of_the_history() 
     let servo_test = servo_test();
     let (_server, url, _) = server();
     let tab = Tab::open(&servo_test, &url.join("next").unwrap());
-    tab.wait("location.pathname + ' ' + document.readyState", "/next complete");
+    tab.wait(
+        "location.pathname + ' ' + document.readyState",
+        "/next complete",
+    );
 
     // A document that is opened and never closed stays "loading".
     tab.string("document.open(); window.kept = 'yes'; 'run'");
