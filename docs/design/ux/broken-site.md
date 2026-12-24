@@ -367,6 +367,8 @@ The names are the members of `NetworkError` in `components/shared/net/lib.rs`, r
 
 The second drawing is the same page after "Details" was pressed. The third is the page for a port that browsers do not connect to, which has no button.
 
+The window draws these parts in a column in the middle of the page (issue #552). Over the heading stands an icon of the window's own: a circle with an exclamation mark on a page for a load that failed, a triangle on a warning. "What to try" is in the quieter colour (not in high contrast), and "Try again" carries the icon of Reload. The icons say nothing that the words do not, and have no name for an assistive tool.
+
 ### 5.6 Beside the other browsers
 
 | Question | What others say | Ours |

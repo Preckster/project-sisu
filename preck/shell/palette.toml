@@ -109,6 +109,17 @@ chrome_height = 103
 page_column = 640.0
 page_padding = 32.0
 sidebar_width = 226.0
+# The pages for a load that failed and the warnings (issue #552): the width of their column and
+# the room over it; the side of the icon over the heading and of the one on "Try again"; the room
+# over and under the heading, between two sentences and over the buttons.
+failed_column = 600.0
+failed_top = 40.0
+failed_icon = 28.0
+failed_button_icon = 15.0
+failed_heading_top = 12.0
+failed_heading_bottom = 8.0
+failed_line_gap = 6.0
+failed_before_buttons = 18.0
 # The sidebar of the four pages (issue #548): the height of a row, the icon at its start, the
 # space inside a row and between the icon and the words, the space round the column and above its
 # second heading; then the same for the rows of a narrow window, and the width under which the
