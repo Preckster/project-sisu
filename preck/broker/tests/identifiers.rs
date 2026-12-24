@@ -1605,6 +1605,38 @@ fn claim_through(
     UrlWithBlobClaim::new(address.clone(), Some(guard))
 }
 
+/// Ask for a token of `blob` for the process of `record`, as the engine does, and answer as the
+/// file manager would: what the process is given.
+fn give_a_token(
+    record: &Arc<ProcessRecord>,
+    blob: Uuid,
+    token: Uuid,
+    revoke_sender: GenericSender<CoreResourceMsg>,
+    refresh_sender: GenericSender<CoreResourceMsg>,
+) -> GetTokenForFileReply {
+    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
+    let message =
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
+    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+        _,
+        to_the_file_manager,
+    ))) = resource::rule(record, message)
+    else {
+        panic!("a request for a token is passed on");
+    };
+    to_the_file_manager
+        .send(GetTokenForFileReply {
+            token: Some(token),
+            revoke_sender,
+            refresh_sender,
+        })
+        .expect("the first process takes the answer");
+    answer
+        .try_recv_timeout(PATIENCE)
+        .ok()
+        .expect("the answer arrives")
+}
+
 /// The network's side of one refresh: answer it with `token`.
 fn answer_refresh(network: &mpsc::Receiver<CoreResourceMsg>, token: Uuid) {
     match network.recv_timeout(PATIENCE) {
@@ -1631,28 +1663,8 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
 
     // The page is given its gates and a token, as it is in the engine.
-    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
-    let message =
-        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
-    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
-        _,
-        to_the_file_manager,
-    ))) = resource::rule(&page, message)
-    else {
-        panic!("a request for a token is passed on");
-    };
     let first = Uuid::new_v4();
-    to_the_file_manager
-        .send(GetTokenForFileReply {
-            token: Some(first),
-            revoke_sender: network_revoke,
-            refresh_sender: network_refresh,
-        })
-        .expect("the first process takes the answer");
-    let given = answer
-        .try_recv_timeout(PATIENCE)
-        .ok()
-        .expect("the answer arrives");
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
     let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
 
     // The page sends it to a shared worker: a token of its own for the way.
@@ -1695,9 +1707,13 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
         }
     }
 
-    // A claim with a token that the page was not given is not handed over.
+    // A claim with a token that the page was not given is not handed over, although the page
+    // was given gates and another token of the same file.
     let another = holding_one_site();
-    let not_given = Uuid::new_v4();
+    let (its_own, not_given) = (Uuid::new_v4(), Uuid::new_v4());
+    let (network_revoke, _network_revokes) = watched::<CoreResourceMsg>();
+    let (network_refresh, _network_refreshes) = watched::<CoreResourceMsg>();
+    give_a_token(&another, blob, its_own, network_revoke, network_refresh);
     let (revoke_sender, _revokes) = channel::<CoreResourceMsg>().expect("a channel");
     let (refresh_sender, refreshes) = watched::<CoreResourceMsg>();
     let claim = claim_through(&address, first, revoke_sender, refresh_sender);
@@ -1706,6 +1722,7 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     let transfer = transfer.join().expect("the transfer");
     assert!(!files::hand_over_claim(&another, &manager, &transfer));
     assert!(!manager.holds_token(blob, not_given));
+    assert!(another.holds_token(blob, its_own));
     assert_eq!(another.refused(), 1);
 }
 
