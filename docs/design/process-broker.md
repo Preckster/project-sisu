@@ -1087,6 +1087,19 @@ A request body that is collected before it is sent is not sent at all when a chu
 | A collected body that is not whole is closed as if it were | the collected body |
 | A collected body that is not whole is waited for | the collected body |
 
+**Mutants of the body of a form** (Linux, each taken out alone). The three tests are `an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer` (net, below "net") and, in `preck/broker/tests/pages.rs`, `a_process_cannot_say_whom_is_told_of_its_body` ("says") and `a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer` ("carried"). All eight are caught. No test covers the one call of `carry_body` in `constellation.rs`.
+
+| Taken out or changed | Tests that fail |
+| --- | --- |
+| The gate writes no writer into a `LoadUrl` | net, says |
+| The gate writes no writer into an iframe's load | carried |
+| The gate writes no writer into a new iframe's load | says |
+| The gate writes no writer into an auxiliary page's load | says |
+| The writer is not noted for the page's name | net |
+| The writer of a carried body is not used | carried |
+| A carried body is not used up | carried |
+| `resource::rule` ignores the body's writer | net |
+
 
 ### 4.2 One arm at a time
 
