@@ -21,7 +21,7 @@ const LEAVES_WITH_THE_SYSTEMS_SERVICE: &str = if cfg!(windows) {
     location_words::SET_LEAVES_LINUX
 };
 
-pub static THINGS: [Thing; 45] = [
+pub static THINGS: [Thing; 46] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
