@@ -246,10 +246,13 @@ fn test_media_process_sound() {
         server,
         url,
         ..
-    } = media_page_with(true, &format!(
-        "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
-        file.display()
-    ));
+    } = media_page_with(
+        true,
+        &format!(
+            "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
+            file.display()
+        ),
+    );
     let real_time = |(seconds, duration): (f64, f64)| {
         assert!(
             seconds > duration * 0.9 && seconds < duration * 1.2 + 1.5,
