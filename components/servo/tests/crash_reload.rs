@@ -334,7 +334,8 @@ fn test_reload_of_a_crashed_blank_window() {
     until_says(&servo_test, &popup, empty, "about:blank []");
 }
 
-/// The crash page of a page at `about:srcdoc` is the fetched one too.
+/// The crash page of a page at `about:srcdoc` is the fetched one too. Reload gives the error
+/// page again: only the `srcdoc` attribute makes a page at that address.
 #[test]
 fn test_reload_of_a_crashed_srcdoc_page() {
     let servo_test = crashing_servo_test();
@@ -353,8 +354,8 @@ fn test_reload_of_a_crashed_srcdoc_page() {
     until_says(
         &servo_test,
         &webview,
-        "location.href + ' [' + document.body?.textContent + ']'",
-        "about:srcdoc []",
+        "String(document.body?.textContent.includes('Unsupported scheme'))",
+        "true",
     );
 }
 

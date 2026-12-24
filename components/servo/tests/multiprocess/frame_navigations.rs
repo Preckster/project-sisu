@@ -253,10 +253,10 @@ addEventListener('load', () => {
 });
 </script>"#;
 
-/// Whether `script` comes to answer `true` in the page of `webview`.
-fn comes_to(servo_test: &ServoTest, webview: &WebView, script: &str) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
+/// Whether `script` comes to answer `true` in the page of `webview`, within 15 seconds of
+/// `start`.
+fn comes_to(servo_test: &ServoTest, webview: &WebView, script: &str, start: Instant) -> bool {
+    while start.elapsed() < Duration::from_secs(15) {
         if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
             return true;
         }
@@ -292,17 +292,21 @@ fn about_srcdoc_is_an_error_page(multiprocess: bool) {
             .delegate(Rc::new(WebViewDelegateImpl::default()))
             .build()
     };
-    let error = "document.body.textContent.includes('UnsupportedScheme')";
+    let error = "document.body.textContent.includes('Unsupported scheme')";
 
-    // A frame: the error page is of another origin than the page around it. The `srcdoc`
-    // attribute makes its page as before.
+    // One limit for all the waits: `nextest` ends a test after 20 seconds, without its message.
+    let start = Instant::now();
+    // A frame: the error page is of another origin than the page around it, so reading its
+    // document throws. The `srcdoc` attribute makes its page as before.
     let webview = open(url.join("/page").expect("a URL"));
     let frames = comes_to(
         &servo_test,
         &webview,
         "document.title === 'sent' && \
-         document.getElementById('sent').contentDocument === null && \
+         (() => { try { document.getElementById('sent').contentWindow.document; } \
+         catch { return true; } return false; })() && \
          document.getElementById('kept').contentDocument.body.textContent === 'kept'",
+        start,
     );
     assert!(frames, "the frames of the page");
 
@@ -312,11 +316,11 @@ fn about_srcdoc_is_an_error_page(multiprocess: bool) {
         webview.clone(),
         "location.href = 'about:srcdoc'",
     );
-    assert!(comes_to(&servo_test, &webview, error), "sent by its page");
+    assert!(comes_to(&servo_test, &webview, error, start), "its page");
 
     // A tab that is opened there.
     let opened = open(Url::parse("about:srcdoc").expect("a URL"));
-    assert!(comes_to(&servo_test, &opened, error), "opened there");
+    assert!(comes_to(&servo_test, &opened, error, start), "opened");
 
     let _ = server.close();
     assert_eq!(trail::refusals(), Vec::<String>::new());
