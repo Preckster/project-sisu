@@ -54,7 +54,7 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
-use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk, forget_websites};
 use crate::field::{self, Caret};
 use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
@@ -110,6 +110,8 @@ mod events;
 mod find;
 mod focus_keys;
 mod history_page;
+#[cfg(test)]
+mod kept_tests;
 mod location;
 mod menu;
 mod notices;
@@ -1383,9 +1385,24 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether the setting `site_data.clear_on_close` is in force as "on": "Privacy first"
+    /// turns it on.
+    fn deletes_site_data_on_close(&self) -> bool {
+        self.loaded
+            .profile
+            .in_force(&self.context, "site_data.clear_on_close") ==
+            "on"
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.downloads.stop_all();
+        // The value at the close counts, so that a change during the run works.
+        if let Some(engine) = &self.engine {
+            engine.forget_websites_at_close(self.deletes_site_data_on_close());
+        }
         self.print_stats();
     }
 }

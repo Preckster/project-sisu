@@ -217,7 +217,6 @@ The main ones. [docs/limitations.md](docs/limitations.md) has each in full.
 - **What you do is kept unencrypted on your computer,** in a folder of your account that Settings shows. Whoever can read your files can read it.
 - **Nothing is blocked by default:** no blocker lists are shipped.
 - **No updates, no crash reports and no first-run screen.** Watch the releases yourself.
-- **The window keeps nothing unless you ask it to.** Bookmarks, history and settings are gone when it closes, unless you start it with a folder for them: `--profile FOLDER`.
 - **There is no sandbox that holds, and there has been no security audit.** The window runs the engine in one process. The process split and the test lockdowns are for testing.
 - **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. Nobody has used the window on a real screen, or followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
 - **JavaScript runs on SpiderMonkey (C++),** and will be slower on Boa, which has no JIT compiler.

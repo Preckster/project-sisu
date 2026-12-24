@@ -337,8 +337,24 @@ impl App {
             if address.is_empty() {
                 tasks.push(self.set_focus(Focus::Address));
             } else {
-                self.tabs.active_mut().address = address;
-                tasks.push(self.submit_address());
+                // What the command line would refuse is refused here too, and not searched for
+                // as words typed in the field are.
+                match parse_address(&address) {
+                    Ok(_) => {
+                        self.tabs.active_mut().address = address;
+                        tasks.push(self.submit_address());
+                    },
+                    Err(error @ AddressError::CannotOpen(_)) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        self.notice.sent_to(address);
+                    },
+                    Err(error) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        let tab = self.tabs.active_mut();
+                        tab.address = address;
+                        tab.refuse_address(&error);
+                    },
+                }
             }
         }
         tasks.push(

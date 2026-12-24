@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
-use preck_shell::engine::Engine;
+use preck_shell::engine::{Engine, forget_websites};
 use url::Url;
 
 const TEST: &str = "what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it";
@@ -30,6 +30,7 @@ const BASE: &str = "PRECK_KEPT_BASE";
 
 const KEPT: &str = "kept-4471";
 const SESSION: &str = "session-8823";
+const EXPIRING: &str = "expiring-5567";
 
 fn page(script: &str) -> String {
     format!(
@@ -57,6 +58,7 @@ fn answer(mut stream: TcpStream) {
             format!("Set-Cookie: kept={KEPT}; Max-Age=3600\r\nSet-Cookie: passing={SESSION}\r\n"),
             page(
                 "localStorage.setItem('kept', 'yes'); sessionStorage.setItem('kept', 'yes');\
+                 document.cookie = 'gone=expiring-5567; max-age=2';\
                  document.title = 'read|set';",
             ),
         ),
@@ -93,10 +95,14 @@ fn title_of(engine: &Engine) -> String {
 /// One run of the engine with the folder, as a run of the window is.
 fn one_run(run: &str, folder: &Path, base: &str) {
     let start = match run {
-        "set" => format!("{base}/set"),
+        "set" | "set-and-forget" | "set-and-be-killed" => format!("{base}/set"),
         "clear" => "about:blank".to_owned(),
         _ => format!("{base}/show"),
     };
+    // What the window does first when it deletes site data on close.
+    if run == "start-and-forget" {
+        forget_websites(folder);
+    }
     let engine = Engine::with_storage(
         || {},
         PhysicalSize::new(800, 600),
@@ -108,7 +114,24 @@ fn one_run(run: &str, folder: &Path, base: &str) {
     )
     .unwrap_or_else(|error| panic!("{}", error.0));
     match run {
-        "set" => assert_eq!(title_of(&engine), "set"),
+        "set" => {
+            assert_eq!(title_of(&engine), "set");
+            // Until the short-lived cookie has expired; the site is not asked again.
+            thread::sleep(Duration::from_secs(3));
+        },
+        "set-and-forget" => {
+            assert_eq!(title_of(&engine), "set");
+            engine.forget_websites_at_close(true);
+        },
+        "set-and-be-killed" => {
+            assert_eq!(title_of(&engine), "set");
+            // As a killed window: the engine is not dropped. `localStorage` is on disk by then.
+            thread::sleep(Duration::from_secs(3));
+            std::process::exit(0);
+        },
+        "start-and-forget" => {
+            assert_eq!(title_of(&engine), "cookie=|local=none|session=none")
+        },
         "after" => assert_eq!(
             title_of(&engine),
             format!("cookie=kept={KEPT}|local=yes|session=none")
@@ -160,8 +183,21 @@ fn what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it() {
         !cookies.contains(SESSION),
         "a cookie with no expiry is not written: {cookies}"
     );
+    assert!(
+        !cookies.contains(EXPIRING),
+        "an expired cookie is not written: {cookies}"
+    );
     assert!(!folder.path().join("auth_cache.json").exists());
     run("after");
     run("clear");
     run("cleared");
+
+    // "Delete cookies and site data on close".
+    run("set-and-forget");
+    for file in ["cookie_jar.json", "hsts_list.json", "auth_cache.json"] {
+        assert!(!folder.path().join(file).exists(), "{file}");
+    }
+    run("cleared");
+    run("set-and-be-killed");
+    run("start-and-forget");
 }

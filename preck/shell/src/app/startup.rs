@@ -41,6 +41,13 @@ impl App {
             .profile
             .as_ref()
             .map(|folder| folder.join(data_folder::WEBSITES));
+        // "Delete cookies and site data on close": also here, before the first page, for what a
+        // window that was killed has left.
+        if let Some(folder) = &storage &&
+            app.deletes_site_data_on_close()
+        {
+            forget_websites(folder);
+        }
         match Engine::with_storage(wake, size, 1.0, start, hook, less_motion, storage) {
             Ok(engine) => {
                 limit::step("opening the window");

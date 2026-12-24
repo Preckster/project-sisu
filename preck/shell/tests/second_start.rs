@@ -47,7 +47,9 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
 
 /// The account's folder is used by a start that names none, and by no run that ends by itself
 /// (rule DF2). Neither run has a display, so each ends where the window would open: the folder
-/// has been taken, or not, before that.
+/// has been taken, or not, before that. Linux only: elsewhere a window needs no such variable
+/// and would open and stay.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_start_takes_the_folder_of_the_account_and_a_run_for_a_picture_takes_none() {
     for (arguments, taken) in [

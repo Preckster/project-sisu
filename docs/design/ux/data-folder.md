@@ -27,7 +27,7 @@ In the folder: the window's own files at the top, as `--profile` had them; `webs
 ## 2. Two starts on one folder
 
 - **DF4. One window at a time uses a folder.** It holds a lock on the file `lock` until it ends; the system gives the lock up also when the program is killed.
-- **DF5. A second start hands its address to the first window** and ends with exit code 0. The first window opens it in a new tab (with no address: a new tab page) and asks for the keyboard. The address travels as a small file in `inbox/`, written beside and renamed, and removed by the window that takes it. Nothing goes over a network, and only the account that owns the folder can write there.
+- **DF5. A second start hands its address to the first window** and ends with exit code 0. The first window opens it in a new tab (with no address: a new tab page) and asks for the keyboard. Text that is no address is refused, as at a first start, and not searched for. The address travels as a small file in `inbox/`, written beside and renamed, and removed by the window that takes it. Nothing goes over a network, and only the account that owns the folder can write there.
 - **DF6. If nothing takes the address within 10 seconds,** the second window opens, keeps nothing and says so. The same for a second start with `--licences` or `--welcome`, whose page belongs to that start.
 
 When the window gets [more than one window](windows.md), a second start opens a new window here instead of a tab.
@@ -57,10 +57,17 @@ This is the list for the privacy notice. All of it stays on this computer.
 | The HTTP cache | in memory only | the window closes | "Cached files" |
 | IndexedDB, the Cache API, service workers | the window does not turn them on | | |
 
+**With "Delete cookies and site data on close" (the setting `site_data.clear_on_close`, which "Privacy first" turns on),** everything in `websites/` is deleted when the window closes, and again at the next start before the first page, which covers a window that was killed. The value at the close counts. There is no list of sites to keep yet, so no site is left out.
+
+| With that setting on | Kept until |
+| --- | --- |
+| Cookies, `localStorage`, the list of sites that asked for encrypted connections only | the window closes (after a killed window: the next start) |
+
 The window's own lists: history 90 days (and at most 5,000 pages); bookmarks, settings, zoom by site and the list of downloads until the person removes them; answers to sites until removed, and "Always allow" is taken back after 8 weeks without use; the open tabs only with "the tabs from last time", and once after the window stopped drawing ([rule TB12 of the tabs](tabs.md)). Downloaded files are the person's own and stay.
 
 ## 6. Limits
 
 - Cookies and the lists of section 5 that the engine keeps are written when the window is closed. A window that is killed, or a computer that loses power, keeps those of the last orderly close.
+- A cookie that has expired leaves the file at the next orderly close.
 - Nothing in the folder is encrypted. Whoever can read the account's files can read it.
 - "Clear" removes entries; it does not overwrite the disk.

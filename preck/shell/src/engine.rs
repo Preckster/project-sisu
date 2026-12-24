@@ -57,6 +57,8 @@ mod clear;
 mod find;
 mod location;
 mod websites;
+
+pub use websites::forget_websites;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;

@@ -1074,10 +1074,12 @@ It runs on Linux only: the engine's build for it is the one the window's step ha
 #### `cargo test -p preck-shell --test kept_page`
 
 What websites keep from one run to the next (issue #1126, [`design/ux/data-folder.md`](design/ux/data-folder.md), `preck/shell/tests/kept_page.rs`).
-The test runs itself four times on one folder, each run with the engine and no window, against a small server on the loopback address.
-After a first run that set them, a cookie with an expiry date and `localStorage` are there in the next run; a session cookie and `sessionStorage` are not, and the session cookie's value is not in the cookie file.
+The test runs itself several times on one folder, each run with the engine and no window, against a small server on the loopback address.
+After a first run that set them, a cookie with an expiry date and `localStorage` are there in the next run; a session cookie and `sessionStorage` are not, and neither the session cookie's value nor that of a cookie that expired during the run is in the cookie file.
 A run that clears cookies and site data without opening the site leaves the run after it nothing.
+With "Delete cookies and site data on close", a run leaves no cookie or HSTS file and the next one reads nothing; so does a start after a run that was killed.
 It needs no display.
+How the window uses this, and that a second start's text that is no address is refused, is a unit test with the engine (`preck/shell/src/app/kept_tests.rs`).
 
 #### `cargo test -p preck-shell --test less_motion_page`
 
