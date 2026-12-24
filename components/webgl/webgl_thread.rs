@@ -1123,15 +1123,11 @@ impl WebGLImpl {
             WebGLCommand::BlendFuncSeparate(src_rgb, dest_rgb, src_alpha, dest_alpha) => unsafe {
                 gl.blend_func_separate(src_rgb, dest_rgb, src_alpha, dest_alpha)
             },
-            WebGLCommand::BufferData(buffer_type, ref receiver, usage) => {
-                if let Some(data) = data_of_a_buffer_command(receiver, BUFFER_DATA_WAIT) {
-                    unsafe { gl.buffer_data_u8_slice(buffer_type, &data, usage) }
-                }
+            WebGLCommand::BufferData(buffer_type, ref data, usage) => unsafe {
+                gl.buffer_data_u8_slice(buffer_type, data, usage)
             },
-            WebGLCommand::BufferSubData(buffer_type, offset, ref receiver) => {
-                if let Some(data) = data_of_a_buffer_command(receiver, BUFFER_DATA_WAIT) {
-                    unsafe { gl.buffer_sub_data_u8_slice(buffer_type, offset as i32, &data) }
-                }
+            WebGLCommand::BufferSubData(buffer_type, offset, ref data) => unsafe {
+                gl.buffer_sub_data_u8_slice(buffer_type, offset as i32, data)
             },
             WebGLCommand::CopyBufferSubData(src, dst, src_offset, dst_offset, size) => {
                 unsafe {
@@ -4001,27 +3997,6 @@ impl FramebufferRebindingInfo {
 /// such bound.
 const MOST_READ_PIXELS_BYTES: usize = 8192 * 8192 * 16;
 
-/// How long the thread waits for the data of a `BufferData` or a `BufferSubData`, which the
-/// script sends right after the command on a channel of its own. A process that never sends it
-/// would otherwise keep the thread, which every page shares, waiting for ever (F39 (b)).
-const BUFFER_DATA_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The data of a `BufferData` or a `BufferSubData`: what the process sent, or nothing if it
-/// dropped its end, sent nothing in [`BUFFER_DATA_WAIT`], or sent what does not read. None of
-/// these may end the thread (check 36, F34 (a)).
-fn data_of_a_buffer_command(
-    receiver: &GenericReceiver<GenericSharedMemory>,
-    wait: std::time::Duration,
-) -> Option<GenericSharedMemory> {
-    match receiver.try_recv_timeout(wait) {
-        Ok(data) => Some(data),
-        Err(_) => {
-            warn!("A buffer command's data did not arrive (no data in time, or none to come)");
-            None
-        },
-    }
-}
-
 /// How many bytes `ReadPixels` of `size` pixels in `format` and `pixel_type` writes, or none if
 /// the format or the type is not one that `ReadPixels` takes, or the size is more than a drawing
 /// buffer holds (the script validates both; the thread must not rely on it).
@@ -4727,11 +4702,12 @@ mod tests {
                 self.apply(WebGLCommand::CreateBuffer(sender));
                 let id = receiver.recv().expect("an answer").expect("a buffer");
                 self.apply(WebGLCommand::BindBuffer(target, Some(id)));
-                let (sender, receiver) = channel().expect("a channel");
-                sender
-                    .send(GenericSharedMemory::from_vec(bytes.to_vec()))
-                    .expect("the data");
-                self.apply(WebGLCommand::BufferData(target, receiver, gl::STATIC_DRAW));
+                let data = GenericSharedMemory::from_vec(bytes.to_vec());
+                self.apply(WebGLCommand::BufferData(
+                    target,
+                    data.into(),
+                    gl::STATIC_DRAW,
+                ));
             }
 
             /// `ReadPixels` of the whole drawing buffer: the bytes the thread read.
@@ -5233,11 +5209,11 @@ mod tests {
             assert_eq!(context.error(), gl::NO_ERROR);
         }
 
-        /// The data of a `BufferData` and a `BufferSubData` is read from a receiver that the
-        /// process sent, and the thread used to `unwrap` that too. A process that drops its end
-        /// without sending the data changes no buffer and ends nothing.
+        /// The data of a `BufferData` and a `BufferSubData` comes with the command (#779): the
+        /// thread waits for nothing. What a process that writes the command without its data does
+        /// is in `preck/broker/tests/webgl_data.rs`.
         #[test]
-        fn check_36_a_buffer_command_whose_data_never_comes_changes_nothing_and_ends_nothing() {
+        fn check_36_the_data_of_a_buffer_command_comes_with_it() {
             let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
             let contents = |context: &mut SoftwareContext| {
                 let (sender, receiver) = channel().expect("a channel");
@@ -5256,37 +5232,16 @@ mod tests {
                 "the control"
             );
 
-            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
-            drop(sender);
-            context.apply(WebGLCommand::BufferData(
-                gl::ARRAY_BUFFER,
-                receiver,
-                gl::STATIC_DRAW,
-            ));
-            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
-            drop(sender);
-            context.apply(WebGLCommand::BufferSubData(gl::ARRAY_BUFFER, 0, receiver));
-            assert_eq!(contents(&mut context), [1, 2, 3, 4, 5, 6, 7, 8]);
+            // Data for the middle of the buffer, and none at all.
+            for (offset, data) in [(2, vec![9, 10]), (4, vec![])] {
+                context.apply(WebGLCommand::BufferSubData(
+                    gl::ARRAY_BUFFER,
+                    offset,
+                    GenericSharedMemory::from_vec(data).into(),
+                ));
+            }
+            assert_eq!(contents(&mut context), [1, 2, 9, 10, 5, 6, 7, 8]);
             assert_eq!(context.error(), gl::NO_ERROR);
-        }
-
-        /// A process that keeps its end and never sends the data keeps the thread waiting no
-        /// longer than the wait that the thread is given (5 seconds), and not for ever.
-        #[test]
-        fn check_36_the_thread_waits_a_bounded_time_for_the_data_of_a_buffer_command() {
-            use std::time::{Duration, Instant};
-
-            let (sender, receiver) = channel::<GenericSharedMemory>().expect("a channel");
-            let started = Instant::now();
-            assert!(data_of_a_buffer_command(&receiver, Duration::from_millis(200)).is_none());
-            assert!(started.elapsed() >= Duration::from_millis(200));
-            assert!(started.elapsed() < Duration::from_secs(5));
-            sender
-                .send(GenericSharedMemory::from_vec(vec![1, 2, 3]))
-                .expect("the data");
-            let data = data_of_a_buffer_command(&receiver, Duration::from_millis(200));
-            assert_eq!(data.expect("data that arrived").to_vec(), [1, 2, 3]);
-            assert_eq!(BUFFER_DATA_WAIT, Duration::from_secs(5));
         }
 
         /// `GetBufferSubData` of a range that the buffer does not have: GL maps nothing and

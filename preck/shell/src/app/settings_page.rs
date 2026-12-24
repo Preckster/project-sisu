@@ -23,6 +23,8 @@ impl App {
     /// window has no blocker (rule EE10: the switch must not say what the browser does not do).
     pub(super) fn settings_facts(&self) -> crate::settings::page::Facts {
         let mut facts = self.loaded.facts();
+        facts.contrast_theme =
+            self.system.contrast.is_some() && self.variant() == look::Variant::HighContrast;
         if self.options.lists.is_none() {
             facts
                 .notices
@@ -355,6 +357,8 @@ impl App {
     pub(super) fn rescale_window_width(&mut self, text_scale: f32) {
         self.window_width =
             crate::toolbar::width_after_rescale(self.window_width, self.text_scale, text_scale);
+        self.window_height =
+            crate::toolbar::width_after_rescale(self.window_height, self.text_scale, text_scale);
         self.text_scale = text_scale;
     }
 
@@ -366,6 +370,8 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.keep(profile);
+        // The colours are the profile's, and change at once.
+        self.restyle();
         self.apply_permission_settings();
         // The tabs of last time are kept only while the setting asks for them.
         if !settings_window::opens_last_tabs(profile, &self.context) {

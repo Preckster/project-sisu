@@ -286,13 +286,18 @@ jobs:
           check=docs/design/boa-swap/pictures/check-page.sh
           time bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/build-check/spidermonkey.png"
           for page in scripts scripts-expected handlers handlers-expected handler-order handler-order-expected \
-            handler-onerror handler-onerror-expected; do
+            handler-onerror handler-onerror-expected eval eval-expected trusted-eval trusted-eval-expected; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page.png" "build-check-$page.html"
           done
           bash "$check" same "$RUNNER_TEMP/scripts.png" "$RUNNER_TEMP/scripts-expected.png"
           bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-order.png" "$RUNNER_TEMP/handler-order-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-onerror.png" "$RUNNER_TEMP/handler-onerror-expected.png"
+          # Not build-check-muted.html (issue 767): SpiderMonkey tells the page of the muted script's rejections too
+          # when a timer or a job calls eval, so only the Boa part renders that page.
+          # A content security policy and Trusted Types on eval and Function (issue 630).
+          bash "$check" same "$RUNNER_TEMP/eval.png" "$RUNNER_TEMP/eval-expected.png"
+          bash "$check" same "$RUNNER_TEMP/trusted-eval.png" "$RUNNER_TEMP/trusted-eval-expected.png"
           # The page with a <details> and a slot (issue 540): the same, for the Boa build to compare with.
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
@@ -415,6 +420,14 @@ jobs:
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
 
+      # A page must not learn which palette the window has (issue #550): the window is started
+      # with each palette, light and dark, on a page of a server on the loopback address, which
+      # must be told the same each time. About a minute (eight starts).
+      - name: A page is not told which palette is on (check_pages_not_told_palette.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_pages_not_told_palette.py target/debug/preck-shell
+
       # The second asks the kernel: `strace` records every network system call of the program and
       # of the processes it starts. An internet socket (AF_INET or AF_INET6) of any of the runs
       # fails the step; the sockets of the display and of the engine's own processes (AF_UNIX) do
@@ -466,6 +479,42 @@ jobs:
             fi
           done
 
+      # Typing in the address field sends nothing (issue #551, test T1 of
+      # docs/design/ux/address-field.md). The window opens two pages of its own in tabs, keeps a
+      # bookmark, and types eight texts one character at a time, among them names that would be
+      # looked up and a number that would be connected to in advance. The kernel is asked, and no
+      # internet socket and no socket of a service that looks names up may appear. Two controls,
+      # which show that the trace would have seen them: the same run that then presses Enter on an
+      # address of a server on the loopback address, and one that presses Enter on a name that
+      # does not exist, which must show the name lookup. About 2 minutes.
+      - name: Typing in the address field sends nothing (preck-shell --check-typing, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          typing() {
+            local run="$1"
+            shift
+            trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
+            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
+            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          }
+          lookup='htons\(53\)|systemd/resolve|avahi-daemon'
+          typing quiet
+          if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
+            echo "::error::typing in the address field used the network"
+            exit 1
+          fi
+          python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          sleep 2
+          typing enter --check-typing-enter 127.0.0.1:8732/one.html
+          grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
+          typing lookup --check-typing-enter tripwire.invalid/
+          grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
+
       # The same question for a notification (issue #333): a page of a small server on the loopback
       # address, allowed to show notifications by the profile's file, shows one; the program waits
       # until its window shows the card and takes a picture (`--after-notification`). The kernel
@@ -476,16 +525,19 @@ jobs:
       - name: No network call but the page's own while a notification is shown (strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         timeout-minutes: 10
+        env:
+          # preck-shell says on standard error why a page could not be loaded (issue #833).
+          PRECK_PRINT_LOAD_ERRORS: '1'
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
           profile="$RUNNER_TEMP/preck-notification-profile"
           mkdir -p "$profile"
           printf '{"form":1,"mode":"user-friendly","lists":{"the answers":[{"host":"127.0.0.1:8731","what":"Show notifications","state":"always allowed","last_use":"%s"}]}}' "$(date +%F)" > "$profile/settings.json"
-          python3 -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
+          python3 -u -m http.server 8731 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/notification-server.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          sleep 2
+          trap 'kill "$server" 2>/dev/null || true; echo "--- what the server on port 8731 wrote"; cat "$RUNNER_TEMP/notification-server.log"' EXIT
+          python3 etc/ci/wait_for_server.py http://127.0.0.1:8731/notification.html
           trace="$RUNNER_TEMP/preck-shell-notification.strace"
           xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --profile "$profile" http://127.0.0.1:8731/notification.html --after-notification --screenshot "$RUNNER_TEMP/preck-shell-notification.png"
           test -s "$RUNNER_TEMP/preck-shell-notification.png"
@@ -585,6 +637,11 @@ jobs:
           NEXTEST_RETRIES: 2
           LANG: en-US
         run: ./mach test-unit --nextest-profile ci
+
+      # A retry keeps a run green, so the tests that needed one are named (issue #879).
+      - name: Name the tests that passed only on a retry (etc/ci/flaky_tests.py)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: python3 etc/ci/flaky_tests.py target/nextest/ci/junit.xml
 
       # One step for each `cargo test` command, in alphabetical order of the command (the
       # arguments after `--locked`), so that a new one lands in a place of its own and does not
@@ -721,11 +778,34 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shaping-check
 
+      # The unit tests of the window itself (issue #848): they are behind the feature `window`,
+      # which the step with `--no-default-features` below does not switch on. The engine is what the
+      # page tests of this part need too; this is the first step of the part that compiles it, so it
+      # has longer.
+      - name: Unit tests of preck-shell with the window (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --lib
+
       - name: Unit tests of preck-shell (cargo test)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
+
+      # The page test of the requests that are easy to miss (issue #787, docs/checks.md): beacons,
+      # reports, notification pictures, `keepalive` requests and requests of workers, some after
+      # their tab has been closed.
+      - name: Content blocker on beacons, reports, notification pictures and workers (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --test blocker_no_tab
 
       # The page test of the content blocker (issue #248, docs/checks.md): a page with a
       # tracker, an icon and a redirect is loaded in the engine, from a server of its own on the
@@ -735,9 +815,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
-        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
-        timeout-minutes: 60
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
@@ -910,8 +988,9 @@ jobs:
       # hundreds of thousands of allocations, is not under it). Each test ends with the orderly shutdown of
       # its thread and fails if a DOM object is still alive. The command builds `script` again with the
       # features of the tests (and its dependents `layout` and `net`'s image cache), since `gc-stress`
-      # changes the features of `preck-js`. Only the tests of glue.rs are run: the other tests of the crate
-      # are SpiderMonkey's and are run by `./mach test-unit`. Its warnings are not turned into errors, as
+      # changes the features of `preck-js`. Only the tests of glue.rs and of size_of.rs (whose sizes for Boa
+      # no other step compares, issue #848) are run: the other tests of the crate are SpiderMonkey's and
+      # are run by `./mach test-unit`. Its warnings are not turned into errors, as
       # the Boa build's are not. The step prints the seconds that the build and the tests take together.
       #
       # Its compiles go through sccache into the Boa part's own store (issue #592), and never into the
@@ -921,7 +1000,7 @@ jobs:
         run: |
           set -euo pipefail
           started=$SECONDS
-          cargo test --locked -p script_tests --no-default-features --features boa,gc-stress -- glue::
+          cargo test --locked -p script_tests --no-default-features --features boa,gc-stress -- glue:: size_of::
           echo "The build of the tests and the tests of the glue took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
@@ -982,7 +1061,7 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          for page in scripts handlers handler-order handler-onerror; do
+          for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do
@@ -1003,6 +1082,12 @@ jobs:
           bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # The window proxy, the wall between origins (issue #625): pages of two origins and a navigation, in the program
+      # that the step above built. It takes a few seconds.
+      - name: The pages of two origins on the Boa build (tests/boa/window-proxy)
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
       - name: Hand the Boa build's pictures to the last job
         if: ${{ !cancelled() && matrix.group == 'boa' }}

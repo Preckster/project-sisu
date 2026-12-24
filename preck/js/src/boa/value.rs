@@ -11,6 +11,8 @@ use std::ptr::NonNull;
 use boa_engine::{JsError, JsNativeError, JsValue};
 
 use super::context::JSContext;
+#[cfg(target_pointer_width = "64")]
+use super::dom::outer_object;
 use super::jsval::{
     BooleanValue, DoubleValue, Int32Value, JSVal, NullValue, ObjectValue, StringValue,
     UndefinedValue,
@@ -84,6 +86,11 @@ pub(crate) unsafe fn from_jsval(value: JSVal) -> JsValue {
     } else {
         let object = NonNull::new(value.to_object()).expect("an object value has an object");
         // SAFETY: the caller promises that the object is alive.
-        JsValue::from(unsafe { object_from_raw(object) })
+        // Script holds no global object of a window: it gets the window's proxy in its place.
+        let object = unsafe { object_from_raw(object) };
+        // The window proxy is made where the DOM is, on 64-bit targets only.
+        #[cfg(target_pointer_width = "64")]
+        let object = outer_object(object);
+        JsValue::from(object)
     }
 }

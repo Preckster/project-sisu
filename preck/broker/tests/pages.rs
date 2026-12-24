@@ -15,11 +15,11 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
-use paint_api::PaintMessage;
+use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, paint};
 use servo_base::Epoch;
-use servo_base::generic_channel::{GenericCallback, channel};
+use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
     PipelineNamespaceId, WebViewId,
@@ -33,8 +33,10 @@ use servo_constellation_traits::{
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use webrender_api::{
-    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
-    IdNamespace, PipelineId as WebRenderPipelineId,
+    ExternalImageData, ExternalImageId, ExternalImageType, FontInstanceKey, FontInstanceOptions,
+    FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace, ImageBufferKind,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
+    PipelineId as WebRenderPipelineId,
 };
 
 /// The namespace of the numbers that the content process makes for itself.
@@ -155,6 +157,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("SetFinalUrl", M::SetFinalUrl(own())),
             ("ActivateDocument", M::ActivateDocument),
             ("DiscardDocument", M::DiscardDocument),
+            ("DiscardLeftPage", M::DiscardLeftPage),
             ("PipelineExited", M::PipelineExited),
             ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         ]
@@ -742,7 +745,7 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
     let (message, _received) = a_navigation_of(&world, world.page, own());
     let passed = preck_broker::resource::rule(&world.record, message).expect("the named page");
     the_network_answers(&world, passed, world.page, &elsewhere, None);
-    assert_eq!(says(&world, M::SetFinalUrl(elsewhere.clone())), Ok(()));
+    assert_eq!(says(&world, M::SetFinalUrl(elsewhere)), Ok(()));
 
     // The same page's navigation again (the name is used up): refused. The process cannot make
     // the network answer it again, so a bank's address is not one that it can have noted.
@@ -899,7 +902,7 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "IsCurrentlyFullyActive",
             M::IsCurrentlyFullyActive(in_group_page, active_sender.clone()),
-            M::IsCurrentlyFullyActive(outside_page, active_sender.clone()),
+            M::IsCurrentlyFullyActive(outside_page, active_sender),
         ),
         (
             "ForwardKeyboardScroll",
@@ -922,12 +925,12 @@ fn check_17_a_page_that_a_message_names_of_another_process_is_one_of_the_browsin
         (
             "GetTopForBrowsingContext",
             M::GetTopForBrowsingContext(in_group_context, top_sender.clone()),
-            M::GetTopForBrowsingContext(outside_context, top_sender.clone()),
+            M::GetTopForBrowsingContext(outside_context, top_sender),
         ),
         (
             "GetChildBrowsingContextCount",
             M::GetChildBrowsingContextCount(in_group_context, count_sender.clone()),
-            M::GetChildBrowsingContextCount(outside_context, count_sender.clone()),
+            M::GetChildBrowsingContextCount(outside_context, count_sender),
         ),
         (
             "PostMessage",
@@ -1085,6 +1088,97 @@ fn check_18_a_font_instance_names_few_variations() {
     };
     assert_eq!(painting(&world, instance(MOST_FONT_VARIATIONS)), Ok(()));
     assert!(painting(&world, instance(MOST_FONT_VARIATIONS + 1)).is_err());
+}
+
+/// An `UpdateImages` of the process's own window.
+fn update_images(world: &World, updates: Vec<ImageUpdate>) -> Result<(), String> {
+    painting(
+        world,
+        PaintMessage::UpdateImages(PainterId::from(world.webview), updates.into()),
+    )
+}
+
+/// 4 by 3 pixels of 4 bytes: 48 bytes.
+fn small_image() -> ImageDescriptor {
+    ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
+}
+
+/// Each update that carries the data of an image, with `data` made for each.
+fn updates_with(data: impl Fn() -> SerializableImageData) -> [(&'static str, ImageUpdate); 2] {
+    let key = ImageKey::new(IdNamespace(3), 1);
+    [
+        (
+            "AddImage",
+            ImageUpdate::AddImage(key, small_image(), data(), false),
+        ),
+        (
+            "UpdateImage",
+            ImageUpdate::UpdateImage(key, small_image(), data(), None),
+        ),
+    ]
+}
+
+#[test]
+fn check_18_an_external_image_is_the_first_processs_own() {
+    // `paint::image`.
+    let world = world();
+    for image_type in [
+        ExternalImageType::TextureHandle(ImageBufferKind::Texture2D),
+        ExternalImageType::Buffer,
+    ] {
+        let external = || {
+            SerializableImageData::External(ExternalImageData {
+                id: ExternalImageId(1),
+                channel_index: 0,
+                image_type,
+                normalized_uvs: false,
+            })
+        };
+        for (name, update) in updates_with(external) {
+            // After an update that may be sent: each one is looked at.
+            let delete = ImageUpdate::DeleteImage(ImageKey::new(IdNamespace(3), 2));
+            let refused = update_images(&world, vec![delete, update]).expect_err(name);
+            assert!(refused.contains("external image"), "{name}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn check_18_an_image_lies_within_its_data() {
+    // `paint::image_of`. What it asks of a descriptor is `check_image_descriptor`, which has tests
+    // of its own beside it.
+    let world = world();
+    let pixels =
+        |length| move || SerializableImageData::Raw(GenericSharedMemory::from_byte(0, length));
+    for (name, update) in updates_with(pixels(48)) {
+        assert_eq!(update_images(&world, vec![update]), Ok(()), "{name}");
+    }
+    for (name, update) in updates_with(pixels(47)) {
+        assert!(update_images(&world, vec![update]).is_err(), "{name}");
+    }
+
+    // A bundle: each of its images.
+    let bundle = |lengths: [usize; 2]| {
+        let images = lengths.iter().zip(1..).map(|(length, key)| {
+            (
+                ImageKey::new(IdNamespace(3), key),
+                small_image(),
+                vec![0; *length],
+            )
+        });
+        vec![ImageUpdate::AddImages(ImageBundle::new(images.collect()))]
+    };
+    assert_eq!(update_images(&world, bundle([48, 48])), Ok(()));
+    assert!(update_images(&world, bundle([47, 48])).is_err());
+    assert!(update_images(&world, bundle([48, 47])).is_err());
+
+    // What carries no data. The painter looks at where the frame of an animation is.
+    let key = ImageKey::new(IdNamespace(3), 1);
+    let without_data = vec![
+        ImageUpdate::UpdateImageForAnimation(key, small_image()),
+        ImageUpdate::DeleteImage(key),
+    ];
+    assert_eq!(update_images(&world, without_data), Ok(()));
 }
 
 #[test]
@@ -1261,6 +1355,7 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
             ("TitleChanged", M::TitleChanged(made, "a".into())),
             ("PipelineExited", M::PipelineExited),
             ("DiscardDocument", M::DiscardDocument),
+            ("DiscardLeftPage", M::DiscardLeftPage),
             (
                 "ReplaceHistoryState",
                 M::ReplaceHistoryState(HistoryStateId::new(), own()),
@@ -1463,8 +1558,8 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
 
     for (name, address) in [
         ("the bank's", bank.clone()),
-        ("another origin of its own site", login.clone()),
-        ("another scheme of its own origin", other_scheme.clone()),
+        ("another origin of its own site", login),
+        ("another scheme of its own origin", other_scheme),
     ] {
         for message in [
             M::PushHistoryState(state, address.clone()),
@@ -1482,10 +1577,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         says(&world, M::PushHistoryState(state, later.clone())),
         Ok(())
     );
-    assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, later.clone())),
-        Ok(())
-    );
+    assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
@@ -1509,7 +1601,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         (
             world.webview,
             world.page,
-            M::PushHistoryState(state, pushed.clone()),
+            M::PushHistoryState(state, pushed),
         ),
     );
     assert!(passed.is_some());
@@ -1539,11 +1631,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (
-                world.webview,
-                second,
-                M::PushHistoryState(state, at_second.clone())
-            )
+            (world.webview, second, M::PushHistoryState(state, at_second))
         )
         .is_some()
     );
@@ -1572,7 +1660,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .record
         .hold_answer_for_pipeline(world.page, &redirected);
     assert_eq!(
-        says(&world, M::ReplaceHistoryState(state, redirected.clone())),
+        says(&world, M::ReplaceHistoryState(state, redirected)),
         Ok(())
     );
     // A page at `about:blank` (an iframe's first page) or `data:`, which have no origin to compare,
@@ -1609,7 +1697,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, bank.clone())
+            M::PushHistoryState(state, bank)
         )
         .is_err()
     );

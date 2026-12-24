@@ -546,6 +546,11 @@ git diff --stat HEAD -- $OURS                # must print nothing
 #    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
 #    uv.lock stays ours, conflict or not: see "Python packages with known faults" below.
+#    Run the test files that Servo adds once (issue #748), those in directories that
+#    tests/wpt/include.ini skips too: a path named on the command line is run all the same, and
+#    Servo has no expectation file for it. Look at each TIMEOUT and CRASH first; what Servo has
+#    not built gets an expectation file with the reason. This lists the files that git added:
+git diff --name-only --diff-filter=A HEAD -- tests/wpt/tests
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
 #    The template of the licence page, etc/about.hbs, is Servo's file with one paragraph of ours:
@@ -634,7 +639,7 @@ cargo metadata --locked --format-version 1 > /dev/null  # the lock file still fi
 | Fork, and what `dev` pins | When a merge of Servo has to move it | How |
 | --- | --- | --- |
 | `Preckster/stylo`, branch `preck-main` (for [#664](https://github.com/preck-dev/project-sisu/issues/664): `-webkit-line-clamp`, which Stylo has for Gecko only) | **Each time that Servo changes the `rev` of Stylo**, which it did seven times between 9 and 18 December | See below |
-| `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again |
+| `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again. A security fix of Mozilla's that no release has yet is a topic too: `git cherry-pick -x -s` from the branch `upstream` of `servo/webrender`, which follows Mozilla's source ([#923](https://github.com/preck-dev/project-sisu/issues/923)). Where that version stands on later work and conflicts, take the one of Mozilla's ESR branch (`gfx/wr` in `mozilla-firefox/firefox`), with its author, date and message, and name the commit ([#947](https://github.com/preck-dev/project-sisu/issues/947)) |
 | `Preckster/ipc-channel`, branch `preck-0.23.1` ([0004](0004-windows-transport.md)) | When Servo asks for another version of `ipc-channel` | The same |
 | `Preckster/boa`, branch `preck-0.22` ([0003](0003-boa-and-wasmtime.md)) | Not by Servo's version of anything, but its ICU4X range has to hold what SpiderMonkey asks for (0003, section 1) | A topic in the fork, then the pin |
 

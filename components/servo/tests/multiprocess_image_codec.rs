@@ -23,7 +23,7 @@ use servo::{
 use servo_config::opts;
 use url::Url;
 
-use crate::common::show_webview_and_wait_for_rendering_to_be_ready;
+use crate::common::{evaluate_javascript, show_webview_and_wait_for_rendering_to_be_ready};
 
 const TESTIMAGE: &str = "testimage";
 const PNG_START_BYTES: [u8; 8] = [0x89 as u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -86,9 +86,14 @@ fn test_multiprocess_image_codec() {
         .build();
 
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    webview.evaluate_javascript("document.getElementById('myImg').height", |value| {
-        assert_eq!(value, Ok(servo::JSValue::Number(1.0)));
-    });
+    // Wait for the answer while the engine runs. An answer that nobody waits for arrives while
+    // `Servo` is dropped, when the script thread may already have gone (issue #879).
+    let height = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('myImg').height",
+    );
+    assert_eq!(height, Ok(servo::JSValue::Number(1.0)));
 }
 
 fn main() {

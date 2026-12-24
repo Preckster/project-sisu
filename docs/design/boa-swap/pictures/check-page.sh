@@ -51,13 +51,15 @@ serve() {
     python3 -u -m http.server --bind 127.0.0.1 --directory "${here}" 0 >"${log}" 2>&1 &
     # shellcheck disable=SC2064 # The process of now.
     trap "kill ${!}" EXIT
-    for _ in $(seq 100); do
+    for _ in $(seq 300); do
         port="$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "${log}")"
         [[ -z "${port}" ]] || break
         sleep 0.1
     done
     [[ -n "${port}" ]] || fail "python3 did not serve ${here}: $(cat "${log}")"
     served="http://127.0.0.1:${port}"
+    python3 "${here}/../../../../etc/ci/wait_for_server.py" "${served}/${2}" ||
+        fail "python3 did not serve ${here}: $(cat "${log}")"
 }
 
 render() {
@@ -68,7 +70,7 @@ render() {
     fi
     local log="${output}.log" url="file://${here}/${page}"
     if [[ "${page}" == http:* ]]; then
-        serve "${output}.server.log"
+        serve "${output}.server.log" "${page#http:}"
         url="${served}/${page#http:}"
     # Git's bash on Windows names a folder /d/a/..., which the program does not know.
     elif command -v cygpath >/dev/null; then

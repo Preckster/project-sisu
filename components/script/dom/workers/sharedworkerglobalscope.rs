@@ -291,7 +291,7 @@ impl SharedWorkerGlobalScope {
                 .clone(),
             has_trustworthy_ancestor_origin: creation.has_trustworthy_ancestor_origin,
             network_partition_key: creation.top_level_site,
-            top_level_url: None,
+            top_level_url: init.top_level_url.clone(),
         };
         // <https://html.spec.whatwg.org/multipage/#set-up-a-worker-environment-settings-object>
         // Step 3. Let origin be a unique opaque origin if worker global scope's url's scheme is "data"; otherwise outside settings's origin.
