@@ -32,6 +32,7 @@ mod windows_handles;
 #[path = "../test-support/windows_lockdown_probe.rs"]
 mod windows_lockdown_probe;
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
@@ -1159,9 +1160,11 @@ fn not_as_required_of_the_desktop_and_the_privileges(
     // The desktop: the same child under the plainest piece, without the desktop and with it.
     // The window of this process takes the message from a lower level, so what refuses it with
     // the piece is the desktop.
-    let desktop = the_desktop_of_the_content_processes();
+    // Every child under `desktop` is on the same one.
+    let mut desktops = BTreeSet::new();
     for (description, by_itself, launched) in all {
         for (how, findings) in [("alone", by_itself), ("launcher", launched)] {
+            let on = finding(findings, THE_DESKTOP);
             match *description {
                 "low" => {
                     wrong.require(
@@ -1171,10 +1174,23 @@ fn not_as_required_of_the_desktop_and_the_privileges(
                         A_MESSAGE_TO_THE_FIRST_PROCESS,
                         "works",
                     );
-                    wrong.require_another_than(findings, how, description, THE_DESKTOP, &desktop);
+                    if on.is_none_or(is_a_desktop_of_the_content_processes) {
+                        wrong.lines.push(format!(
+                            "desktop and privileges|{how}, under {description} the desktop is \
+                             {on:?}"
+                        ));
+                    }
                 },
-                "low,desktop" => {
-                    wrong.require(findings, how, description, THE_DESKTOP, &desktop);
+                "low,desktop" | AS_SANDBOX => {
+                    match on.filter(|name| is_a_desktop_of_the_content_processes(name)) {
+                        Some(name) => {
+                            desktops.insert(name.to_owned());
+                        },
+                        None => wrong.lines.push(format!(
+                            "desktop and privileges|{how}, under {description} the desktop is \
+                             {on:?}"
+                        )),
+                    }
                     wrong.require_another_than(
                         findings,
                         how,
@@ -1186,6 +1202,11 @@ fn not_as_required_of_the_desktop_and_the_privileges(
                 _ => {},
             }
         }
+    }
+    if desktops.len() != 1 {
+        wrong.lines.push(format!(
+            "desktop and privileges|the children are not on one desktop: {desktops:?}"
+        ));
     }
 
     // No privileges: Windows is asked from outside about every child that the launcher started
@@ -1222,9 +1243,13 @@ fn not_as_required_of_the_desktop_and_the_privileges(
     wrong.lines
 }
 
-/// The name of the desktop that this process makes its content processes on.
-fn the_desktop_of_the_content_processes() -> String {
-    format!("preck-content-{}", std::process::id())
+/// Whether `name` is that of a desktop that this process makes its content processes on: the
+/// number of this process, and a random part.
+fn is_a_desktop_of_the_content_processes(name: &str) -> bool {
+    name.strip_prefix(&format!("preck-content-{}-", std::process::id()))
+        .is_some_and(|random| {
+            random.len() == 32 && random.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// A lockdown that says of the child what `told` says, and makes it as `made` does.
@@ -1261,9 +1286,8 @@ fn a_child_on_the_wrong_desktop_does_not_enter() {
     let findings = said_by_a_child_alone(&*right, CHILD, "--with-the-window-system", &[], &[]);
     print("alone, with the window system", "low,desktop", &findings);
     assert_eq!(finding(&findings, "enter"), Some("works"), "{findings:?}");
-    assert_eq!(
-        finding(&findings, THE_DESKTOP),
-        Some(the_desktop_of_the_content_processes().as_str()),
+    assert!(
+        finding(&findings, THE_DESKTOP).is_some_and(is_a_desktop_of_the_content_processes),
         "{findings:?}"
     );
 
@@ -1408,13 +1432,14 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
     ("File", r"\Device\KsecDD"),
     // The control pipe and the channels of the launcher.
     ("File", r"\Device\NamedPipe\rust-ipc-*"),
-    // Standard output and standard error, which are pipes of the test's own. The question for
-    // their names is not answered.
-    ("File", "(cannot be asked)"),
-    ("File", "(no answer)"),
     // The folder that the process was started in, which every process holds.
     ("File", "(the working directory)"),
 ];
+
+/// Standard output and standard error, which are pipes of the test's own: the question for
+/// their names is not answered. Such an answer says nothing about the file, so these are
+/// counted, and a child holds no more than the two.
+const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
 
 /// A name as the written list has it: each run of digits as `N`, and the folder that this
 /// process is in, which a child is started in, in words.
@@ -1490,14 +1515,25 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 "no handle of type {kind} under {description}"
             );
         }
+        let mut not_named = 0;
         for handle in held {
             let name = as_written(&handle.name);
+            if handle.kind == "File" && ["(cannot be asked)", "(no answer)"].contains(&&*name) {
+                not_named += 1;
+                continue;
+            }
             if !THE_HANDLES_OF_A_CONTENT_PROCESS
                 .iter()
                 .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
             {
                 not_listed.push(format!("{description}: {} {name:?}", handle.kind));
             }
+        }
+        if not_named > FILES_THAT_CANNOT_BE_NAMED {
+            not_listed.push(format!(
+                "{description}: {not_named} files that cannot be named, and not \
+                 {FILES_THAT_CANNOT_BE_NAMED}"
+            ));
         }
     }
     assert!(
@@ -1591,11 +1627,15 @@ fn not_as_required_as_sandbox(
         .iter()
         .find(|(description, _, _)| *description == AS_SANDBOX)
         .expect("a child was started as --sandbox starts it");
-    let desktop = the_desktop_of_the_content_processes();
+    // The name of the content processes' desktop has a random part, so it is taken from the
+    // child's answer and then looked at.
+    let desktop = finding(sandboxed, THE_DESKTOP)
+        .filter(|name| is_a_desktop_of_the_content_processes(name))
+        .unwrap_or("a desktop of the content processes");
     let mut wrong = Vec::new();
     for (piece, name, required) in [
         // A desktop that is not the first process's (issue #944).
-        ("desktop", THE_DESKTOP, desktop.as_str()),
+        ("desktop", THE_DESKTOP, desktop),
         // The job of the child's own: one process at most. The job of issue #87, which is
         // around it, has no such limit.
         ("job", LIMITS, THE_LIMITS_OF_ITS_OWN_JOB),

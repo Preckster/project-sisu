@@ -16,20 +16,18 @@
 //!
 //! A [`WindowsLockdown`] is one token and any of the other pieces:
 //!
-//! * `low`: a copy of the token of the first process, set to low integrity before the child is
-//!   made. The test token of issue #91 gives a child the same rights, but lowers the token from
-//!   outside once the child exists.
+//! * `low`: a copy of the token of the first process without its privileges, set to low
+//!   integrity before the child is made. The test token of issue #91 is at the same level, but
+//!   keeps the privileges and is lowered from outside once the child exists.
 //! * `restricted`: a restricted token that a program can start under by itself. Every group but
 //!   Everyone, Users, Interactive and the logon session is for denying only, the privileges are
-//!   taken away with `DISABLE_MAX_PRIVILEGE` (which leaves `SeChangeNotifyPrivilege`), and
-//!   access is also checked against Users, Everyone, the restricted code identifier and the
-//!   logon session. Low integrity.
+//!   deleted, and access is also checked against Users, Everyone, the restricted code
+//!   identifier and the logon session. Low integrity.
 //! * `lockdown`: a restricted token that can open nothing. The user and every group but the
-//!   logon session are for denying only, the privileges are taken away in the same way, and
-//!   access is also checked against the null identifier, which nothing grants anything to. The
-//!   child's first thread starts under a second token with the access of the first process
-//!   (its identifiers, and the privileges taken away in the same way), and gives it up in
-//!   `enter`. Low integrity.
+//!   logon session are for denying only, the privileges are deleted, and access is also checked
+//!   against the null identifier, which nothing grants anything to. The child's first thread
+//!   starts under a second token with the access of the first process (its identifiers, and no
+//!   privileges), and gives it up in `enter`. Low integrity.
 //! * `appcontainer`: an AppContainer of its own for each child, with no capabilities.
 //! * `lpac`: the same, as a less privileged AppContainer.
 //! * `profile`, with an AppContainer: Windows is told of the container before the child is made

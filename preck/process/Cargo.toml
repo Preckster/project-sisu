@@ -74,6 +74,8 @@ libc = { workspace = true }
 seccompiler = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# The random part of the name of the content processes' desktop (issue #944).
+uuid = { workspace = true }
 # `Win32_System_LibraryLoader` is also how `src/windows_desktop.rs` reaches the window system.
 # `Win32_System_Memory`, `Win32_System_Pipes` and `Win32_System_Registry` are for the probe's
 # child only (test-support/windows_lockdown_child.rs).

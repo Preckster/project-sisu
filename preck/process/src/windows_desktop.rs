@@ -20,6 +20,7 @@ use std::ffi::{CStr, c_void};
 use std::sync::Mutex;
 use std::{io, mem, ptr};
 
+use uuid::Uuid;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -48,6 +49,7 @@ type CreateDesktop = unsafe extern "system" fn(
     u32,
     *const SECURITY_ATTRIBUTES,
 ) -> *mut c_void;
+type CloseDesktop = unsafe extern "system" fn(*mut c_void) -> i32;
 type GetThreadDesktop = unsafe extern "system" fn(u32) -> *mut c_void;
 type GetObjectInformation =
     unsafe extern "system" fn(*mut c_void, i32, *mut c_void, u32, *mut u32) -> i32;
@@ -62,12 +64,20 @@ static MADE: Mutex<Option<String>> = Mutex::new(None);
 
 /// The name of the desktop for the content processes of this process. It is made the first time
 /// that it is asked for.
+///
+/// Its name has a random part. `CreateDesktopW` opens a desktop that exists already under the
+/// name that is asked for, and leaves who may open it as it was: with a name that can be
+/// guessed, another program could make the desktop first.
 pub(crate) fn for_content_processes() -> io::Result<String> {
     let mut made = MADE.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(name) = &*made {
         return Ok(name.clone());
     }
-    let name = format!("preck-content-{}", std::process::id());
+    let name = format!(
+        "preck-content-{}-{}",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    );
     make(&name)?;
     *made = Some(name.clone());
     Ok(name)
@@ -124,9 +134,10 @@ pub(crate) fn of_this_thread() -> io::Result<Option<String>> {
 fn make(name: &str) -> io::Result<()> {
     // SAFETY: each function has this signature.
     #[allow(unsafe_code)]
-    let (create, desktop_of, security, set_security) = unsafe {
+    let (create, close, desktop_of, security, set_security) = unsafe {
         (
             mem::transmute::<Found, CreateDesktop>(of_user32(c"CreateDesktopW")?),
+            mem::transmute::<Found, CloseDesktop>(of_user32(c"CloseDesktop")?),
             mem::transmute::<Found, GetThreadDesktop>(of_user32(c"GetThreadDesktop")?),
             mem::transmute::<Found, GetObjectSecurity>(of_user32(c"GetUserObjectSecurity")?),
             mem::transmute::<Found, SetObjectSecurity>(of_user32(c"SetUserObjectSecurity")?),
@@ -214,6 +225,8 @@ fn make(name: &str) -> io::Result<()> {
         let error = io::Error::last_os_error();
         LocalFree(label);
         if set == 0 {
+            // The next start makes a desktop again, under the same rules.
+            close(desktop);
             return Err(error);
         }
     }

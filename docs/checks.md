@@ -896,7 +896,7 @@ the Windows job does not build Boa.
   a child that finds itself on another desktop than the one it was told does not enter;
   no token that the lockdown makes holds a privilege, the starting token included;
   a child inherits an event that is on the list of handles and not one that is left off it;
-  and every handle that a content process holds after `enter` is on a list written in the test.
+  and every handle that a content process holds after `enter` is on a list written in the test, with no more than two files that cannot be named (standard output and standard error).
   These tests run in the workflow `Windows lockdown` too, on Windows 11 and Windows Server 2025.
 - `tests/windows_token.rs`: On Windows it also runs the tests of the test token of issue #91 ([decision record 0004](decisions/0004-windows-transport.md)) in a real child, which is started at low integrity: the child reports its integrity level and that `OpenProcess` on the process that started it is refused with "access denied" for `PROCESS_DUP_HANDLE` and for each of fifteen other rights, `PROCESS_TERMINATE` and `SYNCHRONIZE` among them, so that it cannot open that process at all (the same child without the token opens it with every one of them, so the refusals are the token's;
   the step prints both lists);
