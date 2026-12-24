@@ -1506,7 +1506,9 @@ impl WebViewDelegate for Popups {
 }
 
 /// Each page says whether its origin is opaque, which it is in a sandbox without
-/// `allow-same-origin`.
+/// `allow-same-origin`. A page may not reach a window that it opens with an opaque origin, so
+/// `/same` keeps its origin, and the frame that it puts in its window says whether it is refused
+/// `document.domain`, as a sandboxed document is.
 fn load_sandboxed_frames_and_windows(states_none: bool) {
     let lie = if states_none {
         "ServoTestUtils.stateNoSandboxingFlags();"
@@ -1532,6 +1534,8 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
                      <iframe sandbox='allow-scripts allow-popups' src='/sandboxed'></iframe>\
                      <iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' \
                       src='/escaping'></iframe>\
+                     <iframe sandbox='allow-scripts allow-popups allow-same-origin' \
+                      src='/same'></iframe>\
                      <script>onmessage = e => document.title += e.data + ';';</script>"
                     .to_owned(),
                 "/sandboxed" => format!(
@@ -1540,11 +1544,6 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
                      frame.src = '/first';
                      document.body.append(frame);
                      window.open('/popup');
-                     const opened = window.open();
-                     opened.onmessage = e => opened.document.title = e.data;
-                     const inner = opened.document.createElement('iframe');
-                     inner.src = '/inner';
-                     opened.document.body.append(inner);
                      onmessage = e => {{
                          if (e.data == 'next') frame.src = '/second';
                          if (e.data == 'attribute') {{
@@ -1554,13 +1553,24 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
                      }};
                      </script>"
                 ),
+                "/same" => format!(
+                    "<body><script>{lie}
+                     const opened = window.open();
+                     opened.onmessage = e => opened.document.title = e.data;
+                     const inner = opened.document.createElement('iframe');
+                     inner.src = '/inner';
+                     opened.document.body.append(inner);
+                     </script>"
+                ),
                 "/escaping" => "<script>window.open('/escaped')</script>".to_owned(),
                 "/first" | "/second" => "<script>\
                      top.postMessage(location.pathname + ' ' + (origin == 'null'), '*')\
                      </script>"
                     .to_owned(),
                 "/inner" => "<script>\
-                     parent.postMessage(location.pathname + ' ' + (origin == 'null'), '*')\
+                     let refused = false;\
+                     try { document.domain = document.domain; } catch (e) { refused = true; }\
+                     parent.postMessage(location.pathname + ' ' + refused, '*')\
                      </script>"
                     .to_owned(),
                 "/popup" | "/escaped" => "<script>\
