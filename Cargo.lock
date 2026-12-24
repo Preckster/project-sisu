@@ -8271,6 +8271,7 @@ dependencies = [
  "image",
  "jiff 1.0.3",
  "preck-blocker",
+ "preck-process",
  "psl",
  "resvg",
  "rfd",

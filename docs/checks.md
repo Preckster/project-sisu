@@ -957,6 +957,9 @@ the Windows job does not build Boa.
   each line it writes is passed on with the mark of its process;
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
+- `tests/windows_inherit.rs`: On Windows (issue #1066), a socket of the first process that may be inherited is in no content process, started with no lockdown, with a lockdown that leaves the start as it is, with the test token or with the lockdown of `--sandbox`;
+  and a program that `start_program` starts while the ends of a content process's channels may be inherited holds none of them, where one that Rust starts at that moment holds all three.
+  These tests run in the workflow `Windows lockdown` too.
 - `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
   since issue #270 the ones that are turned on are what `--sandbox` uses, eight since issue #944.
   For each of 23 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
@@ -1025,6 +1028,7 @@ the Windows job does not build Boa.
   the reviewer imports a file that Firefox itself exported and one from Chrome.
 - `tests/history_page.rs`: The page test of history (issue #358, [`design/ux/history.md`](design/ux/history.md), `preck/shell/tests/history_page.rs`) runs in this command in the same way, with no window and no engine: three pages are visited and found on the page of history and through the suggestions of the address field, one is deleted, a whole site is deleted and both are taken back, the window is started again on the same profile folder after each stage and what was kept is read, a page that is a bookmark is offered once, with the setting "Keep a list of the pages I visit" turned off on the page of settings with the keys of a person a visit changes nothing in the profile folder, and a file that cannot be read is left as it is.
   The tree of the page of history is tested in `access.rs`, against `preck/shell/uia-expected-history-tree.txt`.
+- `tests/other_programs.rs`: the window starts other programs, such as the file manager, with `preck_process::start_program` and not with Rust's `Command` (issue #1066). It reads the source of `download_manager.rs`.
 - `tests/settings_persist.rs`: The test of the page across a restart (`preck/shell/tests/settings_persist.rs`, test ET6 and rule EN3) is part of the same command: a setting is changed on the page with the keys of a person (Tab to it, Enter, Down, Enter), the settings are written to a profile folder, and the folder is read again as the window does at its start.
   The text size is found as it was left, with its mark "Changed by you" and its "Put back: …" button, and "Put back" gives the usual value, which is kept as well.
   A setting that `fixed-settings.json` fixes cannot be changed, and the page says why;
