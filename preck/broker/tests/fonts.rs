@@ -450,13 +450,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     );
     assert_eq!(world.record.refused(), 1);
     // The bound is each process's own.
-    assert!(
-        rule(
-            &other,
-            SystemFontServiceMessage::GetFontKey(painter, reply.clone())
-        )
-        .is_some()
-    );
+    assert!(rule(&other, SystemFontServiceMessage::GetFontKey(painter, reply)).is_some());
 
     // Instance keys have a bound of their own.
     let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");

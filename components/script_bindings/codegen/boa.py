@@ -90,6 +90,7 @@ if TYPE_CHECKING:
         IDLInterfaceMember,
         IDLMaplikeOrSetlikeOrIterableBase,
         IDLMethod,
+        IDLType,
     )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -259,7 +260,7 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         waits = unforgeable_issue(descriptor)
         if waits is not None:
             pieces.append(("unforgeable members", issue_name(waits)))
-    if descriptor.isMaybeCrossOriginObject():
+    if descriptor.isMaybeCrossOriginObject() and descriptor.name != "Window":
         pieces.append(("members that other origins reach", "6e"))
     if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
         # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
@@ -642,6 +643,18 @@ def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember)
     return exposed is None or exposed == descriptor.interface.exposureSet
 
 
+def is_window_proxy(type: IDLType) -> bool:
+    """Whether a type is `WindowProxy` or `WindowProxy?`."""
+    return type.isGeckoInterface() and type.unroll().inner.identifier.name == "WindowProxy"
+
+
+def same_origin_member_is_written(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
+    """Whether a member that another origin may reach is written, for script of the same origin only: every one of
+    `Window` but `location` (milestone 5, decision D3). The window proxy refuses every other origin
+    (`js::dom::check_window_access`). What another origin is allowed to do, and `Location`, wait for 6e."""
+    return descriptor.name == "Window" and member.identifier.name != "location"
+
+
 def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     """The issue that writes the getter and the setter of an attribute, or `None` if step a does. Everything of
     issue 13 is written: a static attribute, `[PutForwards]`, `[Replaceable]`, `[LegacyLenientSetter]` and
@@ -649,10 +662,14 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     for SpiderMonkey's JIT to read, and the getter that the generator writes does not read it (only an observable
     array's getter does), so on Boa the attribute is an ordinary one."""
     provider = descriptor.config.getDescriptorProvider()
-    issues: list[int | None] = [type_issue(attr.type, provider)]
+    # A `WindowProxy` that is read is the DOM object's wrapper, the window proxy. One that script passes in (a
+    # setter) would have to be read from the proxy, which is 6e's.
+    returns_window_proxy = attr.readonly and is_window_proxy(attr.type)
+    issues: list[int | None] = [None if returns_window_proxy else type_issue(attr.type, provider)]
     if MemberIsLegacyUnforgeable(attr, descriptor):
         issues.append(unforgeable_issue(descriptor))
-    if attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable"):
+    cross_origin = attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable")
+    if cross_origin and not same_origin_member_is_written(descriptor, attr):
         issues.append(LATER_THAN_ALL)
     found = [issue for issue in issues if issue is not None]
     return max(found) if found else None
@@ -668,7 +685,7 @@ def method_issue(descriptor: Descriptor, method: IDLMethod) -> int | None:
         issues.append(default_to_json_issue(descriptor))
     if MemberIsLegacyUnforgeable(method, descriptor):
         issues.append(unforgeable_issue(descriptor))
-    if method.getExtendedAttribute("CrossOriginCallable"):
+    if method.getExtendedAttribute("CrossOriginCallable") and not same_origin_member_is_written(descriptor, method):
         issues.append(LATER_THAN_ALL)
     # `[Throws]`, optional, default and variadic arguments, and overloads are written since issue 12.
     for result, arguments in method.signatures():
@@ -2513,6 +2530,11 @@ class CGBoaWrapGlobal(CGThing):
             "BindingTables::<D>::UNFORGEABLE_MEMBERS" if any(written_unforgeable_members(descriptor)) else "&[]"
         )
         globals = f"Globals::{camel_to_upper_snake(descriptor.name)}"
+        access_check = (
+            "    js::dom::set_window_access_check(crate::window_access::check::<D>);\n"
+            if descriptor.name == "Window"
+            else ""
+        )
         return (
             "#[allow(clippy::boxed_local)]\n"
             "#[cfg_attr(crown, allow(crown::unrooted_must_root))]\n"
@@ -2524,6 +2546,7 @@ class CGBoaWrapGlobal(CGThing):
             "    rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());\n"
             f"    let root = create_global_object(cx, object, {globals}, obj.handle_mut());\n"
             "    assert!(!obj.is_null());\n"
+            f"{access_check}"
             "\n"
             "    let mut cx = AutoRealm::new_from_handle(cx, obj.handle());\n"
             "    let cx = &mut cx;\n"
