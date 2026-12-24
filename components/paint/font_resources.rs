@@ -734,8 +734,7 @@ mod tests {
         let namespace = IdNamespace(7);
         let mut known = KnownFonts::default();
         let painter = PainterId::from(namespace);
-        let (fonts, instances) =
-            new_font_keys(Some((namespace, &mut known)), painter, 40, 40);
+        let (fonts, instances) = new_font_keys(Some((namespace, &mut known)), painter, 40, 40);
         let numbers: Vec<u32> = fonts
             .iter()
             .map(|key| key.1)

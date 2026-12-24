@@ -54,9 +54,8 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    IdNamespace,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
-    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace,
+    ImageData, ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
     PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
     SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
