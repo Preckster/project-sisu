@@ -6088,10 +6088,12 @@ where
     ) {
         let ended = history_handling != NavigationHistoryBehavior::Replace &&
             self.end_traversal_of_frames(pipeline_id);
-        let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+        let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_url = pipeline.set_url(new_url.clone());
-                (pipeline.webview_id, pipeline.history_state_id, old_url)
+                // The new entry has no state, as the document knows.
+                let old_state_id = pipeline.history_state_id.take();
+                (pipeline.webview_id, old_state_id, old_url)
             },
             None => {
                 return warn!("{}: Navigated to fragment after closure", pipeline_id);
@@ -6103,17 +6105,24 @@ where
         };
 
         match history_handling {
-            NavigationHistoryBehavior::Replace => {},
+            NavigationHistoryBehavior::Replace => {
+                webview
+                    .session_history
+                    .replace_history_state(pipeline_id, None, new_url);
+                self.notify_history_changed(webview_id);
+            },
             _ => {
                 let diff = SessionHistoryDiff::Hash {
                     pipeline_reloader: NeedsToReload::No(pipeline_id),
-                    new_url,
+                    old_history_state_id: old_state_id,
                     old_url: old_url.clone(),
+                    new_history_state_id: None,
+                    new_url,
                 };
 
                 let (_, ahead) = webview.add_history_entry(diff);
                 if ahead {
-                    self.put_back_when_shown_again(pipeline_id, history_state_id, old_url);
+                    self.put_back_when_shown_again(pipeline_id, old_state_id, old_url);
                 }
                 self.notify_history_changed(webview_id);
                 if ended {
@@ -6293,27 +6302,18 @@ where
                                 new_history_state_id,
                                 ref new_url,
                                 ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    pipeline_changes.insert(
-                                        pipeline_id,
-                                        (Some(new_history_state_id), new_url.clone()),
-                                    );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
-                                },
-                            },
+                            } |
                             SessionHistoryDiff::Hash {
                                 ref pipeline_reloader,
+                                new_history_state_id,
                                 ref new_url,
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, new_url.clone()));
+                                    pipeline_changes.insert(
+                                        pipeline_id,
+                                        (new_history_state_id, new_url.clone()),
+                                    );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, new_url.clone());
@@ -6345,27 +6345,18 @@ where
                                 old_history_state_id,
                                 ref old_url,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                ref pipeline_reloader,
+                                old_history_state_id,
+                                ref old_url,
+                                ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
                                     pipeline_changes.insert(
                                         pipeline_id,
                                         (old_history_state_id, old_url.clone()),
                                     );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
-                                },
-                            },
-                            SessionHistoryDiff::Hash {
-                                ref pipeline_reloader,
-                                ref old_url,
-                                ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, old_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, old_url.clone());
@@ -6911,7 +6902,7 @@ where
 
         let diff = SessionHistoryDiff::Pipeline {
             pipeline_reloader: NeedsToReload::No(pipeline_id),
-            new_history_state_id: history_state_id,
+            new_history_state_id: Some(history_state_id),
             new_url: url,
             old_history_state_id: old_state_id,
             old_url: old_url.clone(),
@@ -7050,7 +7041,7 @@ where
 
         webview
             .session_history
-            .replace_history_state(pipeline_id, history_state_id, url);
+            .replace_history_state(pipeline_id, Some(history_state_id), url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7964,8 +7955,15 @@ where
                                 pipeline_reloader,
                                 new_history_state_id,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                pipeline_reloader,
+                                new_history_state_id,
+                                ..
                             } => {
-                                if let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id() {
+                                if let Some(new_history_state_id) = new_history_state_id &&
+                                    let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id()
+                                {
                                     let states =
                                         states_to_close.entry(pipeline_id).or_insert(Vec::new());
                                     states.push(new_history_state_id);
