@@ -74,7 +74,9 @@ use crate::dom::workerglobalscope::{
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::ScriptThreadEventCategory::WorkerEvent;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::script_module::fetch_a_module_script_graph;
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
 use crate::tasks::task_source::TaskSourceName;
@@ -463,6 +465,7 @@ impl DedicatedWorkerGlobalScope {
 
         thread::Builder::new()
             .name(format!("WW:{}", worker_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
