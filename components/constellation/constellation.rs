@@ -4072,6 +4072,12 @@ where
         let viewport_details = browsing_context.viewport_details;
         let is_private = browsing_context.is_private;
         let pipeline_id = browsing_context.pipeline_id;
+        // What loads each page of the tab again: all of them are closed below.
+        let lost_pages: Vec<_> = browsing_context
+            .pipelines
+            .iter()
+            .filter_map(|id| Some((*id, self.refresh_load_data(*id)?)))
+            .collect();
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
             return warn!("failed pipeline is missing");
@@ -4088,6 +4094,19 @@ where
             browsing_context_id,
             DiscardBrowsingContext::No,
         );
+
+        // The history holds them as discarded pages, which a traversal loads again. The person
+        // may ask for something before the crash page is there, so the page that is lost is
+        // kept too.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            for (id, load_data) in lost_pages {
+                webview.session_history.replace_reloader(
+                    NeedsToReload::No(id),
+                    NeedsToReload::Yes(id, load_data),
+                );
+            }
+            webview.lost_page = Some((old_pipeline_id, old_load_data.clone()));
+        }
 
         if old_load_data.crash.is_some() {
             return error!("crash page crashed");
@@ -5501,8 +5520,12 @@ where
         // requested change so it can update its internal state.
         //
         // If replace is true, the current entry is replaced instead of a new entry being added.
+        // An address that the person asks for in place of a page lost to a crash.
+        let from_lost_page = asked_by == LoadAskedBy::Person &&
+            self.lost_page(webview_id, source_id).is_some();
         let (browsing_context_id, opener) = match self.pipelines.get(&source_id) {
             Some(pipeline) => (pipeline.browsing_context_id, pipeline.opener),
+            None if from_lost_page => (BrowsingContextId::from(webview_id), None),
             None => {
                 warn!("{}: Loaded after closure", source_id);
                 return None;
@@ -5587,7 +5610,7 @@ where
                     return None;
                 }
 
-                if self.get_activity(source_id) == DocumentActivity::Inactive {
+                if !from_lost_page && self.get_activity(source_id) == DocumentActivity::Inactive {
                     // Disregard this load if the navigating pipeline is not actually
                     // active. This could be caused by a delayed navigation (eg. from
                     // a timer) or a race between multiple navigations (such as an
@@ -6548,6 +6571,10 @@ where
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
         }
+        // A page lost to a crash cannot be told to load again.
+        if let Some(load_data) = self.lost_page(webview_id, pipeline_id) {
+            return self.load_lost_page_again(webview_id, pipeline_id, load_data);
+        }
         self.reloads_asked_for.insert(pipeline_id);
 
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
@@ -6558,6 +6585,56 @@ where
         ) {
             self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
         }
+    }
+
+    /// What loads `pipeline_id` again, if it is the page of the web view that a crash took.
+    fn lost_page(&self, webview_id: WebViewId, pipeline_id: PipelineId) -> Option<LoadData> {
+        let (lost_id, load_data) = self.webviews.get(&webview_id)?.lost_page.as_ref()?;
+        (*lost_id == pipeline_id).then(|| load_data.clone())
+    }
+
+    /// Reload, asked for while the page that is lost to a crash is still the current one.
+    fn load_lost_page_again(
+        &mut self,
+        webview_id: WebViewId,
+        lost_id: PipelineId,
+        mut load_data: LoadData,
+    ) {
+        let browsing_context_id = BrowsingContextId::from(webview_id);
+        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+            return warn!("{browsing_context_id}: Reload of a lost page after closure");
+        };
+        let viewport_details = browsing_context.viewport_details;
+        let is_private = browsing_context.is_private;
+        load_data.reload_navigation = true;
+
+        let new_pipeline_id = PipelineId::new();
+        self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
+        self.new_pipeline(
+            new_pipeline_id,
+            browsing_context_id,
+            webview_id,
+            None,
+            None,
+            viewport_details,
+            load_data.clone(),
+            is_private,
+            TargetSnapshotParams::default(),
+            None,
+        );
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return warn!("Reload of a lost page in unknown WebView: {webview_id:?}");
+        };
+        webview.add_pending_change(SessionHistoryChange {
+            webview_id,
+            browsing_context_id,
+            new_pipeline_id,
+            replace: Some(NeedsToReload::Yes(lost_id, load_data)),
+            new_browsing_context_info: None,
+            viewport_details,
+            history_distance: 0,
+            asked_by: LoadAskedBy::Person,
+        });
     }
 
     /// <https://html.spec.whatwg.org/multipage/#window-post-message-steps>
@@ -7240,10 +7317,17 @@ where
                         ),
                     }
                 } else {
+                    // A page lost to a crash has to be loaded again if it is gone back to.
+                    let old_reloader = match &webview.lost_page {
+                        Some((lost_id, load_data)) if *lost_id == old_pipeline_id => {
+                            NeedsToReload::Yes(old_pipeline_id, load_data.clone())
+                        },
+                        _ => NeedsToReload::No(old_pipeline_id),
+                    };
                     let diff = SessionHistoryDiff::BrowsingContext {
                         browsing_context_id: change.browsing_context_id,
                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
-                        old_reloader: NeedsToReload::No(old_pipeline_id),
+                        old_reloader,
                     };
 
                     let mut pipelines_to_close = vec![];
