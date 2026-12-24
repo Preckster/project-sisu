@@ -66,14 +66,11 @@ jobs:
           SYSTEM: linux
         run: python3 etc/ci/builds_needed.py decide
 
-  # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
+  # Five parts at the same time. Each runs the same set-up, store and report steps, and each
   # test step names the part that runs it in its `if:`. A new test step goes in the place its
   # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
-  # Three parts restore the same build cache (the Linux Boa and build parts only when a pull request
-  # finds no store). None of them saves it: after a push to dev the unit, engines and pages parts hand
-  # on what they added, and the job `linux-cache` below puts that together and saves the one cache.
-  # The Boa part and the build part each have a store of their own instead, which a push to dev
-  # uploads as an artifact (docs/checks.md, "The build cache").
+  # Each part has a store of compiled crates of its own, which a push to dev uploads as an
+  # artifact (docs/checks.md, "The build cache").
   parts:
     name: Linux part ${{ matrix.title }}
     needs: [changes]
@@ -167,9 +164,9 @@ jobs:
 
           echo "$bin" >> "$GITHUB_PATH"
 
-      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate, and each
-      # file of SpiderMonkey, under a hash of its inputs, in a folder; the folder is kept between
-      # runs with GitHub's own `actions/cache`. No secret and no token is given to sccache.
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate under a hash of
+      # everything that the compile reads, in a folder that the part's store carries from one run to the
+      # next. No secret and no token is given to sccache.
       - name: Install sccache and switch it on
         run: |
           set -euo pipefail
@@ -186,63 +183,21 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
+            # A push to dev uploads what is in the folder, so it is kept near what one build writes.
+            echo "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '5G' || matrix.group == 'unit' && '2500M' || matrix.group == 'engines' && '3500M' || matrix.group == 'pages' && '1500M' || '2G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
-      # The own store of the Boa part and of the build part (issue #592): the folder of sccache as the
-      # last push to dev left it, from an artifact that only a push run of this workflow on dev is asked
-      # for, never a pull request's (etc/ci/build_store.py). Without one the part goes on.
+      # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an
+      # artifact that only a push run of this workflow on dev is asked for, never a pull request's
+      # (etc/ci/build_store.py, docs/checks.md). Without one the part compiles everything.
       - name: Fetch the part's own store (etc/ci/build_store.py)
-        id: store
-        if: ${{ matrix.group == 'boa' || matrix.group == 'build' }}
         continue-on-error: true
-        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
-        timeout-minutes: 8
+        # The backstop: the script tries the download twice and gives up each call of `gh` after 5 minutes.
+        timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py fetch linux-${{ matrix.group }}
-
-      # Only a push to dev writes the cache (the job `linux-cache`), so that a pull request cannot
-      # put anything into the cache that dev and its pull requests read. A part with a store of its own
-      # reads it only in a pull request that found no store: on dev its store holds what the part
-      # itself compiled.
-      - name: Restore the build cache
-        id: cache
-        if: ${{ matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
-      - name: Restore the build cache, second try
-        if: ${{ (matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      # What the cache holds now is older than this file; what sccache writes from here on is newer.
-      - name: Note when the build cache was restored
-        run: touch "$RUNNER_TEMP/cache-restored"
-
-      # For a push to dev, also which files the cache holds, so that what the part adds can be told
-      # from what it only reads again (sccache sets the time of a file that it reads, too).
-      - name: Note which files the build cache holds
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (cd "$SCCACHE_DIR" && find . -type f | LC_ALL=C sort > "$RUNNER_TEMP/cache-before.txt")
-          echo "Files in the restored cache: $(wc -l < "$RUNNER_TEMP/cache-before.txt")"
 
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
@@ -441,8 +396,15 @@ jobs:
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          # The window wrote what websites keep when it closed (issue #1126).
+          test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
+          # The same folder as the account's: the tabs come back without --profile (issue #1126).
+          export XDG_DATA_HOME="$RUNNER_TEMP/preck-account"
+          mkdir -p "$XDG_DATA_HOME"
+          cp -r "$profile" "$XDG_DATA_HOME/web-browser"
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash etc/ci/check-tabs-without-profile.sh target/debug/preck-shell
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -980,6 +942,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
+      # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and
+      # clearing reaches what an earlier run left. It needs no display.
+      - name: What websites keep for the next run (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test kept_page
+
       # The page test of the setting that asks websites for less motion (issue #852,
       # docs/checks.md): what a page and its frames are told, with the setting on and off and
       # changed while they are open. It needs no display.
@@ -1060,6 +1032,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
+
+      # A second start on a folder that a window holds hands its address over and ends (issue
+      # #1126, docs/checks.md). The test stands for the first window; no display is needed.
+      - name: A second start hands over its address (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test second_start
 
       # The search field of the settings page holds a long text in one line, inside the field, with
       # its end in view (issue #548). The field is laid out as the window lays it out; no display
@@ -1281,7 +1262,7 @@ jobs:
       # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
       - name: Pack the part's own store
         id: pack
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && (matrix.group == 'boa' || matrix.group == 'build') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         continue-on-error: true
         run: |
           tar -C "$SCCACHE_DIR" -cf "$RUNNER_TEMP/store.tar" .
@@ -1299,131 +1280,13 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-      # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
-      # `linux-cache`, which no pull request runs). Two lists are made of the files that are newer
-      # than the marker made after the restore: the files that the cache did not hold before (new
-      # ones, which go into a tar file) and the files that it held (sccache sets the time of each
-      # file that it reads, so a hit looks new; only their names are handed on, and the saving job
-      # sets their times again, so that the oldest-first trim is the least-recently-used trim that
-      # sccache's own limit was). The step and the one after it do not fail the run: the cache only
-      # makes it quicker.
-      - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          out="$RUNNER_TEMP/cache-handover"
-          mkdir -p "$out"
-          [ -f "$RUNNER_TEMP/cache-before.txt" ] || : > "$RUNNER_TEMP/cache-before.txt"
-          cd "$SCCACHE_DIR"
-          find . -type f -newer "$RUNNER_TEMP/cache-restored" | sort > "$RUNNER_TEMP/cache-changed.txt"
-          comm -23 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$RUNNER_TEMP/cache-added.txt"
-          comm -12 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$out/cache-touched.txt"
-          echo "Files added: $(wc -l < "$RUNNER_TEMP/cache-added.txt"); files that were only read again: $(wc -l < "$out/cache-touched.txt")"
-          if [ -s "$RUNNER_TEMP/cache-added.txt" ]; then
-            tar -T "$RUNNER_TEMP/cache-added.txt" -cf "$out/cache-added.tar"
-          fi
-          ls -l "$out"
-
-      - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sccache-added-linux-${{ matrix.group }}
-          path: ${{ runner.temp }}/cache-handover
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: ignore
-
-  # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
-  # and what each of them added to it, less the oldest files so that it stays within 5 GB, as
-  # sccache's own limit kept it. A pull request does not run this job, so a pull request cannot
-  # write the cache (docs/checks.md, "The build cache").
-  linux-cache:
-    name: Linux build cache
+  # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
+  # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other
+  # job, and no step that compiles, has the permission to delete.
+  linux-store-prune:
+    name: Linux stores, older ones deleted
     needs: [parts]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Restore the build cache
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      - name: Restore the build cache, second try
-        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      - name: Fetch what the parts added
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: sccache-added-linux-*
-          path: ${{ runner.temp }}/added
-
-      - name: Put the cache together
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/sccache"
-          mkdir -p "$dir"
-          du -sh "$dir"
-          find "$RUNNER_TEMP/added" -type f -printf '%s %p\n' || true
-          # What the parts added.
-          for archive in "$RUNNER_TEMP"/added/*/cache-added.tar; do
-            [ -f "$archive" ] || continue
-            echo "$archive: $(tar -tf "$archive" | wc -l) files"
-            tar -xf "$archive" -C "$dir"
-          done
-          # What the parts only read again gets the time of now, as a hit does in sccache's own cache.
-          for list in "$RUNNER_TEMP"/added/*/cache-touched.txt; do
-            [ -f "$list" ] || continue
-            echo "$list: $(wc -l < "$list") files touched"
-            (cd "$dir" && xargs -r -a "$list" -d '\n' touch -c --)
-          done
-          du -sh "$dir"
-          # Over the limit, the oldest files go first.
-          limit=$((5 * 1024 * 1024 * 1024))
-          total=$(find "$dir" -type f -printf '%s\n' | awk '{ s += $1 } END { print s + 0 }')
-          echo "$total bytes, limit $limit"
-          if [ "$total" -gt "$limit" ]; then
-            find "$dir" -type f -printf '%T@ %s %p\n' | sort -n | awk -v total="$total" -v limit="$limit" '{ if (total > limit) { print $3; total -= $2 } }' | xargs -r rm -f --
-          fi
-          du -sh "$dir"
-
-      - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-
-  # Keeps only the newest Linux cache of dev, so that the caches stay within GitHub's 10 GB (issue #571,
-  # docs/checks.md, "The build cache"). It runs after the job that saves, only for a push to dev, and deletes
-  # nothing unless the cache of this commit is there. It is a job of its own so that no other job, and no
-  # step that compiles, has the permission to delete.
-  linux-cache-prune:
-    name: Linux build cache, older ones deleted
-    needs: [linux-cache]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.linux-cache.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1435,23 +1298,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Delete the older build caches
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/prune_build_caches.py linux
-
       - name: Delete the older stores of the parts
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
-
-      # What each part added to the cache is in the cache now (docs/checks.md, "What is stored").
-      - name: Delete what the parts handed on (etc/ci/build_store.py)
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/build_store.py handed-on linux
 
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all five parts passed and the two builds render the same picture, or when the first
