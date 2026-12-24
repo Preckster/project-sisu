@@ -86,6 +86,13 @@ tab_close_padding = 4.0
 tab_spacing = 8.0
 tab_line = 16.0
 new_tab_target = 28.0
+# A group of tabs (rule GR12 of docs/design/ux/tab-groups.md): the room between the edge of its
+# band and what is on it, and between two things on it; the corners of the band; how high the
+# label of an open group is (a folded one is as high as a tab), and the room beside its words.
+group_pad = 2.0
+group_radius = 10.0
+group_label_height = 26.0
+group_label_padding = 10.0
 # The three buttons of the window at the right of the row: their side, the space between them
 # and before them, and the sides of their icons.
 window_button = 32.0

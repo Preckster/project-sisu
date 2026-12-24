@@ -465,7 +465,7 @@ fn a_row_of_a_palette_acts_at_the_lift() {
 #[test]
 fn the_row_of_the_colours_acts_at_the_lift() {
     check_appearance(
-        Size::new(1000.0, 600.0),
+        Size::new(1000.0, 650.0),
         "Press(Thing(\"appearance.theme\"))",
     );
 }
