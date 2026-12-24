@@ -17,7 +17,7 @@ use paint_api::{
     WebRenderImageHandlerType,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, GenericSender};
+use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_config::pref;
 pub use servo_media::player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
 
@@ -211,20 +211,28 @@ struct GLPlayerExternalImages {
     // added
     // webrender_gl: Rc<dyn gl::Gl>,
     glplayer_channel: GenericSender<GLPlayerMsg>,
-    // Used to avoid creating a new channel on each received WebRender
-    // request.
-    lock_channel: (
-        GenericSender<(u32, Size2D<i32>, usize)>,
-        GenericReceiver<(u32, Size2D<i32>, usize)>,
-    ),
 }
 
 impl GLPlayerExternalImages {
     fn new(sender: GenericSender<GLPlayerMsg>) -> Self {
         Self {
             glplayer_channel: sender,
-            lock_channel: generic_channel::channel().unwrap(),
         }
+    }
+
+    /// Ask the player `id` for its texture and wait for the answer. `None` if there is no such
+    /// player any more, or if it has no frame.
+    ///
+    /// Each request has a channel of its own, whose only sender goes with the request. So whoever
+    /// drops the request, as the GLPlayer thread does if it does not know the player, ends the
+    /// wait.
+    fn lock_player(&self, id: u64) -> Option<(u32, Size2D<i32>)> {
+        let (sender, receiver) = generic_channel::channel()?;
+        self.glplayer_channel
+            .send(GLPlayerMsg::Lock(id, sender))
+            .ok()?;
+        let (image_id, size, _gl_sync) = receiver.recv().ok()?;
+        Some((image_id, size))
     }
 }
 
@@ -232,10 +240,10 @@ impl WebRenderExternalImageApi for GLPlayerExternalImages {
     fn lock(&mut self, id: u64) -> (ExternalImageSource<'_>, Size2D<i32>) {
         // The GLPlayerMsgForward::Lock message inserts a fence in the
         // GLPlayer command queue.
-        self.glplayer_channel
-            .send(GLPlayerMsg::Lock(id, self.lock_channel.0.clone()))
-            .unwrap();
-        let (image_id, size, _gl_sync) = self.lock_channel.1.recv().unwrap();
+        let Some((image_id, size)) = self.lock_player(id) else {
+            warn!("Leaving out the frame of a video player that is gone or has none");
+            return (ExternalImageSource::Invalid, Size2D::zero());
+        };
         // The next glWaitSync call is run on the WR thread and it's
         // used to synchronize the two flows of OpenGL commands in
         // order to avoid WR using a semi-ready GLPlayer texture.
@@ -247,6 +255,8 @@ impl WebRenderExternalImageApi for GLPlayerExternalImages {
     }
 
     fn unlock(&mut self, id: u64) {
-        self.glplayer_channel.send(GLPlayerMsg::Unlock(id)).unwrap();
+        if let Err(error) = self.glplayer_channel.send(GLPlayerMsg::Unlock(id)) {
+            warn!("Could not unlock the frame of a video player: {error}");
+        }
     }
 }
