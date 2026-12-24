@@ -37,7 +37,7 @@ use net_traits::{
     CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError, ResourceThreads,
     WebSocketDomAction, WebSocketNetworkEvent,
 };
-use preck_broker::{ProcessRecord, admit_paint, constellation, resource};
+use preck_broker::{ProcessRecord, constellation, resource};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
@@ -468,6 +468,8 @@ fn pipeline(index: u32) -> PipelineId {
 #[cfg(target_os = "linux")]
 mod unfinished {
     use std::os::unix::thread::JoinHandleExt;
+
+    use preck_broker::admit_paint;
 
     use super::*;
 

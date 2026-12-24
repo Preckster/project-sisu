@@ -253,22 +253,25 @@ impl CrossProcessPaintApi {
         group: RouterGroup,
         mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
     ) -> Self {
-        let callback = GenericCallback::new_in_group(group, move |message: Result<PaintMessage, SendError>| {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    warn!("Script to Paint message error: {error}");
+        let callback = GenericCallback::new_in_group(
+            group,
+            move |message: Result<PaintMessage, SendError>| {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        warn!("Script to Paint message error: {error}");
+                        return;
+                    },
+                };
+                let Some(message) = rule(message) else {
                     return;
-                },
-            };
-            let Some(message) = rule(message) else {
-                return;
-            };
-            if let Err(error) = sender.send(Ok(message)) {
-                warn!("Failed to send response ({error:?}).");
-            }
-            waker.wake();
-        })
+                };
+                if let Err(error) = sender.send(Ok(message)) {
+                    warn!("Failed to send response ({error:?}).");
+                }
+                waker.wake();
+            },
+        )
         .expect("Failed to create callback");
         CrossProcessPaintApi(callback)
     }
