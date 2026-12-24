@@ -22,8 +22,8 @@ CHECK = ROOT / "docs/design/boa-swap/pictures/check-page.sh"
 WORKFLOW = ROOT / ".github/workflows/build-linux.yml"
 STEP = "      - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it\n"
 
-# It writes the same PNG for every page, but another one for the run whose output is named in FAKE_DIFFERS, and writes
-# one line for each run into FAKE_RUNS. It says the line that the `ban` mode wants of a content process.
+# It writes the same PNG for every page, but another one for the runs whose outputs are named in FAKE_DIFFERS, and
+# writes one line for each run into FAKE_RUNS. It says the line that the `ban` mode wants of a content process.
 SERVOSHELL = r"""#!/usr/bin/env bash
 while [[ "${1}" != --output ]]; do shift; done
 output="${2}"
@@ -31,7 +31,7 @@ echo "${output##*/}" >>"${FAKE_RUNS}"
 echo "[content 7] preck-lockdown: content process 7: open, socket and exec are refused (a test), new machine code is banned"
 echo "log of the run that wrote ${output##*/}"
 printf '\x89PNG\r\n\x1a\n' >"${output}"
-[[ "${output##*/}" != "${FAKE_DIFFERS:-}" ]] || echo other >>"${output}"
+[[ " ${FAKE_DIFFERS:-} " != *" ${output##*/} "* ]] || echo other >>"${output}"
 """
 
 
@@ -53,8 +53,8 @@ class Same(unittest.TestCase):
         self.folder = pathlib.Path(folder.name)
         self.keep = self.folder / "keep"
         for name in ("a", "b"):
-            (self.folder / f"{name}.png").write_bytes(b"picture")
-            (self.folder / f"{name}.png.log").write_text(f"log of {name}\n")
+            (self.folder / (name + ".png")).write_bytes(b"picture")
+            (self.folder / (name + ".png.log")).write_text(f"log of {name}\n")
         (self.folder / "b.png.server.log").write_text("requests of b\n")
 
     def same(self):
@@ -122,16 +122,39 @@ class Step(unittest.TestCase):
         self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
         self.assertEqual(kept, [])
 
-        red, runs, kept = self.run_step("stubs-ban.png")
+        # A page whose picture is taken once.
+        red, runs, kept = self.run_step("stubs-plain.png")
         self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
         self.assertEqual(runs, all_runs)
-        self.assertNotEqual(runs[-1], "stubs-ban.png")
-        self.assertIn("log of the run that wrote stubs-ban.png", red.stderr)
+        self.assertNotEqual(runs[-1], "stubs-plain.png")
+        self.assertIn("log of the run that wrote stubs-plain.png", red.stderr)
         self.assertIn("Failed: check-page.sh same ", red.stdout)
         self.assertEqual(
             [name for name in kept if not name.endswith(".server.log")],
-            ["stubs-ban.png", "stubs-ban.png.log", "stubs-expected.png", "stubs-expected.png.log"],
+            ["stubs-expected.png", "stubs-expected.png.log", "stubs-plain.png", "stubs-plain.png.log"],
         )
+
+    def test_the_stubs_page_under_the_ban_is_taken_up_to_three_times(self):
+        _, once, _ = self.run_step("")
+        after = once.index("stubs-ban.png") + 1
+
+        for differs, more in (
+            ("stubs-ban.png", ["stubs-ban-2.png"]),
+            ("stubs-ban.png stubs-ban-2.png", ["stubs-ban-2.png", "stubs-ban-3.png"]),
+        ):
+            green, runs, kept = self.run_step(differs)
+            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+            self.assertEqual(runs, once[:after] + more + once[after:])
+            for name in differs.split():
+                self.assertIn("log of the run that wrote " + name, green.stderr)
+                self.assertIn(name, kept)
+
+        red, runs, kept = self.run_step("stubs-ban.png stubs-ban-2.png stubs-ban-3.png")
+        self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
+        self.assertEqual(runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:])
+        self.assertIn("Failed: check-page.sh same ", red.stdout)
+        for name in ("stubs-ban.png", "stubs-ban-2.png", "stubs-ban-3.png"):
+            self.assertIn(name, kept)
 
 
 if __name__ == "__main__":

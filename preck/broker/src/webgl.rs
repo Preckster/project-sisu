@@ -8,7 +8,7 @@
 //! `docs/design/process-broker.md`).
 //!
 //! WebGL runs in **a thread of the first process** that owns every GL context: a page's script sends
-//! `WebGLMsg`s, among them `WebGLCommand`, which is 227 commands, and each message that is for one
+//! `WebGLMsg`s, among them `WebGLCommand`, which is 228 commands, and each message that is for one
 //! context names it by a number (`WebGLContextId`, a counter that the thread makes). The sender
 //! was the same one for every process, and the thread believed the number. A content process that
 //! had been taken over could:
@@ -188,7 +188,7 @@ const PACK_SKIP_PIXELS: u32 = 0x0D04;
 /// of sizes or levels that no texture has. What depends on the state of the context (which
 /// buffer is bound, and how long it is) only the WebGL thread can check, and does.
 ///
-/// A wildcard arm is right here: 227 commands, and what these do inside a context that the
+/// A wildcard arm is right here: 228 commands, and what these do inside a context that the
 /// process holds is for F34. Which of them hand the driver an address, an offset or a length,
 /// and what checks each, is listed in
 /// `docs/design/process-broker/910-what-a-webgl-command-needs.md`.
