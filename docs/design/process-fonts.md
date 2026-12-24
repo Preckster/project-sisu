@@ -71,6 +71,10 @@ The cost: the first request for a large font copies it once into memory of the f
 
 No file of `components/constellation/` or `components/servo/` changes. WebRender's use of the font files, in the first process, is not changed: [#106](https://github.com/Preckster/project-sisu/issues/106) moves glyph drawing to Skrifa, and bytes in shared memory are what that needs too; nothing here has to change for it.
 
+### 2.4 Each process's own answers (#1357)
+
+Keys, their numbers and which fonts the service reads for a process do not depend on what other processes asked for: [the rules](process-broker/1357-keys-of-each-process.md). The fonts and their bytes are still shared.
+
 ## 3. How it is tested and what it showed
 
 All in the team's build container (Debian 13, kernel 7.0), a debug build, on 11 December 2026. "Before" is `dev` at `efe66604` (the merge of #92); "after" is this branch.
