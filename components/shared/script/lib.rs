@@ -271,8 +271,10 @@ pub enum ScriptThreadMessage {
         PipelineId,
         UpdatePipelineIdReason,
     ),
-    /// Updates the history state and url of a given pipeline.
-    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl),
+    /// Updates the history state and url of a given pipeline. The flag says that the two entries
+    /// have different states, which the document cannot always tell from the number: it gets
+    /// none for a state that another process saved.
+    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl, bool),
     /// Removes inaccesible history states.
     RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a

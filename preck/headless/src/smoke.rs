@@ -1437,12 +1437,20 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
     };
     let url = server.url(&format!("/frame-history.html?where={frame}"));
     // With several processes the frame that was redirected to another site is loaded again in
-    // that site's process, which cannot read the state.
-    // Its earlier entry then has no state either, and so no `popstate` event.
+    // that site's process, which cannot read the state. Its earlier entries have no state for it
+    // either, but a traversal between them still fires `popstate`.
     let elsewhere = if options.shell.multiprocess {
-        "i loaded null null#two, 1 load; back: no popped, 0 load"
+        concat!(
+            "i loaded null null#two, 1 load; back: i popped null#one, 0 load; ",
+            "forward: i popped null#two, 0 load; back: i popped null#one, 0 load",
+        )
     } else {
-        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; back: i popped {"v":"one"}#one, 0 load"##
+        concat!(
+            r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+            r##"back: i popped {"v":"one"}#one, 0 load; "##,
+            r##"forward: i popped {"v":"two"}#two, 0 load; "##,
+            r##"back: i popped {"v":"one"}#one, 0 load"##,
+        )
     };
     let before = concat!(
         "frame history: b loaded null null, 1 load; length +3; ",

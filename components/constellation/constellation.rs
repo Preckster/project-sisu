@@ -6041,6 +6041,8 @@ where
         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
         let mut pipeline_changes =
             FxHashMap::<PipelineId, (Option<SavedHistoryState>, ServoUrl)>::default();
+        // The documents that stay and now are on an entry with another history state.
+        let mut entry_changed = FxHashSet::<PipelineId>::default();
         // The address of a document that has to load again, and its history state if one of
         // the steps names it.
         let mut url_to_load =
@@ -6081,6 +6083,7 @@ where
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
+                                    entry_changed.insert(pipeline_id);
                                     pipeline_changes.insert(
                                         pipeline_id,
                                         (Some(new_history_state), new_url.clone()),
@@ -6138,6 +6141,7 @@ where
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
+                                    entry_changed.insert(pipeline_id);
                                     pipeline_changes
                                         .insert(pipeline_id, (old_history_state, old_url.clone()));
                                 },
@@ -6217,7 +6221,8 @@ where
             .collect();
 
         for (pipeline_id, (history_state, url)) in pipeline_changes.drain() {
-            self.update_pipeline_history_state(pipeline_id, history_state, url);
+            let entry_changed = entry_changed.contains(&pipeline_id);
+            self.update_pipeline_history_state(pipeline_id, history_state, url, entry_changed);
         }
 
         // Closed only now, as in `apply_session_history_traversal_request`.
@@ -6657,6 +6662,7 @@ where
         pipeline_id: PipelineId,
         history_state: Option<SavedHistoryState>,
         url: ServoUrl,
+        entry_changed: bool,
     ) {
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.history_state = history_state;
@@ -6666,7 +6672,12 @@ where
         let history_state_id = history_state
             .filter(|state| self.can_read_history_state(pipeline_id, state))
             .map(|state| state.id);
-        let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
+        let msg = ScriptThreadMessage::UpdateHistoryState(
+            pipeline_id,
+            history_state_id,
+            url,
+            entry_changed,
+        );
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
     }
 

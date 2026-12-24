@@ -152,6 +152,7 @@ impl History {
         cx: &mut JSContext,
         state_id: Option<HistoryStateId>,
         url: ServoUrl,
+        entry_changed: bool,
     ) {
         // Steps 5
         let document = self.window.Document();
@@ -167,7 +168,9 @@ impl History {
         }
 
         // Step 11
-        let state_changed = state_id != self.state_id.get();
+        // `popstate` is for every change of entry, also between two whose states this process
+        // cannot read, which both come without a number.
+        let state_changed = entry_changed || state_id != self.state_id.get();
         self.state_id.set(state_id);
         let serialized_data = state_id.and_then(|state_id| self.read_state_data(state_id));
         self.set_state(cx, serialized_data);
