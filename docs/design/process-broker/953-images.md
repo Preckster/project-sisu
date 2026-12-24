@@ -52,7 +52,7 @@ What each test is there to catch, one change of the code at a time (the results 
 | The timer of the wait is never free again, or runs beside another; it wakes nobody | `the_timer_of_a_wait_wakes_the_event_loop_once_for_each_wait` |
 | A late picture is not drawn; a deleted image is still late; an older picture ends the lateness | `a_canvas_image_that_comes_late_is_drawn` |
 | The second key of a context gets no image | `each_image_key_of_a_context_gets_an_image` |
-| A `bitmaprenderer` canvas sends an empty bitmap, keeps its old image after one, or asks for no new frame | `test_bitmaprenderer_after_an_empty_bitmap_in_one_process`, `test_bitmaprenderer_after_an_empty_bitmap_in_several_processes` (`components/servo/tests/multiprocess.rs`) |
+| A `bitmaprenderer` canvas sends an empty bitmap, keeps its old image after one, or asks for no new frame | `test_bitmaprenderer_after_an_empty_bitmap_in_one_process`, `test_bitmaprenderer_after_an_empty_bitmap_in_several_processes` (`components/servo/tests/multiprocess/bitmaprenderer.rs`) |
 | The image of a `bitmaprenderer` canvas stays when the canvas is collected, or when its page ends | `test_bitmaprenderer_canvases_that_go_in_one_process`, `test_bitmaprenderer_canvases_that_go_in_several_processes` (the same file) |
 
 **Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default), and the images that a display list names.

@@ -245,6 +245,7 @@ glow = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
+inventory = { workspace = true }
 itertools = { workspace = true }
 net = { workspace = true, features = ["test-util"] }
 preck-broker = { workspace = true }
