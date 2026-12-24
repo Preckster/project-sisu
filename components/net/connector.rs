@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
+use crate::connections::ConnectionLimits;
 use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
@@ -1124,13 +1125,32 @@ impl Road {
         ignore_certificate_errors: bool,
         override_manager: CertificateErrorOverrideManager,
     ) -> Self {
+        Self::with_limits(
+            proxy,
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+            ConnectionLimits::of_the_process(),
+        )
+    }
+
+    /// [`Road::new`] with bounds of its own on the open connections of its client, for tests.
+    pub fn with_limits(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+        limits: Arc<ConnectionLimits>,
+    ) -> Self {
         let tls_config = tls_config_with(
             verifier,
             ca_certificates,
             ignore_certificate_errors,
             override_manager,
         );
-        Self::with_tls_config(proxy, verifier, tls_config)
+        Self::with_tls_config(proxy, verifier, tls_config, limits)
     }
 
     /// A road whose client checks certificates with `main_verifier`, for tests that need one that
@@ -1142,17 +1162,23 @@ impl Road {
     ) -> Self {
         let verifier = verifier_for(&proxy);
         let checked = with_exceptions(main_verifier, false, override_manager);
-        Self::with_tls_config(proxy, verifier, tls_config_checked_by(checked))
+        Self::with_tls_config(
+            proxy,
+            verifier,
+            tls_config_checked_by(checked),
+            ConnectionLimits::of_the_process(),
+        )
     }
 
     fn with_tls_config(
         proxy: Arc<ProxyConfig>,
         verifier: VerifierChoice,
         tls_config: TlsConfig,
+        limits: Arc<ConnectionLimits>,
     ) -> Self {
         let gate = Gate::default();
         Self {
-            client: create_http_client(tls_config, proxy.clone(), gate.clone()),
+            client: create_http_client(tls_config, proxy.clone(), gate.clone(), limits),
             proxy,
             verifier,
             gate,
@@ -1160,13 +1186,18 @@ impl Road {
     }
 }
 
-fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>, gate: Gate) -> ServoClient {
+fn create_http_client(
+    tls_config: TlsConfig,
+    proxy: Arc<ProxyConfig>,
+    gate: Gate,
+    limits: Arc<ConnectionLimits>,
+) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::new(proxy, gate));
+        .wrap_connector(Door::with_limits(proxy, gate, limits));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

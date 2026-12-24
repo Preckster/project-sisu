@@ -33,6 +33,7 @@ mod settings;
 mod sidebar;
 mod site_panel;
 mod suggestions;
+mod tab_menu;
 
 struct NoChanges;
 
@@ -72,6 +73,7 @@ fn state() -> State {
         downloads: None,
         downloads_page: None,
         menu: None,
+        tab_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,
@@ -296,6 +298,7 @@ fn settings_state() -> State {
         downloads: None,
         downloads_page: None,
         menu: None,
+        tab_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,

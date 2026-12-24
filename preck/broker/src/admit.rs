@@ -254,11 +254,14 @@ pub fn admit_font_service(
     record: &Arc<ProcessRecord>,
     target: &SystemFontServiceProxySender,
 ) -> SystemFontServiceProxySender {
+    let service = target.0.clone();
     SystemFontServiceProxySender(gate_late(
         record,
         fonts::CHANNEL,
         target.0.clone(),
-        fonts::rule,
+        move |record, message| {
+            fonts::note_given_key(record, &service, fonts::rule(record, message)?)
+        },
         |record, message| fonts::check(record, message).is_ok(),
     ))
 }
