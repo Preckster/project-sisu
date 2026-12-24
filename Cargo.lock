@@ -5544,7 +5544,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=662fa1fe5ab4d5be1876cf38cc58ca9db3370523#662fa1fe5ab4d5be1876cf38cc58ca9db3370523"
+source = "git+https://github.com/Preckster/ipc-channel?rev=e2317e9a2db36b27e9900338685f5c9c5ab4a47e#e2317e9a2db36b27e9900338685f5c9c5ab4a47e"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -9577,6 +9577,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "image",
+ "inventory",
  "ipc-channel",
  "itertools 0.15.0",
  "keyboard-types",
@@ -11249,6 +11250,7 @@ dependencies = [
  "half",
  "itertools 0.15.0",
  "log",
+ "mozangle",
  "num-traits",
  "parking_lot",
  "rustc-hash 2.1.4",
