@@ -32,12 +32,13 @@
   }
 
   // The frame is removed once its request has arrived, and its document has had time to come.
-  async function removed(name, source, wait) {
+  // `unsent` is the result if the server never saw the request.
+  async function removed(name, source, wait, unsent = "none") {
     const element = frame(source);
     const started = await ask("started", name);
     await pause(wait);
     element.remove();
-    return started === "true" ? ask("closed", name) : "none";
+    return started === "true" ? ask("closed", name) : unsent;
   }
 
   async function closedTab() {
@@ -73,7 +74,9 @@
       removed("late", other + "/unending/late", 0),
       removed("removed", other + "/unending/removed", 500),
       removed("quiet", other + "/unending/quiet", 500),
-      removed("sound", other + "/unending-video.html", 500),
+      // No content process decodes media, so a media element gives up its request at once,
+      // sometimes before it is sent. Then nothing is open, which is what is wanted.
+      removed("sound", other + "/unending-video.html", 500, "true"),
       closedTab(),
       picture(),
       keepalive(),
