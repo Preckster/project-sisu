@@ -1113,9 +1113,9 @@ By reading, one gap is left: a frame that becomes ready in the moment in which t
 
 **The constellation's calls have a test of the whole engine:** `test_records_are_told_what_a_tab_shows` in `components/servo/tests/multiprocess.rs`. A message sent in the wrong order is a race that an honest page nearly always wins, so the test does not look at pages. The records, and the constellation where it sends a page to its process or wakes it, write down each step while a test asks for it (`preck_broker::trail`), with what the record says of the page at that moment. The test loads a page with a frame of another site, goes on to a third site while the page makes two more frames as it is left (one without an address, one of another site), goes back, removes the frame, and ends the process of a page in another tab. It asserts that a page is shown, and speaks for the title if it is at the top, whenever it is woken; that a page has left the tab before the next one is woken or made active; that a frame made late is held as such; that the one without an address is told that it is not active, and is in the tab again before it is woken; that a removed frame and the page of a lost process leave the tab; and that nothing was refused.
 
-**Mutants.** Each piece was taken out of the code, alone, and the tests were run: 75 with the broker's tests, 9 with the engine test. All 84 were caught, each by an assertion.
+**Mutants.** For each piece of the check there is a mutant that takes it out of the code, alone, and a test that has to fail for it: 75 with the broker's tests, 9 with the engine test. What the runs gave is in the pull request (985).
 
-| Piece taken out | Caught by |
+| Piece taken out | Test that has to fail |
 | --- | --- |
 | For each message of the table that check 43 asks about: it is not asked at all, and (for all but the three that are passed on) it is passed on for a page that was just left (50) | `check_43_a_page_in_the_session_history_…`, whose assertion names the message |
 | Out of fullscreen, `TraverseHistory`, `MediaSessionEvent`: dropped for a page that was just left | the same |
