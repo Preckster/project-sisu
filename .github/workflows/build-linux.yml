@@ -402,6 +402,8 @@ jobs:
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          # The window wrote what websites keep when it closed (issue #1126).
+          test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a

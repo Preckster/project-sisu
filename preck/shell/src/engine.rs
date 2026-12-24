@@ -953,7 +953,9 @@ impl Engine {
         let websites = storage.map(websites::Websites::open);
         let servo = ServoBuilder::default()
             .opts(Opts {
-                storage_directory: websites.as_ref().map(|websites| websites.folder().to_owned()),
+                storage_directory: websites
+                    .as_ref()
+                    .map(|websites| websites.folder().to_owned()),
                 ..Opts::default()
             })
             .event_loop_waker(Box::new(Waker(wake.clone())))

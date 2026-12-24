@@ -223,7 +223,10 @@ fn requests(folder: &Path) -> Vec<PathBuf> {
     };
     let mut found: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|extension| extension == "open"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "open")
+        })
         .collect();
     found.sort();
     found
@@ -373,10 +376,13 @@ mod tests {
         };
         let wait = Duration::from_secs(20);
         for address in ["https://example.org/a?b#c", ""] {
+            let started = Instant::now();
             assert!(matches!(
                 open(&folder, Some(address), wait),
                 Opened::HandedOver
             ));
+            // At once when it is taken, not when the time is up.
+            assert!(started.elapsed() < wait / 2);
         }
         assert_eq!(
             taker.join().expect("taken"),
@@ -435,10 +441,7 @@ mod tests {
                 .map(|entry| entry.expect("an entry").file_name())
                 .collect();
             assert_eq!(names, [VERSION_FILE]);
-            assert_eq!(
-                fs::read(folder.join(VERSION_FILE)).expect("kept"),
-                version
-            );
+            assert_eq!(fs::read(folder.join(VERSION_FILE)).expect("kept"), version);
         }
     }
 

@@ -8,9 +8,8 @@
 //! 5). The engine writes the files into the folder; here is what the window does not keep of
 //! them: cookies with no expiry, and the sign-ins to a server.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use servo::PageKind;
 
@@ -34,7 +33,10 @@ fn remove(path: &Path) {
     if let Err(error) = fs::remove_file(path) &&
         error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("preck-shell: {} could not be removed: {error}", path.display());
+        eprintln!(
+            "preck-shell: {} could not be removed: {error}",
+            path.display()
+        );
     }
 }
 
@@ -58,6 +60,28 @@ impl Websites {
         self.cleared.set(true);
         for file in [COOKIES, ENCRYPTED_HOSTS, SIGN_INS] {
             remove(&self.folder.join(file));
+        }
+    }
+}
+
+/// Runs after the engine has been dropped, and so after it has written its files.
+impl Drop for Websites {
+    fn drop(&mut self) {
+        remove(&self.folder.join(SIGN_INS));
+        if self.cleared.get() {
+            remove(&self.folder.join(ENCRYPTED_HOSTS));
+        }
+    }
+}
+
+/// The engine writes its cookie file when it is dropped: a cookie with no expiry ends with the
+/// window, and is taken out before.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if self.websites.is_some() {
+            self.servo
+                .site_data_manager()
+                .clear_session_cookies(PageKind::Both, None);
         }
     }
 }
@@ -90,27 +114,5 @@ mod tests {
         fill();
         drop(websites);
         assert_eq!(left(), [true, false, false], "after a clear");
-    }
-}
-
-/// Runs after the engine has been dropped, and so after it has written its files.
-impl Drop for Websites {
-    fn drop(&mut self) {
-        remove(&self.folder.join(SIGN_INS));
-        if self.cleared.get() {
-            remove(&self.folder.join(ENCRYPTED_HOSTS));
-        }
-    }
-}
-
-/// The engine writes its cookie file when it is dropped: a cookie with no expiry ends with the
-/// window, and is taken out before.
-impl Drop for Engine {
-    fn drop(&mut self) {
-        if self.websites.is_some() {
-            self.servo
-                .site_data_manager()
-                .clear_session_cookies(PageKind::Both, None);
-        }
     }
 }

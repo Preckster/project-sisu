@@ -313,15 +313,18 @@ pub const ENGINE_NONE: &str = "No search engine is chosen yet.";
 /// The file of the settings is there and could not be read (follow-up 18 of the specification).
 pub const PROFILE_UNREADABLE: &str = "The file of your settings could not be read, so the usual values are in use. The file has been left as it is, and a change you make now lasts only until the browser is closed.";
 /// The window keeps nothing: it was asked to (`--no-profile`), or it has no folder.
-pub const PROFILE_NONE: &str = "This window keeps nothing, so a change you make here lasts only until it is closed.";
+pub const PROFILE_NONE: &str =
+    "This window keeps nothing, so a change you make here lasts only until it is closed.";
 /// The folder where the data would be kept cannot be made or written.
 pub const DATA_CANNOT_WRITE: &str = "This browser cannot write to the folder {folder}, so this window keeps nothing: all of it is gone when the window closes.";
 /// The folder was written by a newer version.
 pub const DATA_NEWER: &str = "The folder {folder} was written by a newer version of this browser. It is left as it is, and this window keeps nothing.";
 /// Another window has the folder and did not take the address.
-pub const DATA_IN_USE: &str = "Another window of this browser is using the folder {folder}, so this window keeps nothing.";
+pub const DATA_IN_USE: &str =
+    "Another window of this browser is using the folder {folder}, so this window keeps nothing.";
 /// The system names no folder for the account.
-pub const DATA_NO_PLACE: &str = "The system names no folder for this account, so this window keeps nothing.";
+pub const DATA_NO_PLACE: &str =
+    "The system names no folder for this account, so this window keeps nothing.";
 /// Where the folder would be shown, where there is none.
 pub const DATA_NOWHERE: &str = "Nowhere: nothing is kept";
 /// The button that opens the folder.

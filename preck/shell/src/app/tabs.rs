@@ -18,12 +18,11 @@
 use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
-use crate::data_folder;
 use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
 use crate::tab::group::GroupId;
-use crate::{group_view, title_bar};
+use crate::{data_folder, group_view, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -335,9 +334,10 @@ impl App {
                 tasks.push(self.submit_address());
             }
         }
-        tasks.push(window::oldest().and_then(|id| {
-            Task::batch([window::minimize(id, false), window::gain_focus(id)])
-        }));
+        tasks.push(
+            window::oldest()
+                .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
+        );
         Task::batch(tasks)
     }
 

@@ -128,7 +128,10 @@ impl App {
             downloads_open: false,
             menu: menu::MenuState::default(),
             downloads_said: None,
-            kept_said: options.keeps_nothing.as_ref().and_then(data_folder::Nothing::said),
+            kept_said: options
+                .keeps_nothing
+                .as_ref()
+                .and_then(data_folder::Nothing::said),
             options,
         };
         app.show_rings();

@@ -816,6 +816,19 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     (Some(hook), site, Some(failed))
 }
 
+/// Has the window look when a second start has handed something over (rule DF5): a thread looks
+/// in the folder's inbox a few times a second, and wakes the window only when something is there.
+fn watch_for_second_starts(folder: PathBuf) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if crate::data_folder::has_requests(&folder) {
+                wake();
+            }
+        }
+    });
+}
+
 /// Whether the window draws its own title bar on this system.
 const OWN_TITLE_BAR: bool = cfg!(any(windows, target_os = "linux"));
 

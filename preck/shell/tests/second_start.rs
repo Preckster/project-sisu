@@ -28,7 +28,7 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
         command.arg("--profile").arg(&folder).args(typed);
         // Without a display a window could not open: the program must not get that far.
         command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
-        let mut second = command.stderr(Stdio::piped()).spawn().expect("started");
+        let second = command.stderr(Stdio::piped()).spawn().expect("started");
         let started = Instant::now();
         let mut taken = Vec::new();
         while taken.is_empty() {
@@ -69,7 +69,10 @@ fn a_start_takes_the_folder_of_the_account_and_a_run_for_a_picture_takes_none() 
             .expect("started");
         assert!(!status.success(), "there is no display to open a window on");
         assert_eq!(
-            home.path().join(data_folder::NAME).join("version").is_file(),
+            home.path()
+                .join(data_folder::NAME)
+                .join("version")
+                .is_file(),
             taken,
             "{arguments:?}"
         );

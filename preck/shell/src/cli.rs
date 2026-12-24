@@ -243,6 +243,10 @@ impl Options {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value, made once at the start of the program"
+)]
 pub enum Command {
     Run(Options),
     Help,

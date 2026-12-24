@@ -54,9 +54,7 @@ fn answer(mut stream: TcpStream) {
     let target = request_line.split_whitespace().nth(1).unwrap_or("/");
     let (cookies, body) = match target {
         "/set" => (
-            format!(
-                "Set-Cookie: kept={KEPT}; Max-Age=3600\r\nSet-Cookie: passing={SESSION}\r\n"
-            ),
+            format!("Set-Cookie: kept={KEPT}; Max-Age=3600\r\nSet-Cookie: passing={SESSION}\r\n"),
             page(
                 "localStorage.setItem('kept', 'yes'); sessionStorage.setItem('kept', 'yes');\
                  document.title = 'read|set';",
