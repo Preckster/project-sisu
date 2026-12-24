@@ -37,8 +37,7 @@ impl NameFilter {
         if name.is_empty() {
             return;
         }
-        if let Entry::Occupied(mut entry) =
-            self.0.borrow_mut().entry(FxBuildHasher.hash_one(name))
+        if let Entry::Occupied(mut entry) = self.0.borrow_mut().entry(FxBuildHasher.hash_one(name))
         {
             *entry.get_mut() -= 1;
             if *entry.get() == 0 {
