@@ -876,6 +876,32 @@ impl WebGLFramebuffer {
         Ok(())
     }
 
+    /// Whether the image that is read is this one of `texture`. A layer of a texture has a
+    /// `target` that no copy into a 2D image or a side of a cube map can have.
+    pub(crate) fn reads_from(
+        &self,
+        texture: &WebGLTexture,
+        target: TexImageTarget,
+        level: u32,
+    ) -> bool {
+        let Some(binding) = self.attachment_binding(self.read_buffer()) else {
+            return false;
+        };
+        match &*binding.borrow() {
+            Some(WebGLFramebufferAttachment::Texture {
+                texture: read_texture,
+                level: read_level,
+                target: read_target,
+                ..
+            }) => {
+                read_texture.id() == texture.id() &&
+                    *read_level as u32 == level &&
+                    *read_target == target.as_gl_constant()
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn attachment(&self, attachment: u32) -> Option<WebGLFramebufferAttachmentRoot> {
         let binding = self.attachment_binding(attachment)?;
         binding

@@ -5,8 +5,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! `copyTexImage2D`, `copyTexSubImage2D` and `readPixels` of what holds no pixels: a rectangle that
-//! is not wholly in the framebuffer, and images that nothing was drawn to (#1142). A program of its
-//! own, because it chooses Mesa's renderer for the whole process.
+//! is not wholly in the framebuffer, and images that nothing was drawn to. And copies of an image
+//! into itself (#1142). A program of its own, because it chooses Mesa's renderer for the whole
+//! process.
 mod common;
 
 use std::rc::Rc;
@@ -186,8 +187,59 @@ const COPIES: &str = r#"
         }
       }
     }
+
+    // An image is not copied into itself, and stays as it is. The other levels and sides of its
+    // texture are other images.
+    const gives = (what, expected, copy) => {
+      copy();
+      const error = gl.getError();
+      if (error !== expected) problems.push(`${kind}, ${what}: error ${error}`);
+    };
+    const into = (side, level, x, y, size, format = gl.RGBA) =>
+      gl.copyTexImage2D(side, level, format, x, y, size, size, 0);
+    const partInto = side => gl.copyTexSubImage2D(side, 0, 0, 0, 8, 8, 16, 16);
+    for (const where of new Set([target, gl.FRAMEBUFFER])) {
+      const own = filled(gl, 256, 0x55);
+      framebuffer(where, own);
+      for (const [how, copy] of [
+        ["of the same size", () => into(gl.TEXTURE_2D, 0, 0, 0, 256)],
+        ["of a smaller size", () => into(gl.TEXTURE_2D, 0, 0, 0, 128)],
+        ["over the edges", () => into(gl.TEXTURE_2D, 0, -8, -8, 256)],
+        ["in another format", () => into(gl.TEXTURE_2D, 0, 0, 0, 256, gl.RGB)],
+        ["in part", () => partInto(gl.TEXTURE_2D)],
+      ]) {
+        const what = `an image into itself, ${how}, bound to ${where}`;
+        gives(what, gl.INVALID_OPERATION, copy);
+        checkRead(gl, `${kind}, ${what}`, 256, nothing, 0x55);
+      }
+      gives("another level", gl.NO_ERROR, () => into(gl.TEXTURE_2D, 1, 0, 0, 128));
+      checkRead(gl, `${kind}, after a copy into another level`, 256, nothing, 0x55);
+    }
+    framebuffer(target, cube, gl.TEXTURE_CUBE_MAP_POSITIVE_X);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+    for (const [name, expected] of [
+      ["POSITIVE_X", gl.INVALID_OPERATION],
+      ["NEGATIVE_X", gl.NO_ERROR],
+    ]) {
+      const side = gl[`TEXTURE_CUBE_MAP_${name}`];
+      gives(`+X into a part of ${name}`, expected, () => partInto(side));
+      gives(`+X into ${name}`, expected, () => into(side, 0, 0, 0, 16));
+    }
+    checkRead(gl, `${kind}, a side after copies from it`, 256, all, 0);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (kind === "webgl") continue;
+
+    // The image that is read is the one that the page chose with `readBuffer`.
+    const unread = filled(gl, 256, 255), chosen = filled(gl, 256, 255);
+    framebuffer(gl.READ_FRAMEBUFFER, unread);
+    gl.framebufferTexture2D(
+      gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, chosen, 0);
+    gl.readBuffer(gl.COLOR_ATTACHMENT1);
+    gives("the chosen image", gl.INVALID_OPERATION, () => partInto(gl.TEXTURE_2D));
+    gl.bindTexture(gl.TEXTURE_2D, unread);
+    gives("the image that is not chosen", gl.NO_ERROR, () => partInto(gl.TEXTURE_2D));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // What is read is the framebuffer for reading, not the one for drawing.
     for (const how of ["read", "copied", "copied in part"]) {

@@ -842,6 +842,23 @@ impl WebGLRenderingContext {
         }
     }
 
+    /// Refuses a copy into the image that it reads from.
+    ///
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#6.26>
+    fn validate_copy_target(
+        &self,
+        texture: &WebGLTexture,
+        target: TexImageTarget,
+        level: u32,
+    ) -> WebGLResult<()> {
+        match self.read_framebuffer() {
+            Some(framebuffer) if framebuffer.reads_from(texture, target, level) => {
+                Err(InvalidOperation)
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// Copy the pixels `inside` of the framebuffer into the texture. They are the part of a copy
     /// from `source` to `offset` that the framebuffer has.
     fn copy_into_texture(
@@ -3400,6 +3417,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return self.webgl_error(InvalidOperation);
         }
 
+        if let Err(error) = self.validate_copy_target(&texture, target, level) {
+            return self.webgl_error(error);
+        }
+
         let source_format = match self.read_framebuffer() {
             Some(fb) => fb.attachment_effective_format(fb.read_buffer()),
             None => {
@@ -3544,6 +3565,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         {
             self.webgl_error(InvalidValue);
             return;
+        }
+
+        if let Err(error) = self.validate_copy_target(&texture, target, level) {
+            return self.webgl_error(error);
         }
 
         let Some((fb_width, fb_height)) = self.read_framebuffer_size() else {
