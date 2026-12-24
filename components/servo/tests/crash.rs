@@ -7,11 +7,17 @@ mod common;
 
 use std::panic::PanicHookInfo;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use euclid::default::Point2D;
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Request as HyperRequest, Response as HyperResponse, StatusCode};
 use log::error;
+use net::test_util::{make_body, make_server};
 use servo::{DeviceIntRect, DevicePoint, JSValue, MouseButton, Opts, WebView, WebViewBuilder};
 use servo_config::prefs::Preferences;
 use url::Url;
@@ -53,17 +59,22 @@ fn titled(title: &str) -> Url {
 
 /// Waits until a page that has loaded since the last [`crash`] says that its title is `title`.
 fn wait_until_shown(servo_test: &ServoTest, webview: &WebView, title: &str) {
+    wait_until_said(servo_test, webview, "document.title", title);
+}
+
+/// As [`wait_until_shown`], for what `expression` says in that page.
+fn wait_until_said(servo_test: &ServoTest, webview: &WebView, expression: &str, expected: &str) {
     servo_test.set_deadline(Duration::from_secs(30));
     let started = Instant::now();
-    let script = "window.marked ? 'the old page' : document.title";
+    let script = format!("window.marked ? 'the old page' : {expression}");
     loop {
-        let said = evaluate_javascript(servo_test, webview.clone(), script);
-        if said == Ok(JSValue::String(title.into())) {
+        let said = evaluate_javascript(servo_test, webview.clone(), &script);
+        if said == Ok(JSValue::String(expected.into())) {
             return;
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
-            "the page {title:?} did not come, the last answer was {said:?}"
+            "{expression} did not become {expected:?}, the last answer was {said:?}"
         );
         servo_test.servo().spin_event_loop();
         std::thread::sleep(Duration::from_millis(5));
@@ -117,6 +128,126 @@ fn test_a_request_right_after_a_crash_is_not_lost() {
     wait_until_shown(&servo_test, &webview, "after");
     webview.go_back(1);
     wait_until_shown(&servo_test, &webview, "address49");
+}
+
+/// Issue #1155: a page that a form brought is loaded again with `GET`, also after a redirect.
+#[test]
+fn test_a_form_is_not_sent_again_after_a_crash() {
+    let servo_test = servo_that_survives_a_panic();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let said = format!("{} {}", request.method(), request.uri().path());
+            log.lock().unwrap().push(said.clone());
+            if request.uri().path() == "/post" {
+                *response.status_mut() = StatusCode::SEE_OTHER;
+                response
+                    .headers_mut()
+                    .insert(header::LOCATION, HeaderValue::from_static("/sent"));
+                return;
+            }
+            let body = format!(
+                "<title>{said}</title><form method=post action=/post><input name=a value=b></form>"
+            );
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    let address = |path: &str| url.url().join(path).unwrap().into_url();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(address("/form"))
+        .delegate(delegate.clone())
+        .build();
+    let send_the_form = || {
+        wait_until_shown(&servo_test, &webview, "GET /form");
+        let _ = evaluate_javascript(&servo_test, webview.clone(), "document.forms[0].submit()");
+        wait_until_shown(&servo_test, &webview, "GET /sent");
+    };
+    send_the_form();
+
+    crash(&servo_test, &webview, &delegate);
+    webview.reload();
+    wait_until_shown(&servo_test, &webview, "GET /sent");
+
+    // The page that a form brought is lost while it is shown, and gone back to.
+    webview.go_back(1);
+    send_the_form();
+    crash(&servo_test, &webview, &delegate);
+    webview.load(address("/other"));
+    wait_until_shown(&servo_test, &webview, "GET /other");
+    webview.go_back(1);
+    wait_until_shown(&servo_test, &webview, "GET /sent");
+
+    // The same for one that is lost while it is in the history.
+    webview.go_back(1);
+    send_the_form();
+    webview.load(address("/other"));
+    wait_until_shown(&servo_test, &webview, "GET /other");
+    crash(&servo_test, &webview, &delegate);
+    webview.go_back(1);
+    wait_until_shown(&servo_test, &webview, "GET /sent");
+
+    let requests = requests.lock().unwrap();
+    let sent = requests.iter().filter(|said| *said == "POST /post").count();
+    assert_eq!(sent, 3, "each form is sent once: {requests:?}");
+    server.close();
+}
+
+/// Issue #1155: Back and Forward between entries that the lost page made itself.
+#[test]
+fn test_back_within_a_page_right_after_a_crash() {
+    let servo_test = servo_that_survives_a_panic();
+    let (server, url) = make_server(
+        |request: HyperRequest<Incoming>,
+         response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = format!("<title>{}</title>", request.uri().path());
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url.url().join("/first").unwrap().into_url())
+        .delegate(delegate.clone())
+        .build();
+    wait_until_shown(&servo_test, &webview, "/first");
+    let pushed = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "history.pushState(null, '', '/second'); history.pushState(null, '', '/third'); 'done'",
+    );
+    assert_eq!(pushed, Ok(JSValue::String("done".into())));
+    let shows = |path: &str| wait_until_said(&servo_test, &webview, "location.pathname", path);
+    shows("/third");
+
+    crash(&servo_test, &webview, &delegate);
+    webview.go_back(1);
+    shows("/second");
+
+    crash(&servo_test, &webview, &delegate);
+    webview.go_back(1);
+    webview.go_forward(1);
+    shows("/second");
+
+    // The second Back takes the place of what the first one asked for.
+    webview.go_forward(1);
+    shows("/third");
+    crash(&servo_test, &webview, &delegate);
+    webview.go_back(1);
+    webview.go_back(1);
+    shows("/first");
+    webview.go_forward(1);
+    shows("/second");
+
+    // So does Reload, which loads the page that is shown: the one before Back.
+    crash(&servo_test, &webview, &delegate);
+    webview.go_back(1);
+    webview.reload();
+    shows("/second");
+    webview.go_back(1);
+    shows("/first");
+    server.close();
 }
 
 #[test]

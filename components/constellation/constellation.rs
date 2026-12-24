@@ -4121,7 +4121,7 @@ where
         let lost_pages: Vec<_> = browsing_context
             .pipelines
             .iter()
-            .filter_map(|id| Some((*id, self.refresh_load_data(*id)?)))
+            .filter_map(|id| Some((*id, self.load_data_of_lost_page(*id)?)))
             .collect();
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -4130,7 +4130,7 @@ where
         let opener = pipeline.opener;
 
         let old_pipeline_id = pipeline_id;
-        let Some(old_load_data) = self.refresh_load_data(pipeline_id) else {
+        let Some(old_load_data) = self.load_data_of_lost_page(pipeline_id) else {
             return warn!("failed pipeline is missing");
         };
 
@@ -5989,8 +5989,21 @@ where
 
         // A traversal ends a pending load, which leaves the history on the entry of the document
         // that is shown. From there it goes to the entry that was asked for.
-        let (distance, pipelines_to_close) = self.end_pending_load(webview_id, top_level, false);
+        let (distance, mut pipelines_to_close) =
+            self.end_pending_load(webview_id, top_level, false);
         let distance_to_go = distance + delta;
+        // Going back to the shown documents loads a page lost to a crash. The move from there
+        // to another entry takes the place of that load.
+        if distance_to_go != 0 &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            pipelines_to_close.extend(
+                webview
+                    .remove_pending_changes_for_browsing_context_id(top_level)
+                    .into_iter()
+                    .map(|change| change.new_pipeline_id),
+            );
+        }
         let pipelines_awaiting_activation = if distance_to_go == 0 {
             Default::default()
         } else {
@@ -6154,6 +6167,17 @@ where
                     }
                 },
             }
+        }
+
+        // A page lost to a crash, on which the tab still is, cannot move between its own entries:
+        // it is loaded again, with the address of the entry arrived at.
+        let top_level = BrowsingContextId::from(webview_id);
+        if !browsing_context_changes.contains_key(&top_level) &&
+            let Some(context) = self.browsing_contexts.get(&top_level) &&
+            let Some(load_data) = self.lost_page(webview_id, context.pipeline_id)
+        {
+            browsing_context_changes
+                .insert(top_level, NeedsToReload::Yes(context.pipeline_id, load_data));
         }
 
         // The pages that are still alive go first, and then the ones that must load again. Such a
@@ -6751,10 +6775,24 @@ where
         }
     }
 
+    /// What loads the page of `pipeline_id` again after a crash: its address, with a plain `GET`
+    /// as for Reload of a living page. A form is not sent again.
+    fn load_data_of_lost_page(&self, pipeline_id: PipelineId) -> Option<LoadData> {
+        let mut load_data = self.refresh_load_data(pipeline_id)?;
+        load_data.method = Default::default();
+        load_data.data = None;
+        load_data.headers.clear();
+        Some(load_data)
+    }
+
     /// What loads `pipeline_id` again, if it is the page of the web view that a crash took.
     fn lost_page(&self, webview_id: WebViewId, pipeline_id: PipelineId) -> Option<LoadData> {
         let (lost_id, load_data) = self.webviews.get(&webview_id)?.lost_page.as_ref()?;
-        (*lost_id == pipeline_id).then(|| load_data.clone())
+        (*lost_id == pipeline_id).then(|| LoadData {
+            // Where the page shown for a crash was lost too, the page itself is asked for.
+            crash: None,
+            ..load_data.clone()
+        })
     }
 
     /// Reload, asked for while the page that is lost to a crash is still the current one.
@@ -6771,11 +6809,10 @@ where
         let viewport_details = browsing_context.viewport_details;
         let is_private = browsing_context.is_private;
         // The document gets what its window has now, as on a traversal: a window that a
-        // sandboxed frame opened stays sandboxed. The page shown for a crash keeps its own.
+        // sandboxed frame opened stays sandboxed.
         let target_snapshot_params = browsing_context.target_snapshot_params;
-        if load_data.crash.is_none() {
-            load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        }
+        load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        load_data.history_navigation = false;
         load_data.reload_navigation = true;
 
         let new_pipeline_id = PipelineId::new();
@@ -6795,6 +6832,8 @@ where
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return warn!("Reload of a lost page in unknown WebView: {webview_id:?}");
         };
+        let superseded =
+            webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
         webview.add_pending_change(SessionHistoryChange {
             webview_id,
             browsing_context_id,
@@ -6805,6 +6844,9 @@ where
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
         });
+        for change in superseded {
+            self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+        }
     }
 
     /// The person asked to stop what the tab is loading: a page that has not come yet ends, and
