@@ -110,9 +110,13 @@ pub(crate) fn job_queue_microtask_checkpoint(
     // Step 3. While the event loop's microtask queue is not empty:
     // The queue holds promise jobs and the other microtasks in the order they were enqueued. A job that throws is
     // reported, as an error in script is, and the jobs after it run.
-    microtasks::run_jobs(cx, |cx| {
-        let mut realm = CurrentRealm::assert(cx);
-        report_pending_exception(&mut realm);
+    // A checkpoint can come inside a timer's call (`timers.rs`), where the engine is told of the timer's script.
+    // What the microtasks call is not the timer's, so that no script is named for them.
+    js::jobs::run_for(cx, &Default::default(), |cx| {
+        microtasks::run_jobs(cx, |cx| {
+            let mut realm = CurrentRealm::assert(cx);
+            report_pending_exception(&mut realm);
+        });
     });
 
     // What the host's rejection tracker is told, in the middle of the checkpoint, on SpiderMonkey: the lists of

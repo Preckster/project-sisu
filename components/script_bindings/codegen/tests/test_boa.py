@@ -1328,21 +1328,20 @@ class GlobalTests(unittest.TestCase):
             with self.subTest(file=path):
                 self.assertIn("6e", self.real[path])
 
-    def test_the_window_keeps_its_named_properties_object_as_a_note_for_6e(self) -> None:
+    def test_the_window_has_its_named_properties_object_under_its_prototype_object(self) -> None:
         # `Window` is the one real interface with a named properties object (the names of its frames and of the
-        # named elements of its document): it stays a host object until `WindowProxy` (D11), so the file says so.
+        # named elements of its document): it is made over the parent's prototype object, and the interface's
+        # prototype object is made over it (milestone 5, decision D4).
         text = self.real["Bindings/WindowBinding.rs"]
-        self.assertTrue(
-            "// boa: not yet written: named properties object (6e)" in text.splitlines(),
-            "WindowBinding.rs lost its note for the named properties object",
-        )
-        # And nothing else does: no other global or namespace of the real set has one.
+        self.assertIn("D::Window::create_named_properties_object(", text)
+        self.assertIn("parent_prototype: Some(named_properties.handle()),", text)
+        self.assertNotIn("not yet written: named properties object", text)
         others = [
             path
             for path, other in self.real.items()
             if path.startswith("Bindings/")
             and path != "Bindings/WindowBinding.rs"
-            and "// boa: not yet written: named properties object" in other
+            and "create_named_properties_object(" in other
         ]
         self.assertEqual(others, [])
 

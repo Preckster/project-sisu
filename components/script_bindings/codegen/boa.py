@@ -264,10 +264,6 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         pieces.append(("members that other origins reach", "6e"))
     if descriptor.proxy and descriptor.isMaybeCrossOriginObject() and descriptor.name != "Location":
         pieces.append(("proxy handler", "6e"))
-    if descriptor.hasNamedPropertiesObject():
-        # The object between a global's prototype object and its parent's (`Window` has the names of its frames and
-        # of the named elements of its document), which is a host object like the global's own proxy (D11).
-        pieces.append(("named properties object", "6e"))
     return pieces
 
 
@@ -2366,6 +2362,18 @@ class CGBoaCreateInterfaceObjects(CGThing):
                     f"    {namespace}::GetConstructorObject::<D>(cx, global, parent_interface.handle_mut());\n"
                 )
                 parent_interface = "Some(parent_interface.handle())"
+        if descriptor.hasNamedPropertiesObject():
+            # WebIDL's named properties object stands between the prototype object and the parent's (`Window` has
+            # the names of its frames and of the named elements of its document); the embedder makes it.
+            body += (
+                "    rooted!(&in(cx) let mut named_properties = ptr::null_mut::<JSObject>());\n"
+                f"    D::{name}::create_named_properties_object(\n"
+                "        cx,\n"
+                "        parent_prototype.handle(),\n"
+                "        named_properties.handle_mut(),\n"
+                "    );\n"
+            )
+            parent_prototype = "Some(named_properties.handle())"
         base = "Error" if interface.getExtendedAttribute("ExceptionClass") else "Object"
         if interface.isIteratorInterface():
             # The prototype object of an iterator interface inherits from the realm's `%IteratorPrototype%`

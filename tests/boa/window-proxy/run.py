@@ -4,12 +4,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625 and #626).
+"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625, #626 and #632).
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
-Fails unless every line that the pages log with "W625" says PASS, there are as many as below, and the last is DONE.
-Ends as soon as DONE is logged.
+Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
+A page is left as soon as DONE is logged.
 """
 
 import functools
@@ -19,7 +19,8 @@ import sys
 import threading
 from pathlib import Path
 
-PASSES = 79
+# The page, the tag of its lines and how many of them say PASS.
+PAGES = [("index.html", "W625", 79), ("named.html", "W632", 26)]
 TIMEOUT = 240
 
 
@@ -36,10 +37,9 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
-def main() -> int:
-    address = f"{serve()}index.html?{serve()}"
+def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
     program = subprocess.Popen(
-        [sys.argv[1], "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -47,27 +47,33 @@ def main() -> int:
     done = False
     for line in program.stdout:
         log.append(line)
-        if "W625" in line:
+        if tag in line:
             print(line, end="")
-        if "W625 DONE" in line:
+        if f"{tag} DONE" in line:
             done = True
             break
     timer.cancel()
     program.kill()
     program.wait()
 
-    lines = [line for line in log if "W625" in line]
-    passes = sum("W625 PASS" in line for line in lines)
-    failed = any("W625 FAIL" in line or "panicked" in line for line in log)
-    if done and not failed and passes == PASSES:
-        return 0
+    lines = [line for line in log if tag in line]
+    passes = sum(f"{tag} PASS" in line for line in lines)
+    failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
+    if done and not failed and passes == expected:
+        return True
     # A panic's message is above a backtrace that is longer than the end of the log that is printed.
     panic = next((at for at, line in enumerate(log) if "panicked" in line or "ERROR" in line), None)
     if panic is not None:
         print("".join(log[panic : panic + 5]))
     print("".join(log[-60:]))
-    print(f"window-proxy: done={done} failed={failed} passes={passes}, expected {PASSES}")
-    return 1
+    print(f"window-proxy, {tag}: done={done} failed={failed} passes={passes}, expected {expected}")
+    return False
+
+
+def main() -> int:
+    here, other = serve(), serve()
+    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in PAGES]
+    return 0 if all(results) else 1
 
 
 if __name__ == "__main__":

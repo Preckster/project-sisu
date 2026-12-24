@@ -134,6 +134,7 @@ pub mod interface;
 mod live;
 mod macros;
 mod mutable;
+mod named_properties;
 pub mod observable_array;
 pub mod proxy;
 mod reflector;
@@ -151,6 +152,7 @@ pub use self::handle::{Dom, DomRoot, MAX_ALIGN};
 pub use self::inherit::{DomStruct, Inherits};
 pub use self::live::{live_objects, live_wrappers};
 pub use self::mutable::{DomOnceCell, MutDom, MutNullableDom, UnrootedDom};
+pub use self::named_properties::{WindowNamedGetter, new_named_properties_object};
 pub use self::reflector::{
     AssociatedMemory, AssociatedMemorySize, DomObject, HasPrototype, PAGE_WORLD,
     PrototypeInitializer, Reflector, ReflectorBase, rooted_heap_handle,

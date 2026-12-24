@@ -25,7 +25,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{CacheMode, Request};
 use net_traits::response::{Response, ResponseBody};
-use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
+use net_traits::{CacheEntryDescriptor, Metadata, NetworkError, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
 use quick_cache::sync::{Cache, PlaceholderGuard};
 use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unb
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
 use crate::disk_cache::DiskCache;
+use crate::door::Refusal;
 use crate::fetch::methods::{Data, DoneChannel};
 
 /// A duration in seconds.
@@ -1059,10 +1060,19 @@ impl HttpCache {
 
         let actual_response = response.actual_response();
 
+        // XP10: a load that a change of the proxy cuts off fails, for those who wait for it as
+        // well. The error of a body that was cut off is on `response` itself, which may be a
+        // filtered one around the actual response.
+        let changed = NetworkError::HttpError(Refusal::Changed.to_string());
+        let cut_off = response.get_network_error() == Some(&changed);
+
         // Ensure we only wake-up consumers of relevant resources,
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
+            if cut_off {
+                return resource.aborted.load(Ordering::Acquire);
+            }
             if actual_response.is_network_error() {
                 return *resource.body.lock() == ResponseBody::Empty;
             }
@@ -1074,7 +1084,9 @@ impl HttpCache {
             if awaiting_consumers.is_empty() {
                 continue;
             }
-            let to_send = if cached_resource.aborted.load(Ordering::Acquire) {
+            let to_send = if cut_off {
+                Data::Error(changed.clone())
+            } else if cached_resource.aborted.load(Ordering::Acquire) {
                 // In the case of an aborted fetch,
                 // wake-up all awaiting consumers.
                 // Each will then start a new network request.
