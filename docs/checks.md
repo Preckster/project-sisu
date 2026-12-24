@@ -44,7 +44,7 @@ The names are the `name:` of each job.
 A push to a pull request takes 17 runners (Linux 7, Windows 6, `Clippy` 1, and the three others), and a change of documents only takes 8 (Linux 2, Windows 2, `Clippy` 1, and the three others);
 before issue #592, with `Clippy` in three jobs, 19 and 9.
 Do not rename a job without changing the branch protection with it.
-The parts have names of their own (`Linux part (unit tests)` and so on) that are not required: the job that waits for them is.
+The parts and the two `changed files` jobs can be required by their own names, which is to replace the two last jobs: [The required checks](#the-required-checks).
 
 None of the six has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The six therefore run on every pull request, whatever it changes, a change to documents included. For a pull request that changes only documents, the three that build say so and pass without building ([Documents only](#documents-only)).
 A draft runs only part of the two builds, under other names ([Drafts](#drafts)).
@@ -110,7 +110,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - **The figures.** Every run prints the figures of section 2.1 of the plan, so that they can be read in the log of the `Style` check and followed over time: the files with a `use js::` statement (797), the distinct items imported (571), the share of all imports made by the 8 most imported items (51.7%; the plan's "50%" is the half that these 8 are the fewest items to reach, which the check prints on its own line), the 49 files that import from the engine's API, and the 4 that call it by path.
 - **Run it yourself**, from the root of any checkout, in about a second: `python3 etc/ci/check_engine_calls.py`. After a deliberate change, `python3 etc/ci/check_engine_calls.py --write` rewrites both lists from the source, and the difference shows in the pull request.
 
-**The tests of each crate.** The step is `python3 etc/ci/check_checks_doc.py`. It reads this page and the two build workflows, with the same `python3` and in about a second, and compares the `cargo test` commands the workflows run with the rows of the table [Tests of each crate](#tests-of-each-crate). It exits with an error, naming the command, if a workflow runs a command that has no row, if a row names a command that no workflow runs, if a row and the workflows disagree about Linux or Windows, or if the rows (or the steps in a workflow) are out of alphabetical order or hold a command twice. It also compares the list [The steps of the Style check](#the-steps-of-the-style-check) with the steps of `style.yml`, by name, and exits with an error if a step has no item, an item names no step, a name is there twice, or a step has no name. To add a step to the `Style` check, give it a name and add its item to that list. To add a test of a crate, add its step to the workflow and its row to the table; for the test, the row is the whole change to this page. It was chosen over generating the table from the workflows because the table also says what each test is for and why it is Linux only, which a script cannot know, and because a row written by hand is a line that a pull request adds and that no other pull request touches. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_checks_doc.py`.
+**The tests of each crate.** The step is `python3 etc/ci/check_checks_doc.py`. It reads this page and the two build workflows, with the same `python3` and in about a second, and compares the names of [The required checks](#the-required-checks) with the jobs, and the `cargo test` commands the workflows run with the rows of the table [Tests of each crate](#tests-of-each-crate). It exits with an error, naming the command, if a workflow runs a command that has no row, if a row names a command that no workflow runs, if a row and the workflows disagree about Linux or Windows, or if the rows (or the steps in a workflow) are out of alphabetical order or hold a command twice. It also compares the list [The steps of the Style check](#the-steps-of-the-style-check) with the steps of `style.yml`, by name, and exits with an error if a step has no item, an item names no step, a name is there twice, or a step has no name. To add a step to the `Style` check, give it a name and add its item to that list. To add a test of a crate, add its step to the workflow and its row to the table; for the test, the row is the whole change to this page. It was chosen over generating the table from the workflows because the table also says what each test is for and why it is Linux only, which a script cannot know, and because a row written by hand is a line that a pull request adds and that no other pull request touches. `--self-test` breaks the rules of the required checks in memory. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_checks_doc.py`.
 
 **Colours and sizes of the window.** The step is `python3 etc/ci/check_palette.py --self-test` and then `python3 etc/ci/check_palette.py` (issue #82). It reads `preck/shell/palette.toml`, the one file that the window's colours and sizes are built from (`preck/shell/build.rs` writes it out as Rust, so the code and the check read the same lines and cannot drift), with the `python3` of the runner and in a fraction of a second. It fails if, in any of the four palettes, their light and dark variants or high contrast, a text is under 4.5 to 1 against its background, or an outline or the ring under 3 to 1 (WCAG 2.2, success criteria 1.4.3 and 1.4.11); if a tab-group name, or a palette's text (the words of a tab in a group), is under 4.5 to 1 on a group's band, or the ring under 3 to 1 on it; if a control is under 24 logical pixels high or the ring under 2 wide; or if the file itself is wrong. The borders of the palettes are exempt from 3 to 1 and measured only in high contrast. [The palette](design/ux/palette.md), section 5, has the whole list. `--self-test` changes the file in memory in each of those ways and fails unless the check fails each time. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_palette.py`; it prints every pair with its ratio. To see it fail, make one colour in the file faint and run it again.
 
@@ -232,13 +232,13 @@ A pull request into `dev` that changes only documents that no build or test read
 
 A change **concerns Windows** when a changed file is `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` of the root, `build-linux.yml` or `build-windows.yml`, a `.ps1` file, or has `windows` in its path; when it is Rust that chooses code by the system (`cfg(windows)`, `cfg(unix)`, `target_os = "windows"` or `"linux"`, `target_family`, `windows_sys`, `winapi`), before or after the change; or when its crate is built differently by system (its `Cargo.toml` has a `[target.…]` section for one, or its `build.rs` chooses code by the system). It is a guess from the text: what it misses is found when the pull request is marked ready.
 
-The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts, the matrix of the job `parts`.
+The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts.
 
-**The required checks do not pass from a short run.** In a short run the last job of each build workflow is called `Linux build and test (draft)` or `Windows build and test (draft)`. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
+**The required checks do not pass from a short run.** In a short run the first and the last job of each build workflow have other names: `Linux changed files (draft)` and `Linux build and test (draft)`, and the same for Windows. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
 
 **The whole.** Marking the pull request ready runs everything on the same head (`ready_for_review`). A draft gets the whole with the label `full-checks`: adding it starts the builds again (`labeled`), and every later push runs the whole while the label is there. From a command line: `gh api repos/preck-dev/project-sisu/issues/<number>/labels -f 'labels[]=full-checks'`. GitHub cannot start a workflow for one label only, so adding any other label to a pull request starts its two build workflows again too (and cancels the runs in progress). Taking the label off starts nothing.
 
-A short run that is cancelled this way before it ended, by marking the draft ready or by a label, leaves failed or cancelled checks on the head, some under the unevaluated text of their job's `name:` (`needs.changes…`, `Windows part ${{ matrix.title }}`). None of them is a required name; the checks of the new run are the ones that count.
+A short run that is cancelled this way before it ended, by marking the draft ready or by a label, leaves failed or cancelled checks on the head, some under the unevaluated text of their job's `name:` (`needs.changes…`). None of them is a required name; the checks of the new run are the ones that count.
 
 Pushes to `dev` and `main` and pull requests into `main` run everything.
 
@@ -246,8 +246,8 @@ Pushes to `dev` and `main` and pull requests into `main` run everything.
 
 **Why (issue #477).** `Linux build and test` and `Windows build and test` used to run every step one after another in one job: on pull request #476, 39 and 40 minutes, of which the build itself was 5 and 7 (the build cache works, [below](#the-build-cache)). The rest was set-up and tests that do not depend on one another. Each workflow now has:
 
-1. **A job `parts` with a matrix**: the parts run at the same time, each on a runner of its own, each with the same set-up (checkout, tools, the build cache, the system packages or the Rust toolchain) and then the steps of its own part. Every other step is skipped there by `matrix.group` in its `if:`. A skipped step costs nothing, so the file keeps the steps in one list, in the alphabetical order of their `cargo test` commands, which `etc/ci/check_checks_doc.py` reads.
-2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which `needs: parts`, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#what-every-workflow-has-in-common)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). **The six names are therefore the same as before and the rulesets of `dev` and `main` need no change.** The parts' own checks are new names that nothing requires; the pull request still cannot be merged when one of them fails, because the job that waits for it fails too.
+1. **One job for each part**, with a fixed name, so that it can be required: the parts run at the same time, each on a runner of its own, each with the same set-up (checkout, tools, its store of compiled crates, the system packages or the Rust toolchain) and then the steps of its own part. The list of steps is written once, in the job `build` (the YAML anchor `part-steps`), and the other parts run the same list; every other step is skipped by `github.job`, the job's id, in its `if:`. A skipped step costs nothing, so the file keeps the steps in one list, in the alphabetical order of their `cargo test` commands, which `etc/ci/check_checks_doc.py` reads.
+2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which needs all the parts, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#what-every-workflow-has-in-common)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). A part that was wanted must have succeeded and every other must be skipped.
 3. **On a push to `dev` only, a job that deletes older stores** (`Linux stores, older ones deleted`, `Windows ...`; [below](#the-build-cache)).
 
 | Linux part | Runs |
@@ -256,7 +256,7 @@ Pushes to `dev` and `main` and pull requests into `main` run everything.
 | `Linux part (unit tests)` | `./mach test-scripts`; `./mach test-unit`; the `cargo test` of preck-blocker, preck-broker, preck-fonts-check, preck-headless, preck-media, preck-process, preck-shaping-check and preck-shell |
 | `Linux part (engine tests)` | The tests of the JavaScript engines with Boa (also collecting at every allocation) and with SpiderMonkey, the trial's checks, the check that no new machine code is mapped, and the tests of generated glue with each engine |
 | `Linux part (page tests)` | The `cargo test` of preck-shell's unit tests with the window; the 14 `cargo test -p preck-shell --test …` page tests that start a server on the loopback address and load pages in the engine; the tests of the search field of Settings and of the check box, which need neither |
-| `Linux part (servoshell on Boa)` | The tests of the glue of the real interfaces on Boa (issue #447); `./mach build --features boa` and the build-check page on that build (issue #443, #444); the pages of two origins and a navigation on it (`python3 tests/boa/window-proxy/run.py target/debug/servoshell`, issue #625, and `Location` on them, issue #626), a page of named access on `window` and `document` (issues #632 and #1012), a page on the prototypes of the window (issue #1011), and one on names read through them after a `delete` (issue #1040), which fail unless every line they log says PASS. The build part renders the same page with the SpiderMonkey build; both parts hand their PNGs on as one-day artefacts (`build-check-spidermonkey`, `build-check-boa`), and `Linux build and test` compares the bytes. A tab with an endless script is opened and closed through WebDriver (`python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell`, issue #855), which fails unless the script ran and the program then stopped using the processor. It has a [store of compiled crates of its own](#the-parts-own-stores-issue-592) |
+| `Linux part (servoshell on Boa)` | The tests of the glue of the real interfaces on Boa (issue #447); `./mach build --features boa` and the build-check page on that build (issue #443, #444); the pages of two origins and a navigation on it (`python3 tests/boa/window-proxy/run.py target/debug/servoshell`, issue #625, and `Location` on them, issue #626), a page of named access on `window` and `document` (issues #632 and #1012), a page on the prototypes of the window (issue #1011), and one on names read through them after a `delete` (issue #1040), which fail unless every line they log says PASS. The build part renders the same page with the SpiderMonkey build; both parts hand their PNGs on as one-day artefacts (`build-check-spidermonkey`, `build-check-boa`), and whichever of the two parts is later compares the bytes, as `Linux build and test` does again. A tab with an endless script is opened and closed through WebDriver (`python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell`, issue #855), which fails unless the script ran and the program then stopped using the processor. It has a [store of compiled crates of its own](#the-parts-own-stores-issue-592) |
 
 | Windows part | Runs |
 | --- | --- |
@@ -275,7 +275,7 @@ Every test step that ran before still runs, on the same system and in the same o
 
 **The part of the window on Windows has no `servoshell.exe`.** `.\mach build` looks for `target\debug\servoshell.exe` after any build, to copy the ANGLE and Visual C++ DLLs next to it, and stops with "No Servo binary found" if it is not there. The part that builds `preck-shell` alone has no servoshell, so it first makes an empty file of that name; nothing in the part runs it.
 
-**Not changed: when the Windows download is offered.** It is offered only when every step of the workflow passed, the unit tests and the window checks (`uia-dump` among them) included. The window checks do not run on the offered file itself: the window part builds a `preck-shell.exe` of its own, from the same commit with the same command. The offered one, built by the build part, is only run with `--check`, beside servoshell's page load and the media probe. The unit tests and the window checks are other parts now, so the work is split in two: the build part collects the programs, runs them from the collected copy and runs the media probe, as before, and hands the collected folder on as an internal artefact that lives one day (`windows-programs-staged`, which nothing points to); a job of its own, `Windows download` (`needs: parts`, `if: success()`, a push to `dev` only), then uploads it as `windows-test-build-<commit>` and says where it is. When any part fails, that job does not run and nothing is offered ([The Windows download](#the-windows-download), "When").
+**Not changed: when the Windows download is offered.** It is offered only when every step of the workflow passed, the unit tests and the window checks (`uia-dump` among them) included. The window checks do not run on the offered file itself: the window part builds a `preck-shell.exe` of its own, from the same commit with the same command. The offered one, built by the build part, is only run with `--check`, beside servoshell's page load and the media probe. The unit tests and the window checks are other parts now, so the work is split in two: the build part collects the programs, runs them from the collected copy and runs the media probe, as before, and hands the collected folder on as an internal artefact that lives one day (`windows-programs-staged`, which nothing points to); a job of its own, `Windows download` (it needs all the parts, `if: success()`, a push to `dev` only), then uploads it as `windows-test-build-<commit>` and says where it is. When any part fails, that job does not run and nothing is offered ([The Windows download](#the-windows-download), "When").
 
 **Tried before the merge: the path of a push to `dev` (issue #477).** A pull request skips the hand-on steps and the jobs `Linux build cache`, `Windows build cache` and `Windows download`, so they were run once on a branch of the pull request (`hampus/477-trial`; its commits differed from the pull request by temporary lines, removed again: the branch added to `push:` and to every test for `refs/heads/dev`, and the step `Save the build cache` replaced by an `echo`, so that the repository's 10 GB of caches and `dev`'s own were not touched). Run 50638499568 (Linux) and run 50638499611 (Windows), commit `1856a28`, 20 December 2026, all jobs green:
 
@@ -293,9 +293,62 @@ The names of the files that were only read again are 150 to 240 KB of text for a
 
 The download appears only after all the parts passed. In run 50638499611 the build part had handed the folder on at 14:52:41 UTC (`windows-programs-staged`, 552,441,312 bytes, 43 files); the last part, the unit tests, ended at 15:01:05; `Windows download` ran from 15:01:08 to 15:02:05 and made `windows-test-build-<commit>`, 170,458,731 bytes to download (552,434,738 bytes in 43 files once unpacked: the same layout as before, `preck-shell.exe`, `servoshell.exe`, five DLLs, `resources`, `licences`, `LICENSE`, `README.txt`, `SOURCE.txt`). In a second run on the same branch with a step that fails on purpose in the window part (run 50641675850, commit `7ab7bff`), the build part and the unit tests passed, the window part failed, `Windows download` was **skipped**, no `windows-test-build-<commit>` was made (only `windows-programs-staged`, which nothing points to and which GitHub deletes after a day) and `Windows build and test` failed. What this does not show: the run for a push to `dev` itself (the condition `github.ref == 'refs/heads/dev'`) and the actual saving of the cache; the first push to `dev` after the merge is the proof of those.
 
-**Adding a test step.** Write it in the place its command takes in the alphabetical order, with `if: ${{ !cancelled() && matrix.group == '<part>' }}` where `<part>` is `build`, `unit`, `engines`, `pages` or `boa` on Linux and `build`, `window` or `unit` on Windows; put it in the part whose time it adds the least to, and add its row to [Tests of each crate](#tests-of-each-crate) as before. A step that needs the build of its part (the checks after `./mach build`) keeps `steps.<id>.conclusion == 'success'` in its condition, as before. A new part is a new row of the matrix and a new name in the gate job's `needs`, which is `parts` already: the gate needs no change.
+**Adding a test step.** Write it in the place its command takes in the alphabetical order, with `if: ${{ !cancelled() && github.job == '<part>' }}` where `<part>` is `build`, `unit`, `engines`, `pages` or `boa` on Linux and `build`, `window` or `unit` on Windows; put it in the part whose time it adds the least to, and add its row to [Tests of each crate](#tests-of-each-crate) as before. A step that needs the build of its part (the checks after `./mach build`) keeps `steps.<id>.conclusion == 'success'` in its condition, as before. A new part is a row of `PARTS` in `etc/ci/builds_needed.py`, a job like the others, its id in the `needs` of the last job and of the job that deletes older stores, its name in [The required checks](#the-required-checks) (`etc/ci/check_checks_doc.py` fails until all of that is done) and, by the owner or the orchestrator, in the two rulesets.
 
 **Times.** Before and after on three runs each: [Before and after issue #477](checks/history/times.md#before-and-after-issue-477).
+
+### The required checks
+
+**Why (issue #592).** `Linux build and test` and `Windows build and test` run for some seconds after the last part, and stood at the end of the queue for a runner for 10 to 40 minutes. With the parts required by their own names, GitHub works out the result itself and no job waits for another. A commit status reported by the last part was not taken: it needs a right to write statuses in a job that runs the pull request's code.
+
+These are the names that the rulesets of `dev` and `main` are to require. `etc/ci/check_checks_doc.py`, a step of `Style`, fails if this list and the names in the workflows differ.
+
+- `Clippy`
+- `Dependencies`
+- `Sign-off`
+- `Style`
+- `Linux changed files`
+- `Linux part (build, smoke tests, window)`
+- `Linux part (engine tests)`
+- `Linux part (page tests)`
+- `Linux part (servoshell on Boa)`
+- `Linux part (unit tests)`
+- `Windows changed files`
+- `Windows part (browser window, UI Automation)`
+- `Windows part (build, smoke tests, crates)`
+- `Windows part (servoshell on Boa)`
+- `Windows part (unit tests)`
+
+**How they hold.**
+
+- A job that GitHub skips counts as passed. So a part that the run does not want (documents only) passes under its own name, and the two `changed files` jobs must be required: without them, a first job that failed would skip every part and all of them would pass.
+- A failed or cancelled job does not pass.
+- In a draft the two `changed files` jobs have the names `... (draft)`, so the required name is missing until the whole run is there, although the parts that a short run leaves out show as skipped. For a moment after a pull request is marked ready, the new `changed files` job can have passed while GitHub has not yet made the checks of the parts and the skipped ones of the short run still stand. `Clippy`, which runs again too and takes minutes, is not green in that moment.
+- Each of the two Linux parts that renders the build-check page hands on its pictures and then looks for the other's, so the later one compares them.
+
+**Changing the rulesets**, for the owner or the orchestrator, once this list has been on `dev` with the jobs of these names. The last jobs stay in the workflows until a later pull request. A pull request whose last run is older than these jobs can lack a required name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
+
+```sh
+sed -n '/^### The required checks$/,/^### Linux build and test$/p' docs/checks.md | sed -n 's/^- `\([^`]*\)`$/\1/p' |
+  jq -R '{context: ., integration_id: 15368}' | jq -s . > checks.json
+test "$(jq length checks.json)" = 15 || echo 'STOP: the list is not whole'
+for id in 29120974 29118210; do
+  gh api repos/preck-dev/project-sisu/rulesets/$id |
+    jq '{name, target, enforcement, bypass_actors, conditions, rules}' > before-$id.json
+  jq --slurpfile checks checks.json '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) = $checks[0]' before-$id.json > after-$id.json
+  diff before-$id.json after-$id.json
+done
+```
+
+Read the two differences: only the list of names may differ. Then, in the same folder (running the block above again after this would overwrite the way back):
+
+```sh
+for id in 29120974 29118210; do
+  gh api --method PUT repos/preck-dev/project-sisu/rulesets/$id --input after-$id.json
+done
+```
+
+**The way back**, to the six checks: `gh api --method PUT repos/preck-dev/project-sisu/rulesets/<id> --input before-<id>.json`, for both ids.
 
 ### Linux build and test
 
@@ -930,6 +983,7 @@ Neither uses a third-party action.
   On 23 December 2026 the closing jobs of superseded runs stood in a queue of over 100 jobs, and 8 such runs were cancelled by hand.
   A closing job has `if: ${{ !cancelled() }}`: it still runs when a job before it failed, and in a cancelled run GitHub marks it cancelled, not skipped, so it does not pass for the check.
   The step `python3 etc/ci/builds_needed.py check` of `Style` fails for a job with `always()`.
+  **Seen on `dev`** (24 December 2026, UTC): merges at 18:14:05, 18:17:24 and 18:19:25 and one more at 18:23:06. In each of `Clippy`, Linux and Windows the run of 18:11:15 went on, the runs of the first three merges were cancelled while they waited, and the newest one waited (Linux runs 51641237155 and 51643098650).
   A push to `main` is never cancelled and never replaced, and neither is a push to `dev` of `Sign-off`, `Style` or `Dependencies`: the group of such a run is its own number (`style-<run id>`).
   **For pushes to `dev`, `Clippy`, `Linux build and test` and `Windows build and test` have one group each** (`clippy-dev`, and so on;
   issue #592): the run in progress finishes (`cancel-in-progress` is off for pushes), one newer run waits, and when a still newer push arrives GitHub cancels the one that was waiting.
