@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame that watches its elements</title>
+<!-- The two frames of intersection-cross-site.html: `#middle` is of another site than the page,
+     and `#inner`, inside it, of the page's own site. (Not named .html, so that the smoke test
+     does not take it for a page of its own.) -->
+<style>
+  body { margin: 0; overflow: hidden; }
+  * { position: absolute; }
+  head, head *, html, body { position: static; }
+  #whole { left: 0; top: 0; width: 300px; height: 400px; margin: 0; }
+  #text { left: 0; top: 0; width: 100px; height: 20px; margin: 0; }
+  img { left: 0; top: 30px; }
+  iframe { left: 0; top: 100px; width: 200px; height: 100px; border: 0; }
+</style>
+<p id="whole"></p>
+<p id="text">text</p>
+<img id="picture" loading="lazy" width="10" height="10" alt="">
+<script>
+  const place = location.hash.slice(1);
+  function say(name, text) {
+    top.postMessage({ name: place + " " + name, text }, "*");
+  }
+  function watch(name, id, options) {
+    const thresholds = [];
+    for (let i = 0; i <= 8; i++) {
+      thresholds.push(i / 8);
+    }
+    new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const rect = entry.intersectionRect;
+      say(name, "intersecting " + entry.isIntersecting +
+        ", rootBounds " + (entry.rootBounds ? "given" : "null") +
+        ", " + Math.round(rect.width) + "x" + Math.round(rect.height) +
+        " at " + Math.round(rect.x) + "," + Math.round(rect.y));
+    }, { threshold: thresholds, ...options }).observe(document.getElementById(id));
+  }
+  const picture = document.getElementById("picture");
+  picture.onload = () => say("picture", "loaded");
+  picture.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>";
+  if (place === "middle") {
+    watch("whole", "whole", {});
+    // A frame of another origin gets no margin, or it could find out where it is in the page.
+    watch("margin", "whole", { rootMargin: "10000px" });
+    const frame = document.createElement("iframe");
+    frame.src = "http://127.0.0.1:" + location.port + "/intersection-cross-site-frame.htm#inner";
+    document.body.append(frame);
+  } else {
+    watch("text", "text", {});
+  }
+</script>

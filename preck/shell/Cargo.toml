@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.2.0"
+version = "0.3.1"
 authors = ["Preck.Dev"]
 repository = "https://github.com/Preckster/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -155,6 +155,12 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+# The page test of what script animations cost (issue #663): a page where nothing moves asks for
+# no rendering updates, and removed elements are let go.
+[[test]]
+name = "animating_page"
+required-features = ["window"]
 
 # The page test of the content blocker (issue #248): a page with a tracker, an icon and a redirect,
 # loaded in the engine, from a server of its own on the loopback address.

@@ -5,10 +5,11 @@
 // https://drafts.csswg.org/web-animations-1/#the-animatable-interface-mixin
 
 interface mixin Animatable {
-    [Pref="dom_web_animations_enabled"]
+    [Pref="dom_web_animations_enabled", Throws]
     Animation           animate(object? keyframes ,
                                 optional (unrestricted double or KeyframeAnimationOptions) options = {});
-    // sequence<Animation> getAnimations(optional GetAnimationsOptions options = {});
+    [Pref="dom_web_animations_enabled"]
+    sequence<Animation> getAnimations(optional GetAnimationsOptions options = {});
 };
 
 dictionary KeyframeAnimationOptions : KeyframeEffectOptions {
@@ -19,4 +20,10 @@ dictionary KeyframeAnimationOptions : KeyframeEffectOptions {
 dictionary GetAnimationsOptions {
     boolean subtree = false;
     CSSOMString? pseudoElement = null;
+};
+
+// https://drafts.csswg.org/web-animations-1/#extensions-to-the-documentorshadowroot-interface-mixin
+partial interface mixin DocumentOrShadowRoot {
+    [Pref="dom_web_animations_enabled"]
+    sequence<Animation> getAnimations();
 };
