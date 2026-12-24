@@ -12,7 +12,7 @@
 - **Builds on:** [starting processes behind one crate](process-launch.md) (#90); [the transport on Windows](../decisions/0004-windows-transport.md) (#91, #243); [the process split](process-split.md) (#54), sections 4 and 6 (step 12); [the test lockdown on Linux](process-lockdown-linux.md) (#92); [the plan for the Boa swap](boa-swap.md), section 4.8, for the ban on new machine code
 - **Feeds:** the work list of [section 7](#7-the-work-list) and the audit of [section 8](#8-the-audit)
 
-**Nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists the work to turn them on for the engine. Since issue #945 `servoshell --sandbox` on Windows is the shape that this note proposes, unless an environment variable names other pieces; [5.15](#515-the-switch-945) says what it holds and what it does not. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
+**Nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists the work to turn them on for the engine. Since issue #945 `servoshell --sandbox` on Windows is the shape that this note proposes; [5.15](#515-the-switch-945) says what it holds and what it does not. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
 
 ## In brief
 
@@ -935,7 +935,7 @@ One more, on Windows Server 2022 (run 51554188035): where the launcher keeps a c
 
 ### 5.14 Text and fonts since #943
 
-Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. This changes none of the pieces of `--sandbox`; the first shape of [5.3](#53-the-two-shapes) is still named by the environment variable.
+Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. This changes none of the pieces of `--sandbox`; the first shape of [5.3](#53-the-two-shapes) was still named by the environment variable, until issue #945.
 
 #### What changed
 
@@ -960,7 +960,7 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. T
 
 ### 5.15 The switch (#945)
 
-Items 8 and 12 of the [work list](#7-the-work-list). Without the environment variable, `--sandbox` on Windows is now the shape of [section 6](#6-the-design): `lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop`, and `no-new-code` as well when the engine makes no machine code at run time (the feature `engine-makes-machine-code` of `preck-process`, which Servo's `js_jit` turns on). This replaces what 5.10, 5.13 and 5.14 say `--sandbox` is.
+Items 8 and 12 of the [work list](#7-the-work-list). `--sandbox` on Windows is now the shape of [section 6](#6-the-design): `lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop`, and `no-new-code` as well when the engine makes no machine code at run time (the feature `engine-makes-machine-code` of `preck-process`, which Servo's `js_jit` turns on). This replaces what 5.10, 5.13 and 5.14 say `--sandbox` is.
 
 #### A program without the window system
 
