@@ -71,7 +71,10 @@ mod tests {
     #[test]
     fn a_load_of_the_parents_event_loop_is_sent_to_it() {
         for source in [DocumentActivity::Inactive, DocumentActivity::FullyActive] {
-            assert_eq!(route_frame_load(true, source, false), FrameLoad::SendToParent);
+            assert_eq!(
+                route_frame_load(true, source, false),
+                FrameLoad::SendToParent
+            );
         }
     }
 }
