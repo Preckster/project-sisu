@@ -3592,13 +3592,19 @@ impl Document {
         let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
         let phases = phases.union(reflow_phases);
 
+        (phases, statistics)
+    }
+
+    /// Tells painting the epoch of the last [`Self::update_the_rendering`]. A caller that asks
+    /// for a frame does that first: painting takes a screenshot once it has the epoch and no
+    /// frame is on its way, so an epoch that arrived before its `GenerateFrame` gave a picture of
+    /// the frame before (issue #1169).
+    pub(crate) fn send_rendering_epoch(&self) {
         self.window().paint_api().update_epoch(
             self.webview_id(),
-            pipeline_id,
-            current_rendering_epoch,
+            self.window().pipeline_id(),
+            self.current_rendering_epoch(),
         );
-
-        (phases, statistics)
     }
 
     pub(crate) fn handle_no_longer_waiting_on_asynchronous_image_updates(&self) {
