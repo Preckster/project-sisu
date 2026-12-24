@@ -884,7 +884,13 @@ fn check_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> 
         name: "broker: a video of another site seeks".to_owned(),
         problems: Vec::new(),
     };
-    play_and_seek(server, options, &mut result, "/cross-site-video.html", 3_000);
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html",
+        3_000,
+    );
     // Without a request for a part from the middle the check has tried nothing.
     if !asked_for_a_part_from_the_middle(server, 3_000, crate::server::CROSS_SITE_VIDEO_PATH) {
         result
