@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 # Copyright (c) Preck.Dev
 #
 # This Source Code Form is subject to the terms of the Mozilla Public
@@ -25,6 +26,7 @@ import tempfile
 import time
 import urllib.request
 from ctypes import wintypes
+from typing import Any
 
 LATIN = """<p>The quick brown fox jumps over the lazy dog. 0123456789</p>
 <p><b>Bold</b>, <i>italic</i>, <b><i>both</i></b>.</p>
@@ -65,7 +67,7 @@ class Counters(ctypes.Structure):
     ]
 
 
-def memory(process):
+def memory(process: subprocess.Popen) -> dict[str, float]:
     """The counters of a `subprocess.Popen` process, in MB."""
     counters = Counters()
     counters.cb = ctypes.sizeof(counters)
@@ -73,10 +75,7 @@ def memory(process):
     get.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
     if not get(int(process._handle), ctypes.byref(counters), counters.cb):
         raise ctypes.WinError()
-    query = (
-        "(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "
-        f"'IDProcess={process.pid}').WorkingSetPrivate"
-    )
+    query = f"(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'IDProcess={process.pid}').WorkingSetPrivate"
     private_set = subprocess.check_output(["powershell", "-NoProfile", "-Command", query])
     return {
         "private_bytes": counters.PrivateUsage / 2**20,
@@ -85,13 +84,13 @@ def memory(process):
     }
 
 
-def free_port():
+def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
-def call(port, method, path, body=None):
+def call(port: int, method: str, path: str, body: dict | None = None) -> Any:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=None if body is None else json.dumps(body).encode(),
@@ -102,7 +101,7 @@ def call(port, method, path, body=None):
         return json.load(response)["value"]
 
 
-def run(servoshell, url, tabs, work, screenshot=None):
+def run(servoshell: str, url: str, tabs: int, work: str, screenshot: str | None = None) -> dict[str, float]:
     port = free_port()
     config = tempfile.mkdtemp(dir=work)
     log = open(os.path.join(config, "log.txt"), "w")
@@ -141,7 +140,7 @@ def run(servoshell, url, tabs, work, screenshot=None):
         log.close()
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--servoshell", required=True)
     parser.add_argument("--out", required=True)
