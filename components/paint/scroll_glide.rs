@@ -28,8 +28,7 @@ const LONGEST: Duration = Duration::from_millis(400);
 /// The shortest time for the way of a held key, whose repeats may arrive bunched together.
 const SHORTEST_HELD: Duration = Duration::from_millis(40);
 
-/// A repeat that comes later than this after the last is the first of a held key: the pause
-/// before it says nothing about how fast the key repeats.
+/// Two repeats that are further apart than this do not say how fast the key repeats.
 const SLOWEST_REPEAT: Duration = Duration::from_millis(450);
 
 /// How much of the way's time has passed when it begins, so that the first picture, which is
@@ -157,6 +156,12 @@ impl Movement {
                     Easing::Out => 1.0 - left * left * left,
                     Easing::Even => 1.0 - left,
                 };
+                // A way without a finite length would never be done: it is gone in one move.
+                if !distance.x.is_finite() || !distance.y.is_finite() {
+                    *distance = LayoutVector2D::zero();
+                    *done = LayoutVector2D::zero();
+                    return Some(Move::To(*destination));
+                }
                 let mut position = *distance * part;
                 if (*distance - position).length() < NEAR_ENOUGH {
                     position = *distance;
@@ -195,9 +200,9 @@ struct MovingNode {
 #[derive(Default)]
 pub(crate) struct ScrollGlides {
     moving: Vec<MovingNode>,
-    /// The node of the last step of a key, and when it was, to tell how fast a held key
-    /// repeats.
-    last_key: Option<(PipelineId, ExternalScrollId, Instant)>,
+    /// The node of the last step of a key, whether it was a repeat, and when it was, to tell
+    /// how fast a held key repeats.
+    last_key: Option<(PipelineId, ExternalScrollId, bool, Instant)>,
 }
 
 impl ScrollGlides {
@@ -267,15 +272,16 @@ impl ScrollGlides {
         repeat: bool,
         now: Instant,
     ) {
-        let last = self.last_key.replace((pipeline_id, node, now));
+        let last = self.last_key.replace((pipeline_id, node, repeat, now));
         if !repeat {
             return self.go_to(pipeline_id, node, offset, destination, now);
         }
+        // The pause between the press and the first repeat is a setting of its own.
         let since = last
-            .filter(|&(last_pipeline, last_node, _)| {
-                last_pipeline == pipeline_id && last_node == node
+            .filter(|&(last_pipeline, last_node, last_repeat, _)| {
+                last_repeat && last_pipeline == pipeline_id && last_node == node
             })
-            .map(|(_, _, then)| now.saturating_duration_since(then));
+            .map(|(.., then)| now.saturating_duration_since(then));
         let duration = match since {
             Some(since) if since < SLOWEST_REPEAT => (since * 5 / 4).max(SHORTEST_HELD),
             _ => SHORTEST_HELD,
@@ -306,7 +312,10 @@ impl ScrollGlides {
         destination: LayoutVector2D,
         now: Instant,
     ) {
-        let farther = Duration::from_secs_f32((destination - offset).length() / 10_000.0);
+        // A content process chooses the size of its page, so the length can be infinite,
+        // which `from_secs_f32` does not take. `min` also turns NaN into the limit.
+        let seconds = ((destination - offset).length() / 10_000.0).min(LONGEST.as_secs_f32());
+        let farther = Duration::from_secs_f32(seconds);
         let movement = Movement::distance(
             offset,
             destination,
@@ -594,6 +603,59 @@ mod tests {
             advance(&mut by_wheel, now, &mut wheel);
             assert_eq!(key, wheel);
         }
+    }
+
+    /// A system can be set to repeat a key after 250 ms. That pause is not the repeat rate,
+    /// and neither is a very long one between two repeats.
+    #[test]
+    fn only_the_time_between_repeats_is_the_repeat_rate() {
+        let start = Instant::now();
+        let after = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut glides = ScrollGlides::default();
+        let mut places = [down(0.0)];
+        glides.go_by_key(pipeline(), node(0), places[0], down(76.0), false, start);
+        advance(&mut glides, after(200), &mut places);
+        for (repeat_at, to) in [(250, 152.0), (2250, 228.0)] {
+            glides.go_by_key(
+                pipeline(),
+                node(0),
+                places[0],
+                down(to),
+                true,
+                after(repeat_at),
+            );
+            advance(&mut glides, after(repeat_at + 45), &mut places);
+            assert_eq!(places[0], down(to));
+            assert!(glides.is_empty());
+        }
+    }
+
+    /// The numbers of a smooth scroll come from a content process.
+    #[test]
+    fn a_way_of_any_length_ends_and_does_not_panic() {
+        let start = Instant::now();
+        let later = start + LONGEST;
+        let mut glides = ScrollGlides::default();
+
+        // The length of this way overflows.
+        let mut places = [down(0.0)];
+        glides.go_for_script(pipeline(), node(0), places[0], down(1e30), start);
+        advance(&mut glides, later, &mut places);
+        assert_eq!(places[0], down(1e30));
+        assert!(glides.is_empty());
+
+        // This distance is not finite, so the node is there at once.
+        let mut places = [down(-f32::MAX)];
+        glides.go_for_script(pipeline(), node(0), places[0], down(f32::MAX), start);
+        advance(&mut glides, start, &mut places);
+        assert_eq!(places[0], down(f32::MAX));
+        assert!(glides.is_empty());
+
+        let mut places = [down(f32::NAN)];
+        glides.go_for_script(pipeline(), node(0), places[0], down(76.0), start);
+        advance(&mut glides, start, &mut places);
+        assert_eq!(places[0], down(76.0));
+        assert!(glides.is_empty());
     }
 
     #[test]

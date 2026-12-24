@@ -1151,6 +1151,10 @@ impl WebViewRenderer {
         node: ExternalScrollId,
         offset: LayoutVector2D,
     ) -> Vec<ScrollResult> {
+        // As in `scroll_node_by_key`.
+        if !offset.x.is_finite() || !offset.y.is_finite() {
+            return vec![];
+        }
         self.scroll_glides.cancel(pipeline_id, node);
         let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
             return vec![];

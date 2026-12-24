@@ -2824,14 +2824,7 @@ impl Window {
         //
         // A smooth scroll is made where the page is drawn, which reports the offsets and so
         // fires the scroll events. With less motion every scroll is instant.
-        let smooth = pref!(layout_scroll_glide_enabled) &&
-            !pref!(layout_prefers_reduced_motion) &&
-            match behavior {
-                ScrollBehavior::Smooth => true,
-                ScrollBehavior::Instant => false,
-                ScrollBehavior::Auto => self.asks_for_smooth_scrolling(cx, element),
-            };
-        if smooth {
+        if self.scrolls_smoothly(cx, behavior, element) {
             self.prepare_to_glide(cx, scroll_id);
             self.paint_api().smooth_scroll_node(
                 self.webview_id(),
@@ -2895,6 +2888,50 @@ impl Window {
         self.gliding.borrow_mut().insert(scroll_id);
     }
 
+    /// Whether a scroll of the box of `element`, or of the viewport, with this behavior
+    /// glides.
+    fn scrolls_smoothly(
+        &self,
+        cx: &mut JSContext,
+        behavior: ScrollBehavior,
+        element: Option<&Element>,
+    ) -> bool {
+        pref!(layout_scroll_glide_enabled) &&
+            !pref!(layout_prefers_reduced_motion) &&
+            match behavior {
+                ScrollBehavior::Smooth => true,
+                ScrollBehavior::Instant => false,
+                ScrollBehavior::Auto => self.asks_for_smooth_scrolling(cx, element),
+            }
+    }
+
+    /// Whether the box of `element`, or the viewport, was sent gliding and may still be on
+    /// its way.
+    pub(crate) fn is_gliding(&self, element: Option<&Element>) -> bool {
+        let scroll_id = self.scroll_id_of_box(element);
+        self.gliding.borrow().contains(&scroll_id)
+    }
+
+    /// The way that a box has yet to go after it was just asked to scroll to `position`:
+    /// none, unless it glides there.
+    pub(crate) fn way_left(
+        &self,
+        cx: &mut JSContext,
+        element: Option<&Element>,
+        position: Vector2D<f32, LayoutPixel>,
+        behavior: ScrollBehavior,
+    ) -> Vector2D<f32, LayoutPixel> {
+        if !self.scrolls_smoothly(cx, behavior, element) {
+            return Vector2D::zero();
+        }
+        let scroll_id = self.scroll_id_of_box(element);
+        let offset = self.scroll_offset_query_with_external_scroll_id(cx, scroll_id);
+        self.layout
+            .borrow()
+            .reachable_scroll_offset(scroll_id, position)
+            .map_or_else(Vector2D::zero, |destination| destination - offset)
+    }
+
     /// Whether the computed `scroll-behavior` of the element, or of the root element for the
     /// viewport, is `smooth`.
     fn asks_for_smooth_scrolling(&self, cx: &mut JSContext, element: Option<&Element>) -> bool {
@@ -2915,10 +2952,7 @@ impl Window {
         delta: Vector2D<f32, LayoutPixel>,
         repeat: bool,
     ) {
-        let scroll_id = match element {
-            Some(element) => self.scroll_id_of(element),
-            None => self.pipeline_id().root_scroll_id(),
-        };
+        let scroll_id = self.scroll_id_of_box(element);
         self.prepare_to_glide(cx, scroll_id);
         self.paint_api().scroll_node_by_key(
             self.webview_id(),
@@ -2934,6 +2968,14 @@ impl Window {
         self.gliding
             .borrow_mut()
             .insert(self.pipeline_id().root_scroll_id());
+    }
+
+    /// The scroll node of the box of `element`, or of the viewport.
+    fn scroll_id_of_box(&self, element: Option<&Element>) -> ExternalScrollId {
+        match element {
+            Some(element) => self.scroll_id_of(element),
+            None => self.pipeline_id().root_scroll_id(),
+        }
     }
 
     fn scroll_id_of(&self, element: &Element) -> ExternalScrollId {

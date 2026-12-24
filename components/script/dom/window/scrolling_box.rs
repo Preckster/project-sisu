@@ -168,6 +168,35 @@ impl ScrollingBox {
         }
     }
 
+    /// Whether this box may have an ongoing smooth scroll.
+    pub(crate) fn is_gliding(&self) -> bool {
+        match &self.target {
+            ScrollingBoxSource::Element(element) => {
+                element.owner_window().is_gliding(Some(element))
+            },
+            ScrollingBoxSource::Viewport(document) => document.window().is_gliding(None),
+        }
+    }
+
+    /// The way this box has yet to go after [`Self::scroll_to`] with the same arguments.
+    pub(crate) fn way_left(
+        &self,
+        cx: &mut JSContext,
+        position: LayoutVector2D,
+        behavior: ScrollBehavior,
+    ) -> LayoutVector2D {
+        match &self.target {
+            ScrollingBoxSource::Element(element) => {
+                element
+                    .owner_window()
+                    .way_left(cx, Some(element), position, behavior)
+            },
+            ScrollingBoxSource::Viewport(document) => {
+                document.window().way_left(cx, None, position, behavior)
+            },
+        }
+    }
+
     pub(crate) fn scroll_to(
         &self,
         cx: &mut JSContext,

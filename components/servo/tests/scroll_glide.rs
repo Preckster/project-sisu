@@ -372,6 +372,35 @@ fn an_instant_scroll_stops_a_smooth_one() {
     page.assert_at("scrollY", 0.);
 }
 
+/// An item far down an inner box, which is itself far down the page: the box and the page
+/// each go their own part of the way.
+#[test]
+fn a_smooth_scroll_into_view_takes_every_box_to_its_place() {
+    let page = Page::open();
+    page.run(&format!(
+        "const inner = {INNER_BOX}; inner.style.top = '1000px';
+         inner.innerHTML = '<div style=\"height: 500px\"></div>' +
+             '<div id=\"item\" style=\"height: 20px\"></div><div style=\"height: 500px\"></div>';
+         item.scrollIntoView({{ behavior: 'smooth', block: 'start' }}); 0"
+    ));
+    page.assert_at(&format!("{INNER_BOX}.scrollTop"), 500.);
+    page.assert_at("scrollY", 1000.);
+}
+
+/// The inner box is still where it was, but on its way: asking for what it shows now keeps
+/// it there.
+#[test]
+fn scroll_into_view_stops_a_smooth_scroll_of_the_box() {
+    let page = Page::open();
+    let top = format!("{INNER_BOX}.scrollTop");
+    page.run(&format!(
+        "const inner = {INNER_BOX}; inner.scrollTo({{ top: 50, behavior: 'smooth' }});
+         inner.firstElementChild.scrollIntoView({{ behavior: 'instant', block: 'start' }}); 0"
+    ));
+    page.rest();
+    page.assert_at(&top, 0.);
+}
+
 #[test]
 fn without_a_glide_a_smooth_scroll_is_there_at_once() {
     let page = Page::open_with(|preferences| preferences.layout_scroll_glide_enabled = false);

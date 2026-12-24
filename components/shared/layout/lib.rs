@@ -388,6 +388,14 @@ pub trait Layout {
     /// not exist in the tree.
     fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D>;
 
+    /// The offset that the scroll node would have after a script asked it to go to `to`, or
+    /// `None` if it does not exist in the tree. Nothing is moved.
+    fn reachable_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Option<LayoutVector2D>;
+
     /// Returns true if this layout needs to produce a new display list for rendering updates.
     fn needs_new_display_list(&self) -> bool;
 
