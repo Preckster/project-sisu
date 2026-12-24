@@ -54,10 +54,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+#[cfg(all(debug_assertions, target_env = "gnu"))]
+use std::fs::File;
 use std::io;
+#[cfg(all(debug_assertions, target_env = "gnu"))]
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+#[cfg(all(debug_assertions, target_env = "gnu"))]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use libc::{c_int, c_long, c_void};
@@ -68,6 +74,8 @@ use seccompiler::{
 
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
+#[cfg(all(debug_assertions, target_env = "gnu"))]
+use crate::lockdown_log::{self, LogCalls};
 use crate::media_lockdown::{self, MediaLockdown, PathRule};
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
@@ -236,6 +244,10 @@ pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
 pub struct LinuxLockdown {
     forbid_new_machine_code: bool,
     path_rule: PathRule,
+    #[cfg(all(debug_assertions, target_env = "gnu"))]
+    log_calls: Option<LogCalls>,
+    #[cfg(all(debug_assertions, target_env = "gnu"))]
+    log_file: Option<Arc<File>>,
 }
 
 impl LinuxLockdown {
@@ -245,7 +257,26 @@ impl LinuxLockdown {
         LinuxLockdown {
             forbid_new_machine_code: true,
             path_rule: PathRule::default(),
+            #[cfg(all(debug_assertions, target_env = "gnu"))]
+            log_calls: None,
+            #[cfg(all(debug_assertions, target_env = "gnu"))]
+            log_file: None,
         }
+    }
+
+    /// Write down the calls of the child, instead of what `PRECK_LOCKDOWN_LOG` says
+    /// ([`crate::lockdown_log`]; builds with debug assertions only).
+    #[cfg(all(debug_assertions, target_env = "gnu"))]
+    pub fn log_calls(mut self, calls: LogCalls) -> LinuxLockdown {
+        self.log_calls = Some(calls);
+        self
+    }
+
+    /// Where those lines go. Default: the standard error of the launcher.
+    #[cfg(all(debug_assertions, target_env = "gnu"))]
+    pub fn log_calls_to(mut self, file: File) -> LinuxLockdown {
+        self.log_file = Some(Arc::new(file));
+        self
     }
 
     /// Which kernel rule holds the paths. Default: a mount namespace, else Landlock.
@@ -274,7 +305,20 @@ impl Lockdown for LinuxLockdown {
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         match kind {
             ChildKind::Media => MediaLockdown::new().prepare(kind, command),
-            _ => Ok(()),
+            _ => {
+                #[cfg(all(debug_assertions, target_env = "gnu"))]
+                if let Some(calls) = match self.log_calls {
+                    Some(calls) => Some(calls),
+                    None => LogCalls::from_environment()?,
+                } {
+                    let output = match &self.log_file {
+                        Some(file) => file.try_clone()?.into(),
+                        None => io::stderr().as_fd().try_clone_to_owned()?,
+                    };
+                    lockdown_log::prepare(kind, calls, command, output)?;
+                }
+                Ok(())
+            },
         }
     }
 
@@ -318,6 +362,11 @@ impl Lockdown for LinuxLockdown {
             apply_filter_all_threads(&program).map_err(|error| {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
+        }
+        // Last, so that the lockdown's own filters are on before the first call is asked about.
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        if let Some(channel) = lockdown_log::Channel::from_environment()? {
+            channel.start()?;
         }
         // One `write`, so that a line of another process cannot come in between its pieces:
         // `preck-headless smoke --sandbox` reads the process number from the start of this line

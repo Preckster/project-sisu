@@ -97,6 +97,9 @@ pub struct NewPipelineInfo {
     pub viewport_details: ViewportDetails,
     /// The ID of the `UserContentManager` associated with this new pipeline's `WebView`.
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether the `WebView` is hidden now: the document starts with its visibility state
+    /// "hidden".
+    pub webview_hidden: bool,
     /// A snapshot of the navigation parameters of the target of this navigation.
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
@@ -161,6 +164,8 @@ pub enum UpdatePipelineIdReason {
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum ScriptThreadMessage {
+    /// Whether no proxy is set, said again when that changes (XP12).
+    SetConnectionIsDirect(bool),
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.
@@ -214,6 +219,9 @@ pub enum ScriptThreadMessage {
     SetDocumentActivity(PipelineId, DocumentActivity),
     /// Set whether to use less resources by running timers at a heavily limited rate.
     SetThrottled(PipelineId, bool),
+    /// Says whether the `WebView` of this pipeline is hidden, which is what the page's
+    /// visibility state follows.
+    SetWebViewHidden(PipelineId, bool),
     /// Notifies script thread that a url should be loaded in this iframe.
     /// PipelineId is for the parent, BrowsingContextId is for the nested browsing context
     NavigateIframe(

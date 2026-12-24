@@ -13,8 +13,8 @@
 //! tab showed last.
 //!
 //! These are addresses of visited pages. They are kept in memory only, at most [`KEPT`] of them
-//! and for [`KEPT_FOR`], or until the history is cleared; those of private windows go with the last
-//! private window.
+//! and for [`KEPT_FOR`], or until the history is cleared or their page or site is deleted from it;
+//! those of private windows go with the last private window.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -82,6 +82,21 @@ impl<Tab: PartialEq> ClosedTabs<Tab> {
     /// The history was cleared (rule CL2): no address stays, whatever its time.
     pub fn clear(&mut self) {
         self.closed.clear();
+    }
+
+    /// A page or a site was deleted from the history (rule CL2): the addresses that are `gone`
+    /// are forgotten.
+    pub fn forget(&mut self, gone: impl Fn(&str) -> bool) {
+        self.closed.retain(|closed| !gone(&closed.page));
+    }
+
+    /// The addresses that are remembered, the oldest first. Only the window's tests ask.
+    #[cfg(all(test, feature = "window"))]
+    pub(crate) fn pages(&self) -> Vec<&str> {
+        self.closed
+            .iter()
+            .map(|closed| closed.page.as_str())
+            .collect()
     }
 
     fn expire(&mut self, now: Instant) {
