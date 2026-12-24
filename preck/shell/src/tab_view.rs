@@ -112,6 +112,9 @@ fn ring<'a, M: 'a>(
         .style(paint.ring(focused))
 }
 
+/// How the button that closes a tab is drawn: not the same on the shown tab as on the others.
+type CrossStyle = Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>;
+
 /// The icon at the left of a tab: the site's own, or the page's.
 fn mark<'a, M: 'a>(mark: &Mark, scale: f32) -> Element<'a, M> {
     match &mark.site {
@@ -193,7 +196,7 @@ fn tab<'a, M: Clone + 'a>(
     }
     if closes {
         let cross = Picture::new(Icon::CloseTab, look::ICON_CLOSE, tabs.scale);
-        let style: Box<dyn Fn(&iced::Theme, button::Status) -> button::Style> = if shown {
+        let style: CrossStyle = if shown {
             Box::new(paint.tool_button(look::SMALL_RADIUS))
         } else {
             Box::new(paint.band_button(Role::Background))

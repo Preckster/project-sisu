@@ -199,6 +199,8 @@ impl Launcher {
                 format!("the pipes for its output could not be made ({error})"),
             )
         })?;
+        // Also before `prepare`, which may hand the child a descriptor (issue #935).
+        lifetime::close_other_descriptors(&mut command);
         if let Some(lockdown) = lockdown {
             lockdown.prepare(kind, &mut command).map_err(|error| {
                 StartError::new(

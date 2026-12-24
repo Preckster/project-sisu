@@ -238,7 +238,10 @@ impl Shell {
             .arg(dir_of("config"))
             // As in the browser window: sites stay empty without it (issue #656).
             .arg("--pref")
-            .arg("dom_intersection_observer_enabled");
+            .arg("dom_intersection_observer_enabled")
+            // Sites do not show dialogues and menus without it (issue #663).
+            .arg("--pref")
+            .arg("dom_web_animations_enabled");
         for preference in &options.preferences {
             command.arg("--pref").arg(preference);
         }
@@ -377,13 +380,13 @@ impl Shell {
     fn wait_until_ready(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Err(Error::new(format!(
-                        "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
-                        self.log_tail()
-                    )));
-                }
+            if let Some(child) = self.child.as_mut() &&
+                let Ok(Some(status)) = child.try_wait()
+            {
+                return Err(Error::new(format!(
+                    "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
+                    self.log_tail()
+                )));
             }
             if TcpStream::connect(self.address()).is_ok() {
                 // The port is open. Ask for the status to be sure the server answers.
@@ -481,7 +484,12 @@ impl Shell {
         // frame to a line, ending in the address in brackets.
         let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
         for line in text.lines().filter(|line| {
-            of_a_lockdown(line) || line.contains("panicked at") || (stacks && line.contains(" [0x"))
+            of_a_lockdown(line) ||
+                // Developer builds, with PRECK_LOCKDOWN_LOG set (issue #935). The first process
+                // writes these itself, so they have no mark of a child.
+                line.starts_with("preck-lockdown-log:") ||
+                line.contains("panicked at") ||
+                (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
             if of_a_lockdown(line) &&

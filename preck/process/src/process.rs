@@ -94,6 +94,34 @@ impl ChildProcess {
         }
     }
 
+    /// Whether the child has ended, **without collecting it**: its number stays its own until
+    /// [`wait`](Self::wait) or [`kill`](Self::kill), and on Windows until this is dropped.
+    pub fn has_ended(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: a `siginfo_t` of zeros is a valid value.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: `waitid` writes only into `info`, which lives through the call.
+            let returned = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            // An error: there is no child of this number to wait for. Otherwise the number in
+            // `info` stays zero while the child runs.
+            // SAFETY: `waitid` filled `info` in, or it is still all zeros.
+            returned != 0 || unsafe { info.si_pid() } != 0
+        }
+        // On Windows the handle keeps the number, whether or not the end has been read.
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.exit_status().is_some()
+        }
+    }
+
     /// End a child that was started and did not come up, and collect it.
     pub fn kill(&mut self) {
         // An error here means that the child has ended already.

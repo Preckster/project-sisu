@@ -35,6 +35,7 @@ impl App {
             .palette
             .unwrap_or_else(|| settings_window::palette(&self.loaded.profile, &self.context));
         self.paint = Paint::new(look::Colours::new(scheme, self.variant(), &self.system));
+        self.show_rings();
     }
 
     pub(super) fn view(&self) -> Element<'_, Message> {
@@ -194,7 +195,7 @@ impl App {
         let field = container(field)
             .width(Fill)
             .padding(look::RING_WIDTH)
-            .style(paint.ring(focus == Focus::Address));
+            .style(paint.field_ring(focus == Focus::Address));
 
         let toolbar = row![
             history(Command::Back, Icon::Back, look::ICON_HISTORY),
@@ -342,6 +343,11 @@ impl App {
                 Message::HistoryAct,
                 focus == Focus::Page,
                 rows,
+                history_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::HistoryMenuClose,
+                },
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {
@@ -403,15 +409,29 @@ impl App {
                 .align_top(Fill),
             );
         }
-        if let Some((rows, highlighted)) = &self.suggestions {
-            // The suggestions hang under the address field and do not stop the page (rules G3
-            // and BK11); a click on a row opens it.
+        if let Some(panel) = &self.suggestions {
+            // The panel hangs under the address field and does not stop the page (rules G3 and
+            // BK11); a click on a line does what Enter would do with it.
+            let icons: Vec<_> = panel
+                .rows
+                .iter()
+                .map(|row| {
+                    let place = self.tabs.place_of(row.tab?)?;
+                    self.tabs.get(place)?.site_icon().cloned()
+                })
+                .collect();
             page = page.push(
-                container(bookmarks_view::suggestions(
+                container(suggest_view::panel(
                     paint,
-                    *highlighted,
-                    rows,
+                    panel,
+                    &icons,
+                    suggest_view::Place {
+                        window_width: self.window_width,
+                        scale,
+                    },
                     Message::SuggestionPressed,
+                    Message::Command(Command::GoToAddress),
+                    Message::SuggestionsHeld,
                 ))
                 .align_top(Fill),
             );
@@ -673,9 +693,20 @@ fn with_hint(
     .into()
 }
 
-/// Draws a ring round a control if it has the keyboard. The space for the ring is always there
-/// (and is empty when the control does not have the keyboard), so that nothing moves when the
-/// keyboard does.
+/// The ring of a text field, drawn whenever it has the keyboard.
+pub(super) fn field_ring<'a>(
+    paint: Paint,
+    control: impl Into<Element<'a, Message>>,
+    focused: bool,
+) -> iced::widget::Container<'a, Message> {
+    container(control)
+        .padding(look::RING_WIDTH + look::RING_GAP)
+        .style(paint.field_ring(focused))
+}
+
+/// Draws a ring round a control if the keyboard brought the keyboard's place there. The space
+/// for the ring is always there (and is empty when the control does not have the keyboard), so
+/// that nothing moves when the keyboard does.
 pub(super) fn ring<'a>(
     paint: Paint,
     control: impl Into<Element<'a, Message>>,
@@ -684,4 +715,29 @@ pub(super) fn ring<'a>(
     container(control)
         .padding(look::RING_WIDTH + look::RING_GAP)
         .style(paint.ring(focused))
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::Space;
+
+    use super::*;
+    use crate::look::{Colours, Scheme, System, Variant};
+    use crate::paint::LIT;
+
+    /// The ring round the page, a button of the toolbar and every other control of the window
+    /// that is no text field (issue #730). The address field keeps its own.
+    #[test]
+    fn the_ring_of_a_control_is_for_the_keyboard_and_that_of_a_field_is_not() {
+        let colours = Colours::new(Scheme::Fjord, Variant::Light, &System::default());
+        for rings in [true, false] {
+            let paint = Paint::new(colours).with_rings(rings);
+            LIT.set(0);
+            drop(ring(paint, Space::new(), true));
+            assert_eq!(LIT.get(), usize::from(rings));
+            LIT.set(0);
+            drop(field_ring(paint, Space::new(), true));
+            assert_eq!(LIT.get(), 1, "{rings}");
+        }
+    }
 }

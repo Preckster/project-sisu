@@ -88,6 +88,25 @@ fn cut_title(title: &str) -> String {
     title.chars().take(MAX_TITLE).collect()
 }
 
+/// What a person deleted from the history: one page, by its kept address, or a site, as
+/// [`site_of`] names it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Deleted {
+    Page(String),
+    Site(String),
+}
+
+impl Deleted {
+    /// Whether `address` is the deleted page, as the history would keep it, or a page of the
+    /// deleted site. The closed tabs at such an address go with it (rule CL2).
+    pub fn covers(&self, address: &str) -> bool {
+        match self {
+            Deleted::Page(url) => kept_form(address).is_some_and(|kept| kept == *url),
+            Deleted::Site(site) => site_of(address) == *site,
+        }
+    }
+}
+
 /// Every page that was visited.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct History {
@@ -241,6 +260,24 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_800_000_000;
+
+    #[test]
+    fn a_deletion_covers_the_addresses_of_its_page_or_site_and_no_others() {
+        let page = Deleted::Page("https://example.org/a".to_owned());
+        // The addresses that the history keeps as this page (rule HI1).
+        assert!(page.covers("https://example.org/a"));
+        assert!(page.covers("https://user:secret@EXAMPLE.org/a#part"));
+        assert!(!page.covers("https://example.org/b"));
+        assert!(!page.covers("https://example.org/a?x=1"));
+        assert!(!page.covers("http://example.org/a"));
+        assert!(!page.covers("about:settings"));
+        let site = Deleted::Site("example.org".to_owned());
+        assert!(site.covers("https://example.org/a"));
+        assert!(site.covers("http://www.example.org:8080/b"));
+        assert!(!site.covers("https://sub.example.org/a"));
+        assert!(!site.covers("https://other.test/example.org"));
+        assert!(!site.covers("about:settings"));
+    }
 
     #[test]
     fn a_visit_keeps_the_page_without_user_name_password_and_fragment() {

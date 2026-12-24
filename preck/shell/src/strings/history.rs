@@ -11,6 +11,11 @@
 pub const TITLE: &str = "History";
 /// The address that the field shows on the page, and that a person types to reach it.
 pub const ADDRESS: &str = "about:history";
+/// The sentence under the heading.
+pub const SUBTITLE: &str = "Pages you visited, newest first. Kept on this computer only.";
+pub const TODAY: &str = "Today";
+pub const YESTERDAY: &str = "Yesterday";
+pub const NEW_TAB: &str = "Open in a new tab";
 pub const SEARCH_LABEL: &str = "Search history";
 pub const LIST: &str = "Pages visited";
 pub const SHOW_HISTORY: &str = "History";
@@ -31,23 +36,6 @@ pub fn showing(shown: usize, total: usize) -> String {
     )
 }
 
-/// "3 hours ago": how long ago a page was last visited (rule HI4).
-pub fn ago(seconds: u64) -> String {
-    let plural = |count: u64, unit: &str| {
-        if count == 1 {
-            format!("1 {unit} ago")
-        } else {
-            format!("{count} {unit}s ago")
-        }
-    };
-    match seconds {
-        0..=59 => "Just now".to_owned(),
-        60..=3599 => plural(seconds / 60, "minute"),
-        3600..=86_399 => plural(seconds / 3600, "hour"),
-        _ => plural(seconds / 86_400, "day"),
-    }
-}
-
 /// The line after a page was deleted (rule HI6).
 pub fn deleted(name: &str) -> String {
     format!("Deleted: {name}")
@@ -65,6 +53,21 @@ pub fn deleted_site(site: &str, pages: usize) -> String {
 /// The name of the button that opens a page, for a screen reader: the page and its address.
 pub fn row_name(name: &str, address: &str) -> String {
     format!("{name}, {address}")
+}
+
+/// The address as a row shows it: without "https://", which says nothing there. "http://" and
+/// "file://" stay, so that a page that is not secure or is a file is not taken for another.
+pub fn shown_address(address: &str) -> &str {
+    address.strip_prefix("https://").unwrap_or(address)
+}
+
+/// The name of the dots of a row, for a screen reader.
+pub fn more_of(name: &str) -> String {
+    format!("More for {name}")
+}
+
+pub fn new_tab_of(name: &str) -> String {
+    format!("{NEW_TAB}: {name}")
 }
 
 pub fn delete_of(name: &str) -> String {
@@ -117,5 +120,22 @@ pub fn cleared(what: &[&str], pages_keep: bool) -> String {
         format!("Cleared: {list}. {PAGES_KEEP}")
     } else {
         format!("Cleared: {list}.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that is not secure, or a file, keeps its scheme, so that it is not taken for a
+    /// page of a secure site.
+    #[test]
+    fn only_https_is_left_out_of_a_shown_address() {
+        assert_eq!(shown_address("https://example.org/a"), "example.org/a");
+        assert_eq!(
+            shown_address("http://example.org/a"),
+            "http://example.org/a"
+        );
+        assert_eq!(shown_address("file:///tmp/a"), "file:///tmp/a");
     }
 }

@@ -25,8 +25,9 @@ use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    BodySource, InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources,
-    RedirectMode, Referrer, RequestBody, RequestBuilder, RequestClient, RequestMode,
+    BodySource, Destination, InsecureRequestsPolicy, Origin, PreloadId, PreloadKey,
+    PreloadedResources, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestClient,
+    RequestMode,
 };
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg,
@@ -1435,7 +1436,7 @@ fn check_8_a_redirect_that_the_process_chose_leaves_it_without_the_other_sites_c
     // The redirect that was followed is not followed again.
     let (again, answered) = redirect_to(
         "http://www.own.example/redirect.html",
-        Some(Ok(elsewhere.clone())),
+        Some(Ok(elsewhere)),
         RequestMode::Navigate,
     );
     assert!(resource::rule(&record, again).is_none());
@@ -1975,6 +1976,80 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
             "{name}: {:?}",
             record.refusals()
         );
+    }
+}
+
+/// Check 12, a video of another site seeks (issue #940): after the gate has seen the start of the
+/// file sniff as video, a part from its middle goes on. A part of an HTML or JSON answer does
+/// not, although the request says that it is a media element's.
+#[test]
+fn check_12_a_video_of_another_site_seeks_and_nothing_else_is_read_in_parts() {
+    let record = holding_one_site();
+    let id = net_traits::request::RequestId::default();
+    let part = |at: &str, content_type: &str, range: &str, body: &'static [u8]| {
+        let (message, received) = watched_fetch(at, RequestMode::NoCors);
+        let CoreResourceMsg::Fetch(builder, channels) = message else {
+            unreachable!("a fetch")
+        };
+        let message = CoreResourceMsg::Fetch(builder.destination(Destination::Video), channels);
+        let network = network_side(resource::rule(&record, message).expect("passed on"));
+        let mut metadata = Metadata::default(url(at));
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_str(content_type).expect("a header value"),
+        );
+        headers.insert(
+            http::header::CONTENT_RANGE,
+            http::HeaderValue::from_str(range).expect("a header value"),
+        );
+        metadata.headers = Some(Serde(headers));
+        metadata.status = net_traits::http_status::HttpStatus::new_raw(206, Vec::new());
+        for message in [
+            FetchResponseMsg::ProcessResponse(
+                id,
+                Ok(FetchMetadata::Filtered {
+                    filtered: FilteredMetadata::Opaque,
+                    unsafe_: metadata,
+                }),
+            ),
+            FetchResponseMsg::ProcessResponseChunk(id, body.into()),
+            FetchResponseMsg::ProcessResponseEOF(
+                id,
+                Ok(()),
+                net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+            ),
+        ] {
+            network.send(message).expect("the answer");
+        }
+        let all: Vec<FetchResponseMsg> = received.try_iter().collect();
+        matches!(
+            all[..],
+            [
+                FetchResponseMsg::ProcessResponse(_, Ok(_)),
+                FetchResponseMsg::ProcessResponseChunk(..),
+                FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
+            ]
+        )
+    };
+    let clip = "https://shop.other.example/clip.mp4";
+    let start: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+    let later = "bytes 5000-5999/9000";
+
+    // Nothing is known of the address yet: the middle of it is refused.
+    assert!(!part(clip, "video/mp4", later, b"frames"));
+    assert!(part(clip, "video/mp4", "bytes 0-23/9000", start));
+    assert!(part(clip, "video/mp4", later, b"frames"));
+    for (at, content_type, body) in [
+        ("account.html", "text/html", &b"<html>balance 100"[..]),
+        ("account.json", "application/json", b"{\"balance\":100}"),
+    ] {
+        let at = format!("https://shop.other.example/{at}");
+        for range in ["bytes 0-16/17", later] {
+            assert!(!part(&at, content_type, range, body), "{at} {range}");
+        }
+        // Also from the address that began as video.
+        assert!(!part(clip, content_type, later, body), "{content_type}");
     }
 }
 

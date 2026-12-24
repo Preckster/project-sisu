@@ -126,6 +126,30 @@ impl<'a> Window<'a> {
             .collect()
     }
 
+    /// Where the widget with `id` is.
+    fn bounds_of(&mut self, id: Id) -> Rectangle {
+        struct Find(Id, Option<Rectangle>);
+        impl Operation for Find {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+                if id == Some(&self.0) {
+                    self.1 = Some(bounds);
+                }
+            }
+        }
+        let mut find = Find(id, None);
+        self.page.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&self.node),
+            &self.renderer,
+            &mut find,
+        );
+        find.1.expect("the widget is there")
+    }
+
     /// The scrolling parts that hold more than they show.
     fn scrolls(&mut self) -> Vec<(Rectangle, Rectangle, Vector)> {
         let mut found = Scrolls::default();
@@ -222,9 +246,42 @@ fn a_line_of_history_acts_at_the_lift() {
             |stop| format!("{stop:?}"),
             true,
             None,
+            crate::history_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: INSIDE.to_string(),
+            },
         )
     };
     check(make, WIDE, any);
+
+    // The whole row opens its page, and its cross does not.
+    let row = items
+        .iter()
+        .position(|item| item.kind == crate::bookmarks::describe::Kind::Row)
+        .expect("a row");
+    let mut window = Window::new(make(), WIDE);
+    let row = window.bounds_of(crate::history_view::item_id(row));
+    let said = |at: Point| {
+        let mut window = Window::new(make(), WIDE);
+        window.down(at);
+        window.up(at);
+        window.acts()
+    };
+    let y = row.center_y();
+    for x in [row.x + 4.0, row.center_x()] {
+        let acts = said(Point::new(x, y));
+        assert!(
+            acts.len() == 1 && acts[0].starts_with("Open("),
+            "{x}: {acts:?}"
+        );
+    }
+    let cross = row.x + row.width - crate::look::ROW_SIDE - 4.0;
+    let acts = said(Point::new(cross, y));
+    assert!(
+        acts.len() == 1 && acts[0].starts_with("Delete("),
+        "the cross: {acts:?}"
+    );
 }
 
 #[test]
@@ -428,4 +485,50 @@ fn a_line_of_the_menu_acts_at_the_lift() {
         )
     };
     check(make, Size::new(400.0, 200.0), any);
+}
+
+#[test]
+fn a_line_under_the_address_field_acts_at_the_lift() {
+    use crate::suggest::{Kind, Panel, Row};
+
+    let rows = vec![Row {
+        kind: Kind::History,
+        path: None,
+        title: "Page".into(),
+        url: "https://example.org/".into(),
+        shown: "example.org".into(),
+        not_secure: false,
+        tab: None,
+    }];
+    let panel = Panel::new("page", rows).expect("a panel");
+    let make = || {
+        crate::suggest_view::panel(
+            paint(),
+            &panel,
+            &[None],
+            crate::suggest_view::Place {
+                window_width: 1000.0,
+                scale: 1.0,
+            },
+            |index| format!("row {index}"),
+            "enter".to_string(),
+            INSIDE.to_string(),
+        )
+    };
+    let size = Size::new(1000.0, 200.0);
+    let mut found = Vec::new();
+    for y in (4..200).step_by(8) {
+        let at = Point::new(500.0, y as f32);
+        let mut window = Window::new(make(), size);
+        window.down(at);
+        assert!(window.acts().is_empty(), "acts at the press");
+        let held = window.said.iter().any(|said| said == INSIDE);
+        window.up(at);
+        if let Some(said) = window.acts().pop() {
+            assert!(held, "{said}: the window is not told of the press");
+            found.push(said);
+        }
+    }
+    found.dedup();
+    assert_eq!(found, ["enter", "row 0"]);
 }

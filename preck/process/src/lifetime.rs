@@ -46,8 +46,7 @@ pub(crate) fn before_spawn(command: &mut Command) {
         rlim_max: limit,
     });
     // SAFETY: the closure runs in the child between `fork` and `exec`. It calls only `prctl`,
-    // `getppid`, the system call `close_range` and `setrlimit`, which are async-signal-safe,
-    // and it allocates nothing.
+    // `getppid` and `setrlimit`, which are async-signal-safe, and it allocates nothing.
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
@@ -63,15 +62,6 @@ pub(crate) fn before_spawn(command: &mut Command) {
                     "the process that starts content processes has ended",
                 ));
             }
-            // Nothing but the three standard streams is left open in the child's program (issue
-            // #936): a descriptor that whoever started this process left open, to its terminal
-            // or its log, would else be the child's too. A kernel before 5.11 cannot do this.
-            libc::syscall(
-                libc::SYS_close_range,
-                3 as libc::c_uint,
-                libc::c_uint::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            );
             // Hard limit as well as soft: a child that has been taken over cannot raise it.
             if let Some(limit) = &descriptors &&
                 libc::setrlimit(libc::RLIMIT_NOFILE, limit) == -1
@@ -85,6 +75,34 @@ pub(crate) fn before_spawn(command: &mut Command) {
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn before_spawn(_command: &mut Command) {}
+
+/// Leave nothing but the three standard streams open in the child's program (issue #936): a
+/// descriptor that whoever started this process left open, to its terminal or its log, would
+/// else be the child's too. A kernel before 5.11 cannot do this.
+///
+/// To be called before [`Lockdown::prepare`](crate::Lockdown::prepare): a lockdown that hands
+/// the child a descriptor keeps it open with a hook of its own, which has to run after this one.
+#[cfg(target_os = "linux")]
+pub(crate) fn close_other_descriptors(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: the closure runs in the child between `fork` and `exec` and makes one system call.
+    #[allow(unsafe_code)]
+    unsafe {
+        command.pre_exec(|| {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            );
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn close_other_descriptors(_command: &mut Command) {}
 
 /// To be called with the child, as soon as a content process has been started.
 #[cfg(windows)]
