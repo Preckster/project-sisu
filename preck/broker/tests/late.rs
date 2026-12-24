@@ -85,7 +85,11 @@ fn process() -> (Arc<ProcessRecord>, WebViewId) {
             ..Default::default()
         });
     });
-    PipelineNamespace::install(PipelineNamespaceId(9));
+    // A thread may install a namespace only once, and a test makes several processes.
+    thread_local! {
+        static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(9));
+    }
+    NAMESPACE.with(|_| {});
     let record = ProcessRecord::quiet("late");
     let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
     record.hold_pipeline(page(1), webview, &own());
