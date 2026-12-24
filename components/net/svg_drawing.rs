@@ -1340,10 +1340,7 @@ mod tests {
         // Where two contours lie on each other, the pixels are drawn once.
         let contours = |count: usize| {
             let contours = "M0 0h100v100h-100z".repeat(count);
-            each(
-                "",
-                &format!(r#"<path fill-opacity="0.5" d="{contours}"/>"#),
-            )
+            each("", &format!(r#"<path fill-opacity="0.5" d="{contours}"/>"#))
         };
         let second = contours(2) - contours(1);
         let lines = 800 * (CROSSED_ROW + TRANSLUCENT.run);
