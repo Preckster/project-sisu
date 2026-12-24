@@ -13,6 +13,12 @@ use preck_shell::cli::{self, Command};
 use preck_shell::{content_process, drawing, licences, limit};
 
 fn main() -> ExitCode {
+    let code = run();
+    // A check fails when a thread panicked while it ran (`panics.rs`).
+    preck_shell::panics::verdict(code)
+}
+
+fn run() -> ExitCode {
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
@@ -34,6 +40,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         },
     };
+
+    // Before any other thread starts, so that no panic of a check is missed.
+    if options.has_time_limit() || options.check_location || options.check_system_location {
+        preck_shell::panics::watch();
+    }
 
     // What draws the window, which Iced reads from the environment.
     // SAFETY: the program has started no thread yet.
