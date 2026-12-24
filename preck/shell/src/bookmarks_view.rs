@@ -157,11 +157,10 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
             .padding([0.0, look::PANEL_PADDING])
             .width(Fill)
             .style(self.paint.panel());
-        let field = sidebar_view::ringed(
-            self.paint,
-            mouse_area(body).on_press(self.press(index)),
-            keyboard,
-        );
+        // A text field keeps its ring after a press too (issue #730).
+        let field = container(mouse_area(body).on_press(self.press(index)))
+            .padding(look::RING_WIDTH)
+            .style(self.paint.field_ring(keyboard));
         let name = text(item.name.clone()).size(look::SMALL_TEXT);
         self.placed(index, column![name, field].spacing(look::LINE_GAP))
     }

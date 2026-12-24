@@ -236,7 +236,11 @@ pub fn search<'a, M: Clone + 'static>(
     };
     let caret = if keyboard { "|" } else { "" };
     let field = settings_view::search_field(paint, format!("{shown}{caret}"), scale, press);
-    sidebar_view::ringed(paint, field, keyboard)
+    // A text field keeps its ring after a press too (issue #730).
+    container(field)
+        .padding(look::RING_WIDTH)
+        .style(paint.field_ring(keyboard))
+        .into()
 }
 
 /// The title of the page and the sentence under it, with the page's buttons at the right, or
