@@ -6783,7 +6783,12 @@ where
         let waiting: Vec<_> = self
             .webviews
             .get_mut(&webview_id)
-            .map(|webview| webview.session_history_traversal_request_queue.drain(..).collect())
+            .map(|webview| {
+                webview
+                    .session_history_traversal_request_queue
+                    .drain(..)
+                    .collect()
+            })
             .unwrap_or_default();
         for request in &waiting {
             self.notify_embedder_of_completed_session_history_traversal_request(request);

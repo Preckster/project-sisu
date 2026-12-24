@@ -2306,7 +2306,10 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
         "/a",
         &format!(
             "<!DOCTYPE html><iframe src='{}'></iframe>",
-            other.url("/frame").as_str().replace("127.0.0.1", "localhost")
+            other
+                .url("/frame")
+                .as_str()
+                .replace("127.0.0.1", "localhost")
         ),
     );
     other.wait_for_requests(&servo_test, "/frame", 1);
