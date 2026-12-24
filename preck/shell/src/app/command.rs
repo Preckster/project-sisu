@@ -168,11 +168,6 @@ impl App {
     /// Does what a button of the toolbar does when it is pressed. While a page loads, the
     /// reload button is a stop button (NG1); the keys of Reload still reload.
     pub(super) fn press_button(&mut self, command: Command) -> Task<Message> {
-        eprintln!(
-            "DBG press load {:?} failed {}",
-            self.load,
-            self.ours().is_some()
-        );
         if command == Command::Reload && self.can_stop() {
             self.stop_load()
         } else {

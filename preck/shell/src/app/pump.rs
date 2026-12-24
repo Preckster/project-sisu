@@ -142,13 +142,6 @@ impl App {
         let loads = tab.page.loads;
         let before = self.load;
         self.load = before.next(loading, shows_a_page, loads > self.load_began_at);
-        if before != self.load {
-            let failed = self.ours().is_some();
-            eprintln!(
-                "DBG load {before:?} {:?} loading {loading} pending {pending} failed {failed}",
-                self.load
-            );
-        }
         if before != Load::Loading && self.load == Load::Loading {
             self.load_began_at = loads;
         }
