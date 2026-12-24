@@ -321,9 +321,9 @@ fn test_transformed_frame_is_placed_by_its_content_box() {
 #[test]
 fn test_frame_turned_edge_on_shows_nothing() {
     let told = told_after(&format!(
-        "{FRAMES} const size = 'left:100px;top:100px;width:100px;height:100px;'; \\
-         await seen(await frame(document, size + 'transform:rotateX(90deg)')); \\
-         await seen(await frame(document, size + 'transform:rotate(45deg) rotateX(90deg)')); \\
+        "{FRAMES} const size = 'left:100px;top:100px;width:100px;height:100px;'; \
+         await seen(await frame(document, size + 'transform:rotateX(90deg)')); \
+         await seen(await frame(document, size + 'transform:rotate(45deg) rotateX(90deg)')); \
          await seen(await frame(document, 'left:100px;top:100px;width:0;height:0'));"
     ));
     assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 true:0,0,0,0");
@@ -334,8 +334,8 @@ fn test_frame_turned_edge_on_shows_nothing() {
 #[test]
 fn test_frame_that_passes_the_viewer_is_seen_in_front_of_it() {
     let told = told_after(&format!(
-        "{FRAMES} await seen(await frame(document, \\
-           'left:0;top:0;width:200px;height:200px;\\
+        "{FRAMES} await seen(await frame(document, \
+           'left:0;top:0;width:200px;height:200px;\
             transform:perspective(20px) rotateY(30deg)'));"
     ));
     // The viewer is passed 40 pixels left of the frame's middle, and the window ends 30
@@ -348,8 +348,8 @@ fn test_frame_that_passes_the_viewer_is_seen_in_front_of_it() {
 #[test]
 fn test_way_back_into_a_frame_with_a_slanted_horizon() {
     let told = told_after(&format!(
-        "{FRAMES} await seen(await frame(document, \\
-           'left:0;top:0;width:200px;height:200px;\\
+        "{FRAMES} await seen(await frame(document, \
+           'left:0;top:0;width:200px;height:200px;\
             transform:rotate(45deg) perspective(20px) rotateY(30deg)'));"
     ));
     assert_eq!(told, "true:0,0,100,100");
