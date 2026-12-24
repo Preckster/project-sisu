@@ -24,7 +24,9 @@ use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterato
 use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
-use crate::session_history::{JointSessionHistory, LoadAskedBy, SessionHistoryChange};
+use crate::session_history::{
+    JointSessionHistory, LoadAskedBy, SessionHistoryChange, SessionHistoryDiff,
+};
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
 /// `Constellation` state for this `WebView`.
@@ -73,6 +75,15 @@ pub(crate) struct ConstellationWebView {
     /// A queue of traversals that should be applied sequentially. The next item from
     /// the queue is applied once [`Self::ongoing_history_traversal_request`] has finished.
     pub session_history_traversal_request_queue: VecDeque<SessionHistoryTraversalRequest>,
+
+    /// Pages of the tab that were shown when the history, waiting before them for the page of
+    /// another one, took an entry of one of their frames. Their frames are not where the
+    /// history is, and are put there when the history comes to the page again.
+    pub frames_left_ahead: FxHashSet<PipelineId>,
+
+    /// Documents that added an entry while the history was waiting before them. The history
+    /// holds them at the state they had before; they are told when it comes to them again.
+    pub not_put_back: FxHashSet<PipelineId>,
 
     /// The currently running session history traversal. This will be completed once all
     /// `Pipeline`s in a traversal become active or their load fails for some other reason.
@@ -136,6 +147,8 @@ impl ConstellationWebView {
             session_history: JointSessionHistory::new(),
             session_history_traversal_request_queue: Default::default(),
             ongoing_history_traversal_request: None,
+            frames_left_ahead: Default::default(),
+            not_put_back: Default::default(),
             pending_viewport_details: Default::default(),
             theme: Theme::Light,
             hidden: false,
@@ -341,6 +354,36 @@ impl ConstellationWebView {
                 .expect("Guaranteed above")
                 .traversal_request,
         )
+    }
+
+    /// Add `diff` to the history: an entry that the documents shown made. Returns the entries
+    /// that are gone with it, and whether history is loading the page of the tab again from
+    /// before these documents.
+    ///
+    /// In that case a page cannot cancel the person's way back: the load goes on, the new entry
+    /// follows the ones of the documents shown, and the history stays on the entry it goes to.
+    /// Otherwise the history is now on the new entry, and no load takes it elsewhere.
+    pub(crate) fn add_history_entry(
+        &mut self,
+        diff: SessionHistoryDiff,
+    ) -> (Vec<SessionHistoryDiff>, bool) {
+        let top_level = BrowsingContextId::from(self.webview_id);
+        let behind = self
+            .pending_changes
+            .iter()
+            .find(|change| change.browsing_context_id == top_level && change.history_distance < 0)
+            .map(|change| change.history_distance.unsigned_abs());
+        let removed = match behind {
+            Some(behind) => self.session_history.push_diff_ahead(diff, behind),
+            None => self.session_history.push_diff(diff),
+        };
+        for change in &mut self.pending_changes {
+            change.history_distance = match behind {
+                Some(_) if change.history_distance != 0 => change.history_distance - 1,
+                _ => 0,
+            };
+        }
+        (removed, behind.is_some())
     }
 
     /// Whether an ongoing history traversal waits for the page of the tab itself.

@@ -47,6 +47,47 @@ impl JointSessionHistory {
         std::mem::take(&mut self.future)
     }
 
+    /// Add an entry after the one of the documents that are shown, while the history is
+    /// `behind` entries before that one. It stays where it is, one entry further from there.
+    pub fn push_diff_ahead(
+        &mut self,
+        mut diff: SessionHistoryDiff,
+        behind: usize,
+    ) -> Vec<SessionHistoryDiff> {
+        let current = self.past.len();
+        for _ in 0..behind {
+            self.past.extend(self.future.pop());
+        }
+        diff.follow(&self.past[current..]);
+        let removed = self.push_diff(diff);
+        while self.past.len() > current {
+            self.future.extend(self.past.pop());
+        }
+        removed
+    }
+
+    /// What the frame `context_id` shows on the current entry, if an entry says.
+    pub fn document_of(&self, context_id: BrowsingContextId) -> Option<NeedsToReload> {
+        let in_future = self.future.iter().rev().find_map(|diff| match diff {
+            SessionHistoryDiff::BrowsingContext {
+                browsing_context_id,
+                old_reloader,
+                ..
+            } if *browsing_context_id == context_id => Some(old_reloader.clone()),
+            _ => None,
+        });
+        in_future.or_else(|| {
+            self.past.iter().rev().find_map(|diff| match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    browsing_context_id,
+                    new_reloader,
+                    ..
+                } if *browsing_context_id == context_id => Some(new_reloader.clone()),
+                _ => None,
+            })
+        })
+    }
+
     pub fn replace_reloader(&mut self, old_reloader: NeedsToReload, new_reloader: NeedsToReload) {
         for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
             diff.replace_reloader(&old_reloader, &new_reloader);
@@ -344,6 +385,77 @@ impl SessionHistoryDiff {
                 NeedsToReload::Yes(..) => None,
             },
             _ => None,
+        }
+    }
+
+    /// Start this difference where the ones of `before`, oldest first, left the same frame or
+    /// the same document. A traversal that has not arrived may have moved it elsewhere.
+    fn follow(&mut self, before: &[SessionHistoryDiff]) {
+        match self {
+            SessionHistoryDiff::BrowsingContext {
+                browsing_context_id,
+                old_reloader,
+                ..
+            } => {
+                for diff in before {
+                    if let SessionHistoryDiff::BrowsingContext {
+                        browsing_context_id: id,
+                        new_reloader,
+                        ..
+                    } = diff &&
+                        id == browsing_context_id
+                    {
+                        *old_reloader = new_reloader.clone();
+                    }
+                }
+            },
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_history_state_id,
+                old_url,
+                ..
+            } => {
+                for diff in before {
+                    match diff {
+                        SessionHistoryDiff::Pipeline {
+                            pipeline_reloader: reloader,
+                            new_history_state_id,
+                            new_url,
+                            ..
+                        } if reloader == pipeline_reloader => {
+                            *old_history_state_id = Some(*new_history_state_id);
+                            *old_url = new_url.clone();
+                        },
+                        SessionHistoryDiff::Hash {
+                            pipeline_reloader: reloader,
+                            new_url,
+                            ..
+                        } if reloader == pipeline_reloader => *old_url = new_url.clone(),
+                        _ => {},
+                    }
+                }
+            },
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_url,
+                ..
+            } => {
+                for diff in before {
+                    match diff {
+                        SessionHistoryDiff::Pipeline {
+                            pipeline_reloader: reloader,
+                            new_url,
+                            ..
+                        } |
+                        SessionHistoryDiff::Hash {
+                            pipeline_reloader: reloader,
+                            new_url,
+                            ..
+                        } if reloader == pipeline_reloader => *old_url = new_url.clone(),
+                        _ => {},
+                    }
+                }
+            },
         }
     }
 
