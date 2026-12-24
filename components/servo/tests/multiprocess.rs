@@ -27,15 +27,10 @@ use base64::Engine;
 use common::{
     ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
 };
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http::header::{CONTENT_TYPE, HeaderValue};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use http_body_util::combinators::BoxBody;
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::body::{Bytes, Incoming};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 use net::test_util::{Server, make_body, make_server};
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
@@ -48,6 +43,10 @@ use url::Url;
 
 /// The tests of this program, by the name `nextest` gives them.
 const TESTS: &[(&str, fn())] = &[
+    (
+        "test_a_process_cannot_state_fewer_sandboxing_flags",
+        test_a_process_cannot_state_fewer_sandboxing_flags,
+    ),
     (
         "test_multiprocess_preference_observer",
         test_multiprocess_preference_observer,
@@ -1116,6 +1115,200 @@ fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
         !written.contains("refused paint::UpdateImages"),
         "An image of an honest page was refused"
     );
+}
+
+/// Set in the programs that [`test_a_process_cannot_state_fewer_sandboxing_flags`] starts:
+/// whether the sandboxed page states what an honest process states, or no flags at all.
+const SANDBOXING_STATEMENTS_VARIABLE: &str = "SERVO_TEST_SANDBOXING_STATEMENTS";
+
+const FEWER_SANDBOXING_FLAGS: &str = "test_a_process_cannot_state_fewer_sandboxing_flags";
+
+/// Issue #1114: the frames and windows of a sandboxed page are sandboxed also when its process
+/// states no flags for them, and the first process counts that against it. An honest process is
+/// not counted. The refusals are written to standard error, so each of the two runs is a program
+/// of its own.
+fn test_a_process_cannot_state_fewer_sandboxing_flags() {
+    if let Ok(statements) = std::env::var(SANDBOXING_STATEMENTS_VARIABLE) {
+        return load_sandboxed_frames_and_windows(statements == "none");
+    }
+
+    for statements in ["honest", "none"] {
+        let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
+        let program = std::env::current_exe().expect("The test program should know its path");
+        let status = Command::new(program)
+            .arg(FEWER_SANDBOXING_FLAGS)
+            .env(SANDBOXING_STATEMENTS_VARIABLE, statements)
+            .stderr(errors.reopen().expect("The file should open again"))
+            .status()
+            .expect("The test program should be able to start itself");
+        let mut written = Vec::new();
+        errors
+            .read_to_end(&mut written)
+            .expect("The standard error should be readable");
+        let written = String::from_utf8_lossy(&written);
+        eprintln!("{written}");
+        assert!(status.success(), "The test failed ({statements}): {status}");
+
+        if statements == "honest" {
+            assert!(
+                !written.contains("left out sandboxing flags"),
+                "An honest process was counted"
+            );
+            continue;
+        }
+        for message in [
+            "CreateAuxiliaryWebView",
+            "ScriptNewIFrame",
+            "ScriptLoadedURLInIFrame",
+            "SetFrameTargetSnapshotParams",
+        ] {
+            let refusal = format!("refused script-to-constellation::{message}: it left out");
+            assert!(written.contains(&refusal), "Not counted: {message}");
+        }
+    }
+}
+
+/// Keeps the windows that pages open.
+struct Popups {
+    rendering_context: Rc<dyn servo::RenderingContext>,
+    opened: RefCell<Vec<WebView>>,
+}
+
+impl WebViewDelegate for Popups {
+    fn request_create_new(&self, parent: WebView, request: servo::CreateNewWebViewRequest) {
+        let popup = request
+            .builder(self.rendering_context.clone())
+            .delegate(parent.delegate())
+            .build();
+        self.opened.borrow_mut().push(popup);
+    }
+}
+
+/// Each page says whether its origin is opaque, which it is in a sandbox without
+/// `allow-same-origin`.
+fn load_sandboxed_frames_and_windows(states_none: bool) {
+    let lie = if states_none {
+        "ServoTestUtils.stateNoSandboxingFlags();"
+    } else {
+        ""
+    };
+    let (server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let body = match request.uri().path() {
+                "/top" => "<title></title>\
+                     <iframe sandbox='allow-scripts allow-popups' src='/sandboxed'></iframe>\
+                     <iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' \
+                      src='/escaping'></iframe>\
+                     <script>onmessage = e => document.title += e.data + ';';</script>"
+                    .to_owned(),
+                "/sandboxed" => format!(
+                    "<body><script>{lie}
+                     const frame = document.createElement('iframe');
+                     frame.src = '/first';
+                     document.body.append(frame);
+                     window.open('/popup');
+                     const opened = window.open();
+                     opened.onmessage = e => opened.document.title = e.data;
+                     const inner = opened.document.createElement('iframe');
+                     inner.src = '/inner';
+                     opened.document.body.append(inner);
+                     onmessage = e => {{
+                         if (e.data == 'next') frame.src = '/second';
+                         if (e.data == 'attribute') {{
+                             frame.setAttribute('sandbox', 'allow-scripts');
+                             top.postMessage('attribute set', '*');
+                         }}
+                     }};
+                     </script>"
+                ),
+                "/escaping" => "<script>window.open('/escaped')</script>".to_owned(),
+                "/first" | "/second" => "<script>\
+                     top.postMessage(location.pathname + ' ' + (origin == 'null'), '*')\
+                     </script>"
+                    .to_owned(),
+                "/inner" => "<script>\
+                     parent.postMessage(location.pathname + ' ' + (origin == 'null'), '*')\
+                     </script>"
+                    .to_owned(),
+                "/popup" | "/escaped" => "<script>\
+                     document.title = location.pathname + ' ' + (origin == 'null')\
+                     </script>"
+                    .to_owned(),
+                _ => String::new(),
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        let mut preferences = prefs::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_servo_helpers_enabled = true;
+        // Going back in the frame loads the page again.
+        preferences.session_history_max_length = 1;
+        builder.opts(opts).preferences(preferences)
+    });
+    let popups = Rc::new(Popups {
+        rendering_context: servo_test.rendering_context.clone(),
+        opened: RefCell::new(Vec::new()),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(popups.clone())
+        .url(url.as_url().join("/top").expect("an address"))
+        .build();
+
+    // Whether `page` has said `words` for the `times`th time within 30 seconds.
+    let said = |words: &str, times: usize| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            let title = webview.page_title().unwrap_or_default();
+            if title.matches(words).count() >= times {
+                return true;
+            }
+            spin_for_at_most(&servo_test, Duration::from_millis(50), || true);
+        }
+        eprintln!("The page said: {:?}", webview.page_title());
+        false
+    };
+    let opened = |title: &str| {
+        !spin_for_at_most(&servo_test, Duration::from_secs(30), || {
+            !popups
+                .opened
+                .borrow()
+                .iter()
+                .any(|popup| popup.page_title().as_deref() == Some(title))
+        })
+    };
+    let tell = |word: &str| {
+        webview.evaluate_javascript(format!("frames[0].postMessage('{word}', '*')"), |_| {});
+    };
+
+    // A frame that the sandboxed page makes, a window that it opens and a frame in a window
+    // that it opens are sandboxed.
+    assert!(said("/first true;", 1), "A new frame");
+    assert!(opened("/popup true"), "A new window");
+    assert!(opened("/inner true"), "A frame in a new window");
+    assert!(opened("/escaped false"), "A window that may leave the sandbox");
+
+    // So is what the constellation loads into the frame itself: from the history, with what
+    // was stated when the frame was made...
+    tell("next");
+    assert!(said("/second true;", 1), "The next page of the frame");
+    webview.go_back(1);
+    assert!(said("/first true;", 2), "Back in the frame");
+    // ...and with what was stated when its attribute changed.
+    tell("attribute");
+    assert!(said("attribute set;", 1), "The attribute");
+    webview.go_forward(1);
+    assert!(said("/second true;", 2), "Forward in the frame");
+
+    let _ = server.close();
 }
 
 /// What a content process does first: write its process id into the list that the test program

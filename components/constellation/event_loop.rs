@@ -428,6 +428,13 @@ impl EventLoop {
         }
     }
 
+    /// The record of the content process that runs this event loop. `None` when the event loop
+    /// is a thread of the first process.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn process_record(&self) -> Option<&preck_broker::ProcessRecord> {
+        self.process_record.as_deref()
+    }
+
     /// The constellation puts a page at `url` into this event loop: its process now holds the
     /// site of that address, and a `file:` page if it is one (docs/design/process-broker.md).
     /// This must happen before the page's pipeline is sent to the process, so that what the page

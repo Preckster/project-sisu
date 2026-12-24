@@ -1237,7 +1237,7 @@ where
             frame_name: name,
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
-        let pipeline = match Pipeline::spawn(
+        let mut pipeline = match Pipeline::spawn(
             new_pipeline_info,
             event_loop,
             self,
@@ -1247,6 +1247,7 @@ where
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
+        pipeline.sandboxing_flags = target_snapshot_params.sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -2138,7 +2139,7 @@ where
             },
             ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
                 browsing_context_id,
-                target_snapshot_params,
+                mut target_snapshot_params,
             ) => {
                 // Only the page that embeds the frame says what its `<iframe>` has.
                 if self
@@ -2146,6 +2147,11 @@ where
                     .get(&browsing_context_id)
                     .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
                 {
+                    self.keep_parents_sandboxing_flags(
+                        source_pipeline_id,
+                        "SetFrameTargetSnapshotParams",
+                        &mut target_snapshot_params,
+                    );
                     self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
                 }
             },
@@ -4714,10 +4720,11 @@ where
             webview_id,
             new_pipeline_id,
             mut history_handling,
-            target_snapshot_params,
+            mut target_snapshot_params,
             name,
             ..
         } = load_info.info;
+        let mut load_data = load_info.load_data;
 
         // If no url is specified, reload.
         let old_pipeline = load_info
@@ -4780,6 +4787,15 @@ where
         let browsing_context_size = browsing_context.viewport_details;
         debug_assert_eq!(browsing_context_size, load_info.viewport_details);
 
+        // The flags also choose the event loop.
+        if self.keep_parents_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptLoadedURLInIFrame",
+            &mut target_snapshot_params,
+        ) {
+            load_data.creation_sandboxing_flag_set |= target_snapshot_params.sandboxing_flags;
+        }
+
         // Create the new pipeline, attached to the parent and push to pending changes
         self.new_pipeline(
             new_pipeline_id,
@@ -4788,7 +4804,7 @@ where
             Some(parent_pipeline_id),
             None,
             browsing_context_size,
-            load_info.load_data,
+            load_data,
             is_private,
             target_snapshot_params,
             name,
@@ -4832,9 +4848,17 @@ where
             new_pipeline_id,
             browsing_context_id,
             webview_id,
-            target_snapshot_params,
+            mut target_snapshot_params,
             ..
         } = load_info.info;
+        let mut load_data = load_info.load_data;
+        if self.keep_parents_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptNewIFrame",
+            &mut target_snapshot_params,
+        ) {
+            load_data.creation_sandboxing_flag_set |= target_snapshot_params.sandboxing_flags;
+        }
 
         let (script_sender, parent_browsing_context_id) =
             match self.pipelines.get(&parent_pipeline_id) {
@@ -4865,7 +4889,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
-        let pipeline = Pipeline::new_already_spawned(
+        let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
             webview_id,
@@ -4873,11 +4897,12 @@ where
             script_sender,
             self.paint_proxy.clone(),
             webview_hidden,
-            load_info.load_data,
+            load_data,
             // An iframe that a page of the process made.
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
         );
+        pipeline.sandboxing_flags = target_snapshot_params.sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -4898,6 +4923,60 @@ where
         self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
     }
 
+    /// Adds to what the page `page` states for one of its frames the flags that the page itself
+    /// was made with, which a nested frame inherits. Returns whether the page stated fewer.
+    fn keep_parents_sandboxing_flags(
+        &self,
+        page: PipelineId,
+        message: &'static str,
+        target_snapshot_params: &mut TargetSnapshotParams,
+    ) -> bool {
+        let Some(floor) = self
+            .pipelines
+            .get(&page)
+            .map(|pipeline| pipeline.sandboxing_flags)
+        else {
+            return false;
+        };
+        self.keep_sandboxing_flags(
+            page,
+            message,
+            &mut target_snapshot_params.sandboxing_flags,
+            floor,
+        )
+    }
+
+    /// Makes `stated`, the sandboxing flags that the process of `page` states in `message`, hold
+    /// at least those of `floor`, which is what this thread knows. A page never has fewer to
+    /// state: a process that does is refused those, and it is counted against it.
+    fn keep_sandboxing_flags(
+        &self,
+        page: PipelineId,
+        message: &'static str,
+        stated: &mut SandboxingFlagSet,
+        floor: SandboxingFlagSet,
+    ) -> bool {
+        if stated.contains(floor) {
+            return false;
+        }
+        let reason = format!(
+            "it left out sandboxing flags of its page {page} ({:?}), which were kept",
+            floor.difference(*stated)
+        );
+        *stated |= floor;
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = self
+            .pipelines
+            .get(&page)
+            .and_then(|pipeline| pipeline.event_loop.process_record())
+        {
+            record.refuse(preck_broker::constellation::CHANNEL, message, reason);
+            return true;
+        }
+        warn!("{message}: {reason}");
+        true
+    }
+
     fn set_target_snapshot_params(
         &mut self,
         browsing_context_id: BrowsingContextId,
@@ -4912,7 +4991,7 @@ where
     #[servo_tracing::instrument(skip_all)]
     fn handle_script_new_auxiliary(&mut self, load_info: AuxiliaryWebViewCreationRequest) {
         let AuxiliaryWebViewCreationRequest {
-            load_data,
+            mut load_data,
             opener_webview_id,
             opener_pipeline_id,
             response_sender,
@@ -4983,9 +5062,27 @@ where
             new_webview_id,
             new_pipeline_id,
         );
+        // A window that a sandboxed page opens is sandboxed like it, unless the flags let
+        // popups leave the sandbox.
+        let opener_sandboxing_flags = self
+            .pipelines
+            .get(&opener_pipeline_id)
+            .map(|pipeline| pipeline.sandboxing_flags)
+            .filter(|flags| {
+                flags.contains(
+                    SandboxingFlagSet::SANDBOX_PROPOGATES_TO_AUXILIARY_BROWSING_CONTEXTS_FLAG,
+                )
+            })
+            .unwrap_or(SandboxingFlagSet::empty());
+        self.keep_sandboxing_flags(
+            opener_pipeline_id,
+            "CreateAuxiliaryWebView",
+            &mut load_data.creation_sandboxing_flag_set,
+            opener_sandboxing_flags,
+        );
         // The window's popup sandboxing flag set, which it keeps whatever it loads.
         let popup_sandboxing_flags = load_data.creation_sandboxing_flag_set;
-        let pipeline = Pipeline::new_already_spawned(
+        let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
@@ -5001,6 +5098,7 @@ where
             false,
             true,
         );
+        pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
             new_pipeline_id,

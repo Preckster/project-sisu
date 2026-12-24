@@ -121,7 +121,7 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
-use crate::navigation::navigate;
+use crate::navigation::{navigate, stated_sandboxing_flags};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum WindowOpenType {
@@ -537,7 +537,7 @@ impl WindowProxy {
             None,
             HashSet::new(),
             false,
-            sandboxing_flag_set,
+            stated_sandboxing_flags(sandboxing_flag_set),
         );
         load_data.is_initial_about_blank = true;
         let load_info = AuxiliaryWebViewCreationRequest {

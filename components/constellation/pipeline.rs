@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{AnimationState, FocusSequenceNumber};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
@@ -63,6 +64,10 @@ pub struct Pipeline {
 
     /// The Load Data used to create this pipeline.
     pub load_data: LoadData,
+
+    /// The sandboxing flags that the constellation made this page with: its active document
+    /// has at least these, and so has every frame in it.
+    pub sandboxing_flags: SandboxingFlagSet,
 
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
@@ -162,6 +167,7 @@ impl Pipeline {
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
             load_data,
+            sandboxing_flags: SandboxingFlagSet::empty(),
             history_state_id: None,
             completely_loaded: false,
             load_finished: false,

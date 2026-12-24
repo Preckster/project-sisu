@@ -58,7 +58,7 @@ use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::fetch::network_listener::ResourceTimingListener;
 use crate::navigation::{
-    CreatorSandboxProvider, determine_creation_sandboxing_flags,
+    CreatorSandboxProvider, determine_creation_sandboxing_flags, stated_sandboxing_flags,
     determine_iframe_element_referrer_policy,
 };
 
@@ -347,12 +347,13 @@ impl HTMLIFrameElement {
                 ..Default::default()
             });
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             old_pipeline_id,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -698,12 +699,13 @@ impl HTMLIFrameElement {
                 .map(ToString::to_string),
         };
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             old_pipeline_id: None,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -972,10 +974,13 @@ impl HTMLIFrameElement {
         let Some(browsing_context_id) = self.browsing_context_id() else {
             return;
         };
+        let mut target_snapshot_params = snapshot_self(self);
+        target_snapshot_params.sandboxing_flags =
+            stated_sandboxing_flags(target_snapshot_params.sandboxing_flags);
         self.owner_window().send_to_constellation(
             ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
                 browsing_context_id,
-                snapshot_self(self),
+                target_snapshot_params,
             ),
         );
     }
@@ -1431,6 +1436,14 @@ impl ResourceTimingListener for IframeContext {
     fn resource_timing_information(&self) -> (InitiatorType, ServoUrl) {
         (InitiatorType::LocalName("iframe".into()), self.url.clone())
     }
+}
+
+fn state_sandboxing_flags(load_info: &mut IFrameLoadInfoWithData) {
+    let params = &mut load_info.info.target_snapshot_params;
+    params.sandboxing_flags = stated_sandboxing_flags(params.sandboxing_flags);
+    let load_data = &mut load_info.load_data;
+    load_data.creation_sandboxing_flag_set =
+        stated_sandboxing_flags(load_data.creation_sandboxing_flag_set);
 }
 
 fn snapshot_self(iframe: &HTMLIFrameElement) -> TargetSnapshotParams {
