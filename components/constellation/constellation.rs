@@ -4194,7 +4194,7 @@ where
         let lost_pages: Vec<_> = browsing_context
             .pipelines
             .iter()
-            .filter_map(|id| Some((*id, self.load_data_of_lost_page(*id)?)))
+            .filter_map(|id| Some((*id, self.load_data_to_load_again(*id)?)))
             .collect();
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -4203,7 +4203,7 @@ where
         let opener = pipeline.opener;
 
         let old_pipeline_id = pipeline_id;
-        let Some(old_load_data) = self.load_data_of_lost_page(pipeline_id) else {
+        let Some(old_load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("failed pipeline is missing");
         };
 
@@ -4246,6 +4246,8 @@ where
             before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
             // An initial `about:blank` is not parsed, and the crash page has to be.
             is_initial_about_blank: false,
+            // The page shown for a crash is the answer to no form.
+            method: Default::default(),
             // What the crashed page's load carried is not sent to the crash page's process.
             js_eval_result: None,
             data: None,
@@ -7127,14 +7129,11 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash: its address, with a plain `GET`
-    /// as for Reload of a living page. A form is not sent again.
-    fn load_data_of_lost_page(&self, pipeline_id: PipelineId) -> Option<LoadData> {
-        let mut load_data = self.refresh_load_data(pipeline_id)?;
-        load_data.method = Default::default();
-        load_data.data = None;
-        load_data.headers.clear();
-        Some(load_data)
+    /// What loads the page of `pipeline_id` again once it is gone, on every way back to it:
+    /// after a crash, and when the history did not keep it. See [`LoadData::for_loading_again`].
+    fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
+        self.refresh_load_data(pipeline_id)
+            .map(LoadData::for_loading_again)
     }
 
     /// What loads `pipeline_id` again, if it is the page of the web view that a crash took.
@@ -8146,7 +8145,7 @@ where
             if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
-            let Some(load_data) = self.refresh_load_data(evicted_id) else {
+            let Some(load_data) = self.load_data_to_load_again(evicted_id) else {
                 continue;
             };
 
@@ -8561,7 +8560,7 @@ where
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
     fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
-        let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+        let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
         match self.webviews.get_mut(&webview_id) {

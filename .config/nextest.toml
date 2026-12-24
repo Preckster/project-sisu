@@ -14,6 +14,11 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
+# Each of these loads more than 20 pages, twice.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(/_is_loaded_again$/)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 [[profile.default.overrides]]
 filter = 'test(test_media_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }

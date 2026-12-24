@@ -43,6 +43,7 @@ mod multiprocess {
     pub(crate) mod form_resubmission;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_frames;
+    pub(crate) mod loaded_again;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
