@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
 use crate::resource;
 use crate::trail::{Step, Told};
@@ -303,6 +304,17 @@ enum Standing {
     Waiting,
     Active(Epoch),
     Left,
+}
+
+/// The media process of a content process, as far as the first process knows (check 19).
+#[derive(Clone, Copy, Default)]
+enum Media {
+    #[default]
+    None,
+    /// One was asked for and passed on, and has not ended. It is this number of them.
+    Running(u64),
+    /// It ended, and the process has not said so: one report of it is still to be expected.
+    Ended,
 }
 
 /// Whether a page is part of what its web view shows, as the constellation tells the first process
@@ -600,6 +612,12 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// The process's media process (check 19).
+    media: Media,
+    /// How many media processes the process has been given, and when the last of them were,
+    /// the oldest first (check 19).
+    media_number: u64,
+    media_starts: VecDeque<Instant>,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The channels on which a message of this process has passed the first process's rule at
@@ -2143,6 +2161,52 @@ impl ProcessRecord {
             held.namespaces_given.push_back(now);
         }
         Ok(())
+    }
+
+    /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
+    /// process has none and has not been given too many lately.
+    pub(crate) fn start_media(&self) -> Result<u64, String> {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(_)) {
+            return Err("it asked for a second media process while it has one".to_owned());
+        }
+        let now = Instant::now();
+        while held
+            .media_starts
+            .front()
+            .is_some_and(|when| now.duration_since(*when) >= MEDIA_START_WINDOW)
+        {
+            held.media_starts.pop_front();
+        }
+        if held.media_starts.len() >= MOST_MEDIA_STARTS {
+            return Err(format!(
+                "it asked for a media process after {MOST_MEDIA_STARTS} of them in \
+                 {MEDIA_START_WINDOW:?}"
+            ));
+        }
+        held.media_starts.push_back(now);
+        held.media_number += 1;
+        held.media = Media::Running(held.media_number);
+        Ok(held.media_number)
+    }
+
+    /// **Check 19.** The process says that its media process is lost: the number of the one to
+    /// end, or `None` if it has ended and been collected already.
+    pub(crate) fn report_media_lost(&self) -> Result<Option<u64>, String> {
+        match std::mem::take(&mut self.held().media) {
+            Media::Running(number) => Ok(Some(number)),
+            Media::Ended => Ok(None),
+            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
+        }
+    }
+
+    /// The media process `number` of this process has ended, or could not be started, and the
+    /// first process has seen it (check 19).
+    pub fn media_ended(&self, number: u64) {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(running) if running == number) {
+            held.media = Media::Ended;
+        }
     }
 
     /// **Check 32.** Say that the font service gave the process a font key, if it has been given

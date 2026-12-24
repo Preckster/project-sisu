@@ -39,6 +39,7 @@ pub mod constellation;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
+pub mod media;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
@@ -71,6 +72,7 @@ pub use crate::lifeline::{
     CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
     watch_reading as watch_lifeline_reading, what_was_read,
 };
+pub use crate::media::admit as admit_media_process;
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
