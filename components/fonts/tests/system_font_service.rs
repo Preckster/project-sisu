@@ -215,7 +215,7 @@ mod system_font_service {
             );
             answers
                 .try_recv_timeout(Duration::from_secs(10))
-                .expect("an answer")
+                .unwrap_or_else(|_| panic!("an answer"))
                 .is_some()
         }
 
@@ -253,7 +253,7 @@ mod system_font_service {
             );
             answers
                 .try_recv_timeout(Duration::from_secs(30))
-                .expect("an answer")
+                .unwrap_or_else(|_| panic!("an answer"))
                 .into_iter()
                 .find_map(|template| match template.identifier {
                     FontIdentifier::Local(identifier) => Some(identifier),

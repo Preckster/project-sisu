@@ -416,7 +416,12 @@ fn stalled_service() {
     let mut passed = 0;
     loop {
         match port.try_recv_timeout(Duration::from_secs(20)) {
-            Ok(SystemFontServiceMessage::GetFontTemplates(..)) => passed += 1,
+            // The gate sends it on with the number of its process.
+            Ok(SystemFontServiceMessage::ForProcess(_, message))
+                if matches!(*message, SystemFontServiceMessage::GetFontTemplates(..)) =>
+            {
+                passed += 1
+            },
             Ok(SystemFontServiceMessage::Ping) => break,
             Ok(_) => panic!("a message that nothing sent"),
             Err(_) => panic!("the service was passed {passed} requests and then none"),

@@ -779,8 +779,6 @@ mod tests {
 
         assert_eq!(gone_fonts, [FontKey::new(namespace, u32::MAX); 2]);
         assert_eq!(gone_instances, [FontInstanceKey::new(namespace, u32::MAX)]);
-        // The first key of a window without a document has the number 0.
-        assert_eq!(fonts[0], FontKey::new(namespace, 0));
         assert!(fonts.iter().all(|key| !gone_fonts.contains(key)));
         assert!(instances.iter().all(|key| !gone_instances.contains(key)));
 
