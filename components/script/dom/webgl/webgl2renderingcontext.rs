@@ -23,7 +23,7 @@ use servo_canvas_traits::webgl::WebGLError::*;
 use servo_canvas_traits::webgl::{
     AlphaTreatment, GLContextAttributes, InternalFormatParameter, TexComponentType, TexDataType,
     TexFormat, WebGLCommand, WebGLContextId, WebGLResult, WebGLVersion, YAxisTreatment,
-    bytes_per_pixel, webgl_channel,
+    attribute_columns, bytes_per_pixel, webgl_channel,
 };
 use servo_config::pref;
 use url::Host;
@@ -222,46 +222,29 @@ impl WebGL2RenderingContext {
         self.base.current_vao_webgl2(cx)
     }
 
-    pub(crate) fn validate_uniform_block_for_draw(&self) {
-        let program = match self.base.current_program() {
-            Some(program) => program,
-            None => return,
+    /// <https://registry.khronos.org/webgl/specs/latest/2.0/#ACTIVE_UNIFORM_BLOCK_BACKING>
+    fn validate_uniform_blocks_for_draw(&self) -> WebGLResult<()> {
+        let Some(program) = self.base.current_program() else {
+            return Ok(());
         };
-        for uniform_block in program.active_uniform_blocks().iter() {
-            let data_size = uniform_block.size as usize;
-            for block in program.active_uniforms().iter() {
-                let index = match block.bind_index {
-                    Some(index) => index,
-                    None => continue,
-                };
-                let indexed = &self.indexed_uniform_buffer_bindings[index as usize];
-                let buffer = match indexed.buffer.get() {
-                    Some(buffer) => buffer,
-                    None => {
-                        self.base.webgl_error(InvalidOperation);
-                        return;
-                    },
-                };
-                if indexed.size.get() == 0 {
-                    if data_size > buffer.capacity() {
-                        self.base.webgl_error(InvalidOperation);
-                        return;
-                    }
-                } else {
-                    let start = indexed.start.get() as usize;
-                    let mut size = indexed.size.get() as usize;
-                    if start >= size {
-                        self.base.webgl_error(InvalidOperation);
-                        return;
-                    }
-                    size -= start;
-                    if data_size > size {
-                        self.base.webgl_error(InvalidOperation);
-                        return;
-                    }
-                }
+        for block in program.active_uniform_blocks().iter() {
+            let binding = self
+                .indexed_uniform_buffer_bindings
+                .get(block.binding as usize)
+                .ok_or(InvalidOperation)?;
+            let buffer = binding.buffer.get().ok_or(InvalidOperation)?;
+            // The buffer may have another length than when it was bound.
+            let held = (buffer.capacity() as i64).saturating_sub(binding.start.get());
+            // A size of 0 is the whole buffer (`bindBufferBase`).
+            let held = match binding.size.get() {
+                0 => held,
+                size => held.min(size),
+            };
+            if held < i64::from(block.size) {
+                return Err(InvalidOperation);
             }
         }
+        Ok(())
     }
 
     fn validate_vertex_attribs_for_draw(&self, cx: &mut JSContext) {
@@ -318,9 +301,15 @@ impl WebGL2RenderingContext {
                 constants::FLOAT
             };
 
+            // Every matrix is one of floats.
+            let program_type = if attribute_columns(prog_attrib.type_) > 1 {
+                constants::FLOAT
+            } else {
+                prog_attrib.type_
+            };
             let contains = groups
                 .iter()
-                .find(|g| g.contains(&attrib_data_base_type) && g.contains(&prog_attrib.type_));
+                .find(|g| g.contains(&attrib_data_base_type) && g.contains(&program_type));
             if contains.is_none() {
                 self.base.webgl_error(InvalidOperation);
                 return;
@@ -368,6 +357,35 @@ impl WebGL2RenderingContext {
             buffer.decrement_attached_counter(Operation::Infallible);
             slot.set(None);
         }
+    }
+
+    /// The generic and the indexed binding that `bindBufferBase` and `bindBufferRange` set.
+    fn indexed_binding(
+        &self,
+        target: u32,
+        index: u32,
+    ) -> WebGLResult<(&MutNullableDom<WebGLBuffer>, &IndexedBinding)> {
+        let (generic_slot, indexed_bindings) = match target {
+            constants::TRANSFORM_FEEDBACK_BUFFER => (
+                &self.bound_transform_feedback_buffer,
+                &self.indexed_transform_feedback_buffer_bindings,
+            ),
+            constants::UNIFORM_BUFFER => (
+                &self.bound_uniform_buffer,
+                &self.indexed_uniform_buffer_bindings,
+            ),
+            _ => return Err(InvalidEnum),
+        };
+        let indexed_binding = indexed_bindings.get(index as usize).ok_or(InvalidValue)?;
+        // The buffers of transform feedback are fixed while it is active.
+        if target == constants::TRANSFORM_FEEDBACK_BUFFER &&
+            self.current_transform_feedback
+                .get()
+                .is_some_and(|transform_feedback| transform_feedback.is_active())
+        {
+            return Err(InvalidOperation);
+        }
+        Ok((generic_slot, indexed_binding))
     }
 
     /// Returns the `format`/`type` pairs accepted by `readPixels` for the current read buffer:
@@ -2080,14 +2098,18 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
     fn DrawArrays(&self, cx: &mut JSContext, mode: u32, first: i32, count: i32) {
-        self.validate_uniform_block_for_draw();
+        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+            return self.base.webgl_error(error);
+        }
         self.validate_vertex_attribs_for_draw(cx);
         self.base.DrawArrays(cx, mode, first, count)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
     fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
-        self.validate_uniform_block_for_draw();
+        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+            return self.base.webgl_error(error);
+        }
         self.validate_vertex_attribs_for_draw(cx);
         self.base.DrawElements(cx, mode, count, type_, offset)
     }
@@ -4133,7 +4155,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         count: i32,
         primcount: i32,
     ) {
-        self.validate_uniform_block_for_draw();
+        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+            return self.base.webgl_error(error);
+        }
         self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
@@ -4153,7 +4177,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         offset: i64,
         primcount: i32,
     ) {
-        self.validate_uniform_block_for_draw();
+        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+            return self.base.webgl_error(error);
+        }
         self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
@@ -4178,7 +4204,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             self.base.webgl_error(InvalidValue);
             return;
         }
-        self.validate_uniform_block_for_draw();
+        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+            return self.base.webgl_error(error);
+        }
         self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
@@ -4815,20 +4843,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
     fn BindBufferBase(&self, target: u32, index: u32, buffer: Option<&WebGLBuffer>) {
-        let (generic_slot, indexed_bindings) = match target {
-            constants::TRANSFORM_FEEDBACK_BUFFER => (
-                &self.bound_transform_feedback_buffer,
-                &self.indexed_transform_feedback_buffer_bindings,
-            ),
-            constants::UNIFORM_BUFFER => (
-                &self.bound_uniform_buffer,
-                &self.indexed_uniform_buffer_bindings,
-            ),
-            _ => return self.base.webgl_error(InvalidEnum),
-        };
-        let indexed_binding = match indexed_bindings.get(index as usize) {
-            Some(slot) => slot,
-            None => return self.base.webgl_error(InvalidValue),
+        let (generic_slot, indexed_binding) = match self.indexed_binding(target, index) {
+            Ok(slots) => slots,
+            Err(error) => return self.base.webgl_error(error),
         };
 
         if let Some(buffer) = buffer {
@@ -4873,32 +4890,20 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         offset: i64,
         size: i64,
     ) {
-        let (generic_slot, indexed_bindings) = match target {
-            constants::TRANSFORM_FEEDBACK_BUFFER => (
-                &self.bound_transform_feedback_buffer,
-                &self.indexed_transform_feedback_buffer_bindings,
-            ),
-            constants::UNIFORM_BUFFER => (
-                &self.bound_uniform_buffer,
-                &self.indexed_uniform_buffer_bindings,
-            ),
-            _ => return self.base.webgl_error(InvalidEnum),
-        };
-        let indexed_binding = match indexed_bindings.get(index as usize) {
-            Some(slot) => slot,
-            None => return self.base.webgl_error(InvalidValue),
+        let (generic_slot, indexed_binding) = match self.indexed_binding(target, index) {
+            Ok(slots) => slots,
+            Err(error) => return self.base.webgl_error(error),
         };
 
-        if offset < 0 || size < 0 {
-            return self.base.webgl_error(InvalidValue);
-        }
-        if buffer.is_some() && size == 0 {
+        // Whether the range lies in the buffer is for the draw that reads it: the buffer may be
+        // given another length in between, and OpenGL ES has no error for it here.
+        if offset < 0 || (buffer.is_some() && size <= 0) {
             return self.base.webgl_error(InvalidValue);
         }
 
         match target {
             constants::TRANSFORM_FEEDBACK_BUFFER => {
-                if size % 4 != 0 && offset % 4 != 0 {
+                if size % 4 != 0 || offset % 4 != 0 {
                     return self.base.webgl_error(InvalidValue);
                 }
             },
