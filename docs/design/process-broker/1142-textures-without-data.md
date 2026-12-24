@@ -55,7 +55,7 @@ GL keeps an error until it is asked. A command that wants to know its own error 
 
 ## Tests
 
-* `components/webgl/webgl_thread.rs`: every format that a page can ask for, in all four kinds of texture, is filled with something else and then with zeros, and each level is read back. The software renderer clears new memory itself, so a test that only looks at a new texture would pass without us. Others look at a filling that fails, one that has no time, what the page can still do with the texture, and the log.
+* `components/webgl/webgl_thread.rs`: every format that a page can ask for, in all four kinds of texture, is filled with something else and then with zeros, and each level, side, layer and slice is read back. The software renderer clears new memory itself, so a test that only looks at a new texture would pass without us. Others look at a filling that fails, one that has no time, what the page can still do with the texture, and the log.
 * `components/servo/tests/webgl_copy.rs`: a page copies over the edges of the framebuffer and from beside it, in WebGL 1 and 2, and reads and copies from cube maps, from images that got another size, and from renderbuffers that nothing was drawn to. On Linux it chooses the renderer of Mesa that does not clear new memory.
 
 ## What is left
