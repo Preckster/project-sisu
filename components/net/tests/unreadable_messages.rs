@@ -469,7 +469,9 @@ fn pipeline(index: u32) -> PipelineId {
 mod unfinished {
     use std::os::unix::thread::JoinHandleExt;
 
+    use paint_api::CrossProcessPaintApi;
     use preck_broker::admit_paint;
+    use servo_base::id::PainterId;
 
     use super::*;
 
@@ -586,7 +588,7 @@ mod unfinished {
     }
 
     #[test]
-    fn a_process_cannot_push_out_another_processs_unfinished_message() {
+    fn a_process_with_too_many_unfinished_messages_holds_up_only_itself() {
         let _ = network();
         let other = OtherRoute::new();
         let (_server, url) = make_server(move |_, _| {});
@@ -600,14 +602,18 @@ mod unfinished {
             .collect();
         stall(many, &other);
 
-        refused_as_unreadable(&hostile.record);
-        assert_eq!(hostile.unread(), 1, "{:?}", hostile.record.refusals());
+        assert_eq!(hostile.unread(), 0, "{:?}", hostile.record.refusals());
         assert_eq!(honest.unread(), 0, "{:?}", honest.record.refusals());
+
+        // Another channel of the honest process is still read.
+        write_unreadable(honest.body_stream(url.url()));
+        refused_as_unreadable(&honest.record);
     }
 
-    /// The process has as many unfinished messages in body streams as it may; one more in the
-    /// channel that `last` gives must count with them.
-    fn counts_with_the_bodies(last: impl FnOnce(&Process) -> IpcSender<Vec<u8>>) {
+    /// The process has as many unfinished messages in body streams as it may; the channel that
+    /// `last` writes into must count with them, and so is not read. `last` gives the check of
+    /// that: reading what it wrote would leave a refusal.
+    fn counts_with_the_bodies<Check: FnOnce(&Process)>(last: impl FnOnce(&Process) -> Check) {
         let _ = network();
         let other = OtherRoute::new();
         let (_server, url) = make_server(move |_, _| {});
@@ -619,10 +625,12 @@ mod unfinished {
         stall(bodies, &other);
         assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
 
-        stall(vec![last(&process)], &other);
+        let check = last(&process);
+        // Twice: what was ready is read before the second.
+        other.gets_its_messages(2);
+        other.gets_its_messages(3);
 
-        refused_as_unreadable(&process.record);
-        assert_eq!(process.unread(), 1, "{:?}", process.record.refusals());
+        check(&process);
     }
 
     #[test]
@@ -656,14 +664,11 @@ mod unfinished {
                 ),
             );
             connection.recv_timeout(WAIT).expect("the network connects");
-            actions.to_opaque().to::<Vec<u8>>()
+            write_unreadable(actions.to_opaque().to::<Vec<u8>>());
+            |process: &Process| {
+                assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
+            }
         });
-    }
-
-    /// What a content process is given as its way to painting: a sender of its messages.
-    #[derive(Deserialize, Serialize)]
-    enum SenderOfPaint {
-        Ipc(IpcSender<Vec<u8>>),
     }
 
     #[test]
@@ -671,14 +676,17 @@ mod unfinished {
         counts_with_the_bodies(|process| {
             let (painting, _painted) = unbounded();
             let api = admit_paint(&process.record, painting, Box::new(NoWaker));
-            let (carrier, carried) = ipc::channel().expect("a channel");
+            let (carrier, carried) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
             carrier.send(api).expect("sent");
-            let SenderOfPaint::Ipc(sender) = carried
-                .to_opaque()
-                .to::<SenderOfPaint>()
-                .recv()
-                .expect("a sender");
-            sender
+            let api = carried.recv().expect("a sender");
+            // A window that is not the process's: painting's gate refuses it once it is read.
+            // An unreadable message would not do, as painting only logs one.
+            api.generate_frame(vec![PainterId::next()]);
+            move |process: &Process| {
+                let _keep = api;
+                let refusals = process.record.refusals();
+                assert!(refusals.is_empty(), "{refusals:?}");
+            }
         });
     }
 }

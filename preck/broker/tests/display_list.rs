@@ -16,8 +16,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use app_units::Au;
 use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{EventLoopWaker, ViewportDetails};
+#[cfg(target_os = "linux")]
+use fonts_traits::{
+    FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
+};
 use ipc_channel::ipc;
 use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
 use paint_api::viewport_description::ViewportDescription;
@@ -25,17 +31,22 @@ use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPaylo
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
 use preck_broker::{MOST_PENDING_REPLIES, ProcessRecord};
 use servo_base::Epoch;
-use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
+use servo_base::generic_channel::{
+    self, GenericCallback, GenericSender, GenericSharedMemory, SendError,
+};
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
 use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
-use webrender_api::units::LayoutRect;
+#[cfg(target_os = "linux")]
+use stylo_atoms::Atom;
+use webrender_api::units::{LayoutPoint, LayoutRect};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayItem,
-    DisplayListBuilder, IdNamespace, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo,
-    SpaceAndClipInfo, StackingContextFlags, TransformStyle,
+    DisplayListBuilder, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
+    GlyphInstance, GlyphOptions, IdNamespace, MAX_TEXT_RUN_LENGTH, MixBlendMode, PrimitiveFlags,
+    RasterSpace, SnapshotInfo, SpaceAndClipInfo, StackingContextFlags, TransformStyle,
 };
 
 #[path = "support/descriptor_limit.rs"]
@@ -476,14 +487,6 @@ fn keys_that_wait_take_places(
     drop(announced);
 }
 
-#[test]
-fn requests_for_font_keys_that_wait_count_with_the_display_lists() {
-    keys_that_wait_take_places(100, 100, |process| {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        PaintMessage::GenerateFontKeys(1, 1, reply, PainterId::from(process.webview))
-    });
-}
-
 /// Of the requests for image keys only the replies that may be pending wait (check 33).
 #[test]
 fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
@@ -496,10 +499,10 @@ fn requests_for_image_keys_that_wait_count_with_the_display_lists() {
 /// The most descriptors that `docs/design/process-broker.md` 5.7a says one process's waiting
 /// messages make the first process hold.
 #[cfg(target_os = "linux")]
-const MOST_HELD_BY_WAITING: usize = 2_850;
+const MOST_HELD_BY_WAITING: usize = 2_100;
 
-/// The dearest mix that may wait: as many requests for keys as the rules let wait, which hold
-/// three descriptors each, and lists in the other places.
+/// The dearest mix that may wait: as many requests for image keys as the rules let wait, which
+/// hold three descriptors each, and lists in the other places.
 #[cfg(target_os = "linux")]
 #[test]
 fn waiting_messages_hold_no_more_descriptors_than_5_7a_says() {
@@ -510,24 +513,14 @@ fn waiting_messages_hold_no_more_descriptors_than_5_7a_says() {
     let announced = announce(&flooding);
     let before = open_descriptors();
     let start = Instant::now();
-    let (font_keys, image_keys) = (768, MOST_PENDING_REPLIES);
-    for _ in 0..font_keys {
-        let (reply, _) = generic_channel::channel().expect("a channel");
-        way.send(PaintMessage::GenerateFontKeys(
-            1,
-            1,
-            reply,
-            PainterId::from(flooding.webview),
-        ))
-        .expect("sending");
-    }
+    let image_keys = MOST_PENDING_REPLIES;
     for _ in 0..image_keys {
         let (reply, _) = generic_channel::channel().expect("a channel");
         way.send(PaintMessage::GenerateImageKey(flooding.webview, reply))
             .expect("sending");
     }
     // The silent list has one of the places.
-    for _ in 0..MOST_WAITING_WITH_CHANNELS - 1 - font_keys - image_keys {
+    for _ in 0..MOST_WAITING_WITH_CHANNELS - 1 - image_keys {
         announce_and_leave(&flooding, &way);
     }
     // A message that the rule refuses: once it is, all before it wait.
@@ -996,6 +989,246 @@ fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
     assert_eq!(other.record.refused(), 0);
 }
 
+/// Text with a font instance of its own for each entry: the instance, the number of glyphs and
+/// whether the run is drawn with options (which makes its item longer). A rectangle stands before
+/// each run and after the last, so that what stays of the list has to stay whole.
+fn text_list(page: PipelineId, runs: &[(FontInstanceKey, usize, bool)]) -> BuiltDisplayList {
+    let place = SpaceAndClipInfo::root_scroll(page.into());
+    let bounds = LayoutRect::zero();
+    let common = CommonItemProperties::new(bounds, place);
+    let mut builder = DisplayListBuilder::new(page.into());
+    builder.begin();
+    for (key, glyphs, with_options) in runs {
+        builder.push_rect(&common, bounds, ColorF::BLACK);
+        let glyphs: Vec<GlyphInstance> = (0..*glyphs)
+            .map(|index| GlyphInstance {
+                index: index as u32,
+                point: LayoutPoint::zero(),
+            })
+            .collect();
+        let options = with_options.then(GlyphOptions::default);
+        builder.push_text(&common, bounds, &glyphs, *key, ColorF::BLACK, options);
+    }
+    builder.push_rect(&common, bounds, ColorF::BLACK);
+    builder.end().1
+}
+
+/// The items that `runs` of [`text_list`] come to with the runs that `stays` says no to taken
+/// out, rectangles and all the rest where they were.
+fn items_without(
+    page: PipelineId,
+    runs: &[(FontInstanceKey, usize, bool)],
+    stays: impl Fn(FontInstanceKey) -> bool,
+) -> Vec<u8> {
+    let kept: Vec<_> = runs
+        .iter()
+        .map(|&(key, glyphs, options)| (key, if stays(key) { glyphs } else { 0 }, options))
+        .collect();
+    // `push_text` writes nothing for a run of no glyphs.
+    text_list(page, &kept).items_data().to_vec()
+}
+
+/// Send `list` for `process` and return the bytes of its items as the window's thread has them.
+fn painted_items(
+    process: &Process,
+    painted: &Receiver<Painted>,
+    list: BuiltDisplayList,
+) -> Vec<u8> {
+    let (payload, descriptor) = list.into_data();
+    let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+    let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+    raw(&process.api)
+        .send(PaintMessage::SendDisplayList {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor,
+            display_list_info_receiver: info_receiver,
+            display_list_data_receiver: data_receiver,
+        })
+        .expect("sending");
+    info_sender.send(info(process, 1)).expect("sending");
+    data_sender
+        .send(SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        })
+        .expect("sending");
+    match next(painted, LONG) {
+        Painted::DisplayList(_, items) => items,
+        other => panic!("a display list, not {other:?}"),
+    }
+}
+
+fn instance_key(number: u32) -> FontInstanceKey {
+    FontInstanceKey::new(IdNamespace(1), number)
+}
+
+#[test]
+fn check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process() {
+    let (painting, painted) = window();
+    let own_process = process(1, &painting);
+    let other = process(2, &painting);
+    let (own, deleted, theirs, unknown) = (
+        instance_key(1),
+        instance_key(2),
+        instance_key(3),
+        instance_key(4),
+    );
+    // The key that a refused request is answered with.
+    let none = instance_key(u32::MAX);
+    let font = FontKey::new(IdNamespace(1), 1);
+    own_process.record.hold_font_key(font);
+    own_process.record.hold_font_instance_key(own);
+    own_process.record.hold_font_instance_key(deleted);
+    other.record.hold_font_instance_key(theirs);
+    // A page may still draw with an instance that it has deleted: the process adds a font and
+    // an instance of it, and deletes the instance.
+    let api = &own_process.api;
+    api.add_font(
+        font,
+        Arc::new(GenericSharedMemory::from_bytes(b"a font")),
+        0,
+    );
+    api.add_font_instance(
+        deleted,
+        font,
+        16.0,
+        FontInstanceOptions::default(),
+        FontInstancePlatformOptions::default(),
+        Vec::new(),
+    );
+    api.remove_unused_font_resources(
+        PainterId::from(own_process.webview),
+        Vec::new(),
+        vec![deleted],
+    );
+    for _ in 0..3 {
+        assert_eq!(next(&painted, LONG), Painted::Other);
+    }
+    assert_eq!(own_process.record.refused(), 0);
+
+    // A run that is longer than one item holds is two items.
+    let runs = [
+        (theirs, 3, false),
+        (own, 5, true),
+        (unknown, MAX_TEXT_RUN_LENGTH + 1, true),
+        (deleted, 1, false),
+        (none, 2, false),
+        (theirs, 1, true),
+        (own, MAX_TEXT_RUN_LENGTH + 1, false),
+    ];
+    let allowed = |key| key == own || key == deleted || key == none;
+    let page = own_process.page;
+    assert_eq!(
+        painted_items(&own_process, &painted, text_list(page, &runs)),
+        items_without(page, &runs, allowed)
+    );
+    // One count for the list, however many runs it lost.
+    assert_eq!(
+        own_process.record.refused(),
+        1,
+        "{:?}",
+        own_process.record.refusals()
+    );
+
+    // A list with its own instances only is passed on as it is, and counted for nothing.
+    let honest = [(own, 4, true), (none, 1, false), (deleted, 2, false)];
+    assert_eq!(
+        painted_items(&own_process, &painted, text_list(page, &honest)),
+        text_list(page, &honest).items_data()
+    );
+    assert_eq!(own_process.record.refused(), 1);
+    assert_eq!(other.record.refused(), 0);
+}
+
+/// The gate reads the list again as painting will read it.
+#[test]
+fn check_18_the_gate_reads_a_display_list_again_after_text_was_taken_out() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    let list = text_list(process.page, &[(instance_key(1), 50, false)]);
+    // Without the rectangle and the zeroes after the text.
+    let mut builder = DisplayListBuilder::new(process.page.into());
+    builder.begin();
+    let zeroes = builder.end().1.items_data().len();
+    let mut after = DisplayListBuilder::new(process.page.into());
+    after.begin();
+    let place = SpaceAndClipInfo::root_scroll(process.page.into());
+    let common = CommonItemProperties::new(LayoutRect::zero(), place);
+    after.push_rect(&common, LayoutRect::zero(), ColorF::BLACK);
+    let rectangle = after.end().1.items_data().len() - zeroes;
+    let items = &list.items_data()[..list.items_data().len() - zeroes - rectangle];
+
+    send_list(&process, info(&process, 1), items);
+    assert!(!is_painted(&process, &painted, 1));
+    assert_eq!(
+        process.record.refused(),
+        1,
+        "{:?}",
+        process.record.refusals()
+    );
+}
+
+/// The instance of a system font is the service's own, and every process that asks for it may
+/// draw with it: one that did not ask may not.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_asked_for() {
+    let (painting, painted) = window();
+    let asked = process(1, &painting);
+    let also_asked = process(2, &painting);
+    let did_not = process(3, &painting);
+    let system = instance_key(7);
+    let (service, port) =
+        generic_channel::channel::<SystemFontServiceMessage>().expect("a channel");
+    thread::spawn(move || {
+        while let Ok(message) = port.recv() {
+            if let SystemFontServiceMessage::GetFontInstance(.., reply) = message {
+                let _ = reply.send(system);
+            }
+        }
+    });
+    let ask = |process: &Process| {
+        let gated = preck_broker::admit_font_service(
+            &process.record,
+            &SystemFontServiceProxySender(service.clone()),
+        );
+        let (reply, answer) = generic_channel::channel().expect("a channel");
+        gated
+            .0
+            .send(SystemFontServiceMessage::GetFontInstance(
+                PainterId::from(process.webview),
+                FontIdentifier::Local(LocalFontIdentifier {
+                    path: Atom::from("/usr/share/fonts/a.ttf"),
+                    face_index: 0,
+                    named_instance_index: 0,
+                }),
+                Au::from_px(16),
+                FontInstanceOptions::default(),
+                FontInstancePlatformOptions::default(),
+                Vec::new(),
+                reply,
+            ))
+            .expect("the gate takes it");
+        assert_eq!(answer.try_recv_timeout(LONG).ok(), Some(system));
+    };
+    ask(&asked);
+    ask(&also_asked);
+
+    let runs = [(system, 3, false)];
+    for process in [&asked, &also_asked] {
+        let list = text_list(process.page, &runs);
+        let items = list.items_data().to_vec();
+        assert_eq!(painted_items(process, &painted, list), items);
+        assert_eq!(process.record.refused(), 0);
+    }
+    let page = did_not.page;
+    assert_eq!(
+        painted_items(&did_not, &painted, text_list(page, &runs)),
+        items_without(page, &runs, |_| false)
+    );
+    assert_eq!(did_not.record.refused(), 1);
+}
+
 /// How long the window's thread is busy with taking a display list's data, how long a list takes
 /// from the sender to the window's thread, and how much of that is reading its items for the pages
 /// that they embed. Run by hand, with `--release`:
@@ -1004,13 +1237,32 @@ fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
 #[ignore = "prints figures"]
 fn figures() {
     in_several_processes();
-    for rectangles in [250usize, 6_000, 60_000] {
+    // Rectangles; then pieces of text of 40 glyphs, a rectangle before each, with an instance
+    // that the process was given and with one that it was not.
+    for (rectangles, texts, given) in [
+        (250usize, 0usize, true),
+        (6_000, 0, true),
+        (60_000, 0, true),
+        (0, 100, true),
+        (0, 1_000, true),
+        (0, 10_000, true),
+        (0, 1_000, false),
+    ] {
         let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
         let sender_process = process(1, &painting);
         let api = sender_process.api.clone();
         let (webview, page) = (sender_process.webview, sender_process.page);
         let paint_info = info(&sender_process, 1);
-        let list = list_of(page, rectangles, &[]);
+        if given {
+            sender_process
+                .record
+                .hold_font_instance_key(instance_key(1));
+        }
+        let list = if texts == 0 {
+            list_of(page, rectangles, &[])
+        } else {
+            text_list(page, &vec![(instance_key(1), 40, false); texts])
+        };
         let size = list.items_data().len();
         let lists = 300;
         let mut reading = Vec::new();
@@ -1060,7 +1312,7 @@ fn figures() {
         whole.sort();
         reading.sort();
         println!(
-            "{rectangles} items, {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th; reading {:?} median, {:?} 95th",
+            "{rectangles} rectangles, {texts} texts (given: {given}), {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th; reading {:?} median, {:?} 95th",
             busy[lists / 2],
             busy[lists * 95 / 100],
             whole[lists / 2],

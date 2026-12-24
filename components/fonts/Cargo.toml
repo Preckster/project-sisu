@@ -80,7 +80,14 @@ dwrote = { workspace = true }
 winapi = { workspace = true }
 
 [dev-dependencies]
+# `font_file_gone.rs` runs the font service as with several processes.
+servo-base = { workspace = true, features = ["multiprocess"] }
 servo-fonts = { path = "." }
+
+# `font_file_gone.rs` hands WebRender's glyph rasterizer a font whose file is gone.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rayon = { workspace = true }
+wr_glyph_rasterizer = { workspace = true }
 
 [lints]
 workspace = true

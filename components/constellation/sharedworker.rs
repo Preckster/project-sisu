@@ -26,7 +26,7 @@ use crate::Constellation;
 #[cfg(feature = "multiprocess")]
 use crate::sandboxing::{UnprivilegedContent, spawn_multiprocess};
 
-/// What the first process knows of a shared worker manager's process.
+/// What the first process knows of the process of a worker manager, shared or service.
 #[cfg(feature = "multiprocess")]
 pub(crate) type SharedWorkerRecord = std::sync::Arc<preck_broker::ProcessRecord>;
 #[cfg(not(feature = "multiprocess"))]

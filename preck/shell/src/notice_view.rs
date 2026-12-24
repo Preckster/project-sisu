@@ -11,8 +11,9 @@
 //! Nothing here fetches anything: a page of ours has text, buttons and icons of the window's own,
 //! no picture of a site and no font but the one the window has. Iced's buttons cannot take the
 //! keyboard (`docs/shell.md`), so the window keeps it itself (`app.rs`), and these functions only
-//! draw a ring round the button that has it, as `start_view.rs` does. The line has no icon, no
-//! colour that carries meaning and no animation: it appears and goes in one step (NM3).
+//! draw a ring round the button that has it, as `start_view.rs` does. The line begins with an
+//! information mark, which carries no meaning; it has no colour that carries meaning and no
+//! animation: it appears and goes in one step (NM3).
 
 use iced::advanced::widget;
 use iced::widget::{Container, Space, button, column, container, row, text};
@@ -212,9 +213,20 @@ pub fn line<M: Clone + 'static>(
     focus: Option<usize>,
     press: fn(usize) -> M,
     stacked: bool,
+    scale: f32,
 ) -> Element<'static, M> {
-    let sentence = text(shown.sentence.clone()).size(look::TEXT).width(Fill);
-    let mut items = row![].spacing(look::GAP).align_y(iced::Center);
+    // The information mark stands where the controls' faces begin, and says nothing of its own.
+    let mark = container(Picture::new(Icon::About, look::ICON_LINE, scale))
+        .padding(Padding::ZERO.left(look::RING_WIDTH + look::RING_GAP))
+        .style(paint.quiet(true));
+    let sentence = row![
+        mark,
+        text(shown.sentence.clone()).size(look::TEXT).width(Fill)
+    ]
+    .spacing(look::GAP + look::RING_WIDTH + look::RING_GAP)
+    .align_y(iced::Center)
+    .width(Fill);
+    let mut items = row![].spacing(look::BAR_GAP).align_y(iced::Center);
     if let Some(copied) = shown.status() {
         items = items.push(text(copied).size(look::TEXT));
     }
@@ -237,14 +249,19 @@ pub fn line<M: Clone + 'static>(
         column![sentence, items.wrap()].spacing(look::GAP).into()
     } else {
         row![sentence, items]
-            .spacing(look::GAP)
+            .spacing(look::BAR_GAP)
             .align_y(iced::Center)
             .into()
     };
     container(items)
-        .padding(look::PANEL_PADDING)
+        .padding(Padding {
+            top: look::BAR_BLOCK,
+            right: look::BAR_RIGHT,
+            bottom: look::BAR_BLOCK,
+            left: look::BAR_LEFT,
+        })
         .width(Fill)
-        .style(paint.panel())
+        .style(paint.line_band())
         .id(widget::Id::new(LINE_ID))
         .into()
 }
