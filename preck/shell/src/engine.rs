@@ -20,7 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -767,8 +767,10 @@ fn head_of(head: &servo::DownloadHead) -> Head {
 
 /// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
 /// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
-fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
-    move |wait| match events.recv_timeout(wait) {
+fn source_of(
+    mut next: impl FnMut(Duration) -> Result<DownloadEvent, RecvTimeoutError> + Send + 'static,
+) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match next(wait) {
         Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
             status,
             length: head.length,
@@ -788,7 +790,7 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
-    events: Receiver<DownloadEvent>,
+    download: Download,
 }
 
 impl Offered {
@@ -796,13 +798,18 @@ impl Offered {
         Offered {
             head: head_of(&download.head),
             view,
-            events: download.events,
+            download,
         }
     }
 
     /// The source to read the bytes from.
     pub fn into_source(self) -> Source {
-        Box::new(source_of(self.events))
+        let download = self.download;
+        Box::new(source_of(move |wait| {
+            // The whole `Download` is held: dropping it stops the transfer.
+            let download = &download;
+            download.events.recv_timeout(wait)
+        }))
     }
 }
 
@@ -1237,7 +1244,7 @@ impl Engine {
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
-        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+        let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
             // The window has no private pages yet (issue #554).
             private_session: None,
@@ -1245,7 +1252,10 @@ impl Engine {
             from_byte,
             validator: validator.map(str::to_owned),
         })?;
-        Ok(Box::new(source_of(events)))
+        Ok(Box::new(source_of(move |wait| {
+            let file = &file;
+            file.events.recv_timeout(wait)
+        })))
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue
@@ -1309,6 +1319,14 @@ impl Engine {
     /// Whether the page has loaded some content that is still being fetched or run.
     pub fn is_loading(&self) -> bool {
         self.view().is_loading()
+    }
+
+    /// What each page was asked to load, for the page with this number.
+    pub fn requested_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.requested.borrow().clone())
+            .unwrap_or_default()
     }
 
     /// Every address the window has asked the engine to load, in order, the first one included.

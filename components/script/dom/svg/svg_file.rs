@@ -534,7 +534,8 @@ impl Document {
         for next_url in next_files {
             self.load_svg_file_at_level(next_url, level + 1);
         }
-        self.dirty_inline_svg_pictures_with_file(cx.no_gc(), &url);
+        self.inline_svg_pictures()
+            .dirty_those_with_file(cx.no_gc(), &url);
         self.finish_load(LoadType::Image(url), cx);
     }
 }

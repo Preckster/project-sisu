@@ -159,12 +159,14 @@
     const forwardOlder = await showing("6");
 
     // The new address comes when page 11 is shown again and still loads: its load is no longer
-    // waited for, so the only event is that of page 14.
-    await visit("11&slow=1500", "12", "13");
+    // waited for, so the only event is that of page 14. Page 11 holds its load back long enough
+    // to be seen shown first, also on a busy machine, and page 14 answers only after that load
+    // would have ended.
+    await visit("11&slow=4000", "12", "13");
     goBack(2);
     await showing("11");
     const shownGiven = stillLoading();
-    open("14&delay=3000", "mid");
+    open("14&delay=5500", "mid");
     const shownEvents = await events("14");
 
     // The frame is removed while history loads page 15 again.
