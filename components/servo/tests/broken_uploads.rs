@@ -24,6 +24,8 @@ use url::Url;
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
 const WAIT: Duration = Duration::from_secs(20);
+/// With the line end before it: a head that ends in a port such as 65270 is not a last chunk.
+const LAST_CHUNK: &[u8] = b"\r\n0\r\n\r\n";
 
 fn contains(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
@@ -52,7 +54,7 @@ fn server() -> (Url, Arc<Mutex<Vec<u8>>>, Receiver<()>) {
                     request.extend_from_slice(&buffer[..length]);
                     if request.starts_with(b"POST ") {
                         *written.lock().unwrap() = request.clone();
-                        if length == 0 || request.ends_with(b"0\r\n\r\n") {
+                        if length == 0 || request.ends_with(LAST_CHUNK) {
                             let _ = stream.write_all(
                                 b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                             );
@@ -145,7 +147,7 @@ fn upload_then(then: Then) {
     let got = String::from_utf8_lossy(&upload.lock().unwrap()).into_owned();
     assert!(has_ended.get(), "the connection stays open: {got:?}");
     assert_eq!(
-        got.contains("0\r\n\r\n"),
+        contains(got.as_bytes(), LAST_CHUNK),
         then == Then::Close,
         "the server got {got:?}"
     );

@@ -44,7 +44,8 @@ const WAIT: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_millis(500);
 const FIRST: &[u8] = b"the first part";
 const SECOND: &[u8] = b"the second part";
-const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
+/// With the line end before it: a head that ends in a port such as 65270 is not a last chunk.
+const LAST_CHUNK: &[u8] = b"\r\n0\r\n\r\n";
 
 /// How the body breaks off, after its first chunk.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,7 +92,8 @@ fn whole_request(bytes: &[u8]) -> bool {
         .find_map(|line| line.strip_prefix("content-length:"))
     {
         Some(length) => body.len() >= length.trim().parse::<usize>().expect("a length"),
-        None => body.ends_with(LAST_CHUNK),
+        // All of the bytes: in an empty body, the line end before the last chunk is the head's.
+        None => bytes.ends_with(LAST_CHUNK),
     }
 }
 
