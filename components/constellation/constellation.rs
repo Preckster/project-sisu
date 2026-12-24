@@ -2396,7 +2396,9 @@ where
                     .get(&pipeline_id)
                     .and_then(|pipeline| pipeline.document_origin_details.clone());
                 if let Err(error) = response_sender.send(details) {
-                    warn!("Sending reply to get the origin details of a document failed ({error:?}).");
+                    warn!(
+                        "Sending reply to get the origin details of a document failed ({error:?})."
+                    );
                 }
             },
             ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id) => {
