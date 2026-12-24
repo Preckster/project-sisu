@@ -29,6 +29,8 @@
 //! process.
 
 use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::process::ChildProcess;
 
@@ -75,6 +77,75 @@ pub(crate) fn before_spawn(command: &mut Command) {
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn before_spawn(_command: &mut Command) {}
+
+/// Set by [`close_descriptors_one_by_one`].
+#[cfg(target_os = "linux")]
+static ONE_BY_ONE: AtomicBool = AtomicBool::new(false);
+
+/// For tests: from now on, do as on a kernel that has no `close_range` for this (before 5.11).
+#[cfg(target_os = "linux")]
+pub fn close_descriptors_one_by_one() {
+    ONE_BY_ONE.store(true, Ordering::Relaxed);
+}
+
+/// The highest number that is looked at one by one: the most descriptors that a kernel lets a
+/// process have unless it is told otherwise (`fs.nr_open`). A limit that is set to no end would
+/// else take minutes for each child.
+#[cfg(target_os = "linux")]
+const MOST_ONE_BY_ONE: libc::rlim_t = 1 << 20;
+
+/// Leave nothing but the three standard streams open in the child's program (issue #936): a
+/// descriptor that whoever started this process left open, to its terminal or its log, would
+/// else be the child's too. A kernel before 5.11 cannot do this in one call; there each number
+/// up to this process's limit of descriptors is marked by itself.
+///
+/// To be called before [`Lockdown::prepare`](crate::Lockdown::prepare): a lockdown that hands
+/// the child a descriptor keeps it open with a hook of its own, which has to run after this one.
+#[cfg(target_os = "linux")]
+pub(crate) fn close_other_descriptors(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    let one_by_one = ONE_BY_ONE.load(Ordering::Relaxed);
+    // Read here, in the first process: the child's own limit may be set lower before the
+    // closure runs, and descriptors above it stay open all the same.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the answer.
+    #[allow(unsafe_code)]
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    let end = if read == 0 {
+        limit.rlim_cur.min(MOST_ONE_BY_ONE)
+    } else {
+        MOST_ONE_BY_ONE
+    } as libc::c_int;
+
+    // SAFETY: the closure runs in the child between `fork` and `exec`. It makes only the system
+    // calls `close_range` and `fcntl`, which are async-signal-safe, and it allocates nothing.
+    #[allow(unsafe_code)]
+    unsafe {
+        command.pre_exec(move || {
+            let marked = !one_by_one &&
+                libc::syscall(
+                    libc::SYS_close_range,
+                    3 as libc::c_uint,
+                    libc::c_uint::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) == 0;
+            if !marked {
+                for descriptor in 3..end {
+                    // A number that nothing is open on is an error, which changes nothing.
+                    libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn close_other_descriptors(_command: &mut Command) {}
 
 /// To be called with the child, as soon as a content process has been started.
 #[cfg(windows)]

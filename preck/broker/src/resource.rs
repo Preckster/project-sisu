@@ -1199,6 +1199,8 @@ fn check_using(
         // sends it (follow-up F16).
         CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
         CoreResourceMsg::ForgetPreloadsOfPage(_) => first_process_only("ForgetPreloadsOfPage"),
+        CoreResourceMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
+        CoreResourceMsg::RetirePrivateSession => first_process_only("RetirePrivateSession"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },
