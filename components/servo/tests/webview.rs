@@ -1736,6 +1736,33 @@ impl HeldServer {
         spin_for(servo_test, path, || self.requests_for(path) >= count);
     }
 
+    /// Send only the headers of an answer of `length` bytes to the requests for `path` that are
+    /// open, and keep them open for the body.
+    fn answer_headers(&self, path: &str, length: usize) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(stream) = stream
+            {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     Connection: close\r\nContent-Length: {length}\r\n\r\n"
+                );
+            }
+        }
+    }
+
+    /// The body that [`Self::answer_headers`] announced.
+    fn send_body(&self, path: &str, body: &str) {
+        for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
+            if requested == path &&
+                let Some(mut stream) = stream.take()
+            {
+                let _ = write!(stream, "{body}");
+            }
+        }
+    }
+
     /// Answer the requests for `path` that are still open.
     fn answer(&self, path: &str, body: &str) {
         for (requested, stream) in self.requests.lock().unwrap().iter_mut() {
@@ -2638,6 +2665,28 @@ fn test_a_new_frame_address_keeps_an_entry_pushed_while_forward_is_pending() {
         shown_and_history_length(&servo_test, &webview),
         ("/pushed".into(), 4.0)
     );
+}
+
+/// The address of a new page is reported when its headers have come. The load status must
+/// not then still be the "complete" of the page before (issue #1112).
+#[test]
+fn test_a_new_address_is_not_reported_as_completely_loaded() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    let next = slow.url("/b");
+    let body = "<!DOCTYPE html><title>b</title>";
+
+    webview.load(next.clone());
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the new address", || webview.url().as_ref() == Some(&next));
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    slow.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &next);
+    server.close();
 }
 
 /// A page that asks for loads in a loop neither cancels what the person types nor what the
