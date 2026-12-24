@@ -3198,34 +3198,24 @@ fn test_call_of_the_page_is_dropped_while_the_back_of_the_person_is_queued() {
     back_of_the_person_behind_a_frame_traversal(false);
 }
 
-/// A second `history.back()` of a page waits behind the first one. The person types an address:
-/// the waiting call goes with the page that made it, and the next page's own `history.back()`
-/// goes back by one entry.
+/// A second `history.back()` of a page waits behind the traversal of a frame. The person types an
+/// address: the waiting call goes with the page that made it, and is not carried out on the typed
+/// page once that has arrived.
 #[test]
 fn test_typed_load_drops_a_waiting_call_of_the_page() {
     let servo_test = servo_test_without_kept_documents();
     let slow = HeldServer::new();
-    let (server, url, _) = page_server();
-    let third = url.join("/c").unwrap();
+    let (server, url, requests) = page_server();
     let typed = url.join("/d").unwrap();
-    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
-    webview.load(slow.url("/b"));
-    slow.wait_for_requests(&servo_test, "/b", 1);
-    slow.answer("/b", "<!DOCTYPE html><title>b</title>");
-    wait_for_page(&servo_test, &webview, &slow.url("/b"));
-    webview.load(third.clone());
-    wait_for_page(&servo_test, &webview, &third);
+    let webview = web_view_with_a_pending_frame_traversal(&servo_test, &slow, &url, &requests);
 
-    run_script(&servo_test, &webview, "history.back()");
-    slow.wait_for_requests(&servo_test, "/b", 2);
     run_script(&servo_test, &webview, "history.back()");
     spin_a_while(&servo_test);
     webview.load(typed.clone());
     wait_for_page(&servo_test, &webview, &typed);
-
-    run_script(&servo_test, &webview, "history.back()");
+    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
     spin_a_while(&servo_test);
-    wait_for_page(&servo_test, &webview, &third);
+    wait_for_page(&servo_test, &webview, &typed);
     server.close();
 }
 
