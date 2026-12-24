@@ -486,7 +486,7 @@ pub mod rust {
     /// stands for the script. Not a name of `mozjs`, which has the flag in its compile options.
     pub fn mute_rejections_of(cx: &mut JSContext, filename: &str) {
         if let Some(hooks) = crate::boa::jobs::hooks_of(&cx.state().ctx) {
-            hooks.mute(filename);
+            hooks.mute(&mut cx.state().ctx, filename);
         }
     }
 
