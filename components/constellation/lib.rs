@@ -17,6 +17,7 @@ mod constellation;
 mod constellation_webview;
 mod embedder;
 mod event_loop;
+mod frame_load;
 mod left_page;
 mod logging;
 mod pipeline;
