@@ -525,13 +525,20 @@ impl Hooks {
 
     /// Whether `error` was thrown by code that has muted errors, or may have: the rule of [`Hooks::runs_muted`],
     /// asked of the code that threw it, or that made the error object.
+    ///
+    /// No code threw it if the host called a function of the engine itself, as in `setTimeout(eval, 0, text)` with a
+    /// text that does not parse: it then belongs to the script that the host names ([`run_for`]). With none named it
+    /// is not muted, because the errors of a script that does not parse come this way too, and the host mutes those.
     pub(crate) fn threw_muted(&self, error: &JsError) -> bool {
-        error.thrown_by().is_some_and(|thrower| {
-            self.is_muted(match thrower {
-                ThrownBy::Nobody => None,
-                ThrownBy::Script(path) => Some(path.as_deref()),
-            })
-        })
+        match error.thrown_by() {
+            Some(ThrownBy::Nobody) => self.is_muted(None),
+            Some(ThrownBy::Script(path)) => self.is_muted(Some(path.as_deref())),
+            None => self
+                .named
+                .borrow()
+                .as_ref()
+                .is_some_and(|script| self.is_muted(Some(script.path()))),
+        }
     }
 
     /// Tells the engine whose code a string is that is compiled while no script is running: the script that the host

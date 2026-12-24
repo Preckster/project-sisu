@@ -304,6 +304,30 @@ fn an_exception_of_code_from_a_string_goes_by_the_script_that_made_it() {
 }
 
 #[test]
+fn an_exception_of_a_built_in_that_a_timer_calls_goes_by_the_script_that_set_it() {
+    in_a_realm(|cx| {
+        let timers = [
+            "keep(eval, 'secret secret');",
+            "keep(JSON.parse.bind(null, 'secret'), 0);",
+        ];
+        // No script is muted yet.
+        for code in timers {
+            run(cx, code, MUTED);
+            let kept = KEPT.take();
+            assert!(!timer_throws_muted(cx, &kept[0]), "{code}");
+        }
+        mute_rejections_of(cx, MUTED);
+        for code in timers {
+            run(cx, code, MUTED);
+            run(cx, code, OWN);
+            let kept = KEPT.take();
+            assert!(timer_throws_muted(cx, &kept[0]), "{code}");
+            assert!(!timer_throws_muted(cx, &kept[1]), "{code}");
+        }
+    });
+}
+
+#[test]
 fn an_exception_of_code_that_belongs_to_no_script_may_be_a_muted_one_s() {
     in_a_realm(|cx| {
         run(
