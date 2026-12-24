@@ -32,6 +32,8 @@ tests![
     test_a_new_src_outlasts_a_reload_that_waits_in_several_processes,
     test_a_reload_leaves_the_new_src_that_is_on_its_way_in_one_process,
     test_a_reload_leaves_the_new_src_that_is_on_its_way_in_several_processes,
+    test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_one_process,
+    test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -77,6 +79,7 @@ fn server(on_go: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
                     .replace("IMAGE", if image { "<img src='/image'>" } else { "" }),
                 // Only the first answer reloads, or the frame would go on for ever.
                 "/frame" if before == 0 => FRAME.replace("WAIT", &wait.to_string()),
+                "/frame" => "<script>parent.postMessage(origin, '*')</script>".to_owned(),
                 // The image holds back the `load` of the page, and ends before the new page
                 // of the frame comes.
                 "/image" => {
@@ -154,18 +157,13 @@ fn log(servo_test: &ServoTest, webview: &WebView) -> String {
 /// is busy. The frame is not loaded again, and takes a new `src` afterwards as before.
 fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
     let servo_test = browser(multiprocess);
-    let (_server, page, asked) = server("busy(2000);", 0, false);
+    // The frame reloads when the page is busy already, so that its question has to wait.
+    let (_server, page, asked) = server("busy(2000);", 200, false);
     let (webview, navigations) = open(&servo_test, page);
 
-    // The first load of the frame and its reload.
+    // The reload of the frame. Its first load, by the `src`, is not asked about here.
     let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
-        navigations
-            .0
-            .borrow()
-            .iter()
-            .filter(|path| *path == "/frame")
-            .count()
-            < 2
+        !navigations.0.borrow().iter().any(|path| path == "/frame")
     });
     assert!(!late, "{:?}", navigations.0.borrow());
     webview.stop();
@@ -191,7 +189,7 @@ fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
 /// Issue #1322: the page around the frame gives it a new `src` before it answers the frame's
 /// reload. The new page gets its `load` event, and the page around it its own only after.
 fn test_a_new_src_outlasts_a_reload_that_waits(multiprocess: bool) {
-    assert_new_page_stays(multiprocess, "busy(1000); frame.src = `${there}/new`;", 0);
+    assert_new_page_stays(multiprocess, "busy(1000); frame.src = `${there}/new`;", 200);
 }
 
 /// Issue #1322: the frame reloads while the new `src` of the page around it is on its way.
@@ -215,6 +213,33 @@ fn assert_new_page_stays(multiprocess: bool, on_go: &'static str, wait: u32) {
     spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
     assert_eq!(log(&servo_test, &webview), "first new window");
     assert_eq!(times(&asked, "/frame"), 1);
+}
+
+/// Issue #925 and #1322: the frame's reload is answered after the `<iframe>` got a `sandbox`
+/// attribute. The new page has the limits of the `<iframe>`, not those the frame saw.
+fn test_a_reload_that_waits_takes_the_flags_of_the_iframe(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let on_go = "frame.sandbox = 'allow-scripts'; \
+                 addEventListener('message', (event) => log.push(event.data));";
+    let (_server, page, _asked) = server(on_go, 500, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    // The first message, then the origin that the reloaded page says.
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.some((entry) => entry === 'null' || entry.startsWith('http'))"
+    ));
+    let log = log(&servo_test, &webview);
+    assert!(log.split(' ').any(|entry| entry == "null"), "{log}");
+}
+
+fn test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_one_process() {
+    test_a_reload_that_waits_takes_the_flags_of_the_iframe(false);
+}
+
+fn test_a_reload_that_waits_takes_the_flags_of_the_iframe_in_several_processes() {
+    test_a_reload_that_waits_takes_the_flags_of_the_iframe(true);
 }
 
 fn test_stop_ends_the_reload_of_a_frame_in_one_process() {
