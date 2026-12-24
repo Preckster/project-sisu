@@ -272,7 +272,9 @@ impl Page {
     /// Whether a folder is shown open: all are, until the person closes one.
     pub fn is_open(&self, folder: &[usize]) -> bool {
         match self.bookmarks.get(folder) {
-            Some(Item::Folder(folder)) => !self.closed.contains(&(folder.added, folder.name.clone())),
+            Some(Item::Folder(folder)) => {
+                !self.closed.contains(&(folder.added, folder.name.clone()))
+            },
             _ => false,
         }
     }
@@ -365,7 +367,8 @@ impl Page {
         let Some(path) = &self.menu else {
             return;
         };
-        let inside = self.focus == Stop::More(path.clone()) || menu_stops(path).contains(&self.focus);
+        let inside =
+            self.focus == Stop::More(path.clone()) || menu_stops(path).contains(&self.focus);
         if !inside {
             self.menu = None;
         }
@@ -1121,7 +1124,10 @@ mod tests {
         page.press(Key::Up);
         assert_eq!(page.focus, Stop::Edit(vec![0]));
         assert!(page.press(Key::Escape));
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(vec![0])));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(vec![0]))
+        );
         // The dots again close it.
         page.click(Stop::More(vec![0]));
         page.click(Stop::More(vec![0]));
@@ -1144,7 +1150,10 @@ mod tests {
         page.backspace();
         page.click(Stop::More(vec![0]));
         page.close_menu();
-        assert_eq!((page.menu.clone(), page.focus.clone()), (None, Stop::More(vec![0])));
+        assert_eq!(
+            (page.menu.clone(), page.focus.clone()),
+            (None, Stop::More(vec![0]))
+        );
         // A page shown afresh has no menu open.
         page.click(Stop::More(vec![0]));
         page.open(OpenAt::Top);

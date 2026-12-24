@@ -213,8 +213,8 @@ fn list(page: &Page, name: &str, rows: &[Row], items: &mut Vec<Item>) {
         more.expanded = Some(shown);
         items.push(more);
         if shown {
-            let mut edit = inside(4, Kind::Button, &words::edit_of(&name))
-                .stop(Stop::Edit(row.path.clone()));
+            let mut edit =
+                inside(4, Kind::Button, &words::edit_of(&name)).stop(Stop::Edit(row.path.clone()));
             edit.label = words::EDIT.to_owned();
             items.push(edit);
             let mut delete = inside(4, Kind::Button, &words::delete_of(&name))
@@ -350,14 +350,7 @@ mod tests {
             .collect();
         assert_eq!(
             parts,
-            [
-                words::BAR,
-                "1",
-                words::BAR,
-                words::OTHER,
-                "2",
-                words::OTHER
-            ]
+            [words::BAR, "1", words::BAR, words::OTHER, "2", words::OTHER]
         );
         // With something typed there is one list and no heading.
         for c in "a".chars() {
@@ -365,7 +358,10 @@ mod tests {
         }
         let items = describe(&page);
         assert!(items.iter().all(|item| item.kind != Kind::Subheading));
-        assert_eq!(items.iter().filter(|item| item.kind == Kind::List).count(), 1);
+        assert_eq!(
+            items.iter().filter(|item| item.kind == Kind::List).count(),
+            1
+        );
     }
 
     #[test]

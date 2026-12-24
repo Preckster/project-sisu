@@ -142,9 +142,9 @@ impl Bookmarks {
 
     /// Whether there is nothing kept. The folder of the bar with nothing in it is nothing.
     pub fn is_empty(&self) -> bool {
-        self.items
-            .iter()
-            .all(|item| matches!(item, Item::Folder(folder) if folder.bar && folder.items.is_empty()))
+        self.items.iter().all(
+            |item| matches!(item, Item::Folder(folder) if folder.bar && folder.items.is_empty()),
+        )
     }
 
     /// Where the folder of the bookmarks bar is at the top, if it was made.

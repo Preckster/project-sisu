@@ -491,3 +491,49 @@ fn a_line_of_the_menu_acts_at_the_lift() {
     };
     check(make, Size::new(400.0, 200.0), any);
 }
+
+#[test]
+fn a_line_under_the_address_field_acts_at_the_lift() {
+    use crate::suggest::{Kind, Panel, Row};
+
+    let rows = vec![Row {
+        kind: Kind::History,
+        path: None,
+        title: "Page".into(),
+        url: "https://example.org/".into(),
+        shown: "example.org".into(),
+        not_secure: false,
+        tab: None,
+    }];
+    let panel = Panel::new("page", rows).expect("a panel");
+    let make = || {
+        crate::suggest_view::panel(
+            paint(),
+            &panel,
+            &[None],
+            crate::suggest_view::Place {
+                window_width: 1000.0,
+                scale: 1.0,
+            },
+            |index| format!("row {index}"),
+            "enter".to_string(),
+            INSIDE.to_string(),
+        )
+    };
+    let size = Size::new(1000.0, 200.0);
+    let mut found = Vec::new();
+    for y in (4..200).step_by(8) {
+        let at = Point::new(500.0, y as f32);
+        let mut window = Window::new(make(), size);
+        window.down(at);
+        assert!(window.acts().is_empty(), "acts at the press");
+        let held = window.said.iter().any(|said| said == INSIDE);
+        window.up(at);
+        if let Some(said) = window.acts().pop() {
+            assert!(held, "{said}: the window is not told of the press");
+            found.push(said);
+        }
+    }
+    found.dedup();
+    assert_eq!(found, ["enter", "row 0"]);
+}

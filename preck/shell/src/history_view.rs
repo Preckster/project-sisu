@@ -19,9 +19,9 @@ use crate::bookmarks::describe::Kind;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
+pub use crate::list_view::Around;
 use crate::paint::Paint;
 use crate::popup::Popup;
-pub use crate::list_view::Around;
 use crate::{fonts, list_view, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -351,15 +351,19 @@ pub fn page<'a, M: Clone + 'static>(
                     index += 1;
                     heading = heading.push(draw.quiet(index, look::SMALL_TEXT));
                 }
-                body.push(container(heading).padding(Padding {
-                    top: if body_has_days(items, index) {
-                        look::LIST_GROUP_TOP
-                    } else {
-                        0.0
-                    },
-                    bottom: look::LIST_GROUP_BOTTOM,
-                    ..Padding::ZERO
-                }).into());
+                body.push(
+                    container(heading)
+                        .padding(Padding {
+                            top: if body_has_days(items, index) {
+                                look::LIST_GROUP_TOP
+                            } else {
+                                0.0
+                            },
+                            bottom: look::LIST_GROUP_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                );
             },
             (Kind::List, _) => {
                 let mut lines = Vec::new();

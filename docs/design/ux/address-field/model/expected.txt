@@ -295,6 +295,8 @@
 "1.5"                              S8b  search for "1.5"
 "0x7f.1"                           S8b  search for "0x7f.1"
 "3232235777"                       S8b  search for "3232235777"
+"www.example.gov.np"               S8d  https://www.example.gov.np/
+"example.com.bd"                   S8d  https://example.com.bd/
 "readme.md"                        S8d  https://readme.md/
 "rust.rs"                          S8d  https://rust.rs/
 "index.html"                       S9   search for "index.html"

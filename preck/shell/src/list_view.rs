@@ -99,11 +99,7 @@ impl<M> Widget<M, Theme, Renderer> for Line {
             shown.room = room;
         }
         let height = core_text::LineHeight::default().to_absolute(self.size.into());
-        layout::Node::new(limits.resolve(
-            Length::Fill,
-            Length::Shrink,
-            Size::new(0.0, height.0),
-        ))
+        layout::Node::new(limits.resolve(Length::Fill, Length::Shrink, Size::new(0.0, height.0)))
     }
 
     fn operate(
@@ -113,7 +109,11 @@ impl<M> Widget<M, Theme, Renderer> for Line {
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.text(None, layout.bounds(), &tree.state.downcast_ref::<Shown>().text);
+        operation.text(
+            None,
+            layout.bounds(),
+            &tree.state.downcast_ref::<Shown>().text,
+        );
     }
 
     fn draw(
@@ -416,9 +416,9 @@ pub fn undo<'a, M: Clone + 'a>(
 
 #[cfg(test)]
 mod tests {
+    use iced::Pixels;
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Id;
-    use iced::Pixels;
 
     use super::*;
 
@@ -442,7 +442,9 @@ mod tests {
         let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
         let mut shown = |room: f32| {
             let limits = Limits::new(Size::ZERO, Size::new(room, 100.0));
-            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let node = element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits);
             assert!(node.size().width <= room);
             let mut words = Words(String::new());
             element
