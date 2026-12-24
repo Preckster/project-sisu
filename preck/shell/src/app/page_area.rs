@@ -234,11 +234,7 @@ mod tests {
                         .as_widget_mut()
                         .layout(&mut tree, &renderer, &limits)
                         .move_to(Point::new(0.0, above));
-                    let place = Layout::new(&node)
-                        .child(1)
-                        .child(0)
-                        .child(0)
-                        .bounds();
+                    let place = Layout::new(&node).child(1).child(0).child(0).bounds();
                     let node = layout::Node::new(place.size()).move_to(place.position());
 
                     let mut view = PageView::new(Some(&frame), scale, |event| event);
@@ -269,7 +265,10 @@ mod tests {
 
                     let whole = |value: f32| {
                         let physical = value * scale;
-                        assert!((physical - physical.round()).abs() < 0.01, "{case} {physical}");
+                        assert!(
+                            (physical - physical.round()).abs() < 0.01,
+                            "{case} {physical}"
+                        );
                         physical.round()
                     };
                     let top = (place.y * scale).round();
