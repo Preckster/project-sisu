@@ -756,6 +756,10 @@ struct Held {
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
     given_away: VecDeque<PipelineId>,
+    /// The highest numbers of its own that the process has used for the page of a frame, and for a
+    /// new frame (check 14).
+    last_frame_page: Option<PipelineId>,
+    last_frame: Option<BrowsingContextId>,
     /// The pages that the constellation made in the frames of this process's pages (check 18).
     frames: Frames,
     /// How many requests for a bottle have a thread of the first process that waits for the
@@ -1616,6 +1620,29 @@ impl ProcessRecord {
     /// namespace. A page of an iframe that the process makes has one.
     pub fn made_pipeline(&self, pipeline: PipelineId) -> bool {
         Self::made_by_process(&self.held(), pipeline)
+    }
+
+    /// Whether the process has never used the number `page`, one of its own, for the page of a
+    /// frame, however long ago (check 14). A process counts its numbers up, and tells of each page
+    /// as soon as it has made the number. So a new one is higher than all before it, and the
+    /// highest is all that has to be kept.
+    pub fn is_new_frame_page(&self, page: PipelineId) -> bool {
+        self.held().last_frame_page < Some(page)
+    }
+
+    /// As [`is_new_frame_page`](ProcessRecord::is_new_frame_page), for the number of a new frame.
+    pub fn is_new_frame(&self, frame: BrowsingContextId) -> bool {
+        self.held().last_frame < Some(frame)
+    }
+
+    /// The process made the page `page` in a frame, and the frame too if `new_frame` names it:
+    /// these numbers are used now.
+    pub fn note_frame_page(&self, page: PipelineId, new_frame: Option<BrowsingContextId>) {
+        let mut held = self.held();
+        held.last_frame_page = Some(page);
+        if new_frame.is_some() {
+            held.last_frame = new_frame;
+        }
     }
 
     /// Whether a number of a counter (a cookie store, a history state) is in a namespace that the

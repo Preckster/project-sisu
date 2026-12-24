@@ -617,14 +617,10 @@ impl GStreamerPlayer {
             .map_err(|e| PlayerError::Backend(e.to_string()))?;
 
         if self.audio_renderer.is_none() && crate::in_media_process() {
-            // The sound is dropped at the clock's pace; the pipe to a process that has the
-            // device is a later step (issue #460).
-            let audio_sink = gstreamer::ElementFactory::make("fakesink")
-                .property("sync", true)
-                .build()
-                .map_err(|error| {
-                    PlayerError::Backend(format!("fakesink creation failed: {error:?}"))
-                })?;
+            // The sound goes through a pipe to the first process, which has the device
+            // (issue #460).
+            let audio_sink = crate::media_process_sink()
+                .ok_or_else(|| PlayerError::Backend("there is no pipe for the sound".to_owned()))?;
             pipeline.set_property("audio-sink", &audio_sink);
         }
 
