@@ -6640,9 +6640,10 @@ where
         let Some(webview) = self.webviews.get(&webview_id) else {
             return;
         };
-        let loads_the_tab = webview.pending_changes.iter().any(|change| {
-            change.browsing_context_id == top_level && change.history_distance != 0
-        });
+        let loads_the_tab = webview
+            .pending_changes
+            .iter()
+            .any(|change| change.browsing_context_id == top_level && change.history_distance != 0);
         let Some(frame) = webview
             .pending_changes
             .iter()

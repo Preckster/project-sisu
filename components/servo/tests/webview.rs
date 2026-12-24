@@ -3095,9 +3095,9 @@ fn test_a_new_frame_address_keeps_an_entry_pushed_while_forward_is_pending() {
 
 /// The path and fragment of the address shown.
 fn address_shown(webview: &WebView) -> String {
-    webview.url().map_or_else(String::new, |url| {
-        url[url::Position::BeforePath..].into()
-    })
+    webview
+        .url()
+        .map_or_else(String::new, |url| url[url::Position::BeforePath..].into())
 }
 
 /// Go one entry back or forward, and answer the server until `address` is shown.
