@@ -3781,6 +3781,10 @@ where
 
         debug!("Shutting-down the async runtime in constellation.");
         self.async_runtime.shutdown();
+
+        // What a content process wrote as it ended is still in its pipe (issue #936).
+        #[cfg(feature = "multiprocess")]
+        preck_process::drain_child_output(std::time::Duration::from_secs(1));
     }
 
     /// Stops waiting for all pending service worker state updates for the given pipeline.

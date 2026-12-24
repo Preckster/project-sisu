@@ -886,6 +886,11 @@ the Windows job does not build Boa.
   and a media child is not started without its lockdown.
   A machine that has only one of the two rules skips the other with a message;
   in CI the job first runs with the runner's refusal of a user namespace and then lifts it and requires both (`PRECK_MEDIA_TESTS_NEED_BOTH`), of this and of the test of issue #621.
+- `tests/output.rs`: Since issue #936, what a child writes to, with real children:
+  its standard streams are pipes of its own and never the first process's terminal or log, nor another child's pipe, and on Linux nothing else of the first process stays open in it;
+  each line it writes is passed on with the mark of its process;
+  a child that stops halfway or floods holds up nobody;
+  and it is collected only when its output has been passed on.
 - `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
   since issue #270 seven of them are what `--sandbox` uses.
   For each of 22 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
@@ -1086,7 +1091,7 @@ Since [#614](https://github.com/Preckster/project-sisu/issues/614) the page's sc
 Each of these PNGs must be the same bytes as that of the page which shows the expected text without a script (`build-check-expected.html`, `build-check-scripts-expected.html`).
 Since [#631](https://github.com/Preckster/project-sisu/issues/631) the same is done with `build-check-stubs.html`, which tries every stub that script can reach and must show `build-check-stubs-expected.html`;
 it needs an origin, so `check-page.sh` serves it on 127.0.0.1 with `python3 -m http.server`.
-A run fails if servoshell does not end with status 0 within 120 seconds, if it logs a panic (a stub of the Boa build that is reached panics, decision D3 of the milestone), if it writes no PNG, and the second also fails if no content process logged `preck-lockdown: content process N: ... new machine code is banned`, so a content process that did not start, or did not get the lockdown or the ban, fails it.
+A run fails if servoshell does not end with status 0 within 120 seconds, if it logs a panic (a stub of the Boa build that is reached panics, decision D3 of the milestone), if it writes no PNG, and the second also fails if no content process logged `preck-lockdown: content process N: ... new machine code is banned` on a line marked `[content N]` with the same number (since [#936](https://github.com/preck-dev/project-sisu/issues/936)), so a content process that did not start, or did not get the lockdown or the ban, fails it.
 Both PNGs of the build-check page must also be the same bytes as the one that the SpiderMonkey build made in the step "The build-check pages, rendered on SpiderMonkey (check-page.sh)" of the build part, which also renders the page of classic scripts and its expected page and compares the two (and since [#630](https://github.com/Preckster/project-sisu/issues/630) the pages of `eval` under a content security policy and under Trusted Types, `build-check-eval.html` and `build-check-trusted-eval.html`, which the Boa part loads in both ways too);
 the comparison between the builds is a step of the job `Linux build and test`, which runs it when every part has passed.
 Since issue [#540](https://github.com/Preckster/project-sisu/issues/540) it does the same with a second page, `build-check-slots.html` (a `<details>` with content and a shadow tree with a slotted node, which layout reads through the slot), in both ways, and compares with the PNG that SpiderMonkey made of that page.

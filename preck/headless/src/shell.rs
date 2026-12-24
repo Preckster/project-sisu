@@ -453,7 +453,8 @@ impl Drop for Shell {
 
 impl Shell {
     /// With the test lockdown on, say on standard error what it refused in this run: the lines of
-    /// the log that begin with `preck-lockdown:`, and the panics that followed, since a refusal
+    /// the log that begin with `preck-lockdown:` after the mark of a child
+    /// (`[content 4242] `), and the panics that followed, since a refusal
     /// that the engine does not expect usually ends in one. They are the work list of issues #93
     /// and #94 (docs/design/process-lockdown-linux.md), so they must not be lost with the profile.
     fn report_refusals(&self) {
@@ -484,14 +485,15 @@ impl Shell {
         // frame to a line, ending in the address in brackets.
         let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
         for line in text.lines().filter(|line| {
-            line.starts_with("preck-lockdown:") ||
-                // Developer builds, with PRECK_LOCKDOWN_LOG set (issue #935).
+            of_a_lockdown(line) ||
+                // Developer builds, with PRECK_LOCKDOWN_LOG set (issue #935). The first process
+                // writes these itself, so they have no mark of a child.
                 line.starts_with("preck-lockdown-log:") ||
                 line.contains("panicked at") ||
                 (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
-            if line.starts_with("preck-lockdown:") &&
+            if of_a_lockdown(line) &&
                 (line.contains("was refused") || line.contains("that is enough")) &&
                 let Ok(mut refusals) = REFUSALS.lock()
             {
@@ -501,20 +503,36 @@ impl Shell {
     }
 }
 
-/// The process ids in the start lines of the test lockdown in `log`. A line counts when it begins
-/// `preck-lockdown: content process <number>: open, socket and exec are refused with EPERM and
-/// logged`, which is what `LinuxLockdown::enter` (preck/process/src/linux.rs) writes, in one
-/// `write`, when a content process is locked down. A worker's line does not count.
+/// Whether `line` is one that a lockdown wrote in a child. The first process passes a child's
+/// lines on with a mark that names the child before them (issue #936): `[content 4242] ...`.
+fn of_a_lockdown(line: &str) -> bool {
+    of_a_child(line).is_some_and(|(_, _, text)| text.starts_with("preck-lockdown:"))
+}
+
+/// The kind of the process, its number and what it wrote, if `line` is one that the first process
+/// passed on for a child.
+fn of_a_child(line: &str) -> Option<(&str, u32, &str)> {
+    let (mark, text) = line.strip_prefix('[')?.split_once("] ")?;
+    let (kind, number) = mark.split_once(' ')?;
+    matches!(kind, "content" | "worker" | "media").then_some((kind, number.parse().ok()?, text))
+}
+
+/// The process ids in the start lines of the test lockdown in `log`. A line counts when it is
+/// marked as a content process's and goes on `preck-lockdown: content process <the same
+/// number>: open, socket and exec are refused with EPERM and logged`, which is what
+/// `LinuxLockdown::enter` (preck/process/src/linux.rs) writes, in one `write`, when a content
+/// process is locked down. A worker's line does not count.
 #[cfg(target_os = "linux")]
 fn lockdown_started_in(log: &str) -> Vec<u32> {
     let mut found: Vec<u32> = log
         .lines()
         .filter_map(|line| {
-            let rest = line.strip_prefix("preck-lockdown: content process ")?;
+            let (_, pid, text) = of_a_child(line).filter(|(kind, ..)| *kind == "content")?;
+            let rest = text.strip_prefix("preck-lockdown: content process ")?;
             let (number, rest) = rest.split_once(": ")?;
-            rest.starts_with("open, socket and exec are refused with EPERM and logged")
-                .then(|| number.parse().ok())
-                .flatten()
+            (number.parse() == Ok(pid) &&
+                rest.starts_with("open, socket and exec are refused with EPERM and logged"))
+            .then_some(pid)
         })
         .collect();
     found.sort_unstable();
@@ -1085,21 +1103,34 @@ mod tests {
     #[test]
     fn the_start_lines_of_the_lockdown_give_the_content_processes_that_it_covers() {
         let log = "servoshell log line\n\
-            preck-lockdown: content process 4242: open, socket and exec are refused with EPERM and logged (a few files)\n\
-            preck-lockdown: worker process 4300: open, socket and exec are refused with EPERM and logged\n\
-            preck-lockdown: content process 4100: open, socket and exec are refused with EPERM and logged\n\
-            preck-lockdown: content process 4242: openat(\"/etc/hosts\") was refused (EPERM)\n\
-            preck-lockdown: content process x: open, socket and exec are refused with EPERM and logged\n\
-            content process 4999: open, socket and exec are refused with EPERM and logged\n";
+            [content 4242] preck-lockdown: content process 4242: open, socket and exec are refused with EPERM and logged (a few files)\n\
+            [worker 4300] preck-lockdown: worker process 4300: open, socket and exec are refused with EPERM and logged\n\
+            [content 4100] preck-lockdown: content process 4100: open, socket and exec are refused with EPERM and logged\n\
+            [content 4242] preck-lockdown: content process 4242: openat(\"/etc/hosts\") was refused (EPERM)\n\
+            [content 7] preck-lockdown: content process x: open, socket and exec are refused with EPERM and logged\n\
+            [content 8] preck-lockdown: content process 4998: open, socket and exec are refused with EPERM and logged\n\
+            preck-lockdown: content process 4997: open, socket and exec are refused with EPERM and logged\n\
+            [content 4999] content process 4999: open, socket and exec are refused with EPERM and logged\n";
         assert_eq!(lockdown_started_in(log), [4100, 4242]);
         assert!(lockdown_started_in("").is_empty());
         // A refusal is not a start line.
         assert!(
             lockdown_started_in(
-                "preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
+                "[content 7] preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_lockdowns_line_is_one_that_is_marked_as_a_childs() {
+        assert!(of_a_lockdown("[content 7] preck-lockdown: x"));
+        assert!(of_a_lockdown("[worker 7] preck-lockdown: x"));
+        assert!(of_a_lockdown("[media 7] preck-lockdown: x"));
+        assert!(!of_a_lockdown("preck-lockdown: x"));
+        assert!(!of_a_lockdown("[content 7] a preck-lockdown: x"));
+        assert!(!of_a_lockdown("[content x] preck-lockdown: x"));
+        assert!(!of_a_lockdown("[other 7] preck-lockdown: x"));
     }
 
     #[test]
