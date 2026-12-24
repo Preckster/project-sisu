@@ -8105,6 +8105,7 @@ dependencies = [
  "bytes",
  "cookie 0.18.3",
  "crossbeam-channel",
+ "dpi",
  "euclid",
  "http",
  "ipc-channel",
@@ -8136,6 +8137,7 @@ dependencies = [
  "stylo",
  "stylo_atoms",
  "uuid",
+ "webrender",
  "webrender_api",
  "windows-sys 0.101.0",
 ]

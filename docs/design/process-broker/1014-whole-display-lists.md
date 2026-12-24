@@ -1,0 +1,42 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Check 18: a display list is whole (#1014)
+
+Part of [the broker's design](../process-broker.md). Which pages a list may embed is on [a page of its own](958-embedded-pages.md).
+
+Before a display list from a content process goes on to painting, the gate goes through all of it: the spatial tree, the items with their arrays, and the information that comes with it. The list must be as layout makes it and refer only to what it defines itself. The code is `preck/broker/src/display_list.rs`; it runs on the process's own thread (`Gate:paint`).
+
+A list that breaks a rule is refused and counted, as [section 5.7a](../process-broker.md) says. The next list of the process is looked at as usual, and the other processes notice nothing. Only after a list whose bytes cannot be read at all is no other list of that process read.
+
+## What scene building relies on
+
+| What | The rule at the gate |
+| --- | --- |
+| The numbers of the spatial tree | The nodes are numbered in turn, after the two that every page has. Each is defined once, and its parent before it |
+| References to spatial nodes | Every item, clip, shadow, stacking context and embedded page names a node that the list defines, of its own page |
+| Clips and clip chains | Numbered in turn. A chain names clips and a parent that are defined before it, and an item a chain that is defined before it, or none |
+| Pushes and pops | What is pushed last is popped first, by its own kind, and nothing is left at the end. A shadow ends before a layer begins or ends |
+| Arrays | An array has as many entries as it says. A piece of text has at most `MAX_TEXT_RUN_LENGTH` glyphs, a gradient 2 to 720 colour stops |
+| Tiles | A pattern that covers anything has a tile with a size |
+| Depth | Spatial nodes, clips and stacking contexts (each counted with its filters) are nested at most 512 deep (`MOST_NESTED`) |
+| Scroll frames and animations | The numbers that painting keeps for a whole window are those of the list's own page |
+| What layout never makes | Refused: snapshots, filters of SVG and filters with data, transforms that are bound or computed, polygons, video in parts, debug markers, raster spaces other than the screen's, and flags for the parts of a browser's window |
+| The information's scroll tree | One tree: each node but the first has a parent before it, and is once among that parent's children. The frames of embedded pages are in nodes of it |
+
+**All of it is checked at the gate, and nothing in the WebRender fork.** The gate knows which process sent the list, so it can refuse and count it; scene building knows neither. The gate also works before anything has been changed in painting, and on a thread that no other page waits for. And the fork stays close to its origin, so that a merge of WebRender does not have to carry these rules along. The gate reads with WebRender's own reader. A new kind of item or filter there does not compile in the gate until it has a rule.
+
+**A limit that a real page could meet:** a page that nests more than 512 stacking contexts, clips or spatial nodes in each other is not painted with the process split on. Such a list is counted as a refusal too.
+
+## What it costs
+
+Not measured yet.
+
+## Tests
+
+The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate.
+
+The mutants have not run yet.

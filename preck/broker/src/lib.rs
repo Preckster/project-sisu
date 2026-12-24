@@ -36,6 +36,7 @@ mod record;
 pub mod answers;
 pub mod canvas;
 pub mod constellation;
+pub mod display_list;
 pub mod embedder;
 pub mod files;
 pub mod fonts;

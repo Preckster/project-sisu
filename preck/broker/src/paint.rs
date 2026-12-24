@@ -35,13 +35,13 @@ use paint_api::{
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListPayload, FontInstanceKey,
-    FontKey, IdNamespace, ImageDescriptor, ImageKey,
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayListPayload, FontInstanceKey, FontKey,
+    IdNamespace, ImageDescriptor, ImageKey, PipelineId as WebRenderPipelineId,
 };
 
-use crate::Refused;
 use crate::gpu::interpose;
 use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
+use crate::{Refused, display_list};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -549,11 +549,19 @@ fn with_its_data(
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
-    let checked = embedded_pages(display_list_data, display_list_descriptor, unreadable).and_then(
-        |(embedded, data)| {
+    let checked = display_list::information(&display_list_info)
+        .map_err(|what| format!("the information of its display list {what}"))
+        .and_then(|()| {
+            embedded_pages(
+                named,
+                display_list_data,
+                display_list_descriptor,
+                unreadable,
+            )
+        })
+        .and_then(|(embedded, data)| {
             may_embed(record, &display_list_info, &embedded).map(|may| may.then_some(data))
-        },
-    );
+        });
     let display_list_data = match checked {
         Ok(data) => data?,
         Err(reason) => {
@@ -579,13 +587,14 @@ fn with_its_data(
     })
 }
 
-/// The pages that the items of a display list embed, by WebRender's two numbers, and the data
-/// again. WebRender takes them from the items and from nowhere else. A list that asks for something
-/// that layout never makes is refused.
+/// The pages that the items of a display list for `page` embed, by WebRender's two numbers, and the
+/// data again. WebRender takes them from the items and from nowhere else. A list that is not as
+/// layout makes it is refused ([`crate::display_list`]).
 ///
 /// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
 /// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
 fn embedded_pages(
+    page: WebRenderPipelineId,
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
@@ -600,30 +609,14 @@ fn embedded_pages(
         },
         descriptor,
     );
-    let (embedded, has_snapshot) = catch_unwind(AssertUnwindSafe(|| {
-        let mut embedded = Vec::new();
-        let mut has_snapshot = false;
-        let mut items = list.iter();
-        while let Some(item) = items.next_raw() {
-            match item.item() {
-                DisplayItem::Iframe(frame) => {
-                    embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
-                },
-                DisplayItem::PushStackingContext(context) => {
-                    has_snapshot |= context.snapshot.is_some();
-                },
-                _ => {},
-            }
-        }
-        (embedded, has_snapshot)
+    let embedded = catch_unwind(AssertUnwindSafe(|| {
+        display_list::embedded_pages(&list, page)
     }))
     .map_err(|_| {
         *unreadable = true;
         "its display list cannot be read".to_owned()
-    })?;
-    if has_snapshot {
-        return Err("its display list asks for something that layout never makes".to_owned());
-    }
+    })?
+    .map_err(|what| format!("its display list {what}"))?;
     let (payload, _) = list.into_data();
     Ok((
         embedded,

@@ -33,7 +33,7 @@ use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
 use webrender_api::units::LayoutRect;
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayItem,
+    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties,
     DisplayListBuilder, IdNamespace, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo,
     SpaceAndClipInfo, StackingContextFlags, TransformStyle,
 };
@@ -177,10 +177,14 @@ fn raw(api: &CrossProcessPaintApi) -> GenericCallback<PaintMessage> {
 }
 
 fn info(process: &Process, epoch: u32) -> PaintDisplayListInfo {
+    info_of(process.page, epoch)
+}
+
+fn info_of(page: PipelineId, epoch: u32) -> PaintDisplayListInfo {
     PaintDisplayListInfo::new(
         ViewportDetails::default(),
         LayoutRect::zero(),
-        process.page.into(),
+        page.into(),
         Epoch(epoch),
         AxesScrollSensitivity {
             x: ScrollType::InputEvents,
@@ -686,8 +690,7 @@ fn send_embedding_as(
     embedded: &[PipelineId],
     in_the_information: &[PipelineId],
 ) {
-    let mut paint_info = info(process, epoch);
-    paint_info.pipeline_id = page.into();
+    let mut paint_info = info_of(page, epoch);
     let node = paint_info.root_scroll_node_id;
     for named in in_the_information {
         paint_info
@@ -996,9 +999,48 @@ fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
     assert_eq!(other.record.refused(), 0);
 }
 
-/// How long the window's thread is busy with taking a display list's data, how long a list takes
-/// from the sender to the window's thread, and how much of that is reading its items for the pages
-/// that they embed. Run by hand, with `--release`:
+/// A list, or its information, that breaks a rule of its own (issue #1014; each rule is tried in
+/// `src/display_list/tests.rs`) is refused and counted. Its bytes could be read, so the next list
+/// of the process is looked at, and nothing changes for another process.
+#[test]
+fn check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted() {
+    let (painting, painted) = window();
+    let broken = process(1, &painting);
+    let other = process(2, &painting);
+    let page = broken.page.into();
+    let mut builder = DisplayListBuilder::new(page);
+    builder.begin();
+    builder.pop_stacking_context();
+    let list = builder.end().1;
+    broken
+        .api
+        .send_display_list(broken.webview, &info(&broken, 1), list);
+    assert!(!is_painted(&broken, &painted, 1));
+    assert_eq!(broken.record.refused(), 1);
+
+    let mut circle = info(&broken, 2);
+    let root = circle.root_reference_frame_id;
+    circle.scroll_tree.nodes[1].children.push(root);
+    broken
+        .api
+        .send_display_list(broken.webview, &circle, list_of(broken.page, 3, &[]));
+    assert!(!is_painted(&broken, &painted, 2));
+    assert_eq!(broken.record.refused(), 2);
+
+    for (process, epoch) in [(&broken, 3), (&other, 4)] {
+        let list = list_of(process.page, 3, &[]);
+        process
+            .api
+            .send_display_list(process.webview, &info(process, epoch), list);
+        assert!(is_painted(process, &painted, epoch));
+    }
+    assert_eq!(broken.record.refused(), 2);
+    assert_eq!(other.record.refused(), 0);
+}
+
+/// How long the window's thread is busy with taking a display list's data, and how long a list
+/// takes from the sender to the window's thread. How much of that the gate takes to go through it
+/// is in the figures of `src/display_list/tests.rs`. Run by hand, with `--release`:
 /// `cargo test --release -p preck-broker --test display_list figures -- --ignored --nocapture`
 #[test]
 #[ignore = "prints figures"]
@@ -1013,17 +1055,6 @@ fn figures() {
         let list = list_of(page, rectangles, &[]);
         let size = list.items_data().len();
         let lists = 300;
-        let mut reading = Vec::new();
-        for _ in 0..lists {
-            let start = Instant::now();
-            let mut items = list.iter();
-            let mut embedded = 0;
-            while let Some(item) = items.next_raw() {
-                embedded += usize::from(matches!(item.item(), DisplayItem::Iframe(_)));
-            }
-            reading.push(start.elapsed());
-            assert_eq!(embedded, 0);
-        }
         let (go, ready) = unbounded::<Instant>();
         let (done, finished) = unbounded::<()>();
         thread::spawn(move || {
@@ -1058,15 +1089,12 @@ fn figures() {
         }
         busy.sort();
         whole.sort();
-        reading.sort();
         println!(
-            "{rectangles} items, {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th; reading {:?} median, {:?} 95th",
+            "{rectangles} items, {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th",
             busy[lists / 2],
             busy[lists * 95 / 100],
             whole[lists / 2],
             whole[lists * 95 / 100],
-            reading[lists / 2],
-            reading[lists * 95 / 100],
         );
     }
 }
