@@ -602,9 +602,8 @@ pub struct Constellation<STF, SWF> {
     /// Pipeline ID of the active media session.
     active_media_session: Option<PipelineId>,
 
-    /// Aggregate screen wake lock count across all webviews. The provider is notified
-    /// only when this transitions 0→1 (acquire) or N→0 (release).
-    screen_wake_lock_count: u32,
+    /// The pages that hold a screen wake lock. The system is kept awake while there is one.
+    screen_wake_lock_holders: HashSet<PipelineId>,
 
     /// Provider for OS-level screen wake lock acquisition and release.
     wake_lock_provider: Box<dyn WakeLockDelegate>,
@@ -885,7 +884,7 @@ where
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
                     active_media_session: None,
-                    screen_wake_lock_count: 0,
+                    screen_wake_lock_holders: HashSet::new(),
                     wake_lock_provider: state.wake_lock_provider,
                     #[cfg(feature = "multiprocess")]
                     broken_image_icon_data: broken_image_icon_data.clone(),
@@ -2398,24 +2397,10 @@ where
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count += 1;
-                    if self.screen_wake_lock_count == 1 &&
-                        let Err(e) = self.wake_lock_provider.acquire(type_)
-                    {
-                        warn!("Failed to acquire screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.acquire_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::ReleaseWakeLock(type_) => match type_ {
-                WakeLockType::Screen => {
-                    self.screen_wake_lock_count = self.screen_wake_lock_count.saturating_sub(1);
-                    if self.screen_wake_lock_count == 0 &&
-                        let Err(e) = self.wake_lock_provider.release(type_)
-                    {
-                        warn!("Failed to release screen wake lock: {e}");
-                    }
-                },
+                WakeLockType::Screen => self.release_screen_wake_lock(source_pipeline_id),
             },
             ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(tuple) => {
                 let browsing_context_id = match self.pipelines.get(&source_pipeline_id) {
@@ -3829,6 +3814,8 @@ where
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
         debug!("{}: Exited", pipeline_id);
+        // Also here: a page that is being closed may still have asked for a lock.
+        self.release_screen_wake_lock(pipeline_id);
         self.release_pipeline_from_shared_worker_managers(pipeline_id);
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
@@ -6921,11 +6908,42 @@ where
             return;
         }
 
+        let mut pipeline_ids = Vec::new();
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
                 pipeline.send_webview_hidden(hidden);
+                pipeline_ids.push(pipeline.id);
             }
+        }
+
+        // The pages release their locks themselves. A page that is busy does so late, and
+        // must not keep the screen on until then.
+        if hidden {
+            for pipeline_id in pipeline_ids {
+                self.release_screen_wake_lock(pipeline_id);
+            }
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.pipelines.contains_key(&pipeline_id) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
+            self.screen_wake_lock_holders.len() == 1 &&
+            let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
+        {
+            warn!("Failed to acquire screen wake lock: {e}");
+        }
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    fn release_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
+        if self.screen_wake_lock_holders.remove(&pipeline_id) &&
+            self.screen_wake_lock_holders.is_empty() &&
+            let Err(e) = self.wake_lock_provider.release(WakeLockType::Screen)
+        {
+            warn!("Failed to release screen wake lock: {e}");
         }
     }
 
@@ -7770,6 +7788,9 @@ where
         for child_browsing_context in &browsing_contexts_to_close {
             self.close_browsing_context(webview_id, *child_browsing_context);
         }
+
+        // The page holds no lock from now on, also if it is busy and releases late.
+        self.release_screen_wake_lock(pipeline_id);
 
         // Note, we don't remove the pipeline now, we wait for the message to come back from
         // the pipeline.
