@@ -133,6 +133,19 @@ pub enum PageWheel {
     Pixels { x: f32, y: f32 },
 }
 
+impl PageWheel {
+    /// Whether this is a step of a mouse wheel, which the page glides to. A touchpad sends
+    /// pixels or, on Windows, parts of a line, and the page follows those at once.
+    fn is_a_step(self) -> bool {
+        matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
+    }
+
+    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
+    fn glides(self, less_motion: bool) -> bool {
+        !less_motion && self.is_a_step()
+    }
+}
+
 /// One picture of the page, ready to be shown.
 pub struct Frame {
     pub width: u32,
@@ -1455,7 +1468,8 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+    /// With `less_motion` (what the system says) no step glides.
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1468,7 +1482,8 @@ impl Engine {
             z: 0.0,
             mode: WheelMode::DeltaPixel,
         };
-        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        event.glide = wheel.glides(less_motion);
         let _ = self
             .view()
             .webview
@@ -1706,6 +1721,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::PageWheel;
+
+    #[test]
+    fn only_a_step_of_a_mouse_wheel_glides() {
+        let lines = |x, y| PageWheel::Lines { x, y }.is_a_step();
+        assert!(lines(0.0, 1.0));
+        assert!(lines(0.0, -3.0));
+        assert!(lines(1.0, 0.0));
+        assert!(!lines(0.0, 0.25));
+        assert!(!lines(0.5, 1.0));
+        assert!(!lines(1.0, -1.5));
+        assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+
+        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
+        assert!(step.glides(false));
+        assert!(!step.glides(true));
+    }
 }
 
 #[cfg(test)]
