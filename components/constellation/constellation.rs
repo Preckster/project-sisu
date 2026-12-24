@@ -3823,11 +3823,21 @@ where
                 });
         }
 
-        if !self
+        // Pages that were already asked to close are not what any tab shows: they are only
+        // forgotten. A process that is ended with no other page crashes no tab.
+        let (closing, open): (Vec<_>, Vec<_>) = self
             .pipelines
             .values()
-            .any(|pipeline| pipeline.event_loop.id() == event_loop_id)
-        {
+            .filter(|pipeline| pipeline.event_loop.id() == event_loop_id)
+            .map(|pipeline| {
+                let closing = pipeline.event_loop.is_closing_pipeline(pipeline.id);
+                (pipeline.id, closing)
+            })
+            .partition(|(_, closing)| *closing);
+        for (pipeline_id, _) in closing {
+            self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
+        }
+        if open.is_empty() {
             return;
         }
         warn!("{event_loop_id:?}: {reason}");
@@ -7243,6 +7253,8 @@ where
 
         // The page has left its tab, also if its process never says that it has exited.
         self.tell_processes_that_a_page_left_its_tab(pipeline);
+        // A process that never says so, and has no other page, is ended after a while.
+        pipeline.event_loop.closing_pipeline(pipeline_id);
 
         // Inform script and paint that this pipeline has exited.
         if !pipeline.send_exit_message_to_script(dbc) {

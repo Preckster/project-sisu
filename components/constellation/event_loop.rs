@@ -453,6 +453,29 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The constellation asks this event loop to close `pipeline`. A process of its own whose
+    /// pages are all asked to close, and that does not end, is ended
+    /// (docs/design/process-broker.md, check 44).
+    pub(crate) fn closing_pipeline(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.close_pipeline(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// Whether `pipeline`, of a process of its own, was asked to close and has not said that it
+    /// has: losing the process then loses nothing that a tab shows.
+    pub(crate) fn is_closing_pipeline(&self, pipeline: PipelineId) -> bool {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            return record.is_closing_pipeline(pipeline);
+        }
+        let _ = pipeline;
+        false
+    }
+
     /// The constellation closed `pipeline`, which was in this event loop.
     pub(crate) fn release_pipeline(&self, pipeline: PipelineId) {
         #[cfg(feature = "multiprocess")]

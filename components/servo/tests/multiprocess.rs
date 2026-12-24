@@ -48,6 +48,18 @@ const TESTS: &[(&str, fn())] = &[
         "test_frame_with_cancelled_load_in_several_processes",
         test_frame_with_cancelled_load_in_several_processes,
     ),
+    (
+        "test_a_content_process_that_ignores_its_end_is_ended",
+        test_a_content_process_that_ignores_its_end_is_ended,
+    ),
+    (
+        "test_a_content_process_busy_with_unload_ends_by_itself",
+        test_a_content_process_busy_with_unload_ends_by_itself,
+    ),
+    (
+        "test_a_content_process_that_keeps_being_refused_is_ended",
+        test_a_content_process_that_keeps_being_refused_is_ended,
+    ),
 ];
 
 /// The name of the environment variable that tells a content process where to write down its
@@ -284,6 +296,164 @@ fn test_notify_crashed() {
     assert!(wait_for_title(&servo_test, &tab_b, "tab B"));
     assert_eq!(delegate_a.crashes.get(), 1);
     assert_eq!(delegate_b.crashes.get(), 0);
+}
+
+/// Whether the system still has a process `pid`. One that ended and has not been collected counts.
+fn is_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .expect("`kill` should run")
+            .status
+            .success()
+    }
+    #[cfg(windows)]
+    {
+        let found = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .expect("`tasklist` should run")
+            .stdout;
+        String::from_utf8_lossy(&found)
+            .split_whitespace()
+            .any(|word| word == pid.to_string())
+    }
+}
+
+/// Two tabs, each in a content process of its own: one that shows `page_a`, and one that goes on.
+struct TwoTabs {
+    servo_test: ServoTest,
+    delegate_a: Rc<WebViewDelegateImpl>,
+    tab_a: Option<WebView>,
+    process_a: u32,
+    delegate_b: Rc<WebViewDelegateImpl>,
+    tab_b: WebView,
+}
+
+impl TwoTabs {
+    fn open(page_a: &str) -> TwoTabs {
+        let list = PathBuf::from(
+            std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+                .expect("The test program should have been started with a list of processes"),
+        );
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = true;
+            opts.hard_fail = false;
+            builder.opts(opts)
+        });
+        let open = |url: Url| {
+            let delegate = Rc::new(WebViewDelegateImpl::default());
+            let webview =
+                WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+                    .url(url)
+                    .delegate(delegate.clone())
+                    .build();
+            (delegate, webview)
+        };
+
+        let (delegate_b, tab_b) = open(page("tab B"));
+        assert!(wait_for_title(&servo_test, &tab_b, "tab B"));
+        let before = content_processes(&list);
+        let url = Url::parse(&format!("data:text/html,<title>tab A</title>{page_a}"))
+            .expect("The URL of the page should be valid");
+        let (delegate_a, tab_a) = open(url);
+        assert!(
+            !spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+                tab_a.load_status() != LoadStatus::Complete
+            }),
+            "tab A should load"
+        );
+        let after = content_processes(&list);
+        assert!(after.len() > before.len(), "{before:?} then {after:?}");
+        let process_a = *after.last().expect("Tab A should have a content process");
+
+        TwoTabs {
+            servo_test,
+            delegate_a,
+            tab_a: Some(tab_a),
+            process_a,
+            delegate_b,
+            tab_b,
+        }
+    }
+
+    /// Close tab A and wait until its process is gone. Returns how long that took.
+    fn close_a(&mut self) -> Duration {
+        let start = Instant::now();
+        drop(self.tab_a.take());
+        let process = self.process_a;
+        assert!(
+            !spin_for_at_most(&self.servo_test, Duration::from_secs(60), || {
+                is_running(process)
+            }),
+            "the process of the closed tab is still there"
+        );
+        start.elapsed()
+    }
+
+    fn tab_b_goes_on(&self) {
+        let result = evaluate_javascript(&self.servo_test, self.tab_b.clone(), "document.title");
+        assert_eq!(result, Ok(JSValue::String("tab B".into())));
+        assert_eq!(self.delegate_b.crashes.get(), 0);
+    }
+}
+
+/// Issue #844: the process of a closed tab whose script never returns is told to end, does not,
+/// and is ended. No tab is reported as crashed.
+fn test_a_content_process_that_ignores_its_end_is_ended() {
+    let mut tabs = TwoTabs::open("<script>setTimeout(() => { for (;;) {} }, 500)</script>");
+    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
+    let took = tabs.close_a();
+    println!("A process that ignores its end was gone after {took:?}");
+    assert!(
+        took >= Duration::from_secs(25),
+        "it had {took:?} to end by itself"
+    );
+    tabs.tab_b_goes_on();
+    assert_eq!(tabs.delegate_a.crashes.get(), 0);
+}
+
+/// Issue #844: a process whose page is busy with `unload` when its tab is closed is left to end
+/// by itself.
+fn test_a_content_process_busy_with_unload_ends_by_itself() {
+    let mut tabs = TwoTabs::open(
+        "<script>onunload = () => { const until = Date.now() + 10000; \
+         while (Date.now() < until) {} }</script>",
+    );
+    let took = tabs.close_a();
+    println!("A process with 10 seconds of `unload` was gone after {took:?}");
+    assert!(
+        took >= Duration::from_secs(10),
+        "`unload` did not run to its end: {took:?}"
+    );
+    assert!(took < Duration::from_secs(25), "it was {took:?}");
+    tabs.tab_b_goes_on();
+}
+
+/// Issue #844: a process that keeps asking for what it may not is ended; its tab shows the crash
+/// page and can be loaded again.
+fn test_a_content_process_that_keeps_being_refused_is_ended() {
+    let tabs = TwoTabs::open(
+        "<script>setInterval(() => { for (let i = 0; i < 200; i++) \
+         fetch('file:///preck-no-such-file').catch(() => {}); }, 100)</script>",
+    );
+    assert!(
+        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
+            tabs.delegate_a.crashes.get() == 0
+        }),
+        "the process that was refused all the time was not ended"
+    );
+    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
+    assert_eq!(tabs.delegate_a.crashes.get(), 1);
+    assert!(!is_running(tabs.process_a));
+    tabs.tab_b_goes_on();
+
+    let tab_a = tabs.tab_a.as_ref().expect("tab A is open");
+    tab_a.load(page("tab A again"));
+    assert!(wait_for_title(&tabs.servo_test, tab_a, "tab A again"));
 }
 
 /// Whether the title of the page in `webview` is `title` within 10 seconds. A page that is still

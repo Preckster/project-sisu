@@ -69,6 +69,15 @@ const MOST_ALLOWED_FEATURES: usize = 1024;
 /// that asks for what it may not, in a loop, must not fill the log of the first process.
 pub const MOST_REFUSALS_LOGGED: usize = 100;
 
+/// A process with this many refusals within [`REFUSAL_WINDOW`] is ended (check 44). Every kind
+/// of refusal counts. An honest process has none but for a late message or a limit that one of
+/// its pages ran into, which are a few; this is far above that, and a process that asks in a loop
+/// for what it may not reaches it in seconds.
+pub const MOST_REFUSALS_IN_WINDOW: usize = 1000;
+
+/// The time that [`MOST_REFUSALS_IN_WINDOW`] is counted in.
+pub const REFUSAL_WINDOW: Duration = Duration::from_secs(60);
+
 /// The most refusals that a record keeps, for the tests and for a report.
 const MOST_REFUSALS_KEPT: usize = 200;
 
@@ -342,6 +351,8 @@ struct HeldPipeline {
     is_frame: bool,
     /// Where the page stands in its web view (check 26): `Frame` for an iframe.
     standing: Standing,
+    /// Whether the constellation has asked the process to close the page (check 44).
+    closing: bool,
     /// The address that the constellation put the page at ([`navigation_key`]).
     named_url: String,
     /// The addresses that the network's answers to this pipeline's navigation named: the address
@@ -549,6 +560,13 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// Since when the process has had nothing left to do (check 44): every page of it has been
+    /// asked to close, or the record was closed.
+    told_to_end: Option<Instant>,
+    /// When the last refusals were, at most [`MOST_REFUSALS_IN_WINDOW`], the oldest first.
+    recent_refusals: VecDeque<Instant>,
+    /// Whether there were that many within [`REFUSAL_WINDOW`] (check 44).
+    broke_the_rules: bool,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The channels on which a message of this process has passed the first process's rule at
@@ -625,6 +643,28 @@ struct Held {
     /// page of this process opened, the opener's web view, the new web view and the first page of
     /// the new one, once, and only while the process still holds that page (check 22).
     session_copies: VecDeque<(WebViewId, WebViewId, PipelineId)>,
+}
+
+impl Held {
+    fn note_if_told_to_end(&mut self) {
+        if !self.pipelines.is_empty() && self.pipelines.values().all(|page| page.closing) {
+            self.told_to_end.get_or_insert_with(Instant::now);
+        }
+    }
+
+    fn note_refusal_at(&mut self, now: Instant) {
+        if self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW {
+            self.recent_refusals.pop_front();
+        }
+        self.recent_refusals.push_back(now);
+        if self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
+            self.recent_refusals
+                .front()
+                .is_some_and(|first| now.saturating_duration_since(*first) <= REFUSAL_WINDOW)
+        {
+            self.broke_the_rules = true;
+        }
+    }
 }
 
 /// The record of one content process. Made when the process is made; dropped with it.
@@ -868,6 +908,10 @@ impl ProcessRecord {
     ) {
         let mut held = self.held();
         held.released.retain(|gone| gone.pipeline != pipeline);
+        // The process has a page to run again.
+        if !held.closed {
+            held.told_to_end = None;
+        }
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
@@ -883,6 +927,7 @@ impl ProcessRecord {
                 } else {
                     Standing::Waiting
                 },
+                closing: false,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls: Vec::new(),
@@ -931,6 +976,49 @@ impl ProcessRecord {
             });
             held.left_webviews.retain(|left| *left != gone.webview_id);
             keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
+            // What is left may all be on its way out.
+            held.note_if_told_to_end();
+        }
+    }
+
+    /// The constellation has asked the process to close `pipeline`. When every page of the
+    /// process has been asked to close, the process has been told to end (check 44).
+    pub fn close_pipeline(&self, pipeline: PipelineId) {
+        let mut held = self.held();
+        if let Some(info) = held.pipelines.get_mut(&pipeline) {
+            info.closing = true;
+            held.note_if_told_to_end();
+        }
+    }
+
+    /// Whether the constellation has asked the process to close `pipeline` and the page is not
+    /// released yet.
+    pub fn is_closing_pipeline(&self, pipeline: PipelineId) -> bool {
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.closing)
+    }
+
+    /// Since when the process has been told to end, if it has been.
+    pub(crate) fn told_to_end(&self) -> Option<Instant> {
+        self.held().told_to_end
+    }
+
+    /// Why the first process has to end the process now, if it has to (check 44): it has broken
+    /// the rules too often, or it was told to end `grace` ago or longer. The thread of the
+    /// process's lifeline asks.
+    pub fn why_to_end(&self, grace: Duration) -> Option<&'static str> {
+        let held = self.held();
+        if held.broke_the_rules {
+            Some("it was refused too often")
+        } else if held
+            .told_to_end
+            .is_some_and(|since| since.elapsed() >= grace)
+        {
+            Some("it was told to end and still runs")
+        } else {
+            None
         }
     }
 
@@ -1971,6 +2059,10 @@ impl ProcessRecord {
     pub fn close(&self) {
         {
             let mut held = self.held();
+            // From here the process has its full time to end, however long its pages took.
+            if !held.closed {
+                held.told_to_end = Some(Instant::now());
+            }
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
@@ -2142,6 +2234,7 @@ impl ProcessRecord {
         let number = {
             let mut held = self.held();
             held.refused += 1;
+            held.note_refusal_at(Instant::now());
             if held.refusals.len() < MOST_REFUSALS_KEPT {
                 held.refusals.push(refusal.clone());
             }
@@ -2232,6 +2325,59 @@ mod tests {
 
     fn url(text: &str) -> ServoUrl {
         ServoUrl::parse(text).expect("a test address")
+    }
+
+    #[test]
+    fn check_44_a_process_breaks_the_rules_only_with_many_refusals_in_a_short_time() {
+        let start = Instant::now();
+        let mut held = Held::default();
+        for number in 1..MOST_REFUSALS_IN_WINDOW {
+            held.note_refusal_at(start);
+            assert!(!held.broke_the_rules, "after {number}");
+        }
+        held.note_refusal_at(start + REFUSAL_WINDOW);
+        assert!(held.broke_the_rules);
+
+        // As many, spread over longer than the window, are not too many.
+        let mut held = Held::default();
+        let most = u32::try_from(MOST_REFUSALS_IN_WINDOW).expect("a small number");
+        let step = REFUSAL_WINDOW / (most - 2);
+        for number in 0..3 * most {
+            held.note_refusal_at(start + step * number);
+        }
+        assert!(!held.broke_the_rules);
+    }
+
+    #[test]
+    fn check_44_a_process_is_told_to_end_when_all_its_pages_are_closing() {
+        let record = ProcessRecord::quiet("closing");
+        let hold = |number| {
+            let pipeline = pipeline(number);
+            record.hold_pipeline(pipeline, TEST_WEBVIEW_ID, &url("https://own.example/"));
+            pipeline
+        };
+        let told = || record.why_to_end(Duration::ZERO).is_some();
+        let (first, second) = (hold(1), hold(2));
+        assert!(!told());
+        record.close_pipeline(first);
+        assert!(!told(), "one page is still open");
+        assert!(record.is_closing_pipeline(first));
+        assert!(!record.is_closing_pipeline(second));
+        record.close_pipeline(second);
+        assert!(told());
+        assert_eq!(record.why_to_end(Duration::from_secs(60)), None);
+
+        let third = hold(3);
+        assert!(!told(), "the process has a page to run again");
+
+        // The page that stays open closes as it should, and only closing ones are left.
+        record.release_pipeline(third);
+        assert!(told());
+
+        // A record that is closed stays told to end.
+        record.close();
+        hold(4);
+        assert!(told());
     }
 
     #[test]
