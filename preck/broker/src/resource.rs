@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use http::{HeaderName, HeaderValue};
+use http::{HeaderName, HeaderValue, header};
 use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
@@ -315,6 +315,66 @@ fn navigation_to_a_named_address(
             record.sites()
         ),
     ))
+}
+
+/// **Check 44, the headers of a navigation.** A navigation has the headers of its load and the
+/// two that the engine adds (`Accept`, `Accept-Language`, `components/script/navigation.rs`). The
+/// load is the constellation's to say ([`ProcessRecord::note_load`]): its headers are those of a
+/// form, or those that the window gave it. A header of another name, or another value of one of
+/// those, is the process's own.
+fn a_navigation_has_the_headers_of_its_load(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.mode != RequestMode::Navigate {
+        return Ok(());
+    }
+    let Some(pipeline) = builder.pipeline_id else {
+        return Ok(());
+    };
+    let of_the_load = record.headers_of_load(pipeline);
+    let written = builder.headers.keys().find(|name| {
+        if of_the_load.contains_key(*name) {
+            !builder
+                .headers
+                .get_all(*name)
+                .iter()
+                .eq(of_the_load.get_all(*name).iter())
+        } else {
+            **name != header::ACCEPT && **name != header::ACCEPT_LANGUAGE
+        }
+    });
+    match written {
+        None => Ok(()),
+        Some(name) => Err(Refused::new(
+            message,
+            format!(
+                "it made a navigation with the header {name}, which the load of its page does \
+                 not have"
+            ),
+        )),
+    }
+}
+
+/// **Checks 45 and 46, what the first process writes into a request.** The page that the content
+/// blocker judges the request by (the address of the tab, `top_level_url`) and whether the
+/// person's act led to a navigation (`user_activation`, the header `Sec-Fetch-User`). What the
+/// process wrote there is not looked at: it is written over.
+fn say_what_the_first_process_knows(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let page = record.page_of_request(builder.pipeline_id, builder.target_webview_id);
+    if let Some(client) = &mut builder.client {
+        client.top_level_url = page;
+    }
+    builder.user_activation = builder.mode == RequestMode::Navigate &&
+        builder
+            .pipeline_id
+            .is_some_and(|pipeline| record.is_load_by_the_person(pipeline));
 }
 
 /// **Check 8, the redirect.** A navigation that the network answered with a redirect is followed
@@ -714,7 +774,8 @@ fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
 ///   write each of them on every request (a `GET` that is not for CORS has no `Origin`), and what
 ///   the process wrote would go out: another origin than the one that check 7 looked at, or a
 ///   cookie of its choice. A **navigation** may have them: the window can give a load any header
-///   (`UrlRequest::headers`), and it is the page's process that sends it.
+///   (`UrlRequest::headers`), and it is the page's process that sends it. Which headers a
+///   navigation has is check 44's ([`a_navigation_has_the_headers_of_its_load`]).
 /// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
 ///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
 ///   method. A navigation may have neither: it is a `GET` or a `POST`.
@@ -1016,10 +1077,12 @@ fn check_using(
         // The navigation is checked last: it uses up the name that it was given for.
         CoreResourceMsg::Fetch(builder, channels) => {
             request_rules(record, "Fetch", builder, channels)?;
+            a_navigation_has_the_headers_of_its_load(record, "Fetch", builder)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
             request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
+            a_navigation_has_the_headers_of_its_load(record, "FetchRedirect", builder)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
         },
 
@@ -1205,6 +1268,9 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        if location.is_none() {
+            record.page_answered(pipeline, &metadata.final_url);
+        }
         // What the page may be said to be at, if it is redirected (`SetFinalUrl`, F10): only an
         // address that the network named in an answer to this page's own navigation, which the
         // process could make only for a page that the constellation named, once.
@@ -1432,6 +1498,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             number_kept_answers(record, &mut message);
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
+            say_what_the_first_process_knows(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");

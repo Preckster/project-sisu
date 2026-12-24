@@ -300,11 +300,13 @@ fn check_43_a_header_that_a_page_may_write_goes_on() {
 }
 
 /// The window may give a load any header (`UrlRequest::headers`), and the page's process sends it
-/// with the navigation. The gate cannot tell it from one that the process wrote.
+/// with the navigation. The constellation says which ones the load has (check 44).
 #[test]
 fn check_43_a_navigation_keeps_the_headers_that_the_window_gave_it() {
     for header in ["Accept-Encoding", "Referer", "Sec-Fetch-Site"] {
         let record = process();
+        let load = with_header(header)(request(RequestMode::Navigate)).headers;
+        record.note_load(TEST_PIPELINE_ID, &load, false);
         for (name, message) in navigations(&with_header(header)) {
             let builder = passed(&record, message).expect(name);
             assert!(builder.headers.contains_key(header), "{name}, {header}");
