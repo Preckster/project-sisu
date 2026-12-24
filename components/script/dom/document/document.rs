@@ -5948,7 +5948,8 @@ impl Document {
     }
 
     pub(crate) fn set_resubmission_notice(&self) {
-        self.resubmission_notice.set(Some(CrossProcessInstant::now()));
+        self.resubmission_notice
+            .set(Some(CrossProcessInstant::now()));
     }
 
     pub(crate) fn is_resubmission_notice(&self) -> bool {
@@ -5959,9 +5960,9 @@ impl Document {
     /// the person here could otherwise time it so that a press meant for that page lands on
     /// the button.
     pub(crate) fn resubmission_notice_takes_a_press(&self) -> bool {
-        self.resubmission_notice.get().is_some_and(|shown| {
-            CrossProcessInstant::now() - shown >= TimeDuration::seconds(1)
-        })
+        self.resubmission_notice
+            .get()
+            .is_some_and(|shown| CrossProcessInstant::now() - shown >= TimeDuration::seconds(1))
     }
 
     /// The notice is seen anew: the wait for a press starts again.

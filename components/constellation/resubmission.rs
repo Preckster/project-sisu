@@ -90,6 +90,10 @@ mod tests {
     #[test]
     fn only_a_post_over_http_keeps_a_form() {
         assert!(left_of("https://site.example/", "GET").form_post.is_none());
-        assert!(left_of("javascript:void(0)", Method::POST).form_post.is_none());
+        assert!(
+            left_of("javascript:void(0)", Method::POST)
+                .form_post
+                .is_none()
+        );
     }
 }
