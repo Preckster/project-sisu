@@ -292,7 +292,11 @@ mod tests {
                 .expect("the font system")
                 .load_font(std::borrow::Cow::Borrowed(bytes));
         }
-        for host in ["www.example.org", "example.org:8080", "www.example.org:8080"] {
+        for host in [
+            "www.example.org",
+            "example.org:8080",
+            "www.example.org:8080",
+        ] {
             let sentence = format!("{host} wants to know your location.");
             let marked = sentence_spans(&sentence, host, Some("example.org"));
             let plain = sentence_spans(&sentence, host, None);
