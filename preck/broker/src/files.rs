@@ -407,8 +407,8 @@ fn interpose_refresh(
     blob: Uuid,
     reply: GenericSender<Uuid>,
 ) -> Result<GenericSender<Uuid>, Refused> {
-    let (sender, receiver) = generic_channel::channel::<Uuid>()
-        .ok_or_else(|| no_channel("RefreshTokenForFile"))?;
+    let (sender, receiver) =
+        generic_channel::channel::<Uuid>().ok_or_else(|| no_channel("RefreshTokenForFile"))?;
     let record = Arc::clone(record);
     thread::Builder::new()
         .name("Gate:file-token".to_owned())

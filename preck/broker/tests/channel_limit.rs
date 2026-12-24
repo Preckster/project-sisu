@@ -179,7 +179,10 @@ fn painting_and_storage() {
     let passed = with_free_descriptors(0, || paint::rule(&record, image(reply)));
     assert!(passed.is_none());
     assert!(refused_for_a_channel(&record, "GenerateImageKey"));
-    assert!(received(&answer).is_none(), "the page sees the channel close");
+    assert!(
+        received(&answer).is_none(),
+        "the page sees the channel close"
+    );
     let (reply, _answer) = channel::<ImageKey>().expect("a channel");
     assert!(paint::rule(&record, image(reply)).is_some());
 
@@ -191,9 +194,7 @@ fn painting_and_storage() {
         sender,
     };
     let (sender, answer) = channel::<Result<StorageProxyMap, String>>().expect("a channel");
-    let passed = with_free_descriptors(0, || {
-        storage::client_storage_rule(&record, bottle(sender))
-    });
+    let passed = with_free_descriptors(0, || storage::client_storage_rule(&record, bottle(sender)));
     assert!(passed.is_none());
     assert!(refused_for_a_channel(&record, "ObtainBottleMap"));
     assert!(received(&answer).is_none());
@@ -226,12 +227,16 @@ fn claim_on(address: &ServoUrl, token: Uuid) -> UrlWithBlobClaim {
             requests.recv()
         {
             let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
+            let (refresh_sender, refreshes) = channel::<CoreResourceMsg>().expect("a channel");
             let _ = reply.send(GetTokenForFileReply {
                 token: Some(token),
                 revoke_sender,
                 refresh_sender,
             });
+            // A claim that is sent on asks for a token of its own: it is given the same one.
+            if let Ok(CoreResourceMsg::RefreshTokenForFile(request)) = refreshes.recv() {
+                let _ = request.new_token_sender.send(token);
+            }
         }
     });
     let guard = BlobResolver {

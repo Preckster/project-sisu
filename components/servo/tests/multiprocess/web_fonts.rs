@@ -94,7 +94,7 @@ fn serve() -> (Server, Url) {
             *response.body_mut() = make_body(body.to_vec());
         },
     );
-    (server, url.into_url())
+    (server, url.as_url().clone())
 }
 
 fn servo_with_several_processes() -> ServoTest {

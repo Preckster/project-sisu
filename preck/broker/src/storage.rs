@@ -345,8 +345,7 @@ fn interpose(
             format!("it asked for another bottle, and {reason}"),
         )
     })?;
-    let Some((sender, receiver)) =
-        generic_channel::channel::<Result<StorageProxyMap, String>>()
+    let Some((sender, receiver)) = generic_channel::channel::<Result<StorageProxyMap, String>>()
     else {
         return Err(Refused::asked_by_a_page(
             "ObtainBottleMap",
