@@ -22,6 +22,7 @@ pub use crate::paint::{Paint, WebRenderDebugOption};
 mod tracing;
 
 mod drawing;
+mod embedded_pages;
 mod font_resources;
 mod paint;
 mod painter;
