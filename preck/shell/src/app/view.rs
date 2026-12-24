@@ -454,7 +454,7 @@ impl App {
         if let Some(question) = &state.question {
             page = page.extend(come(Surface::Question(question.clone())));
         }
-        if let Some(status) = state.status {
+        if let Some(status) = state.status.clone() {
             // The refusal of an address that was typed stands under the address field, where
             // the person is looking; every other message stands at the lower left corner (issue
             // #472, W5).
@@ -701,7 +701,7 @@ impl App {
             bottom: margin,
             right: 0.0,
         });
-        let outside = matches!(way, Way::Coming).then_some(outside);
+        let outside = matches!(way, Way::Coming).then_some(Element::from(outside));
         Some(
             Stack::new()
                 .extend(outside)

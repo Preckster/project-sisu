@@ -15,14 +15,14 @@
 //! animation: it appears and goes in one step (NM3).
 
 use iced::advanced::widget;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
 use crate::animate::Running;
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
-use crate::{fonts, loading, look};
+use crate::{fonts, look};
 
 const LINE_ID: &str = "line";
 const OURS_ID: &str = "ours";

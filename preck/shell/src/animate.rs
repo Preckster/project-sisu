@@ -1605,7 +1605,7 @@ mod tests {
         let at = Some(Point::new(5.0, 5.0));
         held.tell(pressed(), at);
         held.tell(released(), at);
-        assert_eq!(held.said, [], "a press goes past it");
+        assert!(held.said.is_empty(), "a press goes past it");
         assert!(!held.picture(start + 80 * MS, None));
         assert!(!held.picture(start + 90 * MS, None));
         assert_eq!(held.said, [9]);

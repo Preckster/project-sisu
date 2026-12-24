@@ -20,7 +20,7 @@
 use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::advanced::widget;
 use iced::widget::{
-    Space, button, center, column, container, image, mouse_area, pin, row, scrollable, stack, text,
+    Space, button, center, column, container, image, mouse_area, row, scrollable, stack, text,
     tooltip,
 };
 use iced::{Element, Fill, Length, Point};
