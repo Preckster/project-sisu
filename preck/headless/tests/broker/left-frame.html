@@ -8,10 +8,7 @@
 -->
 <meta charset="utf-8">
 <title>A frame that was loading when its page was left</title>
-<!-- Said again and again: a message sent while the parent is away is lost. And said from `onload`,
-     not from a parsed script: the frame's answer arrives while the page is away, and the engine
-     skips a script that it parses in a document that is not fully active. The load event comes
-     later, so it does not depend on whether the engine was told of that before or after. -->
+<!-- Said again and again: a message sent while the parent is away is lost. -->
 <body onload="
   setInterval(function () {
     parent.postMessage({

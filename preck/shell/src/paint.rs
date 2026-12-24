@@ -434,6 +434,39 @@ impl Paint {
         }
     }
 
+    /// A line of the panel under the address field. The line that Enter is about has the face
+    /// of the band; the row that the arrow keys are on has the ring as well, so that it is not
+    /// told by a colour alone (rule A8); the pointer marks a line by its face only. In high
+    /// contrast no face changes, and the lines are told by their edges.
+    pub fn suggestion_row(
+        self,
+        marked: bool,
+        lit: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, status| {
+            let pointed = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let high = self.colours.high_contrast();
+            let width = if lit {
+                look::RING_WIDTH
+            } else if high && (marked || pointed) {
+                look::EDGE_WIDTH
+            } else {
+                0.0
+            };
+            button::Style {
+                text_color: self.colour(Role::Text),
+                background: (!high && (marked || pointed))
+                    .then(|| Background::Color(self.colour(Role::Strip))),
+                border: Border {
+                    color: self.colour(Role::Ring),
+                    width,
+                    radius: look::BUTTON_RADIUS.into(),
+                },
+                ..button::Style::default()
+            }
+        }
+    }
+
     /// The box inside the menu that holds the line about an update.
     pub fn inset(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
