@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, Once};
-use std::time;
+use std::{thread, time};
 
 use byte_slice_cast::AsSliceOf;
 use glib;
@@ -45,6 +45,9 @@ const DEFAULT_VOLUME: f64 = 1.0;
 const DEFAULT_TIME_RANGES: Vec<Range<f64>> = vec![];
 
 const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
+
+/// How long the thread that drops a player waits for GstPlay to end.
+const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
 
 fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
     let dur = media_info.duration();
@@ -1173,13 +1176,17 @@ impl Drop for GStreamerPlayer {
                 tx_ack,
             });
         let _ = rx_ack.recv();
-        // We dispose the GstPlay from this thread while we still have a
-        // reference, so that the GstPlay thread join happens here. Otherwise,
+        // We dispose the GstPlay from a thread of our own while we still have a
+        // reference, so that the GstPlay thread join happens there. Otherwise,
         // if the last reference was held by a GstPlay message being posted, the
         // GstPlay dispose would be done from its own thread and it would be
         // freed while still in use. Besides, the seek_data can be blocked
         // waiting for the script thread, which is this one, busy disposing the
         // player. We release it first so that the join does not wait forever.
+        //
+        // The join can hang all the same: GStreamer sometimes deadlocks while it
+        // takes down a pipeline that is still being set up. This thread waits
+        // only for a while, and then leaves that one player behind.
         if let Some(inner) = self.inner.borrow_mut().take() {
             let seek_lock = inner.lock().unwrap().seek_lock.take();
             let player = inner.lock().unwrap().player.clone();
@@ -1188,25 +1195,37 @@ impl Drop for GStreamerPlayer {
             if let Some(seek_lock) = seek_lock {
                 let _ = seek_lock.lock_channel.send((false, ack_sender));
             }
-            // This code below can be reverted once we ensure we are using the
-            // code at
-            // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
-            // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
-            unsafe {
-                player.run_dispose();
-            }
-            // Let's ensure the safety we claim above.
-            let unique = Arc::try_unwrap(inner).is_ok();
-            let play_refs = player.ref_count();
-            if !unique || play_refs > 1 {
-                gstreamer::error!(
-                    gstreamer::DebugCategory::get("servoplayer").unwrap(),
-                    "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
-                );
-                debug_assert!(
-                    false,
-                    "GStreamerPlayer drop: inner is not unique or player has other references"
-                );
+            let (disposed_sender, disposed_receiver) = mpsc::channel();
+            thread::Builder::new()
+                .name("PlayerDispose".to_owned())
+                .spawn(move || {
+                    // This code below can be reverted once we ensure we are using the
+                    // code at
+                    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
+                    // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
+                    unsafe {
+                        player.run_dispose();
+                    }
+                    // Let's ensure the safety we claim above.
+                    let unique = Arc::try_unwrap(inner).is_ok();
+                    let play_refs = player.ref_count();
+                    if !unique || play_refs > 1 {
+                        gstreamer::error!(
+                            gstreamer::DebugCategory::get("servoplayer").unwrap(),
+                            "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
+                        );
+                        debug_assert!(
+                            false,
+                            "GStreamerPlayer drop: inner is not unique or player has other references"
+                        );
+                    }
+                    let _ = disposed_sender.send(());
+                })
+                .expect("Couldn't spawn the thread that disposes a player");
+            if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) ==
+                Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                log::warn!("A media player did not stop in time and is left behind");
             }
         }
     }
