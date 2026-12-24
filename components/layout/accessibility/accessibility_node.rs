@@ -382,14 +382,6 @@ impl AccessibilityNode {
                 local_damage
                     .insert(self.set_properties_from_heading_element(local_name, aria_role));
             },
-            // A `<button>` that says it is one can be pressed. The notice about a form has
-            // one, and a screen reader's user has to be able to send the form (issue #926).
-            local_name!("button") if aria_role == Some(Role::Button) => {
-                local_damage.insert(self.set_role(aria_role, Role::Button));
-                self.add_action(Action::Click);
-                self.add_action(Action::Focus);
-                self.add_action(Action::Blur);
-            },
             local_name!("br") => {
                 local_damage.insert(self.set_properties_from_br_element(element, aria_role));
             },

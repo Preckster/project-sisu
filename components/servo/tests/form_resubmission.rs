@@ -255,23 +255,27 @@ impl Tab {
         }
     }
 
-    /// Press the only button of the page as a screen reader does.
+    /// Press the button of the page as a screen reader does. Servo does not give a `<button>`
+    /// a role of its own yet, so it is found as what holds the button's text.
     fn press_as_a_screen_reader(&self) {
         self.webview.set_accessibility_active(true);
         let request = std::cell::RefCell::new(None);
         spin_for(&self.servo_test, "the button in the tree", || {
             for update in self.delegate.last_accesskit_tree_updates.borrow().iter() {
-                if let Some((node, _)) = update
+                let Some((text, _)) = update.nodes.iter().find(|(_, node)| {
+                    node.role() == Role::TextRun && node.value() == Some("Send the form again")
+                }) else {
+                    continue;
+                };
+                if let Some((button, _)) = update
                     .nodes
                     .iter()
-                    .find(|(_, node)| {
-                        node.role() == Role::Button && node.supports_action(Action::Click)
-                    })
+                    .find(|(_, node)| node.children().contains(text))
                 {
                     *request.borrow_mut() = Some(ActionRequest {
                         action: Action::Click,
                         target_tree: update.tree_id,
-                        target_node: *node,
+                        target_node: *button,
                         data: None,
                     });
                 }
