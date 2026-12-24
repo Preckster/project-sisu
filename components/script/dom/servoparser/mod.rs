@@ -1433,7 +1433,11 @@ impl ParserContext {
             .clone()
             .and_then(|meta| meta.content_type)
             .map(Serde::into_inner)
-            .map(Into::into);
+            .map(Into::into)
+            // A blob without a type answers with an empty `Content-Type`. As a document it stays
+            // plain text, as in Chromium: sniffing it could run what a page meant to be data as
+            // HTML in the page's own origin. Browsers differ here (whatwg/html issue 10827).
+            .or_else(|| (self.url.scheme() == "blob").then_some(mime::TEXT_PLAIN));
 
         // <https://html.spec.whatwg.org/multipage/#create-navigation-params-by-fetching>
         // Step 21.9. Set responsePolicyContainer to the result of creating a
