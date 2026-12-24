@@ -9,7 +9,7 @@
 Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
 
 The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`, and the Boa
-parts and the Linux build part with a store of their own, an artifact (issue #592). Six rules keep that safe, and
+parts and the Linux build part with a store of their own, an artifact (issue #592). Seven rules hold it, and
 this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step,
 when one is broken:
 
@@ -32,8 +32,11 @@ when one is broken:
 6. A store is uploaded (an artifact `sccache-store-...`) only by a step whose `if:` passes rule 2. No workflow
    takes an artifact of another run itself; `etc/ci/build_store.py` does, and it chooses only a run of the build
    workflow for a push to `dev` of this repository (this script runs that choice on made-up runs).
+7. Every `actions/cache/restore` is tried once more: the step after it restores the same `with:` and runs when the
+   first, which has an `id:`, found no key (`cache-matched-key` is empty), under the first one's own `if:`. A download
+   that is given up only warns, and the job would compile without a cache.
 
-`--self-test` changes the workflows and that script in memory in thirty-four ways and fails unless the check fails
+`--self-test` changes the workflows and that script in memory in thirty-nine ways and fails unless the check fails
 each time.
 """
 
@@ -117,6 +120,39 @@ def check_save_condition(where: str, step: str) -> list[str]:
     return problems
 
 
+def check_second_try(name: str, text: str) -> list[str]:
+    """Rule 7."""
+    steps = steps_of(text)
+    problems = []
+
+    def condition(step: str) -> str:
+        found = re.search(r"^\s+if: \$\{\{ (.*) \}\}\s*$", step, re.M)
+        return found.group(1) if found else ""
+
+    def settings(step: str) -> list[str]:
+        lines = step.partition("\n        with:\n")[2].split("\n")
+        return [x for x in lines if x.strip() and not x.strip().startswith("#")]
+
+    def restores(step: str) -> bool:
+        return re.search(r"^\s+(?:-\s+)?uses:\s*actions/cache/restore@", step, re.M) is not None
+
+    for number, (step_name, step) in enumerate(steps):
+        first = condition(step)
+        if not restores(step) or "cache-matched-key" in first:
+            continue
+        ident = re.search(r"^        id: ([\w-]+)\s*$", step, re.M)
+        again = steps[number + 1][1] if number + 1 < len(steps) else ""
+        wanted = f"steps.{ident.group(1) if ident else ''}.outputs.cache-matched-key == ''"
+        if first:
+            wanted = f"({first}) && {wanted}"
+        if not (restores(again) and condition(again) == wanted and settings(again) == settings(step)):
+            problems.append(
+                f'{name}, step "{step_name}": the next step must try the same restore once more when this one, '
+                "with an `id:`, found no key"
+            )
+    return problems
+
+
 def check_store_script(source: str) -> list[str]:
     """Rule 6, the reading side: run the script's choice of a store against made-up runs. Only the store of a push
     to dev of this repository, made by the build workflow itself, may be chosen."""
@@ -152,7 +188,7 @@ def check_store_script(source: str) -> list[str]:
 
 
 def check_workflow(name: str, text: str) -> list[str]:
-    problems = check_permissions(name, text)
+    problems = check_permissions(name, text) + check_second_try(name, text)
     reader = name in READERS
     cached = name in CACHED or reader
     for step_name, step in steps_of(text):
@@ -347,6 +383,26 @@ def self_test(files: dict[str, str]) -> list[str]:
         ("an artifact by the API", "      - run: gh api repos/o/r/actions/artifacts/1/zip"),
     ):
         mutations[what] = {"build-linux.yml": linux.replace("    steps:\n", f"    steps:\n{step}\n", 1)}
+    second = re.search(r"      - name: Restore the build cache, second try\n(?:        .*\n)+", linux)
+    if not second:
+        return ["the self-test cannot find the second try in build-linux.yml"]
+    mutations["a restore with no second try"] = {"build-linux.yml": linux.replace(second.group(0), "")}
+    mutations["a second try that asks another step"] = {
+        "build-windows.yml": windows.replace("steps.cache.outputs.", "steps.other.outputs.", 1)
+    }
+    without = re.sub(r"if: \$\{\{ .*(?=steps\.cache\.outputs)", "if: ${{ ", second.group(0))
+    mutations["a second try without the first one's condition"] = {
+        "build-linux.yml": linux.replace(second.group(0), without)
+    }
+    mutations["a second try that is not a restore"] = {
+        "build-linux.yml": linux.replace(
+            second.group(0), second.group(0).replace("actions/cache/restore@", "actions/download-artifact@")
+        )
+    }
+    before, mark, after = job.partition("(Linux), second try")
+    mutations["a second try with another key"] = {
+        "job.yml": before + mark + after.replace("-${{ inputs.commit }}", "-x", 1)
+    }
     store = files[STORE_SCRIPT]
     for what, old, new in (
         ("a store of any event", 'run.get("event") == "push"', "True"),
@@ -393,7 +449,10 @@ def main() -> int:
         print("The build cache rules of docs/checks.md are broken:")
         print("\n".join(f"  {p}" for p in problems))
         return 1
-    print("The build cache rules hold: pinned actions, a save only for a push to dev, no cache in the release build.")
+    print(
+        "The build cache rules hold: pinned actions, a save only for a push to dev, no cache in the release build, "
+        "a second try for each restore."
+    )
     return 0
 
 
