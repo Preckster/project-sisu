@@ -23,7 +23,7 @@ pub type Move = (usize, usize);
 pub const NAME_MOST: usize = 64;
 
 /// The six colours of a group (rule GR2), in the order of the group's menu.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Colour {
     Blue,
     Green,
@@ -363,6 +363,33 @@ impl Tabs {
         }
         self.drop_empty_groups();
         self.open_shown_group();
+    }
+
+    /// How a group closes (rules TB5 and GR4): the place of the tab to show first, when the
+    /// shown tab is in the group and a tab is not, and then the tabs to close, in order. A tab
+    /// of the group is never shown on the way, which would load one that was not loaded; when
+    /// every tab is in the group, the shown one is last, and closing it closes the window.
+    pub fn closing(&self, id: GroupId) -> (Option<usize>, Vec<TabId>) {
+        let mut tabs = self.tabs_of(id);
+        let shown = self.active().id;
+        let Some((first, last)) = self.span(id).filter(|_| tabs.contains(&shown)) else {
+            return (None, tabs);
+        };
+        let outside = |index: &usize| !(first..=last).contains(index);
+        let sight = self.in_sight();
+        // The one to the right, or else the one to the left, those in sight before others.
+        let next = sight
+            .iter()
+            .copied()
+            .find(|index| *index > last)
+            .or_else(|| sight.iter().copied().rfind(outside))
+            .or_else(|| (last + 1 < self.list.len()).then_some(last + 1))
+            .or_else(|| first.checked_sub(1));
+        if next.is_none() {
+            tabs.retain(|tab| *tab != shown);
+            tabs.push(shown);
+        }
+        (next, tabs)
     }
 
     /// The tabs of a group, by number (rule GR4, "Close group").

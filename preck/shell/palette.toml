@@ -151,7 +151,17 @@ panel_max_height = 460.0
 # a question, the find bar's field and count, and the button of the downloads with its line.
 panel_width = 380.0
 downloads_panel_width = 400.0
-question_width = 540.0
+question_width = 420.0
+# The site's panel and the card of a question (issue #552): the panel's width and the height at
+# which it scrolls, the size of its heading, the room in each of its parts, above and below and
+# at the sides, and the height of an answer and the side of its icon.
+site_panel_width = 440.0
+site_panel_max_height = 600.0
+panel_heading = 16.0
+panel_block_padding = 12.0
+panel_block_side = 16.0
+answer_height = 36.0
+icon_question = 18.0
 find_field_width = 220.0
 # The window width from which the find bar's row has room for all of that.
 find_field_full_from = 720.0

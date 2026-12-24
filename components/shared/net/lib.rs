@@ -1466,6 +1466,9 @@ pub enum NetworkError {
     DecompressionError,
     /// The connection was reset or closed during the TLS handshake, on two tries.
     HandshakeCutOff,
+    /// The connection or the stream ended before the body did: before its announced length, its
+    /// last chunk or the end of its HTTP/2 stream. What arrived before is not the whole answer.
+    BrokenOff,
 }
 
 impl fmt::Debug for NetworkError {
@@ -1517,6 +1520,7 @@ impl fmt::Debug for NetworkError {
             NetworkError::HandshakeCutOff => {
                 write!(f, "Connection cut off while encryption was being set up")
             },
+            NetworkError::BrokenOff => write!(f, "The answer broke off"),
         }
     }
 }

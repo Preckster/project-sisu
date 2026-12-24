@@ -475,6 +475,11 @@ jobs:
           target\debug\preck-shell.exe --check --software 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
           if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
+          # The device is taken away under the window, which must go on with a new one.
+          target\debug\preck-shell.exe --check --lose-card 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
+          if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
+          if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and

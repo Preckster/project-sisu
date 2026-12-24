@@ -27,7 +27,7 @@ impl App {
         let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
         // The menu of a tab is closed when the keyboard goes anywhere else.
-        if !matches!(focus, Focus::TabMenu(_)) {
+        if !matches!(focus, Focus::TabMenu(_) | Focus::GroupMenu(_)) {
             self.tab_menu = None;
         }
         // A tab or a label that has the keyboard is brought into sight.
@@ -333,6 +333,12 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
             operation::focus(ADDRESS_ID),
             operation::select_all(ADDRESS_ID),
         ]),
+        // The field of a group's name is Iced's too: what it holds is selected, so that typing
+        // replaces it.
+        Focus::GroupMenu(Some(crate::group_menu::Stop::Name)) => Task::batch([
+            operation::focus(crate::group_menu_view::NAME_ID),
+            operation::select_all(crate::group_menu_view::NAME_ID),
+        ]),
         // The field of the find bar is Iced's too: the text of the last time is selected, so that
         // typing replaces it (rule FP6).
         Focus::Find => Task::batch([
@@ -356,6 +362,13 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::MenuButton |
         Focus::Menu(_) |
         Focus::TabMenu(_) |
+        Focus::GroupMenu(Some(
+            crate::group_menu::Stop::Colour(_) |
+            crate::group_menu::Stop::NewTab |
+            crate::group_menu::Stop::Ungroup |
+            crate::group_menu::Stop::Close,
+        )) |
+        Focus::GroupMenu(None) |
         Focus::Side(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),
