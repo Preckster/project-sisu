@@ -39,9 +39,9 @@ pub struct Held {
     /// asked. For a thread, whether it is one of the process's own.
     pub name: String,
     pub access: u32,
-    /// Whether the process that asks holds a handle of the same object. `false` also for a
-    /// handle that cannot be copied, of which this cannot be asked.
-    pub shared: bool,
+    /// The handles of the process that asks which are of the same object, by their numbers.
+    /// Empty also for a handle that cannot be copied, of which this cannot be asked.
+    pub shared_with: Vec<usize>,
 }
 
 /// An entry of the answer to [`THE_HANDLES_OF_A_PROCESS`].
@@ -244,7 +244,7 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
                 DUPLICATE_SAME_ACCESS,
             )
         };
-        let mut shared = false;
+        let mut shared_with = Vec::new();
         let name = if copied == 0 {
             "(cannot be copied)".to_owned()
         } else {
@@ -252,15 +252,16 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
             #[allow(unsafe_code)]
             let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
             // A number of the list that the copy has now was closed since the list was made.
-            shared = own.iter().any(|mine| {
-                let mine = mine.value as RawHandle;
+            for mine in &own {
                 // SAFETY: the call compares two handles; a number that is no handle any more
                 // gives "not the same".
                 #[allow(unsafe_code)]
-                let same = mine != copy.as_raw_handle() &&
-                    unsafe { same_object(mine, copy.as_raw_handle()) } != 0;
-                same
-            });
+                let same = mine.value != copy.as_raw_handle() as usize &&
+                    unsafe { same_object(mine.value as RawHandle, copy.as_raw_handle()) } != 0;
+                if same {
+                    shared_with.push(mine.value);
+                }
+            }
             if kind == "Thread" {
                 // SAFETY: the handle is that of a thread.
                 #[allow(unsafe_code)]
@@ -278,7 +279,7 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
             kind,
             name,
             access: entry.access,
-            shared,
+            shared_with,
         });
     }
     Ok(held)

@@ -34,8 +34,10 @@ mod windows_lockdown_probe;
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::windows::io::{
+    AsRawHandle, AsRawSocket, FromRawHandle, OwnedHandle, RawHandle,
+};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
@@ -1501,36 +1503,114 @@ fn covers(entry: &str, name: &str) -> bool {
         .map_or(name == entry, |beginning| name.starts_with(beginning))
 }
 
+/// The handles of a content process that the launcher started under `description`, when it has
+/// entered and started.
+fn held_by_a_content_process(description: &str) -> Vec<windows_handles::Held> {
+    let lockdown = Arc::new(Held(lockdown_of(description)));
+    let (report, reports) = ipc::channel::<Report>().expect("a channel");
+    let (_answer, answers) = ipc::channel::<Answer>().expect("a channel");
+    let stage = Stage::new();
+    let mut child = Launcher::new()
+        .lockdown(Some(lockdown))
+        .program(Some(PathBuf::from(CHILD)))
+        .start_timeout(Duration::from_secs(20))
+        .spawn(
+            ChildKind::Content,
+            Confinement::LockedDown,
+            Probe {
+                targets: stage.targets(0),
+                report,
+                answers,
+            },
+        )
+        .expect("the launcher starts the child");
+    assert!(
+        matches!(next(&reports), Ok(Report::Findings(_))),
+        "the child did not say that it has started"
+    );
+    let held = windows_handles::held_by(child.as_raw_handle(), child.pid())
+        .expect("the handles of the child can be asked about");
+    child.kill();
+    held
+}
+
+/// Which of `sockets` a program holds that Rust's `Command::spawn` starts, as the launcher
+/// starts a content process when there is no lockdown.
+fn held_by_a_program_that_rust_starts(sockets: &[usize]) -> Vec<bool> {
+    let mut program = Command::new(CHILD)
+        .arg("--bystander")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a program starts");
+    let held = windows_handles::held_by(program.as_raw_handle(), program.id());
+    let _ = program.kill();
+    let _ = program.wait();
+    which_are_held(sockets, &held.expect("its handles can be asked about"))
+}
+
+fn which_are_held(sockets: &[usize], held: &[windows_handles::Held]) -> Vec<bool> {
+    sockets
+        .iter()
+        .map(|socket| {
+            held.iter()
+                .any(|handle| handle.shared_with.contains(socket))
+        })
+        .collect()
+}
+
+/// A socket of the first process that is open when a content process is started is not in the
+/// content process (issue #944), though it may be inherited: it is not on the launcher's list.
+/// A program that Rust starts gets the same sockets, which shows that the test would see one.
+///
+/// What such a program gets of the sockets as Rust makes them is printed and not required:
+/// that is the start without a lockdown.
+#[test]
+fn a_socket_of_the_first_process_is_not_inherited() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    let address = listener.local_addr().expect("an address");
+    let connected = TcpStream::connect(address).expect("a connection");
+    let (accepted, _) = listener.accept().expect("the connection is accepted");
+    let sockets = [
+        listener.as_raw_socket() as usize,
+        connected.as_raw_socket() as usize,
+        accepted.as_raw_socket() as usize,
+    ];
+
+    println!(
+        "socket|as Rust makes them (listening, connected, accepted)|held by a program that \
+         Rust starts: {:?}",
+        held_by_a_program_that_rust_starts(&sockets)
+    );
+
+    for socket in sockets {
+        // SAFETY: a plain call on a socket that this function owns.
+        #[allow(unsafe_code)]
+        let set = unsafe {
+            SetHandleInformation(socket as RawHandle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        };
+        assert!(set != 0, "{}", io::Error::last_os_error());
+    }
+    assert_eq!(
+        held_by_a_program_that_rust_starts(&sockets),
+        [true; 3],
+        "the test does not see a socket that is inherited"
+    );
+    let held = held_by_a_content_process(AS_SANDBOX);
+    assert_eq!(
+        which_are_held(&sockets, &held),
+        [false; 3],
+        "a content process holds a socket of the first process"
+    );
+}
+
 /// Every handle that a content process holds after `enter` is on the written list.
 #[test]
 fn every_handle_of_a_content_process_is_on_the_written_list() {
     let mut not_listed = Vec::new();
     for description in [AS_SANDBOX, WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE] {
-        let lockdown = Arc::new(Held(lockdown_of(description)));
-        let (report, reports) = ipc::channel::<Report>().expect("a channel");
-        let (_answer, answers) = ipc::channel::<Answer>().expect("a channel");
-        let stage = Stage::new();
-        let mut child = Launcher::new()
-            .lockdown(Some(lockdown))
-            .program(Some(PathBuf::from(CHILD)))
-            .start_timeout(Duration::from_secs(20))
-            .spawn(
-                ChildKind::Content,
-                Confinement::LockedDown,
-                Probe {
-                    targets: stage.targets(0),
-                    report,
-                    answers,
-                },
-            )
-            .expect("the launcher starts the child");
-        assert!(
-            matches!(next(&reports), Ok(Report::Findings(_))),
-            "the child did not say that it has started"
-        );
-        let held = windows_handles::held_by(child.as_raw_handle(), child.pid())
-            .expect("the handles of the child can be asked about");
-        child.kill();
+        let held = held_by_a_content_process(description);
 
         for handle in &held {
             println!(
@@ -1538,13 +1618,17 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 handle.kind,
                 handle.name,
                 handle.access,
-                if handle.shared { "shared" } else { "own" }
+                if handle.shared_with.is_empty() {
+                    "own"
+                } else {
+                    "shared"
+                }
             );
         }
         // The question after the same object works: the child has the standard output of this
         // process, or a directory that both have open.
         assert!(
-            held.iter().any(|handle| handle.shared),
+            held.iter().any(|handle| !handle.shared_with.is_empty()),
             "no handle under {description} is of an object that this process holds too"
         );
         // The question works: the child holds its pipes, and events of its start-up.
@@ -1557,7 +1641,7 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
         let mut not_named = 0;
         for handle in held {
             let name = as_written(&handle.name);
-            if handle.shared &&
+            if !handle.shared_with.is_empty() &&
                 !SHARED_WITH_THE_FIRST_PROCESS
                     .iter()
                     .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
