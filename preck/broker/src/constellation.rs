@@ -36,6 +36,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::ProcessRecord;
+use crate::resource::history_state_that_is_free;
 use crate::{Refused, canvas};
 
 /// The channel's name in the log.
@@ -381,8 +382,15 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 ),
             ))
         },
-        M::PushHistoryState(_, url) => history_address(record, "PushHistoryState", pipeline, url),
-        M::ReplaceHistoryState(_, url) => {
+        // The number of the state must be free, as when it is set (check 49): the constellation
+        // names it in what it later tells documents. Not `owns_history_state`: the state is set
+        // through another gate, which may not have got to it yet.
+        M::PushHistoryState(state, url) => {
+            history_state_that_is_free(record, "PushHistoryState", state)?;
+            history_address(record, "PushHistoryState", pipeline, url)
+        },
+        M::ReplaceHistoryState(state, url) => {
+            history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
@@ -903,7 +911,7 @@ fn clear_history_states(message: &mut ScriptToConstellationMessage) {
         M::CreateAuxiliaryWebView(request) => &mut request.load_data,
         _ => return,
     };
-    load.history_state_id = None;
+    load.history_state = None;
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.

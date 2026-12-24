@@ -13,8 +13,8 @@ use script_traits::{
     DiscardBrowsingContext, DocumentActivity, NewPipelineInfo, ScriptThreadMessage,
 };
 use servo_base::generic_channel::SendError;
-use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
-use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
+use servo_base::id::{BrowsingContextId, PipelineId, WebViewId, WorkerId};
+use servo_constellation_traits::{LoadData, SavedHistoryState, ServiceWorkerManagerFactory};
 use servo_url::ServoUrl;
 
 use crate::Constellation;
@@ -65,7 +65,7 @@ pub struct Pipeline {
     pub load_data: LoadData,
 
     /// The active history state for this pipeline.
-    pub history_state_id: Option<HistoryStateId>,
+    pub history_state: Option<SavedHistoryState>,
 
     /// Has this pipeline received a notification that it is completely loaded?
     pub completely_loaded: bool,
@@ -162,7 +162,7 @@ impl Pipeline {
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
             load_data,
-            history_state_id: None,
+            history_state: None,
             completely_loaded: false,
             load_finished: false,
             title: String::new(),

@@ -31,7 +31,7 @@ use servo_base::id::{
 };
 use servo_constellation_traits::{
     HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
-    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, SavedHistoryState,
     ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -2196,15 +2196,23 @@ fn passed_report(world: &World, message: M) -> UnreadableReport {
     load.data.expect("a body").unreadable_report()
 }
 
+/// A history state that a process says a page is to start with.
+fn saved_state() -> SavedHistoryState {
+    SavedHistoryState {
+        id: HistoryStateId::new(),
+        content_process: None,
+    }
+}
+
 /// Issue #832: the history state that a page starts with is not the process's to choose, in no
-/// message that carries a load.
+/// message that carries a load, and a new or replaced history entry names a number that is free.
 #[test]
 fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
     let world = world();
     let (sender, _receiver) = channel().expect("a channel");
     let forged = || {
         let mut load = load_of(own(), Some(world.page));
-        load.history_state_id = Some(HistoryStateId::new());
+        load.history_state = Some(saved_state());
         load
     };
     let mut new_iframe = iframe_load(
@@ -2214,7 +2222,7 @@ fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
         BrowsingContextId::new(),
         url("about:blank"),
     );
-    new_iframe.load_data.history_state_id = Some(HistoryStateId::new());
+    new_iframe.load_data.history_state = Some(saved_state());
     let mut loaded_iframe = iframe_load(
         world.page,
         world.webview,
@@ -2222,7 +2230,7 @@ fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
         context(OWN_NAMESPACE, 9),
         own(),
     );
-    loaded_iframe.load_data.history_state_id = Some(HistoryStateId::new());
+    loaded_iframe.load_data.history_state = Some(saved_state());
 
     let messages = [
         M::LoadUrl(
@@ -2251,7 +2259,33 @@ fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
             Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
             _ => panic!("the load was refused: {:?}", world.record.refusals()),
         };
-        assert_eq!(load.history_state_id, None);
+        assert_eq!(load.history_state, None);
+    }
+
+    // Numbers that no other test of this program claims.
+    let number = |namespace, index| HistoryStateId {
+        namespace_id: PipelineNamespaceId(namespace),
+        index: servo_base::id::Index::new(index).expect("an index"),
+    };
+    let victim = ProcessRecord::quiet("victim");
+    let victims = number(OWN_NAMESPACE, 4901);
+    assert!(victim.claim_history_state(victims));
+    let foreign = number(4902, 1);
+    let next = number(OWN_NAMESPACE, 4903);
+    let set = number(OWN_NAMESPACE, 4904);
+    assert!(world.record.claim_history_state(set));
+    for (id, allowed) in [
+        (victims, false),
+        (foreign, false),
+        (next, true),
+        (set, true),
+    ] {
+        for message in [
+            M::PushHistoryState(id, own()),
+            M::ReplaceHistoryState(id, own()),
+        ] {
+            assert_eq!(says(&world, message).is_ok(), allowed, "{id:?}");
+        }
     }
 }
 

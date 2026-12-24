@@ -175,7 +175,7 @@ use servo_constellation_traits::{
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
     NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
-    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    RemoteFocusOperation, SWManagerSenders, SavedHistoryState, ScreenshotReadinessResponse,
     ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
     SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
@@ -1184,7 +1184,7 @@ where
         // here, because it will be send on an ipc channel,
         // and ipc channels take onership of their data.
         // https://github.com/servo/ipc-channel/issues/138
-        load_data: LoadData,
+        mut load_data: LoadData,
         is_private: bool,
         target_snapshot_params: TargetSnapshotParams,
         name: Option<String>,
@@ -1223,6 +1223,11 @@ where
                 return;
             },
         };
+
+        // Only the process that saved a history state can read it (check 21).
+        load_data.history_state = load_data
+            .history_state
+            .filter(|state| state.content_process == event_loop.content_process());
 
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
@@ -5957,11 +5962,11 @@ where
     fn move_in_history(&mut self, webview_id: WebViewId, delta: isize) -> FxHashSet<PipelineId> {
         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
         let mut pipeline_changes =
-            FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
+            FxHashMap::<PipelineId, (Option<SavedHistoryState>, ServoUrl)>::default();
         // The address of a document that has to load again, and its history state if one of
         // the steps names it.
         let mut url_to_load =
-            FxHashMap::<PipelineId, (ServoUrl, Option<Option<HistoryStateId>>)>::default();
+            FxHashMap::<PipelineId, (ServoUrl, Option<Option<SavedHistoryState>>)>::default();
         let direction = if delta > 0 {
             TraversalDirection::Forward(delta.unsigned_abs())
         } else {
@@ -5993,20 +5998,20 @@ where
                             },
                             SessionHistoryDiff::Pipeline {
                                 ref pipeline_reloader,
-                                new_history_state_id,
+                                new_history_state,
                                 ref new_url,
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
                                     pipeline_changes.insert(
                                         pipeline_id,
-                                        (Some(new_history_state_id), new_url.clone()),
+                                        (Some(new_history_state), new_url.clone()),
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(
                                         pipeline_id,
-                                        (new_url.clone(), Some(Some(new_history_state_id))),
+                                        (new_url.clone(), Some(Some(new_history_state))),
                                     );
                                 },
                             },
@@ -6050,20 +6055,20 @@ where
                             },
                             SessionHistoryDiff::Pipeline {
                                 ref pipeline_reloader,
-                                old_history_state_id,
+                                old_history_state,
                                 ref old_url,
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
                                     pipeline_changes.insert(
                                         pipeline_id,
-                                        (old_history_state_id, old_url.clone()),
+                                        (old_history_state, old_url.clone()),
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(
                                         pipeline_id,
-                                        (old_url.clone(), Some(old_history_state_id)),
+                                        (old_url.clone(), Some(old_history_state)),
                                     );
                                 },
                             },
@@ -6116,16 +6121,16 @@ where
             .chain(to_load_again)
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
                 if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
-                    let Some((url, history_state_id)) = url_to_load.get(&pipeline_id)
+                    let Some((url, history_state)) = url_to_load.get(&pipeline_id)
                 {
                     load_data.url = url.clone();
                     // Only a frame is loaded again with its history state (`let_go_of_frame_document`).
-                    if let Some(history_state_id) = history_state_id &&
+                    if let Some(history_state) = history_state &&
                         self.browsing_contexts
                             .get(&browsing_context_id)
                             .is_some_and(|context| context.parent_pipeline_id.is_some())
                     {
-                        load_data.history_state_id = *history_state_id;
+                        load_data.history_state = *history_state;
                     }
                 }
                 self.activate_history_entry_in_browsing_context(
@@ -6135,8 +6140,8 @@ where
             })
             .collect();
 
-        for (pipeline_id, (history_state_id, url)) in pipeline_changes.drain() {
-            self.update_pipeline_history_state(pipeline_id, history_state_id, url);
+        for (pipeline_id, (history_state, url)) in pipeline_changes.drain() {
+            self.update_pipeline_history_state(pipeline_id, history_state, url);
         }
 
         // Closed only now, as in `apply_session_history_traversal_request`.
@@ -6563,17 +6568,28 @@ where
         None
     }
 
+    /// Whether the process of `pipeline_id` is the one that saved `state` (check 21).
+    fn can_read_history_state(&self, pipeline_id: PipelineId, state: &SavedHistoryState) -> bool {
+        self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+            state.content_process == pipeline.event_loop.content_process()
+        })
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn update_pipeline_history_state(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: Option<HistoryStateId>,
+        history_state: Option<SavedHistoryState>,
         url: ServoUrl,
     ) {
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
-            pipeline.history_state_id = history_state_id;
+            pipeline.history_state = history_state;
             pipeline.url = url.clone();
         }
+        // An entry of a frame that was loaded again can hold a state that another process saved.
+        let history_state_id = history_state
+            .filter(|state| self.can_read_history_state(pipeline_id, state))
+            .map(|state| state.id);
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
     }
@@ -6599,12 +6615,18 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+        let (webview_id, history_state, old_state, old_url) = match self
+            .pipelines
+            .get_mut(&pipeline_id)
+        {
             Some(pipeline) => {
-                let old_history_state_id = pipeline.history_state_id;
+                let history_state = SavedHistoryState {
+                    id: history_state_id,
+                    content_process: pipeline.event_loop.content_process(),
+                };
+                let old_state = pipeline.history_state.replace(history_state);
                 let old_url = replace(&mut pipeline.url, url.clone());
-                pipeline.history_state_id = Some(history_state_id);
-                (pipeline.webview_id, old_history_state_id, old_url)
+                (pipeline.webview_id, history_state, old_state, old_url)
             },
             None => {
                 return warn!(
@@ -6620,9 +6642,9 @@ where
 
         let diff = SessionHistoryDiff::Pipeline {
             pipeline_reloader: NeedsToReload::No(pipeline_id),
-            new_history_state_id: history_state_id,
+            new_history_state: history_state,
             new_url: url,
-            old_history_state_id: old_state_id,
+            old_history_state: old_state,
             old_url,
         };
         webview.session_history.push_diff(diff);
@@ -6667,11 +6689,15 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        let webview_id = match self.pipelines.get_mut(&pipeline_id) {
+        let (webview_id, history_state) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                pipeline.history_state_id = Some(history_state_id);
+                let history_state = SavedHistoryState {
+                    id: history_state_id,
+                    content_process: pipeline.event_loop.content_process(),
+                };
+                pipeline.history_state = Some(history_state);
                 pipeline.url = url.clone();
-                pipeline.webview_id
+                (pipeline.webview_id, history_state)
             },
             None => {
                 return warn!(
@@ -6687,7 +6713,7 @@ where
 
         webview
             .session_history
-            .replace_history_state(pipeline_id, history_state_id, url);
+            .replace_history_state(pipeline_id, history_state, url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7433,13 +7459,13 @@ where
                             },
                             SessionHistoryDiff::Pipeline {
                                 pipeline_reloader,
-                                new_history_state_id,
+                                new_history_state,
                                 ..
                             } => {
                                 if let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id() {
                                     let states =
                                         states_to_close.entry(pipeline_id).or_insert(Vec::new());
-                                    states.push(new_history_state_id);
+                                    states.push(new_history_state);
                                 }
                             },
                             _ => {},
@@ -7458,6 +7484,11 @@ where
 
                 if let Some(states_to_close) = states_to_close {
                     for (pipeline_id, states) in states_to_close {
+                        let states = states
+                            .into_iter()
+                            .filter(|state| self.can_read_history_state(pipeline_id, state))
+                            .map(|state| state.id)
+                            .collect();
                         let msg = ScriptThreadMessage::RemoveHistoryStates(pipeline_id, states);
                         if !self.send_message_to_pipeline(
                             pipeline_id,
@@ -7517,7 +7548,7 @@ where
         if pipeline.load_data.method.as_str() != "GET" {
             return;
         }
-        pipeline.load_data.history_state_id = pipeline.history_state_id;
+        pipeline.load_data.history_state = pipeline.history_state;
         self.handle_discard_document(webview_id, pipeline_id);
     }
 

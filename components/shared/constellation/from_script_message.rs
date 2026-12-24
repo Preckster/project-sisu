@@ -191,7 +191,17 @@ pub struct LoadData {
     pub has_transient_activation: bool,
     /// Set if history loads the document of a frame again: the state that the document had,
     /// for `history.state`.
-    pub history_state_id: Option<HistoryStateId>,
+    pub history_state: Option<SavedHistoryState>,
+}
+
+/// A history state of an entry, and who can read it.
+#[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct SavedHistoryState {
+    /// The number that the document saved it under.
+    pub id: HistoryStateId,
+    /// The event loop of the content process that the document was in: only that process can
+    /// read the state. `None` if it was in the first process, whose documents read all states.
+    pub content_process: Option<ScriptEventLoopId>,
 }
 
 impl LoadData {
@@ -235,7 +245,7 @@ impl LoadData {
             container_document_encoding: None,
             is_initial_about_blank: false,
             has_transient_activation: false,
-            history_state_id: None,
+            history_state: None,
         }
     }
 

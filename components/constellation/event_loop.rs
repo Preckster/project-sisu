@@ -655,6 +655,19 @@ impl EventLoop {
         self.id
     }
 
+    /// The `content_process` of a history state (`SavedHistoryState`) that a document of this
+    /// event loop saves, and so the only one whose states it can be told (check 21).
+    pub(crate) fn content_process(&self) -> Option<ScriptEventLoopId> {
+        #[cfg(feature = "multiprocess")]
+        {
+            self.process_record.as_ref().map(|_| self.id)
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        {
+            None
+        }
+    }
+
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
     }

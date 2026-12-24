@@ -7,8 +7,8 @@ use std::fmt;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
-use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
-use servo_constellation_traits::LoadData;
+use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_constellation_traits::{LoadData, SavedHistoryState};
 use servo_url::ServoUrl;
 
 use crate::browsingcontext::NewBrowsingContextInfo;
@@ -73,11 +73,11 @@ impl JointSessionHistory {
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: HistoryStateId,
+        history_state: SavedHistoryState,
         url: ServoUrl,
     ) {
         if let Some(SessionHistoryDiff::Pipeline {
-            new_history_state_id,
+            new_history_state,
             new_url,
             ..
         }) = self.past.iter_mut().find(|diff| match diff {
@@ -87,12 +87,12 @@ impl JointSessionHistory {
             } => pipeline_id == *id,
             _ => false,
         }) {
-            *new_history_state_id = history_state_id;
+            *new_history_state = history_state;
             *new_url = url.clone();
         }
 
         if let Some(SessionHistoryDiff::Pipeline {
-            old_history_state_id,
+            old_history_state,
             old_url,
             ..
         }) = self.future.iter_mut().find(|diff| match diff {
@@ -102,7 +102,7 @@ impl JointSessionHistory {
             } => pipeline_id == *id,
             _ => false,
         }) {
-            *old_history_state_id = Some(history_state_id);
+            *old_history_state = Some(history_state);
             *old_url = url;
         }
     }
@@ -266,12 +266,12 @@ pub enum SessionHistoryDiff {
     Pipeline {
         /// The pipeline whose history state changed.
         pipeline_reloader: NeedsToReload,
-        /// The old history state id.
-        old_history_state_id: Option<HistoryStateId>,
+        /// The old history state.
+        old_history_state: Option<SavedHistoryState>,
         /// The old url
         old_url: ServoUrl,
-        /// The new history state id.
-        new_history_state_id: HistoryStateId,
+        /// The new history state.
+        new_history_state: SavedHistoryState,
         /// The new url
         new_url: ServoUrl,
     },

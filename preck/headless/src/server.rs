@@ -808,6 +808,18 @@ fn handle(
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_SCRIPT.as_bytes(),
         ),
+        // A redirect to another site's page of the history check (issue #832).
+        "/history-elsewhere" => {
+            let port = stream.local_addr()?.port();
+            let location = format!("http://localhost:{port}/history-frame.html?n=i");
+            respond(
+                &mut stream,
+                302,
+                "text/plain",
+                &[("Location", &location), ("Cache-Control", "no-store")],
+                b"elsewhere",
+            )
+        },
         // A redirect to the same server by another name, which is another site to the browser:
         // the smoke test's check that a page that a redirect leads to another site can use its
         // cookies and storage (issue #95).

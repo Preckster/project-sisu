@@ -135,6 +135,14 @@
     await open("h");
     results.push("moved: " + await go(-1));
 
+    // A frame that was redirected to another site saves its state in the process that it was
+    // loaded in, which with several processes is not the one that loads it again.
+    makeFrame(location.origin + "/history-elsewhere");
+    await until(() => said("loaded"));
+    await after(() => tell("push", "one"), "pushed");
+    await open("j");
+    results.push("elsewhere: " + await go(-1));
+
     state.textContent = "frame history: " + results.join("; ") + ".";
   })();
 </script>

@@ -1387,7 +1387,14 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         problems: Vec::new(),
     };
     let url = server.url(&format!("/frame-history.html?where={frame}"));
-    let wanted = concat!(
+    // With several processes the frame that was redirected to another site is loaded again in
+    // that site's process, which cannot read the state.
+    let elsewhere = if options.shell.multiprocess {
+        "null null#one"
+    } else {
+        r##"{"v":"one"} {"v":"one"}#one"##
+    };
+    let before = concat!(
         "frame history: b loaded null null, 1 load; length +3; ",
         r##"back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; typed ""; "##,
         r##"back: a popped {"v":"one"}#one, 0 load; "##,
@@ -1400,8 +1407,9 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         "whole page: c marked true, 0 load, 0 loaded again; ",
         "back to the form's answer: 0 load; forward: e loaded null null, 1 load; ",
         "after 204: g still shown; ",
-        "moved: moved loaded null null#one, 1 load.",
+        "moved: moved loaded null null#one, 1 load; ",
     );
+    let wanted = format!("{before}elsewhere: i loaded {elsewhere}, 1 load.");
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             // The page pauses after each step for about 25 seconds in all.
@@ -1414,7 +1422,7 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         })
     });
     match page {
-        Ok(page) if page.text.contains(wanted) => {},
+        Ok(page) if page.text.contains(&wanted) => {},
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),

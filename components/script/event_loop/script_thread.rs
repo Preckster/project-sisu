@@ -4190,10 +4190,10 @@ impl ScriptThread {
 
         // A frame that history loads again. Not after a redirect: the state is not for the page
         // at the other address.
-        if let Some(state_id) = incomplete.load_data.history_state_id &&
+        if let Some(state) = incomplete.load_data.history_state &&
             final_url[..Position::AfterQuery] == incomplete.load_data.url[..Position::AfterQuery]
         {
-            window.History(cx).restore_state(cx, state_id);
+            window.History(cx).restore_state(cx, state.id);
         }
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
