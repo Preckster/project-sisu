@@ -894,13 +894,15 @@ The code that this job ran was from before the two entries of Windows Server 202
 | No list of handles is given to Windows | `a_handle_that_is_not_on_the_list_is_not_inherited`, `every_handle_of_a_content_process_is_on_the_written_list` (`\Device\Null`) |
 | One handle of the first process more is inherited | `every_handle_of_a_content_process_is_on_the_written_list` (a process handle) |
 
-Three more, of [`trial/leaked_pipe.py`](process-lockdown-windows/trial/leaked_pipe.py), a record too. It ran on Windows Server 2022 (run 51516243585) on the code with the random part in the desktop's name and the list that looks at the object, where the tests passed unchanged.
+Five more, of [`trial/leaked_pipe.py`](process-lockdown-windows/trial/leaked_pipe.py), a record too. It ran on Windows Server 2022 (run 51535478862) on the code with the random part in the desktop's name, the list that looks at the object and the limit of one handle for each directory, where the tests passed unchanged.
 
 | Broken version | Tests that failed because of it |
 | --- | --- |
 | The content process inherits the write end of one more pipe | `every_handle_of_a_content_process_is_on_the_written_list` (3 files that cannot be named) |
 | The content process inherits one more event of the first process, with no name | `every_handle_of_a_content_process_is_on_the_written_list` (an object of the first process) |
 | `--sandbox` without `job-ui` | `what_a_child_can_still_do_under_each_piece` (the message from the user's desktop works) |
+| The first process keeps a copy of the end of the control pipe that it puts into the child | `every_handle_of_a_content_process_is_on_the_written_list` (an object of the first process), `what_a_child_can_still_do_under_each_piece` (a child that Windows ended was not seen to end within 60 seconds) |
+| The content process inherits a copy of the first process's handle of the directory of the session's names | `every_handle_of_a_content_process_is_on_the_written_list` (2 handles of the directory) |
 
 **The open questions of item 11.**
 
