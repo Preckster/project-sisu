@@ -478,7 +478,7 @@ mod tests {
     fn laid_out(app: &App) -> Size {
         let size = Size::new(app.options.size.0 as f32, app.options.size.1 as f32);
         let mut view = app.view();
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&view);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
