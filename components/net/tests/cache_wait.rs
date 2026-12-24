@@ -190,11 +190,7 @@ fn wait_for_waiting(context: &FetchContext, url: &ServoUrl, count: usize) {
 }
 
 /// Start `first`, then a second request for the same address that waits for its body.
-fn first_and_waiting(
-    server: &Server,
-    first: Request,
-    context: &FetchContext,
-) -> (Load, Load) {
+fn first_and_waiting(server: &Server, first: Request, context: &FetchContext) -> (Load, Load) {
     let first = start(first, context);
     // The answer is in the cache once its head has arrived.
     let deadline = Instant::now() + WAIT;

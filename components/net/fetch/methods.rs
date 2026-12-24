@@ -209,7 +209,8 @@ pub struct CancellationListener {
     /// Where a test holds a cancelled load, right after its body was thrown away: the load
     /// sends on the first and waits for the second.
     #[cfg(feature = "test-util")]
-    pub hold: std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    pub hold:
+        std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl CancellationListener {
