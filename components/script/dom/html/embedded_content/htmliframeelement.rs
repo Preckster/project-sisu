@@ -278,12 +278,18 @@ impl HTMLIFrameElement {
         //   Eventually we should remove the task and invoke ScriptThread::navigate instead.
         let iframe = Trusted::new(self);
         let doc = Trusted::new(&*document);
+        let browsing_context_id = self.browsing_context_id();
         document
             .global()
             .task_manager()
             .networking_task_source()
             .queue(task!(navigate_to_javascript: move |cx| {
                 let this = iframe.root();
+                // The frame may have left its document and entered one again since. What was
+                // taken for this load is of the old document, so it is not for the new frame.
+                if this.browsing_context_id() != browsing_context_id {
+                    return;
+                }
                 let window_proxy = this.GetContentWindow();
                 if let Some(window_proxy) = window_proxy {
                     // If this method returns false we are not creating a new

@@ -255,6 +255,23 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
     webview.go_forward(1);
     assert!(said("/second true;", 2), "Forward in the frame");
 
+    // A `javascript:` load is queued. A frame that enters a sandboxed document before it has
+    // run does not get that load, which holds the flags of the document it has left.
+    webview.evaluate_javascript(
+        "const moved = document.createElement('iframe'); \
+         moved.src = \"javascript:'moved'\"; \
+         document.body.append(moved); \
+         frames[2].document.body.append(moved); \
+         const wait = setInterval(() => { \
+             if (moved.contentDocument.body?.textContent == 'moved') { \
+                 clearInterval(wait); \
+                 document.title += 'moved;'; \
+             } \
+         }, 10);",
+        |_| {},
+    );
+    assert!(said("moved;", 1), "A frame that was moved");
+
     let _ = server.close();
 }
 
