@@ -489,7 +489,10 @@ mod tests {
         record.end(ms(3000));
         let report = report(&Facts::default(), &record);
         let scroll = report.split("opening and closing a tab").next().unwrap();
-        assert!(scroll.contains("scrolling with the wheel, 2.0 s:"), "{scroll}");
+        assert!(
+            scroll.contains("scrolling with the wheel, 2.0 s:"),
+            "{scroll}"
+        );
         assert!(scroll.contains("pictures shown a second: 2.5"), "{scroll}");
         // Between: 110, 110, 110, 1210.
         assert!(
@@ -501,9 +504,11 @@ mod tests {
             scroll.contains("picture of it: median 35.0 ms, slowest 1% 55.0 ms"),
             "{scroll}"
         );
-        assert!(scroll.contains(
-            "the engine's drawing 4.0 ms, the copy 2.0 ms, the window's drawing 5.0 ms"
-        ));
+        assert!(
+            scroll.contains(
+                "the engine's drawing 4.0 ms, the copy 2.0 ms, the window's drawing 5.0 ms"
+            )
+        );
         assert!(report.contains("costs most while scrolling: the window's drawing (5.0 ms)"));
     }
 

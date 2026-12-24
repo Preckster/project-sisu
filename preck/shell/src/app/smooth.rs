@@ -61,7 +61,8 @@ impl Run {
     /// anything newer is recorded.
     fn take_pictures(&mut self) {
         for at in self.drawn.get_mut().pictures.drain(..) {
-            self.record.picture(at.saturating_duration_since(self.began));
+            self.record
+                .picture(at.saturating_duration_since(self.began));
         }
     }
 
