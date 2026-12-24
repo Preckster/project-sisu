@@ -54,7 +54,8 @@ export function siteName(host) {
 
 /** Rule S8d: a top-level ending on the list, or one reserved for documents. */
 export function isKnownEnding(label) {
-  return rules.has(label) || ["example", "invalid"].includes(label);
+  // A country that is on the list only as `*.np` has a known ending too.
+  return rules.has(label) || wildcards.has(label) || ["example", "invalid"].includes(label);
 }
 
 // ---------- The data of Unicode Technical Standard 39 ----------

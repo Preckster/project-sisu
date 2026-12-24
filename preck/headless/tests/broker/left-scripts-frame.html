@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame whose scripts arrive while its page is away</title>
+<!-- Every kind of script a parser runs. Each says its name and the time. `/left-scripts-split.html`
+     is this page, sent up to the line `cut` at once and the rest later. -->
+<script>(window.ran = window.ran || []).push(["inline1", Date.now()]);</script>
+<!-- cut -->
+<script src="/left-scripts.js?name=blocking"></script>
+<script defer src="/left-scripts.js?name=defer"></script>
+<script type="module">(window.ran = window.ran || []).push(["module", Date.now()]);</script>
+<script type="module" src="/left-scripts.js?name=module-src"></script>
+<script async src="/left-scripts.js?name=async"></script>
+<script>(window.ran = window.ran || []).push(["inline2", Date.now()]);</script>
+<!-- Said again and again: a message sent while the parent is away is lost. -->
+<body onload="
+  setInterval(function () {
+    parent.postMessage({
+      who: new URLSearchParams(location.search).get('who'),
+      ran: window.ran || [],
+      request: window.request,
+    }, '*');
+  }, 50);
+"></body>
