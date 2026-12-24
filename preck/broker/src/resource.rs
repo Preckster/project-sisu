@@ -26,7 +26,7 @@ use net_traits::{
     ResourceFetchTiming, ResourceTimingType,
 };
 use servo_base::generic_channel::{
-    AnswerJob, GenericCallback, LaterScope, SendError, StreamOf, forward_ipc_stream,
+    AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};

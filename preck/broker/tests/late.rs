@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use embedder_traits::EventLoopWaker;
 use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use net_traits::blob_url_store::UrlWithBlobClaim;
 use ipc_channel::ipc;
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     BodyChunkRequest, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
     RequestMode,
