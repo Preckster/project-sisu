@@ -7686,7 +7686,7 @@ dependencies = [
 [[package]]
 name = "peek-poke"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "euclid",
  "peek-poke-derive",
@@ -7695,7 +7695,7 @@ dependencies = [
 [[package]]
 name = "peek-poke-derive"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -13760,7 +13760,7 @@ dependencies = [
 [[package]]
 name = "webrender"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "allocator-api2",
  "bincode",
@@ -13795,7 +13795,7 @@ dependencies = [
 [[package]]
 name = "webrender_api"
 version = "0.70.0"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
@@ -13814,7 +13814,7 @@ dependencies = [
 [[package]]
 name = "webrender_build"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "bitflags 2.13.2",
  "lazy_static",
@@ -14574,7 +14574,7 @@ dependencies = [
 [[package]]
 name = "wr_glyph_rasterizer"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",
@@ -14601,7 +14601,7 @@ dependencies = [
 [[package]]
 name = "wr_malloc_size_of"
 version = "0.2.2"
-source = "git+https://github.com/Preckster/webrender?rev=640c9182f0db91d65b226e8e5664c4988e8a7adb#640c9182f0db91d65b226e8e5664c4988e8a7adb"
+source = "git+https://github.com/Preckster/webrender?rev=a635c67914713399e2662af2541bae688805e8ac#a635c67914713399e2662af2541bae688805e8ac"
 dependencies = [
  "app_units",
  "euclid",
