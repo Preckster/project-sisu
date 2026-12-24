@@ -189,6 +189,16 @@ fn gr10_the_new_tab_of_a_group_goes_to_its_end_and_opens_it() {
 }
 
 #[test]
+fn gr4_a_question_that_takes_the_keyboard_gets_the_place_from_before_the_menu() {
+    let (mut app, group) = grouped();
+    let _ = app.set_focus(Focus::Address);
+    let _ = app.open_group_menu(group, true);
+    let _ = app.set_focus(Focus::Question(QuestionStop::Sentence));
+    assert!(app.group_menu_data().is_none());
+    assert_eq!(app.question_from, Focus::Address);
+}
+
+#[test]
 fn gr4_showing_another_tab_closes_the_menu() {
     let (mut app, group) = grouped();
     let _ = app.open_group_menu(group, false);

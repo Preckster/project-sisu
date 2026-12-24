@@ -323,14 +323,14 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
             operation::focus(ADDRESS_ID),
             operation::select_all(ADDRESS_ID),
         ]),
-        // The field of the find bar is Iced's too: the text of the last time is selected, so that
-        // typing replaces it (rule FP6).
         // The field of a group's name is Iced's too: what it holds is selected, so that typing
         // replaces it.
         Focus::GroupMenu(Some(crate::group_menu::Stop::Name)) => Task::batch([
             operation::focus(crate::group_menu_view::NAME_ID),
             operation::select_all(crate::group_menu_view::NAME_ID),
         ]),
+        // The field of the find bar is Iced's too: the text of the last time is selected, so that
+        // typing replaces it (rule FP6).
         Focus::Find => Task::batch([
             operation::focus(find::FIELD_ID),
             operation::select_all(find::FIELD_ID),
