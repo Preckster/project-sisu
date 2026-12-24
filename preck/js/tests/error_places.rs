@@ -13,18 +13,21 @@
 #![cfg(all(feature = "boa", target_pointer_width = "64"))]
 
 use std::cell::RefCell;
+use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Mutex, OnceLock, mpsc};
 
 use js::context::JSContext;
 use js::dom::testing;
-use js::jsapi::{JS_GetFunctionObject, OnNewGlobalHookOption};
-use js::jsval::UndefinedValue;
+use js::jsapi::{CallArgs, HandleValueArray, Heap, JS_GetFunctionObject, OnNewGlobalHookOption};
+use js::jsval::{JSVal, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
-use js::rust::wrappers2::{JS_DefineProperty, JS_NewFunction, JS_NewGlobalObject};
+use js::rust::wrappers2::{
+    Call, JS_ClearPendingException, JS_DefineProperty, JS_NewFunction, JS_NewGlobalObject,
+};
 use js::rust::{
-    JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, StackEntry,
+    HandleValue, JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, StackEntry,
     capture_stack, compile_script, describe_scripted_caller, error_info_from_error_object,
     execute_script, mute_rejections_of, rejections,
 };
@@ -53,6 +56,9 @@ fn engine_handle() -> JSEngineHandle {
 /// What `probe()` saw: the calls, and the scripted caller.
 type Seen = (Vec<StackEntry>, String, u32);
 
+/// A function of the test, for script to call.
+type Native = fn(&mut JSContext, CallArgs) -> bool;
+
 thread_local! {
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
 }
@@ -64,7 +70,7 @@ fn probe(cx: &mut JSContext, _args: js::jsapi::CallArgs) -> bool {
     true
 }
 
-/// Runs `test` in the realm of a new global that has the function `probe`.
+/// Runs `test` in the realm of a new global that has the functions `probe` and `keep`.
 fn in_a_realm(test: impl FnOnce(&mut JSContext) + Send + 'static) {
     testing::on_a_thread_of_its_own(move || {
         let mut runtime = Runtime::new(engine_handle());
@@ -82,22 +88,25 @@ fn in_a_realm(test: impl FnOnce(&mut JSContext) + Send + 'static) {
                 )
             });
             let mut realm = AutoRealm::new_from_handle(cx, global.handle());
-            // SAFETY: the name is a C string, and the function is rooted at once.
-            rooted!(&in(realm) let function = unsafe {
-                JS_GetFunctionObject(JS_NewFunction(&mut realm, Some(probe), 0, 0, c"probe".as_ptr()))
-            });
-            rooted!(&in(realm) let mut value = UndefinedValue());
-            value.set(js::jsval::ObjectValue(function.get()));
-            // SAFETY: the handles hold live values.
-            assert!(unsafe {
-                JS_DefineProperty(
-                    &mut realm,
-                    global.handle(),
-                    c"probe".as_ptr(),
-                    value.handle(),
-                    0,
-                )
-            });
+            let natives: [(&CStr, Native); 2] = [(c"probe", probe), (c"keep", keep)];
+            for (name, native) in natives {
+                // SAFETY: the name is a C string, and the function is rooted at once.
+                rooted!(&in(realm) let function = unsafe {
+                    JS_GetFunctionObject(JS_NewFunction(&mut realm, Some(native), 0, 0, name.as_ptr()))
+                });
+                rooted!(&in(realm) let mut value = UndefinedValue());
+                value.set(js::jsval::ObjectValue(function.get()));
+                // SAFETY: the handles hold live values.
+                assert!(unsafe {
+                    JS_DefineProperty(
+                        &mut realm,
+                        global.handle(),
+                        name.as_ptr(),
+                        value.handle(),
+                        0,
+                    )
+                });
+            }
             test(&mut realm);
         }
         drop(runtime);
@@ -210,10 +219,43 @@ fn a_script_with_muted_errors_tells_no_rejection() {
 }
 
 #[test]
+fn the_page_hears_of_its_own_eval_beside_a_muted_script() {
+    in_a_realm(|cx| {
+        rejections::track(cx);
+        mute_rejections_of(cx, MUTED);
+        run(cx, "eval('globalThis.muted = () => 0');", MUTED);
+        for code in [
+            "eval('Promise.reject(1)');",
+            r#"eval("eval('Promise.reject(2)')");"#,
+            "new Function('Promise.reject(3)')();",
+            r#"eval("new Function('Promise.reject(4)')")();"#,
+        ] {
+            run(cx, code, OWN);
+            assert_eq!(rejections::take(cx).len(), 1, "{code}");
+        }
+        // The same through several levels of the muted script.
+        for code in [
+            r#"eval("eval('Promise.reject(5)')");"#,
+            r#"eval("new Function('eval(\"Promise.reject(6)\")')")();"#,
+        ] {
+            run(cx, code, MUTED);
+            assert_eq!(rejections::take(cx).len(), 0, "{code}");
+        }
+        // No script is running when this `eval` makes its code, so it may be the muted script's.
+        run(
+            cx,
+            // The `0` is what `eval` gives: a promise there would pass its reason on to the one of `then`.
+            "Promise.resolve('Promise.reject(7); 0').then(eval);",
+            MUTED,
+        );
+        assert!(js::jobs::run_jobs(cx));
+        assert_eq!(rejections::take(cx).len(), 0);
+    });
+}
+
+#[test]
 fn code_that_a_muted_script_made_from_a_string_is_muted() {
     in_a_realm(|cx| {
-        const MUTED: &str = "https://other.example/muted.js";
-        const OWN: &str = "https://example.org/own.js";
         rejections::track(cx);
         // Before any script with muted errors, the page's own `eval` is told of.
         run(cx, "eval('Promise.reject(0)');", OWN);
@@ -239,5 +281,164 @@ fn code_that_a_muted_script_made_from_a_string_is_muted() {
         );
         assert!(js::jobs::run_jobs(cx));
         assert_eq!(rejections::take(cx).len(), 0);
+    });
+}
+
+const MUTED: &str = "https://other.example/muted.js";
+const OWN: &str = "https://example.org/own.js";
+
+/// A callback and its text, as `setTimeout(f, 0, text)` hands them to the host, with the script that did.
+struct Kept {
+    initiator: js::jobs::Initiator,
+    function: Box<Heap<JSVal>>,
+    text: Box<Heap<JSVal>>,
+}
+
+thread_local! {
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `keep(f, text)`: what a host does when a timer is set.
+fn keep(cx: &mut JSContext, args: CallArgs) -> bool {
+    let kept = Kept {
+        initiator: js::jobs::initiator(cx),
+        function: Heap::boxed(HandleValue::from_raw(args.get(0)).get()),
+        text: Heap::boxed(HandleValue::from_raw(args.get(1)).get()),
+    };
+    KEPT.with_borrow_mut(|slot| slot.push(kept));
+    true
+}
+
+/// Calls the function with its text, with no script running. Returns whether it returned.
+fn call(cx: &mut JSContext, kept: &Kept) -> bool {
+    rooted!(&in(cx) let this = UndefinedValue());
+    rooted!(&in(cx) let function = kept.function.get());
+    rooted!(&in(cx) let text = kept.text.get());
+    rooted!(&in(cx) let mut rval = UndefinedValue());
+    let args = HandleValueArray {
+        length_: 1,
+        elements_: &*text,
+    };
+    // SAFETY: the handles and the one value of `args` are rooted.
+    let returned = unsafe {
+        Call(
+            cx,
+            this.handle(),
+            function.handle(),
+            &args,
+            rval.handle_mut(),
+        )
+    };
+    if !returned {
+        // SAFETY: the context is this thread's.
+        unsafe { JS_ClearPendingException(cx) };
+    }
+    returned
+}
+
+/// What the hook tells of when `code` of the page runs.
+fn told(cx: &mut JSContext, code: &str) -> usize {
+    run(cx, code, OWN);
+    rejections::take(cx).len()
+}
+
+#[test]
+fn a_function_made_in_a_job_of_a_muted_script_stays_muted() {
+    in_a_realm(|cx| {
+        rejections::track(cx);
+        mute_rejections_of(cx, MUTED);
+        run(
+            cx,
+            r#"
+            Promise.resolve('globalThis.f = () => { Promise.reject(1); }; 0').then(eval);
+            Promise.resolve('globalThis.g = () => { eval("Promise.reject(2)"); }; 0').then(eval);
+            Promise.resolve('globalThis.o = { get x() { Promise.reject(3); } }; 0').then(eval);
+            Promise.resolve('Promise.reject(4)').then(Function).then(h => { globalThis.h = h; });
+            "#,
+            MUTED,
+        );
+        assert!(js::jobs::run_jobs(cx));
+        for code in ["f();", "g();", "o.x;", "h();"] {
+            assert_eq!(told(cx, code), 0, "{code}");
+        }
+        // The same of the page's own script is told.
+        run(
+            cx,
+            "Promise.resolve('globalThis.own = () => { Promise.reject(5); }; 0').then(eval);",
+            OWN,
+        );
+        assert!(js::jobs::run_jobs(cx));
+        assert_eq!(told(cx, "own();"), 1);
+    });
+}
+
+#[test]
+fn a_string_of_a_timer_belongs_to_the_script_that_set_it() {
+    in_a_realm(|cx| {
+        rejections::track(cx);
+        let set = |cx: &mut JSContext, name: &str, script: &str| {
+            run(
+                cx,
+                &format!("keep(eval, 'globalThis.{name} = () => {{ Promise.reject(1); }}');"),
+                script,
+            );
+        };
+        // The page's timers are set before and after the muted script is compiled, the muted ones between.
+        set(cx, "before", OWN);
+        mute_rejections_of(cx, MUTED);
+        set(cx, "muted", MUTED);
+        run(cx, "keep(eval, 'throw 1');", MUTED);
+        set(cx, "after", OWN);
+        run(cx, "keep(eval, 'throw 2');", OWN);
+        set(cx, "mutedAfter", MUTED);
+        let timers = KEPT.take();
+        // An interval is called again and again.
+        for _ in 0..2 {
+            for timer in &timers {
+                js::jobs::run_for(cx, &timer.initiator, |cx| call(cx, timer));
+            }
+            for (code, expected) in [
+                ("before();", 1),
+                ("muted();", 0),
+                ("after();", 1),
+                ("mutedAfter();", 0),
+            ] {
+                assert_eq!(told(cx, code), expected, "{code}");
+            }
+        }
+    });
+}
+
+#[test]
+fn the_name_of_a_timer_s_script_lasts_as_long_as_its_call() {
+    in_a_realm(|cx| {
+        rejections::track(cx);
+        run(
+            cx,
+            "keep(eval, 'globalThis.made = () => { Promise.reject(1); }');",
+            OWN,
+        );
+        run(cx, "keep(eval, 'throw 1');", OWN);
+        mute_rejections_of(cx, MUTED);
+        let timers = KEPT.take();
+        let page = &timers[0];
+        // Inside a call for the page's script: a checkpoint names no script.
+        js::jobs::run_for(cx, &page.initiator, |cx| {
+            js::jobs::run_for(cx, &Default::default(), |cx| assert!(call(cx, page)));
+        });
+        assert_eq!(told(cx, "made();"), 0);
+        // The name is back after the inner call, also when a script is muted during the outer one.
+        js::jobs::run_for(cx, &page.initiator, |cx| {
+            js::jobs::run_for(cx, &Default::default(), |_| {});
+            mute_rejections_of(cx, "https://other.example/second.js");
+            assert!(call(cx, page));
+        });
+        assert_eq!(told(cx, "made();"), 1);
+        // After the call, also one that throws, a string of the host is a muted script's again.
+        js::jobs::run_for(cx, &timers[1].initiator, |cx| {
+            assert!(!call(cx, &timers[1]));
+        });
+        assert!(call(cx, page));
+        assert_eq!(told(cx, "made();"), 0);
     });
 }
