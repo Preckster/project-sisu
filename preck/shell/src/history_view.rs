@@ -11,16 +11,18 @@
 //! the bar are those of every list (`list_view.rs`).
 
 use iced::advanced::widget::Id;
-use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
 use crate::bookmarks::describe::Kind;
+use crate::check_box::check_box;
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
 use crate::paint::Paint;
 use crate::popup::Popup;
+use crate::repaint::repainted;
 use crate::{fonts, list_view, look, sidebar_view, tap};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
@@ -118,12 +120,13 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
                 Kind::Group => body = body.push(self.strong(index, look::SUBHEADING)),
                 Kind::Radio | Kind::Check => {
                     let press = self.press(index);
-                    let widget = checkbox(item.checked)
-                        .label(item.label.clone())
-                        .size(look::SMALL_TARGET)
-                        .text_size(look::TEXT)
-                        .style(self.paint.checkbox())
-                        .on_toggle(move |_| press.clone());
+                    let widget = check_box(
+                        self.paint,
+                        self.around.scale,
+                        item.checked,
+                        item.label.clone(),
+                        move |_| press.clone(),
+                    );
                     let widget = sidebar_view::ringed(self.paint, widget, self.keyboard(index));
                     body = body.push(self.placed(index, widget));
                 },
@@ -427,11 +430,12 @@ pub fn page<'a, M: Clone + 'static>(
     });
     let scrolling: Element<'a, M> = match rows {
         Some(rows) => sidebar_view::narrow_page(MAIN_ID, rows, content),
-        None => scrollable(tap::area(content, None))
-            .id(MAIN_ID)
-            .width(Fill)
-            .height(Fill)
-            .into(),
+        None => repainted(
+            scrollable(tap::area(content, None))
+                .id(MAIN_ID)
+                .width(Fill)
+                .height(Fill),
+        ),
     };
     let mut page = column![scrolling].width(Fill).height(Fill);
     page = page.extend(bar.map(Element::from));

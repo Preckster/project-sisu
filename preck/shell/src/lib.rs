@@ -53,8 +53,9 @@
 //! * [`switch`] is the switch that turns blocking off for a site, and the list of such sites.
 //! * [`tab`] is a tab, and the list of them: opening, closing, moving, and the closed tabs that can be
 //!   opened again.
-//! * [`tab_row`] is where the tabs of the row are: how wide, which is under the pointer, how far to
-//!   scroll, and what dragging one does.
+//! * [`tab_row`] is what dragging a tab of the row does, and which tab has its close button.
+//! * [`group_row`] is where the labels, tabs and bands of the row are: how wide, which is under
+//!   the pointer, how far to scroll.
 //! * [`resting`] is the address at rest: which part of it is strong, and what is cut.
 //! * [`toolbar`] is the width of the window, also after the text size was changed, and whether
 //!   the downloads button still has its words.
@@ -71,6 +72,7 @@
 //!   engine's key from Iced's.
 //! * [`resting_view`] draws the address at rest over the address field.
 //! * [`tab_view`] draws the row of tabs.
+//! * [`group_view`] draws the labels and bands of the groups of tabs.
 //! * [`menu_view`] draws the menu button and the menu.
 //! * [`page_view`] is the Iced widget that shows the engine's picture and reports the pointer.
 //! * [`press_watch`] says that the left button was pressed over a part of the window, whatever
@@ -107,6 +109,7 @@ pub mod find;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;
+pub mod group_row;
 pub mod history;
 pub mod icons;
 pub mod licences;
@@ -149,6 +152,8 @@ pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
 #[cfg(feature = "window")]
+pub mod check_box;
+#[cfg(feature = "window")]
 pub mod check_location;
 #[cfg(feature = "window")]
 pub mod check_system_location;
@@ -162,6 +167,8 @@ pub mod engine;
 pub mod fonts;
 #[cfg(feature = "window")]
 pub mod frame;
+#[cfg(feature = "window")]
+pub mod group_view;
 #[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
@@ -184,6 +191,8 @@ pub mod popup;
 pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
+#[cfg(feature = "window")]
+pub mod repaint;
 #[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]
