@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Whose the images are that a content process names to painting (issue #953, check 18 of
-//! `docs/design/process-broker.md`, section 4.1x): the record knows which images a process has
+//! Whose the images are that a content process names to painting (issue #953, check 18,
+//! `docs/design/process-broker/953-images.md`): the record knows which images a process has
 //! added and not deleted. What a canvas and a WebGL context do with a key is in `canvas.rs` and
 //! `webgl.rs`.
 
