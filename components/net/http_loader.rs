@@ -1860,7 +1860,10 @@ async fn http_network_or_cache_fetch(
         // without the validators that were taken from it: `httpRequest` may be the request
         // itself (step 8.1).
         if revalidating_flag {
-            fetch_params.request.headers.remove(header::IF_MODIFIED_SINCE);
+            fetch_params
+                .request
+                .headers
+                .remove(header::IF_MODIFIED_SINCE);
             fetch_params.request.headers.remove(header::IF_NONE_MATCH);
         }
         return http_network_or_cache_fetch(
