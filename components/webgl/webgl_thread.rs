@@ -2714,12 +2714,7 @@ impl WebGLImpl {
                 skip_pixels: state(gl::PACK_SKIP_PIXELS)?,
             },
         );
-        Self::offset_in_bound_buffer(
-            gl,
-            gl::PIXEL_PACK_BUFFER,
-            u64::try_from(offset).ok(),
-            len,
-        )
+        Self::offset_in_bound_buffer(gl, gl::PIXEL_PACK_BUFFER, u64::try_from(offset).ok(), len)
     }
 
     /// `offset`, if an upload of `size` texels from the buffer that is bound to
@@ -2740,12 +2735,7 @@ impl WebGLImpl {
             1,
             alignment,
         );
-        Self::offset_in_bound_buffer(
-            gl,
-            gl::PIXEL_UNPACK_BUFFER,
-            u64::try_from(offset).ok(),
-            len,
-        )
+        Self::offset_in_bound_buffer(gl, gl::PIXEL_UNPACK_BUFFER, u64::try_from(offset).ok(), len)
     }
 
     /// Whether `count` indices of `type_` at `offset` lie inside the buffer that is bound to
@@ -2958,9 +2948,8 @@ impl WebGLImpl {
         internal_format: TexFormat,
         (width, height, depth): (u32, u32, u32),
     ) {
-        let allowed =
-            webgl::tex_storage_is_sound(dimensions, target, levels, width, height, depth) &&
-                Self::a_texture_may_be_as_large(gl, target, width, height, depth);
+        let allowed = webgl::tex_storage_is_sound(dimensions, target, levels, width, height, depth) &&
+            Self::a_texture_may_be_as_large(gl, target, width, height, depth);
         // An error that is older, or of a limit that this GL does not know, is not the texture's.
         Self::clear_errors(gl);
         if !allowed {
@@ -4162,11 +4151,7 @@ struct PackLayout {
 
 /// How many bytes from the offset on `ReadPixels` of `size` pixels reaches with `layout`, or none
 /// for a size that is negative or a sum that cannot be. The last row is not padded.
-fn packed_pixels_len(
-    size: Size2D<i32>,
-    bytes_per_pixel: usize,
-    layout: PackLayout,
-) -> Option<u64> {
+fn packed_pixels_len(size: Size2D<i32>, bytes_per_pixel: usize, layout: PackLayout) -> Option<u64> {
     let width = u64::try_from(size.width).ok()?;
     let height = u64::try_from(size.height).ok()?;
     if width == 0 || height == 0 {
@@ -5844,11 +5829,7 @@ mod tests {
                 pixel_format: None,
                 data: data(9, 128),
             });
-            assert_eq!(
-                texels(&context, gl::TEXTURE_3D, 32),
-                [9; 128],
-                "TexImage3D"
-            );
+            assert_eq!(texels(&context, gl::TEXTURE_3D, 32), [9; 128], "TexImage3D");
             assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
 
             // One block of DXT1 with both colors the same: all of its 16 texels have it.
@@ -5895,10 +5876,7 @@ mod tests {
                 id != 0
             };
             context.buffer(gl::COPY_READ_BUFFER, &[0; 16]);
-            assert!(
-                bound(&context, gl::COPY_READ_BUFFER_BINDING),
-                "the control"
-            );
+            assert!(bound(&context, gl::COPY_READ_BUFFER_BINDING), "the control");
             context.buffer(gl::TEXTURE_BUFFER, &[0; 16]);
             assert!(!bound(&context, gl::TEXTURE_BUFFER_BINDING));
         }
