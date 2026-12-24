@@ -9878,6 +9878,7 @@ dependencies = [
  "stylo",
  "tracing",
  "webdriver",
+ "webrender_api",
 ]
 
 [[package]]

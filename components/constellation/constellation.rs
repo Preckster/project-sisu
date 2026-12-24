@@ -201,7 +201,7 @@ use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
-use crate::event_loop::EventLoop;
+use crate::event_loop::{EventLoop, place_page};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
@@ -1205,6 +1205,14 @@ where
             },
         };
 
+        // The parent's display lists may embed the page. Which page is the parent is what the
+        // constellation knows of the frame, not what the message that started the load says.
+        let parent = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id);
+        self.place_page(parent, new_pipeline_id, webview_id);
+
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
@@ -1249,6 +1257,16 @@ where
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
+    }
+
+    /// The page `page` is made in `webview_id`, in a frame of `parent` if there is one: tell the
+    /// processes, before any of them holds `page` (docs/design/process-broker.md, check 18).
+    fn place_page(&self, parent: Option<PipelineId>, page: PipelineId, webview_id: WebViewId) {
+        let parent = parent
+            .and_then(|parent| self.pipelines.get(&parent))
+            .filter(|parent| parent.webview_id == webview_id)
+            .map(|parent| (&*parent.event_loop, parent.id));
+        place_page(&self.event_loops(), parent, page);
     }
 
     /// Get an iterator for the fully active browsing contexts in a subtree.
@@ -4858,6 +4876,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
+        self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
