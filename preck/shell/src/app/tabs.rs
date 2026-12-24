@@ -619,6 +619,7 @@ impl App {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
+                self.blocked_days.see(&seen, blocked_days::today());
                 parked.site.see(seen);
             }
             for address in refused {
