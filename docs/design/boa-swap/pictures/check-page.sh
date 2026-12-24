@@ -17,6 +17,9 @@
 #                                   for Windows, where the lockdown writes no line (issue #633)
 #   check-page.sh same  A.png B.png                 the two files are the same bytes
 #
+# When both files are there and differ, `same` prints the log of servoshell of each (A.png.log, B.png.log), and, if
+# CHECK_PAGE_KEEP names a folder, copies the pictures and their logs into it (issue #1169).
+#
 # PAGE can be `http:` and the name of the file: python3 then serves this folder on a free port of 127.0.0.1 for the
 # run, for a page that needs an origin (build-check-stubs.html, issue 631). Arguments after PAGE are servoshell's.
 #
@@ -100,6 +103,22 @@ render() {
     echo "check-page.sh: ${mode}: ok, $(wc -c <"${output}") bytes, sha256 $(sha256sum "${output}" | cut -d' ' -f1)"
 }
 
+# Prints the logs of servoshell of two pictures that differ, and keeps the pictures and the logs.
+differing() {
+    local picture file
+    for picture in "${@}"; do
+        if [[ -f "${picture}.log" ]]; then
+            echo "--- log of servoshell (${picture}.log)" >&2
+            cat "${picture}.log" >&2
+        fi
+        [[ -n "${CHECK_PAGE_KEEP:-}" ]] || continue
+        mkdir -p "${CHECK_PAGE_KEEP}"
+        for file in "${picture}" "${picture}.log" "${picture}.server.log"; do
+            [[ ! -f "${file}" ]] || cp "${file}" "${CHECK_PAGE_KEEP}/"
+        done
+    done
+}
+
 case "${1:-}" in
 plain | ban | processes)
     [[ "${#}" -ge 3 ]] || fail "usage: check-page.sh ${1} SERVOSHELL OUT.png [PAGE [OPTION...]]"
@@ -108,7 +127,11 @@ plain | ban | processes)
     ;;
 same)
     [[ "${#}" -eq 3 ]] || fail "usage: check-page.sh same A.png B.png"
-    cmp "${2}" "${3}" || fail "${2} and ${3} are not the same bytes"
+    if ! cmp "${2}" "${3}"; then
+        # A picture that is not there is a run that failed, and that run has printed its log.
+        [[ ! -f "${2}" || ! -f "${3}" ]] || differing "${2}" "${3}"
+        fail "${2} and ${3} are not the same bytes"
+    fi
     echo "check-page.sh: same: ${2} and ${3} are the same $(wc -c <"${2}") bytes, sha256 $(sha256sum "${2}" | cut -d' ' -f1)"
     ;;
 *)
