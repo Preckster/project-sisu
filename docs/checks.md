@@ -754,6 +754,8 @@ and a started process that holds one end of a channel that it asked for is kille
 Since issue #772 also: what the first process sends to a child and the child does not redeem is counted for that child, in handles and in bytes of shared memory, refused beyond a bound, and closed when the child has ended (100 messages with shared memory each, to a child that redeems none);
 a child whose control pipe another process holds leaves no thread behind (issue #718);
 and a receiver in a set that cannot be read again ends alone (issue #800).
+Since issue #816 also: a receiver that a set refuses ends alone, with a set and through the router.
+Since issue #873 also: a set passes over completion packets that belong to none of its reads, reports a read that ended without a packet, reports the messages of different channels in the order in which they came, and can be dropped while such packets come.
 ipc-channel's own tests run with them.
 On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its tests there before the pin moves.
 
