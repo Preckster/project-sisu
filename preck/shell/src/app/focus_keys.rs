@@ -20,6 +20,8 @@ impl App {
         if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
             self.question_from = self.access_state().focus;
         }
+        // The menu of a row of downloads closes when the keyboard goes past it.
+        let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
         // A tab or a label that has the keyboard is brought into sight.
         let scrolled = match focus {
@@ -146,6 +148,14 @@ impl App {
             {
                 return task;
             }
+        }
+        // In the search field of the page of downloads Space is a character.
+        if !shortcut.ctrl &&
+            !shortcut.alt &&
+            shortcut.key == Key::Space &&
+            self.downloads_search_has_the_keyboard()
+        {
+            return self.downloads_input(SettingsInput::Text(" ".to_owned()));
         }
         // Down with the panel closed and text that was not sent opens it again (section 7.1).
         if self.suggestions.is_none() &&

@@ -11,19 +11,125 @@
 
 use super::*;
 use crate::check_downloads;
-use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
+use crate::download_page::{Bar as DownloadBar, Press as DownloadPress, Screen as DownloadScreen};
 
 impl App {
     /// The button and, while it is open, the panel: what the window shows of downloads in its
     /// toolbar (rule DL5). None before the first download of the window.
     pub(super) fn downloads_bar(&self) -> Option<DownloadBar> {
-        DownloadBar::of(&self.downloads.list, self.downloads_open)
+        let mut bar = DownloadBar::of(&self.downloads.list, self.downloads_open)?;
+        if let Some(panel) = bar.panel.as_mut() {
+            panel.menu = self.downloads_menu;
+            self.time_left(panel);
+        }
+        Some(bar)
     }
 
     /// The page of all downloads, while the tab that is shown has it.
     pub(super) fn downloads_screen(&self) -> Option<DownloadScreen> {
-        (self.tabs.active().content == Content::Downloads)
-            .then(|| DownloadScreen::page(&self.downloads.list))
+        (self.tabs.active().content == Content::Downloads).then(|| {
+            let zone = jiff::tz::TimeZone::system();
+            let mut screen = DownloadScreen::page(&self.downloads.list).arranged(
+                &self.downloads_search,
+                &zone,
+                history::now(),
+            );
+            // While the panel is open the menu is the panel's.
+            screen.menu = self.downloads_menu.filter(|_| !self.downloads_open);
+            self.time_left(&mut screen);
+            screen
+        })
+    }
+
+    fn time_left(&self, screen: &mut DownloadScreen) {
+        for row in &mut screen.rows {
+            row.left = self.downloads.seconds_left(row.id);
+        }
+    }
+
+    /// What the keyboard going to `focus` does to the open menu of a row: it stays for its
+    /// three dots and what is in it, and closes for anything else. Answers where the keyboard
+    /// then is, since the controls after the menu move up when it closes.
+    pub(super) fn leave_downloads_menu(&mut self, focus: Focus) -> Focus {
+        if self.downloads_menu.is_none() {
+            return focus;
+        }
+        let (screen, index, at): (_, _, fn(usize) -> Focus) = match focus {
+            Focus::Stop(index) => (self.downloads_screen(), index, Focus::Stop),
+            Focus::Download(index) => (
+                self.downloads_bar().and_then(|bar| bar.panel),
+                index,
+                Focus::Download,
+            ),
+            _ => {
+                self.downloads_menu = None;
+                return focus;
+            },
+        };
+        match screen.filter(|screen| screen.menu.is_some()) {
+            Some(screen) => match screen.leave_menu(index) {
+                Some(index) => {
+                    self.downloads_menu = None;
+                    at(index)
+                },
+                None => focus,
+            },
+            None => {
+                self.downloads_menu = None;
+                focus
+            },
+        }
+    }
+
+    /// Escape, or a press outside the open menu of a row: it closes, and the keyboard is on
+    /// its three dots if it was in it.
+    pub(super) fn close_downloads_menu(&mut self) -> Task<Message> {
+        let Some(menu) = self.downloads_menu else {
+            return Task::none();
+        };
+        let dots = if self.downloads_open {
+            self.downloads_bar()
+                .and_then(|bar| bar.panel)
+                .and_then(|screen| screen.index_of(DownloadPress::More(menu)))
+                .map(Focus::Download)
+        } else {
+            self.downloads_screen()
+                .and_then(|screen| screen.index_of(DownloadPress::More(menu)))
+                .map(Focus::Stop)
+        };
+        // The dots keep their place when the menu closes: it opens after them.
+        self.downloads_menu = None;
+        dots.map_or_else(Task::none, |dots| self.set_focus(dots))
+    }
+
+    /// The search field of the page, while it has the keyboard.
+    pub(super) fn downloads_search_has_the_keyboard(&self) -> bool {
+        matches!(self.focus, Focus::Stop(index) if self
+            .downloads_screen()
+            .is_some_and(|screen| screen.press_of(index) == Some(DownloadPress::Search)))
+    }
+
+    /// What is typed, and Backspace, in the search field of the page.
+    pub(super) fn downloads_input(&mut self, input: SettingsInput) -> Task<Message> {
+        match input {
+            SettingsInput::Text(typed) => self
+                .downloads_search
+                .extend(typed.chars().filter(|c| !c.is_control())),
+            SettingsInput::Backspace => {
+                self.downloads_search.pop();
+            },
+            SettingsInput::Key(_) => {},
+        }
+        Task::none()
+    }
+
+    /// Escape on the search field: what it holds goes. Answers whether there was anything.
+    pub(super) fn clear_downloads_search(&mut self) -> bool {
+        if !self.downloads_search_has_the_keyboard() || self.downloads_search.is_empty() {
+            return false;
+        }
+        self.downloads_search.clear();
+        true
     }
 
     /// Takes the files that the engine has handed over since the last call, and moves the
@@ -52,6 +158,7 @@ impl App {
     /// open (rule DL6).
     pub(super) fn toggle_downloads(&mut self) -> Task<Message> {
         self.site.close_panel();
+        self.downloads_menu = None;
         if self.downloads_open {
             self.downloads_open = false;
             return self.set_focus(Focus::Downloads);
@@ -64,51 +171,67 @@ impl App {
     /// Closes the panel, with the keyboard back on the button, if it was in the panel (rule DL6).
     pub(super) fn close_downloads_panel(&mut self) -> Task<Message> {
         self.downloads_open = false;
+        self.downloads_menu = None;
         match self.access_state().focus {
             Focus::Download(_) | Focus::Downloads => self.set_focus(Focus::Downloads),
             _ => Task::none(),
         }
     }
 
-    /// Does what the stop with this number says, on the screen it belongs to. A button of a row
-    /// does what the row's state allows (`Manager::press`); "Show all downloads" opens the
-    /// page; "Clear the list" empties the list.
-    fn press_downloads_stop(&mut self, screen: &DownloadScreen, index: usize) -> Task<Message> {
-        let Some(stop) = screen.stops().get(index).copied() else {
+    /// Does what the stop with this number says, on the panel or on the page. A button of a row
+    /// does what the row's state allows (`Manager::press`); the three dots open and close the
+    /// row's menu; "Show all downloads" opens the page; "Clear the list" empties the list. The
+    /// keyboard stays with the control, or at its place if it has gone.
+    fn press_downloads(&mut self, index: usize, panel: bool) -> Task<Message> {
+        let screen = |app: &App| {
+            if panel {
+                app.downloads_bar().and_then(|bar| bar.panel)
+            } else {
+                app.downloads_screen()
+            }
+        };
+        let Some(press) = screen(self).and_then(|screen| screen.press_of(index)) else {
             return Task::none();
         };
-        match stop {
-            DownloadStop::ShowAll => self.open_downloads(),
-            DownloadStop::Clear => {
-                self.downloads.clear();
-                Task::none()
+        match press {
+            DownloadPress::ShowAll => return self.open_downloads(),
+            DownloadPress::More(id) => {
+                self.downloads_menu = (self.downloads_menu != Some(id)).then_some(id);
             },
-            DownloadStop::Row { .. } => {
-                if let (Some((id, action)), Some(engine)) =
-                    (screen.action_of(stop), self.engine.as_ref())
-                {
+            DownloadPress::Search => self.downloads_menu = None,
+            DownloadPress::OpenFolder => {
+                self.downloads_menu = None;
+                self.downloads.open_folder();
+            },
+            DownloadPress::Clear => {
+                self.downloads_menu = None;
+                self.downloads.clear();
+            },
+            DownloadPress::Row(id, action) => {
+                self.downloads_menu = None;
+                if let Some(engine) = self.engine.as_ref() {
                     self.downloads.press(engine, id, action);
                 }
-                Task::none()
             },
         }
+        let index = screen(self)
+            .and_then(|screen| screen.index_of(press))
+            .unwrap_or(index);
+        self.set_focus(if panel {
+            Focus::Download(index)
+        } else {
+            Focus::Stop(index)
+        })
     }
 
     /// A button of the open panel was pressed, by its number.
     pub(super) fn downloads_panel_press(&mut self, index: usize) -> Task<Message> {
-        let Some(screen) = self.downloads_bar().and_then(|bar| bar.panel) else {
-            return Task::none();
-        };
-        let moved = self.set_focus(Focus::Download(index));
-        Task::batch([moved, self.press_downloads_stop(&screen, index)])
+        self.press_downloads(index, true)
     }
 
     /// A button of the page was pressed, by its number.
     pub(super) fn downloads_page_press(&mut self, index: usize) -> Task<Message> {
-        let Some(screen) = self.downloads_screen() else {
-            return Task::none();
-        };
-        self.press_downloads_stop(&screen, index)
+        self.press_downloads(index, false)
     }
 
     /// The place of the tab that shows the page of downloads, if one does.
@@ -140,10 +263,9 @@ impl App {
             tab.address_edited = false;
             tab.notice = None;
         }
-        let first = self
-            .downloads_screen()
-            .and_then(|screen| (!screen.stops().is_empty()).then_some(0));
-        self.set_focus(first.map_or(Focus::Page, Focus::Stop))
+        self.downloads_menu = None;
+        self.downloads_search.clear();
+        self.set_focus(Focus::Stop(0))
     }
 
     /// Leaves the page of downloads for the page it was opened from (Back, as on the report

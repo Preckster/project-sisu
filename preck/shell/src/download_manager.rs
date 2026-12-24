@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::download::{
     Action, Entry, Head, State, default_folder, file_name, part_path, unique_path,
@@ -32,6 +33,8 @@ pub struct Manager {
     folder: PathBuf,
     ask: bool,
     transfers: HashMap<u64, Transfer>,
+    /// When each transfer began, and how far the file was then, for the time it still takes.
+    began: HashMap<u64, (Instant, u64)>,
     wake: Wake,
     /// Set when a row changed in a way that the window shows.
     changed: bool,
@@ -52,6 +55,7 @@ impl Manager {
             folder: folder.unwrap_or_else(default_folder),
             ask,
             transfers: HashMap::new(),
+            began: HashMap::new(),
             wake,
             changed: false,
             said: Vec::new(),
@@ -155,6 +159,8 @@ impl Manager {
         let wake = self.wake.clone();
         let transfer = Transfer::spawn(job, source, move || wake());
         self.transfers.insert(id, transfer);
+        let from = self.list.get(id).map_or(0, |entry| entry.received);
+        self.began.insert(id, (Instant::now(), from));
         if let Some(entry) = self.list.get_mut(id) {
             entry.state = State::Running;
         }
@@ -223,6 +229,20 @@ impl Manager {
             },
         }
         self.list.save();
+    }
+
+    /// About how many seconds the running download `id` still takes.
+    pub fn seconds_left(&self, id: u64) -> Option<u64> {
+        let entry = self.list.get(id).filter(|entry| entry.is_running())?;
+        let (at, from) = self.began.get(&id)?;
+        seconds_left(at.elapsed().as_secs_f64(), *from, entry.received, entry.total?)
+    }
+
+    /// "Open folder": the folder that the next download goes to, in the system's file manager.
+    pub fn open_folder(&self) {
+        if std::fs::create_dir_all(&self.folder).is_ok() {
+            open_file(&self.folder);
+        }
     }
 
     /// "Clear the list" (rule DL13).
@@ -368,6 +388,15 @@ impl Manager {
     }
 }
 
+/// What is left of a transfer that began `elapsed` seconds ago at byte `from`, at the speed it
+/// has had since. Nothing in the first two seconds, when the speed says little, or without a
+/// byte since.
+fn seconds_left(elapsed: f64, from: u64, received: u64, total: u64) -> Option<u64> {
+    let arrived = received.checked_sub(from).filter(|arrived| *arrived > 0)?;
+    let left = total.checked_sub(received).filter(|left| *left > 0)?;
+    (elapsed >= 2.0).then(|| (left as f64 * elapsed / arrived as f64).ceil() as u64)
+}
+
 /// Asks the system to open a file as it would from its own file manager (rule DL8). A file is
 /// never opened by itself.
 fn open_file(path: &Path) {
@@ -391,5 +420,19 @@ fn show_in_folder(path: &Path) {
     {
         let folder = path.parent().unwrap_or(path);
         let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds_left;
+
+    #[test]
+    fn the_time_left_is_at_the_speed_since_the_transfer_began() {
+        // 20 of the 100 bytes came in 4 seconds, from byte 40 on: 40 are left.
+        assert_eq!(seconds_left(4.0, 40, 60, 100), Some(8));
+        assert_eq!(seconds_left(1.0, 40, 60, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 40, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 100, 100), None);
     }
 }

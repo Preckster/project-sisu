@@ -1008,7 +1008,7 @@ jobs:
           # takes as a download into a folder of its own. The button `Downloads` is then after the
           # address field; it is given the keyboard and opened through UI Automation, as a screen
           # reader's user does, and its panel is a window of the same name with a list that has
-          # a row for the file and three buttons, each named for what it does and to which file.
+          # a row for the file and three buttons, each named for the file.
           # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
           # is pressed through UI Automation and the row is gone. After the window has ended, the
           # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
@@ -1030,7 +1030,7 @@ jobs:
               'expect', 'ListItem', 'download-sample.bin',
               'expect', 'Button', 'Open: download-sample.bin',
               'expect', 'Button', 'Show in folder: download-sample.bin',
-              'expect', 'Button', 'Remove from the list: download-sample.bin',
+              'expect', 'Button', 'More for download-sample.bin',
               'expect', 'Button', 'Show all downloads',
               'expect', 'Button', 'Clear the list',
               'invoke', 'Show all downloads', 'sleep', '1500',

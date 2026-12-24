@@ -11,19 +11,22 @@
 //! ([`crate::download_page`]). The face of the button is words, not a picture: "Downloads", with
 //! the share that has arrived beside it while a file comes, and a "!" while the last one did not
 //! finish, so that nothing is told by a colour alone; a line under the words fills as the files
-//! arrive. Iced's buttons cannot hold the keyboard, so a ring is drawn round the control that has
-//! it, as for every other control of the window.
+//! arrive. The head, the cards and the rows' buttons of the page are those of every list
+//! (`list_view.rs`). Iced's buttons cannot hold the keyboard, so a ring is drawn round the
+//! control that has it, as for every other control of the window.
 
 use iced::advanced::widget::Id;
 use iced::widget::{Space, Stack, button, column, container, row, scrollable, text};
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill, Length, Padding};
 
-use crate::download_page::{Bar, Screen, Stop};
+use crate::download::Action;
+use crate::download_page::{Bar, RowView, Screen, Stop};
 use crate::icons::{Icon, Picture};
+pub use crate::list_view::Around;
 use crate::paint::Paint;
-use crate::repaint::repainted;
+use crate::popup::Popup;
 use crate::strings::downloads as words;
-use crate::{fonts, look, sidebar_view, tap};
+use crate::{fonts, list_view, look, sidebar_view, tap};
 
 /// The ids that the survey finds the places of the button, the panel and the page by.
 pub const BUTTON_ID: &str = "downloads-button";
@@ -73,9 +76,10 @@ pub fn button_words(bar: &Bar) -> String {
     face
 }
 
-/// A line that fills from the left as far as `fraction`, over a track of the same length. It is
-/// there, empty, when there is nothing to show, so that nothing moves when it fills.
-fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
+/// A line that fills from the left as far as `fraction`. With `track` the rest of its length is
+/// drawn too; without it the line is there, empty, when there is nothing to show, so that
+/// nothing moves when it fills.
+fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>, track: bool) -> Element<'a, M> {
     let filled = fraction.map_or(0, |fraction| {
         (fraction * 100.0).round().clamp(0.0, 100.0) as u16
     });
@@ -91,12 +95,14 @@ fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
         );
     }
     if filled < 100 {
-        parts.push(
-            Space::new()
-                .width(Length::FillPortion(100 - filled))
-                .height(LINE_HEIGHT)
-                .into(),
-        );
+        let rest = container(Space::new())
+            .width(Length::FillPortion(100 - filled))
+            .height(LINE_HEIGHT);
+        parts.push(if track {
+            rest.style(paint.rule()).into()
+        } else {
+            rest.into()
+        });
     }
     row(parts).width(Fill).into()
 }
@@ -158,7 +164,7 @@ pub fn button_of<'a, M: Clone + 'static>(
     let mut stack = Stack::new().push(face);
     if bar.running {
         stack = stack.push(
-            container(line(paint, bar.fraction))
+            container(line(paint, bar.fraction, false))
                 .height(Fill)
                 .align_bottom(Fill)
                 .padding(iced::Padding {
@@ -172,92 +178,180 @@ pub fn button_of<'a, M: Clone + 'static>(
     ring(paint, container(stack).id(Id::new(BUTTON_ID)), focused).into()
 }
 
-/// The buttons of one row, each with its ring if it has the keyboard. `first` is the number of
-/// the row's first button among the screen's stops.
-fn row_buttons<'a, M: Clone + 'static>(
-    paint: Paint,
-    screen: &Screen,
-    row_at: usize,
-    first: usize,
-    focus: Option<usize>,
-    press: fn(usize) -> M,
-    id_of: fn(usize) -> Id,
-) -> Element<'a, M> {
-    let view = &screen.rows[row_at];
-    row(view.buttons.iter().enumerate().map(|(button_at, action)| {
-        let stop = first + button_at;
-        ring(
-            paint,
-            container(
-                button(text(action.label()).size(look::SMALL_TEXT))
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(stop)),
-            )
-            .id(id_of(stop)),
-            focus == Some(stop),
-        )
-        .into()
-    }))
-    .spacing(look::GAP)
-    .wrap()
-    .into()
+/// The picture at the start of a row: a text or PDF file, an archive, or any other.
+fn kind_of(name: &str) -> Icon {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("txt" | "md" | "pdf" | "doc" | "docx" | "odt" | "rtf") => Icon::TextFile,
+        Some("zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst") => Icon::Archive,
+        _ => Icon::Page,
+    }
 }
 
-/// The rows of a list of downloads and the buttons after them.
-fn list<'a, M: Clone + 'static>(
+/// What draws the rows: the screen, and what is the same for each of them.
+struct Draw<'s, M> {
     paint: Paint,
-    screen: &Screen,
+    screen: &'s Screen,
+    /// The screen's stops, so that each control knows its number.
+    stops: Vec<Stop>,
     focus: Option<usize>,
     press: fn(usize) -> M,
     id_of: fn(usize) -> Id,
-) -> Element<'a, M> {
-    let mut body = column![].spacing(look::GAP * 2.0).width(Fill);
-    if let Some(empty) = screen.empty_words() {
-        body = body.push(text(empty).size(look::TEXT));
+    around: Around<M>,
+}
+
+impl<'a, M: Clone + 'static> Draw<'_, M> {
+    fn number(&self, stop: Stop) -> usize {
+        self.stops
+            .iter()
+            .position(|other| *other == stop)
+            .unwrap_or_default()
     }
-    let mut first = 0;
-    for (row_at, view) in screen.rows.iter().enumerate() {
-        let mut entry = column![
-            text(view.name.clone()).size(look::TEXT).font(fonts::BOLD),
-            text(view.description()).size(look::SMALL_TEXT),
+
+    fn keyboard(&self, stop: Stop) -> bool {
+        self.focus == Some(self.number(stop))
+    }
+
+    fn pressed(&self, stop: Stop) -> M {
+        (self.press)(self.number(stop))
+    }
+
+    /// The widget of a stop, with the id that its place is asked by.
+    fn placed(&self, stop: Stop, widget: impl Into<Element<'a, M>>) -> Element<'a, M> {
+        container(widget)
+            .id((self.id_of)(self.number(stop)))
+            .into()
+    }
+
+    /// A button with words.
+    fn worded(&self, stop: Stop, label: &str) -> Element<'a, M> {
+        let face = button(container(text(label.to_owned()).size(look::TEXT)).center_y(Fill))
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .style(self.paint.button())
+            .on_press(self.pressed(stop));
+        self.placed(
+            stop,
+            sidebar_view::ringed(self.paint, face, self.keyboard(stop)),
+        )
+    }
+
+    /// A button that is a picture alone.
+    fn pictured(&self, stop: Stop, icon: Icon, size: f32) -> Element<'a, M> {
+        self.placed(
+            stop,
+            list_view::icon_button_sized(
+                self.paint,
+                icon,
+                size,
+                self.around.scale,
+                self.keyboard(stop),
+                self.pressed(stop),
+            ),
+        )
+    }
+
+    /// The three dots, with the menu under them while it is open.
+    fn dots(&self, at: usize, view: &RowView) -> Element<'a, M> {
+        let stop = Stop::More { row: at };
+        let dots = self.pictured(stop, Icon::More, look::LIST_BUTTON_ICON);
+        if self.screen.menu != Some(view.id) {
+            return dots;
+        }
+        let entries = self
+            .screen
+            .row_stops(at)
+            .into_iter()
+            .filter(|stop| {
+                matches!(
+                    self.screen.action_of(*stop),
+                    Some((_, Action::Remove))
+                )
+            })
+            .map(|stop| {
+                self.placed(
+                    stop,
+                    list_view::menu_entry(
+                        self.paint,
+                        None,
+                        Action::Remove.label().to_owned(),
+                        self.around.scale,
+                        self.keyboard(stop),
+                        self.pressed(stop),
+                    ),
+                )
+            })
+            .collect();
+        Popup::new(
+            dots,
+            list_view::menu(self.paint, entries),
+            self.around.close.clone(),
+            look::LINE_GAP,
+            0.0,
+        )
+        .into()
+    }
+
+    /// One row: the square, the name over the line of its state and, while it runs, how far it
+    /// is; then the buttons that fit the state.
+    fn row(&self, at: usize) -> Element<'a, M> {
+        let view = &self.screen.rows[at];
+        let detail = container(list_view::line(
+            view.detail(),
+            look::SMALL_TEXT,
+            fonts::REGULAR,
+        ))
+        .style(self.paint.quiet(true));
+        let mut about = column![
+            list_view::line(view.name.clone(), look::TEXT, fonts::BOLD),
+            detail,
         ]
         .spacing(look::LINE_GAP)
         .width(Fill);
-        if let Some(fraction) = view.fraction {
-            entry = entry.push(line(paint, Some(fraction)));
+        if view.fraction.is_some() {
+            about = about.push(line(self.paint, view.fraction, true));
         }
-        entry = entry.push(row_buttons(
-            paint, screen, row_at, first, focus, press, id_of,
-        ));
-        first += view.buttons.len();
-        body = body.push(entry);
+        let mut buttons = row![].align_y(iced::Center);
+        for stop in self.screen.row_stops(at) {
+            let widget = match (stop, self.screen.action_of(stop)) {
+                (Stop::More { .. }, _) => self.dots(at, view),
+                (_, Some((_, Action::Pause))) => {
+                    self.pictured(stop, Icon::Pause, look::LIST_BUTTON_ICON)
+                },
+                (_, Some((_, Action::Cancel))) => {
+                    self.pictured(stop, Icon::CloseTab, look::LIST_CROSS_ICON)
+                },
+                (_, Some((_, Action::ShowInFolder))) => {
+                    self.pictured(stop, Icon::OpenFolder, look::LIST_BUTTON_ICON)
+                },
+                // In the menu.
+                (_, Some((_, Action::Remove))) => continue,
+                (_, Some((_, action))) => self.worded(stop, action.label()),
+                _ => continue,
+            };
+            buttons = buttons.push(widget);
+        }
+        let line = row![
+            list_view::tile(self.paint, kind_of(&view.name), self.around.scale),
+            about,
+            buttons,
+        ]
+        .spacing(look::LIST_ROW_GAP)
+        .align_y(iced::Center);
+        container(line)
+            .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
+            .width(Fill)
+            .into()
     }
-    let mut foot = Vec::new();
-    for stop in screen.stops().into_iter().skip(first) {
-        let at = first;
-        first += 1;
-        foot.push(Element::from(ring(
-            paint,
-            container(
-                button(
-                    text(match stop {
-                        Stop::ShowAll => words::SHOW_ALL,
-                        _ => words::CLEAR,
-                    })
-                    .size(look::SMALL_TEXT),
-                )
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(press(at)),
-            )
-            .id(id_of(at)),
-            focus == Some(at),
-        )));
+
+    /// Words in the quiet colour.
+    fn quiet(&self, words: impl ToString, size: f32) -> Element<'a, M> {
+        container(text(words.to_string()).size(size))
+            .style(self.paint.quiet(true))
+            .into()
     }
-    tap::area(body.push(row(foot).spacing(look::GAP).wrap()), None).into()
 }
 
 /// The panel that hangs from the button: the last five and the way to all of them (rule DL6).
@@ -266,62 +360,147 @@ pub fn panel<'a, M: Clone + 'static>(
     screen: &Screen,
     focus: Option<usize>,
     press: fn(usize) -> M,
+    around: Around<M>,
 ) -> Element<'a, M> {
-    container(
-        scrollable(
-            column![
-                text(screen.heading()).size(look::TEXT).font(fonts::BOLD),
-                list(paint, screen, focus, press, panel_stop_id),
-            ]
-            .spacing(look::GAP * 2.0)
-            .width(Fill),
-        )
-        .height(Length::Shrink),
-    )
-    .padding(look::PANEL_PADDING)
-    .width(PANEL_WIDTH)
-    .max_height(look::PANEL_MAX_HEIGHT)
-    .style(paint.panel())
-    .id(Id::new(PANEL_ID))
-    .into()
+    let draw = Draw {
+        paint,
+        screen,
+        stops: screen.stops(),
+        focus,
+        press,
+        id_of: panel_stop_id,
+        around,
+    };
+    let rule = || {
+        container(Space::new())
+            .width(Fill)
+            .height(look::EDGE_WIDTH)
+            .style(paint.rule())
+    };
+    let mut body = column![].width(Fill);
+    if let Some(empty) = screen.empty_words() {
+        body = body.push(
+            container(text(empty).size(look::TEXT)).padding([look::LIST_ROW_PAD, look::ROW_SIDE]),
+        );
+    }
+    for at in 0..screen.rows.len() {
+        body = body.push(draw.row(at)).push(rule());
+    }
+    let mut foot = row![draw.worded(Stop::ShowAll, words::SHOW_ALL), Space::new().width(Fill)]
+        .align_y(iced::Center);
+    if screen.total > 0 {
+        foot = foot.push(draw.worded(Stop::Clear, words::CLEAR));
+    }
+    body = body.push(foot);
+    if screen.total > 0 {
+        body = body.push(
+            container(draw.quiet(words::CLEAR_NOTE, look::SMALL_TEXT))
+                .padding([0.0, look::RING_WIDTH + look::RING_GAP]),
+        );
+    }
+    container(scrollable(tap::area(body, None)).height(Length::Shrink))
+        .padding(look::PANEL_PADDING)
+        .width(PANEL_WIDTH)
+        .max_height(look::PANEL_MAX_HEIGHT)
+        .style(paint.panel())
+        .id(Id::new(PANEL_ID))
+        .into()
 }
 
-/// The page `about:downloads` (rule DL7): every row, with the same buttons, and a note under
-/// "Clear the list" that says what it does not do.
+/// The page `about:downloads` (rule DL7): the search field, the head with "Clear the list" and
+/// "Open folder", then what is in progress and the days, each a heading over a card of rows.
 pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
     press: fn(usize) -> M,
     rows: Option<Element<'a, M>>,
+    around: Around<M>,
 ) -> Element<'a, M> {
-    let mut body = column![
-        text(screen.heading()).size(look::HEADING).font(fonts::BOLD),
-        list(paint, screen, focus, press, page_stop_id),
-    ]
-    .spacing(look::GAP * 2.0);
-    if !screen.rows.is_empty() {
-        body = body.push(text(words::CLEAR_NOTE).size(look::SMALL_TEXT));
+    let narrow = around.narrow;
+    let draw = Draw {
+        paint,
+        screen,
+        stops: screen.stops(),
+        focus,
+        press,
+        id_of: page_stop_id,
+        around,
+    };
+    let search = draw.placed(
+        Stop::Search,
+        list_view::search(
+            paint,
+            words::SEARCH_LABEL,
+            &screen.search,
+            draw.keyboard(Stop::Search),
+            draw.around.scale,
+            draw.pressed(Stop::Search),
+        ),
+    );
+    let mut buttons = Vec::new();
+    if screen.total > 0 {
+        buttons.push(draw.worded(Stop::Clear, words::CLEAR));
     }
-    if let Some(rows) = rows {
-        let page = container(
-            container(body)
-                .max_width(look::PAGE_COLUMN)
-                .id(Id::new(PAGE_ID)),
-        )
-        .padding(look::PAGE_PADDING)
-        .width(Fill);
-        return sidebar_view::narrow_page(MAIN_ID, rows, page);
+    buttons.push(draw.placed(
+        Stop::OpenFolder,
+        list_view::button_with(
+            paint,
+            Icon::OpenFolder,
+            words::OPEN_FOLDER.to_owned(),
+            draw.around.scale,
+            draw.keyboard(Stop::OpenFolder),
+            draw.pressed(Stop::OpenFolder),
+        ),
+    ));
+    let mut body = Vec::new();
+    if let Some(empty) = screen.empty_words() {
+        body.push(draw.quiet(empty, look::TEXT));
     }
-    container(
-        container(repainted(scrollable(body).id(MAIN_ID)))
-            .max_width(look::PAGE_COLUMN)
-            .id(Id::new(PAGE_ID)),
-    )
-    .padding(look::PAGE_PADDING)
-    .width(Fill)
-    .height(Fill)
-    .into()
+    for (number, group) in screen.groups.iter().enumerate() {
+        let heading = row![
+            text(group.heading.clone())
+                .size(look::SUBHEADING)
+                .font(fonts::BOLD),
+            draw.quiet(group.rows.len(), look::SMALL_TEXT),
+        ]
+        .spacing(look::LIST_GROUP_BOTTOM)
+        .align_y(iced::Bottom);
+        body.push(
+            container(heading)
+                .padding(Padding {
+                    top: if number > 0 {
+                        look::LIST_GROUP_TOP
+                    } else {
+                        0.0
+                    },
+                    bottom: look::LIST_GROUP_BOTTOM,
+                    ..Padding::ZERO
+                })
+                .into(),
+        );
+        let lines = group.rows.clone().map(|at| draw.row(at)).collect();
+        body.push(list_view::card(paint, lines));
+    }
+    let parts = list_view::Parts {
+        search: Some(search),
+        title: Some(
+            text(screen.heading())
+                .size(look::HEADING)
+                .font(fonts::BOLD)
+                .into(),
+        ),
+        sentence: Some(draw.quiet(words::SENTENCE, look::TEXT)),
+        buttons,
+        body,
+        said: None,
+        undo: None,
+    };
+    container(list_view::frame(paint, MAIN_ID, parts, rows, narrow))
+        .id(Id::new(PAGE_ID))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 /// The parts whose place is asked for, each with the id it has in Iced.
@@ -365,6 +544,18 @@ mod tests {
         assert_eq!(line_room(&bar(false, false, None)), 0.0);
         assert_eq!(line_room(&bar(false, true, None)), 0.0);
         assert!(line_room(&bar(true, false, None)) > 0.0);
+    }
+
+    #[test]
+    fn the_square_of_a_row_says_what_kind_of_file_it_is() {
+        for (name, icon) in [
+            ("report.PDF", Icon::TextFile),
+            ("photos.zip", Icon::Archive),
+            ("setup.exe", Icon::Page),
+            ("zip", Icon::Page),
+        ] {
+            assert_eq!(kind_of(name), icon, "{name}");
+        }
     }
 
     /// Rule D12 of the address field: in a narrow window the words of the button go first, and

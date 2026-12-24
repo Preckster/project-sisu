@@ -91,6 +91,10 @@ icons! {
     Folder => "folder",
     NewFolder => "folder-plus",
     Upload => "upload",
+    Pause => "pause",
+    OpenFolder => "folder-open",
+    TextFile => "file-text",
+    Archive => "archive",
 }
 
 impl From<Shape> for Icon {

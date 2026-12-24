@@ -212,6 +212,9 @@ impl App {
         if self.history_has_the_keyboard() {
             return self.history_input(input);
         }
+        if self.downloads_search_has_the_keyboard() {
+            return self.downloads_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
