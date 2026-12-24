@@ -8,6 +8,7 @@ use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{
     ActiveAttribInfo, WebGLCommand, WebGLError, WebGLResult, WebGLVersion, WebGLVertexArrayId,
+    attribute_columns, vertex_bytes, vertices_in_buffer,
 };
 
 use crate::dom::bindings::codegen::Bindings::WebGL2RenderingContextBinding::WebGL2RenderingContextConstants as constants2;
@@ -131,6 +132,7 @@ impl VertexArrayObject {
             },
             _ => return Err(WebGLError::InvalidEnum),
         };
+        let bytes_per_vertex = vertex_bytes(type_, size).ok_or(WebGLError::InvalidEnum)?;
 
         if offset % bytes_per_component as i64 > 0 || stride % bytes_per_component > 0 {
             return Err(WebGLError::InvalidOperation);
@@ -169,7 +171,7 @@ impl VertexArrayObject {
             enabled_as_array: data.enabled_as_array,
             size: size as u8,
             type_,
-            bytes_per_vertex: size as u8 * bytes_per_component as u8,
+            bytes_per_vertex: bytes_per_vertex as u8,
             kind,
             stride: stride as u8,
             offset: offset as u32,
@@ -216,6 +218,8 @@ impl VertexArrayObject {
         }
     }
 
+    /// `required_len` is one more than the highest vertex that the draw reads, or 0 if the WebGL
+    /// thread is to find it (an indexed draw). `instance_count` is 0 if the draw reads nothing.
     pub(crate) fn validate_for_draw(
         &self,
         required_len: u32,
@@ -238,18 +242,19 @@ impl VertexArrayObject {
                 continue;
             };
             has_active_attrib = true;
-            let attrib = &attribs[location as usize];
-            if attrib.divisor == 0 {
-                has_divisor_0 = true;
-            }
-            if !attrib.enabled_as_array {
-                continue;
-            }
-            // https://www.khronos.org/registry/webgl/specs/latest/1.0/#6.6
-            if required_len > 0 && instance_count > 0 {
+            // A matrix takes one attribute for each of its columns.
+            let columns = attribute_columns(active_info.type_) as usize;
+            for attrib in attribs.iter().skip(location as usize).take(columns) {
+                if attrib.divisor == 0 {
+                    has_divisor_0 = true;
+                }
+                if !attrib.enabled_as_array {
+                    continue;
+                }
+                // https://www.khronos.org/registry/webgl/specs/latest/1.0/#6.6
                 let max_vertices = attrib.max_vertices();
                 if attrib.divisor == 0 {
-                    if max_vertices < required_len {
+                    if instance_count > 0 && max_vertices < required_len {
                         return Err(WebGLError::InvalidOperation);
                     }
                 } else if max_vertices
@@ -394,19 +399,12 @@ impl VertexAttribData {
     }
 
     pub(crate) fn max_vertices(&self) -> u32 {
-        let capacity = (self.buffer().unwrap().capacity() as u32).saturating_sub(self.offset);
-        if capacity < self.bytes_per_vertex as u32 {
-            0
-        } else if self.stride == 0 {
-            capacity / self.bytes_per_vertex as u32
-        } else if self.stride < self.bytes_per_vertex {
-            (capacity - (self.bytes_per_vertex - self.stride) as u32) / self.stride as u32
-        } else {
-            let mut max = capacity / self.stride as u32;
-            if capacity % self.stride as u32 >= self.bytes_per_vertex as u32 {
-                max += 1;
-            }
-            max
-        }
+        let vertices = vertices_in_buffer(
+            self.buffer().unwrap().capacity() as u64,
+            self.offset.into(),
+            self.stride.into(),
+            self.bytes_per_vertex.into(),
+        );
+        u32::try_from(vertices).unwrap_or(u32::MAX)
     }
 }
