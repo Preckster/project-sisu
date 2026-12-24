@@ -384,10 +384,7 @@ fn row_of(entry: &crate::download::Entry) -> RowView {
             None
         },
         left: None,
-        active: matches!(
-            entry.state,
-            State::Running | State::Paused | State::Waiting
-        ),
+        active: matches!(entry.state, State::Running | State::Paused | State::Waiting),
         started: entry.started,
         buttons: entry.actions(),
     }
@@ -490,7 +487,9 @@ mod tests {
         assert_eq!(page.leave_menu(dots), None);
         assert_eq!(page.leave_menu(dots + 1), None);
         // The next row's first button is one place earlier once the entry has gone.
-        let next = page.index_of(Press::Row(first, Action::Open)).expect("open");
+        let next = page
+            .index_of(Press::Row(first, Action::Open))
+            .expect("open");
         assert_eq!(next, dots + 2);
         assert_eq!(page.leave_menu(next), Some(dots + 1));
         assert_eq!(page.leave_menu(dots - 1), Some(dots - 1));

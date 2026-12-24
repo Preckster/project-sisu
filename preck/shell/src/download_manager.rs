@@ -235,7 +235,12 @@ impl Manager {
     pub fn seconds_left(&self, id: u64) -> Option<u64> {
         let entry = self.list.get(id).filter(|entry| entry.is_running())?;
         let (at, from) = self.began.get(&id)?;
-        seconds_left(at.elapsed().as_secs_f64(), *from, entry.received, entry.total?)
+        seconds_left(
+            at.elapsed().as_secs_f64(),
+            *from,
+            entry.received,
+            entry.total?,
+        )
     }
 
     /// "Open folder": the folder that the next download goes to, in the system's file manager.

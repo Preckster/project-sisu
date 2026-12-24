@@ -220,9 +220,7 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
 
     /// The widget of a stop, with the id that its place is asked by.
     fn placed(&self, stop: Stop, widget: impl Into<Element<'a, M>>) -> Element<'a, M> {
-        container(widget)
-            .id((self.id_of)(self.number(stop)))
-            .into()
+        container(widget).id((self.id_of)(self.number(stop))).into()
     }
 
     /// A button with words.
@@ -264,12 +262,7 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
             .screen
             .row_stops(at)
             .into_iter()
-            .filter(|stop| {
-                matches!(
-                    self.screen.action_of(*stop),
-                    Some((_, Action::Remove))
-                )
-            })
+            .filter(|stop| matches!(self.screen.action_of(*stop), Some((_, Action::Remove))))
             .map(|stop| {
                 self.placed(
                     stop,
@@ -386,8 +379,11 @@ pub fn panel<'a, M: Clone + 'static>(
     for at in 0..screen.rows.len() {
         body = body.push(draw.row(at)).push(rule());
     }
-    let mut foot = row![draw.worded(Stop::ShowAll, words::SHOW_ALL), Space::new().width(Fill)]
-        .align_y(iced::Center);
+    let mut foot = row![
+        draw.worded(Stop::ShowAll, words::SHOW_ALL),
+        Space::new().width(Fill)
+    ]
+    .align_y(iced::Center);
     if screen.total > 0 {
         foot = foot.push(draw.worded(Stop::Clear, words::CLEAR));
     }
