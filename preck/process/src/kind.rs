@@ -31,6 +31,15 @@ impl ChildKind {
             ChildKind::Media => "media process",
         }
     }
+
+    /// Whether a child of this kind draws text, and so loads what that needs before it locks
+    /// itself down. A media process draws none.
+    pub fn needs_fonts(self) -> bool {
+        match self {
+            ChildKind::Content | ChildKind::Worker => true,
+            ChildKind::Media => false,
+        }
+    }
 }
 
 /// Whether a child is to be locked down before it receives anything.
@@ -51,5 +60,17 @@ impl From<bool> for Confinement {
         } else {
             Confinement::Open
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChildKind;
+
+    #[test]
+    fn a_media_process_needs_no_fonts() {
+        assert!(ChildKind::Content.needs_fonts());
+        assert!(ChildKind::Worker.needs_fonts());
+        assert!(!ChildKind::Media.needs_fonts());
     }
 }
