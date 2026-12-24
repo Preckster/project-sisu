@@ -46,6 +46,19 @@ impl Cat {
         }
     }
 
+    /// The one sentence under the category's title.
+    pub fn says(self) -> &'static str {
+        match self {
+            Cat::General => words::GENERAL_PAGE_SAYS,
+            Cat::Privacy => words::PRIVACY_PAGE_SAYS,
+            Cat::Search => words::SEARCH_PAGE_SAYS,
+            Cat::Appearance => words::APPEARANCE_PAGE_SAYS,
+            Cat::Keyboard => words::KEYBOARD_PAGE_SAYS,
+            Cat::Accessibility => words::ACCESSIBILITY_PAGE_SAYS,
+            Cat::About => words::ABOUT_PAGE_SAYS,
+        }
+    }
+
     pub fn index(self) -> usize {
         Cat::ALL
             .iter()

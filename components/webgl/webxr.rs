@@ -50,9 +50,13 @@ impl WebXRBridge {
         &mut self,
         contexts: &mut dyn WebXRContexts<WebXRSurfman>,
     ) -> Result<WebXRLayerManagerId, WebXRError> {
+        // The first process sends the factory before the command that asks for the manager
+        // (`WebXRBridgeGrandManager`), so it is here by now. Without one the command is not the
+        // first process's, and there is nothing to wait for: every page shares this thread
+        // (docs/design/process-broker.md, F39 (h)).
         let factory = self
             .factory_receiver
-            .recv()
+            .try_recv()
             .map_err(|_| WebXRError::CommunicationError)?;
         let manager = factory.build(contexts)?;
         let manager_id = WebXRLayerManagerId::new(self.next_manager_id);
@@ -315,5 +319,120 @@ impl WebXRContexts<WebXRSurfman> for WebGLThread {
     fn bindings(&mut self, context_id: WebXRContextId) -> Option<&glow::Context> {
         let data = self.make_current_if_needed(context_id.into())?;
         Some(&data.gl)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use euclid::default::Size2D;
+    use paint_api::CrossProcessPaintApi;
+    use servo_canvas_traits::webgl::{GLContextAttributes, WebGLVersion};
+    use webrender_api::IdNamespace;
+
+    use super::*;
+    use crate::WebGLComm;
+
+    /// A layer manager that does nothing.
+    struct NoLayers;
+
+    impl WebXRLayerManagerAPI<WebXRSurfman> for NoLayers {
+        fn create_layer(
+            &mut self,
+            _: &mut dyn WebXRContexts<WebXRSurfman>,
+            _: WebXRContextId,
+            _: WebXRLayerInit,
+        ) -> Result<WebXRLayerId, WebXRError> {
+            Err(WebXRError::NoMatchingDevice)
+        }
+
+        fn destroy_layer(
+            &mut self,
+            _: &mut dyn WebXRContexts<WebXRSurfman>,
+            _: WebXRContextId,
+            _: WebXRLayerId,
+        ) {
+        }
+
+        fn layers(&self) -> &[(WebXRContextId, WebXRLayerId)] {
+            &[]
+        }
+
+        fn begin_frame(
+            &mut self,
+            _: &mut dyn WebXRContexts<WebXRSurfman>,
+            _: &[(WebXRContextId, WebXRLayerId)],
+        ) -> Result<Vec<WebXRSubImages>, WebXRError> {
+            Err(WebXRError::NoMatchingDevice)
+        }
+
+        fn end_frame(
+            &mut self,
+            _: &mut dyn WebXRContexts<WebXRSurfman>,
+            _: &[(WebXRContextId, WebXRLayerId)],
+        ) -> Result<(), WebXRError> {
+            Err(WebXRError::NoMatchingDevice)
+        }
+    }
+
+    /// F39 (h) of docs/design/process-broker.md (#858): a `CreateLayerManager` for which the first
+    /// process has made nothing is answered with an error, and the thread, which every page
+    /// shares, goes on. This is the thread itself, with no gate before it.
+    #[test]
+    fn check_34_the_thread_does_not_wait_for_a_layer_manager_that_nobody_makes() {
+        const LONG: Duration = Duration::from_secs(20);
+        let comm = WebGLComm::new(
+            CrossProcessPaintApi::dummy(),
+            Default::default(),
+            Default::default(),
+        );
+        let thread = &comm.webgl_threads.0;
+
+        let (reply, stray) = webgl_channel().expect("a channel");
+        thread
+            .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+                reply,
+            )))
+            .expect("the thread");
+
+        // Another page asks for a context. There is no window here, so the answer is an error, but
+        // it is an answer of the thread.
+        let (reply, answer) = webgl_channel().expect("a channel");
+        thread
+            .send(WebGLMsg::CreateContext(
+                PainterId::from(IdNamespace(2)),
+                WebGLVersion::WebGL1,
+                Size2D::new(1, 1),
+                GLContextAttributes {
+                    alpha: true,
+                    depth: true,
+                    stencil: false,
+                    antialias: false,
+                    premultiplied_alpha: true,
+                    preserve_drawing_buffer: false,
+                },
+                reply,
+            ))
+            .expect("the thread");
+        let answer = answer
+            .try_recv_timeout(LONG)
+            .ok()
+            .expect("the thread waits, and every page with it");
+        assert!(answer.is_err(), "a context without a window");
+        assert!(matches!(
+            stray.try_recv_timeout(LONG),
+            Ok(Err(WebXRError::CommunicationError))
+        ));
+
+        // The first process's own way still makes a manager.
+        let manager = comm
+            .webxr_layer_grand_manager
+            .create_layer_manager(|_| Ok(NoLayers));
+        assert!(manager.is_ok(), "{manager:?}");
+        drop(manager);
+
+        thread.send(WebGLMsg::Exit).expect("the thread");
+        comm.join_handle.join().expect("the thread ends well");
     }
 }
