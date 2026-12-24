@@ -152,6 +152,26 @@ fn test_end_of_private_session_empties_web_storage() {
     shutdown_storage_group(&public_threads);
 }
 
+/// Listing and clearing web storage return when its thread has left, or leaves before it reads
+/// the question.
+#[test]
+fn test_calls_to_a_web_storage_thread_that_leaves_return_nothing() {
+    let (_directory, threads, public_threads) = private_threads();
+    let ask = |threads: &StorageThreads| {
+        let origins = threads.webstorage_origins(WebStorageType::Local);
+        assert!(origins.is_empty());
+        threads.clear_webstorage_for_sites(WebStorageType::Local, &["example.com"]);
+    };
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, WebStorageThreadMsg::Exit(sender)).unwrap();
+    // The thread may not have read the order to leave yet.
+    ask(&threads);
+    receiver.recv().unwrap();
+    ask(&threads);
+
+    shutdown_storage_group(&public_threads);
+}
+
 /// PV4: the end of a private session empties client storage.
 #[test]
 fn test_end_of_private_session_empties_client_storage() {

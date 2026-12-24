@@ -16,6 +16,7 @@ use servo_config::opts::{self, Opts};
 use servo_config::prefs::Preferences;
 
 use crate::event_loop::NewScriptEventLoopProcessInfo;
+use crate::media_processes::MediaProcessContent;
 use crate::process_manager::Process;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::sharedworker::SharedWorkerUnprivilegedContent;
@@ -26,6 +27,7 @@ pub enum UnprivilegedContent {
     ScriptEventLoop(NewScriptEventLoopProcessInfo),
     ServiceWorker(ServiceWorkerUnprivilegedContent),
     SharedWorker(SharedWorkerUnprivilegedContent),
+    Media(MediaProcessContent),
 }
 
 impl UnprivilegedContent {
@@ -34,6 +36,7 @@ impl UnprivilegedContent {
             UnprivilegedContent::ScriptEventLoop(content) => content.opts.clone(),
             UnprivilegedContent::ServiceWorker(content) => content.opts.clone(),
             UnprivilegedContent::SharedWorker(content) => content.opts.clone(),
+            UnprivilegedContent::Media(content) => content.opts.clone(),
         }
     }
 
@@ -42,16 +45,18 @@ impl UnprivilegedContent {
             UnprivilegedContent::ScriptEventLoop(content) => &content.prefs,
             UnprivilegedContent::ServiceWorker(content) => &content.prefs,
             UnprivilegedContent::SharedWorker(content) => &content.prefs,
+            UnprivilegedContent::Media(content) => &content.prefs,
         }
     }
 
     /// What kind of process this content runs in.
-    fn kind(&self) -> ChildKind {
+    pub fn kind(&self) -> ChildKind {
         match self {
             UnprivilegedContent::ScriptEventLoop(_) => ChildKind::Content,
             UnprivilegedContent::ServiceWorker(_) | UnprivilegedContent::SharedWorker(_) => {
                 ChildKind::Worker
             },
+            UnprivilegedContent::Media(_) => ChildKind::Media,
         }
     }
 }

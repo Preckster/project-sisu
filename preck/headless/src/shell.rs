@@ -704,7 +704,7 @@ fn end_process(_pid: u32) {}
 /// piece that is turned on or off in the engine is changed here in the same pull request, or
 /// `smoke --sandbox` fails on Windows.
 pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+    "low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
 
 /// The first shape of the lockdown that is proposed (`docs/design/process-lockdown-windows.md`,
 /// section 5.3), with the policy of the system's fonts, which `--sandbox` already turns on. It is
