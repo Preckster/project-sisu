@@ -12,12 +12,16 @@ use super::*;
 /// size `text_scale`: what the window's first layout will give it. A page that runs before that
 /// layout reads the same size as after it (issue #1310). Iced makes the window `text_scale` times
 /// as large, so the room for the page in logical pixels does not change with the text size. The
-/// system's own scale is not known yet and does not change the size in the page's pixels.
+/// layout rounds each edge of the page to a whole physical pixel by itself, so the page's top and
+/// bottom are rounded here before one is taken from the other. The system's own scale is not known
+/// before the window is open: where it is not a whole number, the height can be one pixel off.
 fn first_page_size((width, height): (u32, u32), text_scale: f32) -> PhysicalSize<u32> {
-    let physical = |logical: u32| (logical.max(1) as f32 * text_scale).round() as u32;
+    let physical = |logical: u32| (logical as f32 * text_scale).round() as u32;
     PhysicalSize::new(
-        physical(width),
-        physical(height.saturating_sub(look::CHROME_HEIGHT)),
+        physical(width).max(1),
+        physical(height)
+            .saturating_sub(physical(look::CHROME_HEIGHT))
+            .max(1),
     )
 }
 
@@ -497,8 +501,8 @@ mod tests {
             .expect("the page says its size")
     }
 
-    /// Issues #550 and #1310: in every palette and variant, and with either title bar, the page
-    /// gets the size the engine was started with.
+    /// Issues #550 and #1310: in every palette and variant, with either title bar and at larger
+    /// text sizes, the page gets the size the engine was started with.
     #[test]
     fn the_first_page_has_the_size_the_window_will_give_it() {
         let system = look::System {
@@ -512,25 +516,30 @@ mod tests {
             };
             let (mut app, _) = App::without_engine(options, system);
             app.tabs.active_mut().content = Content::Web;
-            let guess = first_page_size(app.options.size, 1.0);
-            for scheme in [
-                look::Scheme::Fjord,
-                look::Scheme::Birch,
-                look::Scheme::Aurora,
-                look::Scheme::Kaamos,
-            ] {
-                for variant in [
-                    look::Variant::Light,
-                    look::Variant::Dark,
-                    look::Variant::HighContrast,
+            for text_scale in [1.0, 1.25, 1.5, 2.0] {
+                app.text_scale = text_scale;
+                let guess = first_page_size(app.options.size, text_scale);
+                for scheme in [
+                    look::Scheme::Fjord,
+                    look::Scheme::Birch,
+                    look::Scheme::Aurora,
+                    look::Scheme::Kaamos,
                 ] {
-                    app.paint = Paint::new(look::Colours::new(scheme, variant, &system));
-                    let size = laid_out(&app);
-                    assert_eq!(
-                        (size.width, size.height),
-                        (guess.width as f32, guess.height as f32),
-                        "{scheme:?} {variant:?} {system_title_bar}"
-                    );
+                    for variant in [
+                        look::Variant::Light,
+                        look::Variant::Dark,
+                        look::Variant::HighContrast,
+                    ] {
+                        app.paint = Paint::new(look::Colours::new(scheme, variant, &system));
+                        let size = laid_out(&app);
+                        // In physical pixels, as `apply_size` gives it to the engine.
+                        let physical = |logical: f32| (logical * app.pixel_scale()).round() as u32;
+                        assert_eq!(
+                            (physical(size.width), physical(size.height)),
+                            (guess.width, guess.height),
+                            "{scheme:?} {variant:?} {system_title_bar} {text_scale}"
+                        );
+                    }
                 }
             }
         }
