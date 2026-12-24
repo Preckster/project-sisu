@@ -1121,7 +1121,6 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
                 }
             }
             self.take(parts.saturating_mul(inputs) / 20)?;
-            self.visit(parts);
         }
         let has_content = chain.iter().any(|link| link.children().any(is_svg_element));
         let can_share = is_sure &&
