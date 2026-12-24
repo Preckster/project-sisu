@@ -73,6 +73,7 @@ use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;
 mod find;
+mod group_menu;
 mod menu;
 mod notice;
 mod pages;
@@ -87,6 +88,8 @@ mod tab_menu;
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
+use self::group_menu::group_menu_nodes;
+pub use self::group_menu::{group_menu_stop_node, group_menu_stop_of};
 use self::menu::{menu_button_node, menu_nodes};
 pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
@@ -253,6 +256,9 @@ const MENU_STOP: u64 = 850_000;
 /// [`TAB_MENU_STOP`] on.
 pub const TAB_MENU: NodeId = NodeId(37);
 const TAB_MENU_STOP: u64 = 860_000;
+/// The menu of a group, and its controls from [`GROUP_MENU_STOP`] on.
+pub const GROUP_MENU: NodeId = NodeId(38);
+const GROUP_MENU_STOP: u64 = 870_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
@@ -331,6 +337,8 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::Menu(Some(stop)) => menu_stop_node(stop),
         Focus::TabMenu(None) => TAB_MENU,
         Focus::TabMenu(Some(stop)) => tab_menu_stop_node(stop),
+        Focus::GroupMenu(None) => GROUP_MENU,
+        Focus::GroupMenu(Some(stop)) => group_menu_stop_node(stop),
         Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
@@ -394,6 +402,12 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if node == TAB_MENU {
         return Some(Focus::TabMenu(None));
+    }
+    if node == GROUP_MENU {
+        return Some(Focus::GroupMenu(None));
+    }
+    if let Some(stop) = group_menu_stop_of(node) {
+        return Some(Focus::GroupMenu(Some(stop)));
     }
     if let Some(stop) = tab_menu_stop_of(node) {
         return Some(Focus::TabMenu(Some(stop)));
@@ -556,6 +570,9 @@ pub enum Part {
     /// The open menu of a tab and an entry of it.
     TabMenu,
     TabMenuStop(crate::tab_menu::Stop),
+    /// The open menu of a group and a control of it.
+    GroupMenu,
+    GroupMenuStop(crate::group_menu::Stop),
     /// The downloads button, and its panel with one of its buttons by its number among the
     /// panel's stops; the page of downloads with one of its buttons by its number among the
     /// page's stops.
@@ -702,6 +719,8 @@ pub struct State {
     pub menu_dot: bool,
     /// The menu of a tab, while it is open.
     pub tab_menu: Option<crate::tab_menu::TabMenu>,
+    /// The menu of a group of tabs, while it is open.
+    pub group_menu: Option<crate::group_menu::GroupMenu>,
 }
 
 impl State {
@@ -835,6 +854,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.tab_menu.is_some() {
         window_children.push(TAB_MENU);
+    }
+    if state.group_menu.is_some() {
+        window_children.push(GROUP_MENU);
     }
     if state.question.is_some() {
         window_children.push(QUESTION);
@@ -1142,6 +1164,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if let Some(menu) = &state.tab_menu {
         tab_menu_nodes(menu, layout, &mut nodes);
+    }
+    if let Some(menu) = &state.group_menu {
+        group_menu_nodes(menu, layout, &mut nodes);
     }
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);
