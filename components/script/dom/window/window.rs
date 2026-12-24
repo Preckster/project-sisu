@@ -4121,6 +4121,8 @@ impl Window {
     }
 
     /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
+    /// Layout hands each candidate out once, with the reflow whose display list found it, so the
+    /// node is still there.
     #[expect(unsafe_code)]
     fn process_lcp_candidate_post_reflow(&self, candidate: LCPCandidate, document: &Document) {
         let element = candidate.node.and_then(|node| {

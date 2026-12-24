@@ -99,6 +99,7 @@ impl Pipeline {
         event_loop: Rc<EventLoop>,
         constellation: &Constellation<STF, SWF>,
         webview_hidden: bool,
+        is_in_its_tab: bool,
     ) -> Result<Self, SendError> {
         // The process holds the page before it is sent it, so that what the page says in its
         // first moments is already its own (docs/design/process-broker.md, F4).
@@ -107,6 +108,7 @@ impl Pipeline {
             new_pipeline_info.webview_state.id,
             &new_pipeline_info.load_data.url,
             new_pipeline_info.parent_info.is_some(),
+            is_in_its_tab,
         );
         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
             new_pipeline_info.clone(),
@@ -125,6 +127,7 @@ impl Pipeline {
             webview_hidden,
             new_pipeline_info.load_data,
             new_pipeline_info.parent_info.is_some(),
+            is_in_its_tab,
         ))
     }
 
@@ -140,10 +143,11 @@ impl Pipeline {
         webview_hidden: bool,
         load_data: LoadData,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) -> Self {
         // For a page that the process made in its own iframe, the pipeline was not sent by
         // `spawn`: it is the process's from the moment the constellation knows it.
-        event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame);
+        event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame, is_in_its_tab);
         let pipeline = Self {
             id,
             browsing_context_id,
