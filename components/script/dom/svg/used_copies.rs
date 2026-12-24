@@ -17,9 +17,9 @@
 //! [`PictureStyles`] is what a picture is written from: which copies it has, their styles, and which
 //! `<use>` shows which of them.
 //!
-//! A CSS animation of the original, or one of a script, shows in the copies too. The state of the
-//! original, such as `:hover`, does not, and neither do its transitions: these belong to the
-//! styles of the place where it is written.
+//! A CSS animation of the original, or one of a script, shows in the copies too. So does a
+//! transition that leads to the value which the copy has as well. The state of the original, such
+//! as `:hover`, does not.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -28,10 +28,14 @@ use html5ever::{QualName, local_name, ns};
 use js::context::JSContext;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_url::ServoUrl;
-use style::animation::{AnimationSetKey, DocumentAnimationSet, ElementAnimationSet};
+use style::animation::{
+    AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet, Transition,
+};
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
+use style::properties::animated_properties::AnimationValue;
 use style::servo_arc::Arc as ServoArc;
+use style::values::distance::ComputeSquaredDistance;
 
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMode, SlotAssignmentMode,
@@ -78,6 +82,8 @@ pub(crate) struct PictureCopy {
     pub(crate) style: Rc<PictureStyle>,
     /// What the `<use>` elements in the copy show.
     pub(crate) uses: Vec<ShownCopy>,
+    /// Whether a `<use>` in a `<clipPath>` shows it. That has to refer to the shape itself.
+    pub(crate) is_for_clip_path: bool,
 }
 
 /// The page's styles for a picture.
@@ -134,6 +140,7 @@ struct Use {
     /// What it refers to. `None` also if the `<use>` is not shown where it is.
     reference: Option<UseReference>,
     original: UseOriginal,
+    is_in_clip_path: bool,
 }
 
 /// Where a `<use>` is written.
@@ -155,9 +162,16 @@ fn uses_in_page(nodes: &[DomRoot<Node>]) -> Vec<Use> {
                 index,
                 reference: reference.filter(|_| !is_in_inner_symbol(node, &nodes[0])),
                 original: UseOriginal::Page(node.clone()),
+                is_in_clip_path: is_in_clip_path(node),
             })
         })
         .collect()
+}
+
+/// Whether this is a child of a `<clipPath>`.
+fn is_in_clip_path(node: &Node) -> bool {
+    node.GetParentElement()
+        .is_some_and(|parent| &**parent.local_name() == "clipPath")
 }
 
 /// Whether there is a `<symbol>` around `node` that is inside of `root`.
@@ -225,6 +239,8 @@ pub(crate) struct UsedCopy {
     source_size: usize,
     /// The animations of the originals, under the nodes of the copy.
     animations: DocumentAnimationSet,
+    /// The running transitions of the originals, each with the place of its node.
+    transitions: Vec<(usize, Vec<Transition>)>,
     styles: RefCell<Vec<Rc<CopyStyles>>>,
 }
 
@@ -260,10 +276,18 @@ impl UsedCopy {
         }
         let animations = DocumentAnimationSet::default();
         let page_animations = document.animation_manager().sets();
-        for (original, node) in originals.iter().zip(&nodes) {
-            copy_animations(cx, original, node, &page_animations, &animations);
+        let mut transitions = Vec::new();
+        for (index, (original, node)) in originals.iter().zip(&nodes).enumerate() {
+            let of_node = copy_animations(cx, original, node, &page_animations, &animations);
+            if !of_node.is_empty() {
+                transitions.push((index, of_node));
+            }
         }
-        Self::new(nodes, None, uses_in_page(&originals), animations)
+        Self {
+            animations,
+            transitions,
+            ..Self::new(nodes, None, uses_in_page(&originals))
+        }
     }
 
     fn of_file(
@@ -290,26 +314,23 @@ impl UsedCopy {
                         .filter(|_| !is_in_inner_symbol(&copy.node, &root))
                         .map(UseReference::InFile),
                     original: UseOriginal::File(file.clone(), element),
+                    is_in_clip_path: is_in_clip_path(&copy.node),
                 });
             }
             nodes.push(copy.node);
         }
-        Some(Self::new(nodes, Some(file), uses, Default::default()))
+        Some(Self::new(nodes, Some(file), uses))
     }
 
-    fn new(
-        nodes: Vec<DomRoot<Node>>,
-        file: Option<Rc<SvgFile>>,
-        uses: Vec<Use>,
-        animations: DocumentAnimationSet,
-    ) -> Self {
+    fn new(nodes: Vec<DomRoot<Node>>, file: Option<Rc<SvgFile>>, uses: Vec<Use>) -> Self {
         let source_size = nodes.iter().map(|node| source_size(node)).sum();
         Self {
             nodes,
             file,
             uses,
             source_size,
-            animations,
+            animations: Default::default(),
+            transitions: Vec::new(),
             styles: Default::default(),
         }
     }
@@ -327,12 +348,18 @@ impl UsedCopy {
         if let Some(index) = same {
             return (index, known[index].clone());
         }
-        let styles = document.window().layout().query_styles_of_detached_tree(
-            self.root().to_trusted_node_address(),
-            use_style.clone(),
-            self.animations.clone(),
-            document.current_animation_timeline_value(),
-        );
+        let query_styles = |animations: DocumentAnimationSet| {
+            document.window().layout().query_styles_of_detached_tree(
+                self.root().to_trusted_node_address(),
+                use_style.clone(),
+                animations,
+                document.current_animation_timeline_value(),
+            )
+        };
+        let mut styles = query_styles(self.animations.clone());
+        if let Some(animations) = self.animations_with_transitions(&styles) {
+            styles = query_styles(animations);
+        }
         let copy_styles = Rc::new(CopyStyles {
             use_style: use_style.clone(),
             picture_style: Rc::new(PictureStyle::of_used_copy(&self.nodes, &styles, use_style)),
@@ -345,20 +372,84 @@ impl UsedCopy {
         known.push(copy_styles.clone());
         (known.len() - 1, copy_styles)
     }
+
+    /// The animations together with those transitions of the originals that are right for a copy
+    /// with these `styles`, which are without transitions. `None` if there is no such transition.
+    ///
+    /// A copy has no transitions of its own, because it is made anew for each picture. If it comes
+    /// to the same value as the original, as with a change of the theme, it takes that way too.
+    fn animations_with_transitions(
+        &self,
+        styles: &[Option<ServoArc<ComputedValues>>],
+    ) -> Option<DocumentAnimationSet> {
+        let mut sets = FxHashMap::default();
+        for (index, transitions) in &self.transitions {
+            let Some(style) = &styles[*index] else {
+                continue;
+            };
+            let transitions: Vec<_> = transitions
+                .iter()
+                .filter(|transition| ends_at_value_of(transition, style))
+                .cloned()
+                .collect();
+            if !transitions.is_empty() {
+                let key = AnimationSetKey::new_for_non_pseudo(self.nodes[*index].to_opaque());
+                sets.insert(key, transitions);
+            }
+        }
+        if sets.is_empty() {
+            return None;
+        }
+
+        let animations = DocumentAnimationSet::default();
+        for (key, set) in self.animations.sets.read().iter() {
+            animations.sets.write().insert(
+                key.clone(),
+                ElementAnimationSet {
+                    animations: set.animations.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        for (key, transitions) in sets {
+            animations
+                .sets
+                .write()
+                .entry(key)
+                .or_default()
+                .transitions = transitions;
+        }
+        Some(animations)
+    }
 }
 
-/// Have `copy` show the animations of `original`, but not its transitions.
+/// Whether the property of this transition has the value in `style` that the transition leads to.
+fn ends_at_value_of(transition: &Transition, style: &ComputedValues) -> bool {
+    let end = transition.calculate_value(f64::INFINITY);
+    let property = transition.property_animation.property_id();
+    AnimationValue::from_computed_values(property, style).is_some_and(|value| {
+        // The end is calculated, so it may be a little off.
+        value == end ||
+            value
+                .compute_squared_distance(&end)
+                .is_ok_and(|distance| distance.sqrt() < 0.001)
+    })
+}
+
+/// Have `copy` show the animations of `original`. Its transitions are for
+/// [`UsedCopy::animations_with_transitions`].
 fn copy_animations(
     cx: &JSContext,
     original: &Node,
     copy: &Node,
     page_animations: &DocumentAnimationSet,
     animations: &DocumentAnimationSet,
-) {
+) -> Vec<Transition> {
     if !original.get_flag(NodeFlags::HAS_EVER_ANIMATED) {
-        return;
+        return Vec::new();
     }
     copy.set_flag(NodeFlags::HAS_EVER_ANIMATED, true);
+    let mut transitions = Vec::new();
     if let Some(set) = page_animations
         .sets
         .read()
@@ -371,12 +462,20 @@ fn copy_animations(
                 ..Default::default()
             },
         );
+        let is_running = |transition: &&Transition| {
+            !matches!(
+                transition.state,
+                AnimationState::Canceled | AnimationState::Finished
+            )
+        };
+        transitions.extend(set.transitions.iter().filter(is_running).cloned());
     }
     if let (Some(original), Some(copy)) =
         (original.downcast::<Element>(), copy.downcast::<Element>())
     {
         copy.set_script_animation_values(cx.no_gc(), original.current_script_animation_values());
     }
+    transitions
 }
 
 /// About the number of bytes that a node has in the source of a picture, without its children.
@@ -515,9 +614,23 @@ impl Shown {
 
 impl Picture<'_> {
     /// Add the copy that a `<use>` with this style shows, with all those in it, unless the picture
-    /// has it already. Of `<use>` elements that go round in a circle, the one that closes it shows
-    /// nothing. This goes [`MAX_LEVELS_IN_COPY`] deep at most.
+    /// has it already.
     fn show(
+        &mut self,
+        cx: &mut JSContext,
+        used: &Use,
+        use_style: &ServoArc<ComputedValues>,
+    ) -> Shown {
+        let shown = self.find_or_add_copy(cx, used, use_style);
+        if let Some(index) = shown.copy {
+            self.copies[index].is_for_clip_path |= used.is_in_clip_path;
+        }
+        shown
+    }
+
+    /// Of `<use>` elements that go round in a circle, the one that closes it shows nothing. This
+    /// goes [`MAX_LEVELS_IN_COPY`] deep at most.
+    fn find_or_add_copy(
         &mut self,
         cx: &mut JSContext,
         used: &Use,
@@ -552,10 +665,7 @@ impl Picture<'_> {
         }
 
         let document = self.svg.owner_document();
-        let Some(copy) = self
-            .used_copies
-            .get_or_make(cx, &document, &source, target)
-        else {
+        let Some(copy) = self.used_copies.get_or_make(cx, &document, &source, target) else {
             return Shown::NOTHING;
         };
         let (styles_index, styles) = copy.styles_for(&document, use_style);
@@ -597,6 +707,7 @@ impl Picture<'_> {
             source: key.0.clone(),
             style: styles.picture_style.clone(),
             uses,
+            is_for_clip_path: false,
         });
         if depends_on.is_none() {
             self.finished.insert(key, index);

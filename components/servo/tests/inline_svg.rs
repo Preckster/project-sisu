@@ -97,20 +97,20 @@ fn test_animation_of_a_symbol_shows_where_it_is_used() {
     );
 }
 
-/// The color of the symbol where it is written changes slowly. What the `<use>` shows is another
-/// element with its own styles, so its color changes at once.
+/// The color of the symbol where it is written changes slowly, and to another one than what the
+/// `<use>` shows gets. So that does not take the same way.
 #[test]
-fn test_transition_of_a_symbol_does_not_show_where_it_is_used() {
+fn test_transition_of_a_symbol_to_another_color_does_not_show_where_it_is_used() {
     check_old_picture_stays(
         "html { --color: red } .mark { fill: var(--color); transition: fill 1000s } \
-         .changed { --color: blue }",
+         .changed { --color: blue } \
+         svg[width='0'] { --color: black } .changed svg[width='0'] { --color: white }",
         CHANGE_CLASS,
     );
 }
 
 /// Turns what has the class `mark` blue, after rules that make it red.
-const ADD_BLUE_RULE: &str =
-    "document.styleSheets[0].insertRule('.mark { fill: blue }', document.styleSheets[0].cssRules.length)";
+const ADD_BLUE_RULE: &str = "document.styleSheets[0].insertRule('.mark { fill: blue }', document.styleSheets[0].cssRules.length)";
 
 const CHANGE_CLASS: &str = "document.documentElement.className = 'changed'";
 

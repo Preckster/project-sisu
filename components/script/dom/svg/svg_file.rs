@@ -11,9 +11,11 @@
 //! [`SvgFile`] keeps the SVG elements and their attributes as text, without scripts, event handlers
 //! and anything that is not SVG. So nothing in it can run or load something in the name of the page.
 //!
-//! For a picture (see [`SVGSVGElement`]), [`FileDefinitions`] writes a copy of each element that it
-//! needs, under a name that is made up for that picture. The ids of several files therefore cannot
-//! meet, and those of the page only if it has an id such as `svg-file-0` itself.
+//! For a picture (see [`SVGSVGElement`]), [`SvgFile::make_nodes`] makes DOM nodes of the elements
+//! that a `<use>` shows, in a document that is not shown and runs nothing, so that they get their
+//! styles. Of what these refer to, such as a gradient, [`FileDefinitions`] writes a copy under a
+//! name that is made up for that picture. The ids of several files therefore cannot meet, and those
+//! of the page only if it has an id such as `svg-file-0` itself.
 //!
 //! An `<a>`, an `<image>`, an animation or a `style` with an address of another place stays in the
 //! text. It loads nothing, but that is not looked after here: the text is only ever drawn as a
@@ -43,7 +45,6 @@ use style::properties::{PropertyDeclarationBlock, parse_style_attribute};
 use style::stylesheets::{CssRuleType, UrlExtraData};
 
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
-use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;

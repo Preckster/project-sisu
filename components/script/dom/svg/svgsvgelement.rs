@@ -112,14 +112,22 @@ fn link_uses(cx: &mut JSContext, nodes: &[DomRoot<Node>], uses: &[ShownCopy]) {
 }
 
 /// Put `node`, a copy that a `<use>` shows, into a group, so that the `<use>` can refer to it by
-/// `name`. The rules of a `<style>` in the picture may ask for the id that the original has.
-fn name_copy(cx: &mut JSContext, document: &Document, node: &Node, name: String) -> DomRoot<Node> {
+/// `name`. The rules of a `<style>` in the picture may ask for the id that the original has. If the
+/// `<use>` has to find the node itself, the group gets that id.
+fn name_copy(
+    cx: &mut JSContext,
+    document: &Document,
+    node: &Node,
+    name: String,
+    is_for_clip_path: bool,
+) -> DomRoot<Node> {
     let group = SVGGElement::new(cx, local_name!("g"), None, document, None);
     let mut named = group.upcast::<Element>();
-    // The parser has to find these two themselves: the size of the `<use>` counts for them.
-    if (node.is::<SVGSymbolElement>() || node.is::<SVGSVGElement>()) &&
-        let Some(element) = node.downcast::<Element>()
-    {
+    // The size of the `<use>` counts for a symbol and an SVG, and a `<use>` in a `<clipPath>` cannot
+    // show a group.
+    let is_found_itself =
+        is_for_clip_path || node.is::<SVGSymbolElement>() || node.is::<SVGSVGElement>();
+    if is_found_itself && let Some(element) = node.downcast::<Element>() {
         if let Some(id) = element.get_id() {
             named.set_atomic_attribute(cx, &local_name!("id"), DOMString::from(&*id));
         }
@@ -324,22 +332,20 @@ impl SVGSVGElement {
         let inert_document = self
             .owner_document()
             .appropriate_template_contents_owner_document(cx);
-        let copy_into_picture = |cx: &mut JSContext,
-                                 node: &Node,
-                                 style: &PictureStyle,
-                                 uses: &[ShownCopy]| {
-            let copy = Node::clone(
-                cx,
-                node,
-                Some(&inert_document),
-                CloneChildrenFlag::CloneChildren,
-                None,
-            );
-            let nodes: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
-            style.apply(cx, &nodes);
-            link_uses(cx, &nodes, uses);
-            nodes
-        };
+        let copy_into_picture =
+            |cx: &mut JSContext, node: &Node, style: &PictureStyle, uses: &[ShownCopy]| {
+                let copy = Node::clone(
+                    cx,
+                    node,
+                    Some(&inert_document),
+                    CloneChildrenFlag::CloneChildren,
+                    None,
+                );
+                let nodes: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
+                style.apply(cx, &nodes);
+                link_uses(cx, &nodes, uses);
+                nodes
+            };
 
         let nodes = copy_into_picture(cx, self.upcast(), &styles.own, &styles.uses);
         let cloned_node = &nodes[0];
@@ -366,7 +372,8 @@ impl SVGSVGElement {
                         element.remove_attribute(cx, &ns!(), &local_name!("id"));
                     }
                 }
-                let group = name_copy(cx, &inert_document, &nodes[0], CopyIds::name(index));
+                let name = CopyIds::name(index);
+                let group = name_copy(cx, &inert_document, &nodes[0], name, copy.is_for_clip_path);
                 let _ = definitions.upcast::<Node>().AppendChild(cx, &group);
             }
             // Where an id is there twice, the parser takes the last element for `url(#id)`. That
