@@ -3693,10 +3693,6 @@ impl ScriptThread {
                 document.window().layout_mut().exit_now();
             }
 
-            // Unloading does this too, but not every pipeline that exits is unloaded first,
-            // and a media element fetches outside the document's fetch group.
-            document.clean_up_media_elements(cx.no_gc());
-
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
