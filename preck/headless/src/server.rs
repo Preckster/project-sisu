@@ -58,10 +58,12 @@ const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/w
 pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
 /// The same video, which the HTTP cache may keep.
 pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
-/// The page of the check that a clip plays (issue #460), and the clip: green, one of the web
-/// platform tests' files.
+/// The page of the check that a clip plays (issue #460), and the clip: two seconds of green. It is
+/// the web platform tests' `media/2x2-green.webm` 21 times in a row
+/// (`ffmpeg -stream_loop 20 -i 2x2-green.webm -c copy`), because the player does not always report
+/// the end of a clip as short as that one (0.1 s).
 const VIDEO_PLAYS_PAGE: &str = include_str!("../tests/broker/video-plays.html");
-const VIDEO_PLAYS_CLIP: &[u8] = include_bytes!("../../../tests/wpt/tests/media/2x2-green.webm");
+const VIDEO_PLAYS_CLIP: &[u8] = include_bytes!("../tests/broker/video-plays.webm");
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -88,6 +90,34 @@ const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the checks of the requests and the tasks of documents that go (issue #795).
+const GONE_PAGES: [(&str, &str); 7] = [
+    (
+        "/unending.html",
+        include_str!("../tests/broker/unending.html"),
+    ),
+    (
+        "/unending-tab.html",
+        include_str!("../tests/broker/unending-tab.html"),
+    ),
+    (
+        "/unending-video.html",
+        include_str!("../tests/broker/unending-video.html"),
+    ),
+    (
+        "/unending-keepalive.html",
+        include_str!("../tests/broker/unending-keepalive.html"),
+    ),
+    ("/flood.html", include_str!("../tests/broker/flood.html")),
+    (
+        "/flood-helper.html",
+        include_str!("../tests/broker/flood-helper.html"),
+    ),
+    (
+        "/flood-away.html",
+        include_str!("../tests/broker/flood-away.html"),
+    ),
+];
 /// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
 const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
 const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
@@ -644,6 +674,19 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             BACK_FRAME.as_bytes(),
+        ),
+        _ if path.starts_with("/unending/") => {
+            crate::unending::answer(&mut stream, target, CROSS_SITE_PIXEL)
+        },
+        _ if GONE_PAGES.iter().any(|(page, _)| *page == path) => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GONE_PAGES
+                .iter()
+                .find(|(page, _)| *page == path)
+                .map_or(&[], |(_, text)| text.as_bytes()),
         ),
         "/left-away.html" => respond(
             &mut stream,

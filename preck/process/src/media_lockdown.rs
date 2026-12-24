@@ -20,7 +20,8 @@
 //! * **Sockets:** none can be made or connected. The sound server is no exception: a client of
 //!   it can do far more than play, so decoded sound leaves this process over its channel.
 //! * No new machine code, and no file mapped as code once the lockdown is on: whoever needs a
-//!   library loads it before. A limit on the address space and on the number of threads, no
+//!   library loads it before. A limit on the address space and, where the kernel counts them by
+//!   themselves, on the number of threads, no
 //!   capability in the new namespace, and no descriptor from before but the standard ones (not
 //!   the input) and the channels to the launcher.
 //!
@@ -140,7 +141,9 @@ impl MediaLockdown {
         self
     }
 
-    /// The limit on the process's threads. The kernel does not apply it to the user `root`.
+    /// The limit on the process's threads. It is set only where the kernel counts them by
+    /// themselves: in a user namespace of its own, from Linux 5.14. The kernel does not apply it
+    /// to the user `root`.
     pub fn max_threads(mut self, threads: u64) -> MediaLockdown {
         self.max_threads = threads;
         self
@@ -257,8 +260,9 @@ impl Lockdown for MediaLockdown {
     fn enter(&self, kind: ChildKind) -> io::Result<()> {
         only_media(kind)?;
         let told = MediaLockdown::from_environment()?;
-        let rule = told.hold_paths_counting_threads()?;
-        told.limit_time_and_size(rule)?;
+        let held = told.hold_listed_paths()?;
+        limit(libc::RLIMIT_AS, told.max_address_space)?;
+        linux::limit_threads(held, told.max_threads)?;
         // Unlike in a content process, a kernel that has no such ban stops the start.
         linux::ban_new_machine_code().map_err(|error| {
             context(
@@ -277,10 +281,7 @@ impl Lockdown for MediaLockdown {
             "preck-lockdown: media process {}: the listed files can be read ({}), nothing can be \
              written; other system calls are refused with EPERM and logged\n",
             std::process::id(),
-            match rule {
-                Rule::MountNamespace => "a mount namespace",
-                Rule::Landlock { .. } => "Landlock",
-            }
+            held.name()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
@@ -314,22 +315,12 @@ impl Held {
     }
 }
 
-/// The rule that came to hold the paths of a media process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Rule {
-    MountNamespace,
-    /// With the number of threads that the user had before the rule.
-    Landlock {
-        threads_of_the_user: u64,
-    },
-}
-
 /// The first half of the lockdown, without the system call filter: for the tests only, to show
 /// that the kernel rule over paths holds by itself.
 #[doc(hidden)]
 pub fn hold_media_paths_only() -> io::Result<()> {
     MediaLockdown::from_environment()?
-        .hold_paths_counting_threads()
+        .hold_listed_paths()
         .map(|_| ())
 }
 
@@ -338,14 +329,11 @@ pub fn hold_media_paths_only() -> io::Result<()> {
 ///
 /// With `own_threads` the list may also hold `/proc/self/task`, the one directory of `/proc` that
 /// is the process's own threads.
-///
-/// `before_landlock` runs when it is Landlock that is to hold the paths, just before it does.
 pub(crate) fn hold_paths(
     kind: ChildKind,
     list: &[PathBuf],
     path_rule: PathRule,
     own_threads: bool,
-    before_landlock: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Held> {
     // A namespace and Landlock hold the thread that asks, and those it starts afterwards.
     let threads = fs::read_dir("/proc/self/task")?.count();
@@ -370,7 +358,6 @@ pub(crate) fn hold_paths(
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
         return Ok(Held::MountNamespace);
     };
-    before_landlock()?;
     restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
         context(
             error,
@@ -382,33 +369,9 @@ pub(crate) fn hold_paths(
 }
 
 impl MediaLockdown {
-    fn hold_paths_counting_threads(&self) -> io::Result<Rule> {
+    fn hold_listed_paths(&self) -> io::Result<Held> {
         let list = self.checked_list()?;
-        let mut threads_of_the_user = 0;
-        let held = hold_paths(ChildKind::Media, &list, self.path_rule, false, || {
-            // Counted now: Landlock takes the list of processes away.
-            threads_of_the_user = self::threads_of_this_user()?;
-            Ok(())
-        })?;
-        Ok(match held {
-            Held::MountNamespace => Rule::MountNamespace,
-            Held::Landlock => Rule::Landlock {
-                threads_of_the_user,
-            },
-        })
-    }
-
-    fn limit_time_and_size(&self, rule: Rule) -> io::Result<()> {
-        limit(libc::RLIMIT_AS, self.max_address_space)?;
-        // In a user namespace of its own the kernel counts this process's threads. Without one it
-        // counts all of the user's, so those that there are now are added.
-        let others = match rule {
-            Rule::MountNamespace => 0,
-            Rule::Landlock {
-                threads_of_the_user,
-            } => threads_of_the_user,
-        };
-        limit(libc::RLIMIT_NPROC, self.max_threads.saturating_add(others))
+        hold_paths(ChildKind::Media, &list, self.path_rule, false)
     }
 }
 
@@ -445,30 +408,6 @@ pub(crate) fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Resu
     // SAFETY: `new` is a valid structure.
     check(unsafe { libc::setrlimit(resource, &new) })?;
     Ok(())
-}
-
-pub(crate) fn threads_of_this_user() -> io::Result<u64> {
-    // SAFETY: `getuid` takes no arguments.
-    let user = unsafe { libc::getuid() }.to_string();
-    let mut threads = 0;
-    for entry in fs::read_dir("/proc")? {
-        // A process that has ended meanwhile is left out.
-        let Ok(status) = fs::read_to_string(entry?.path().join("status")) else {
-            continue;
-        };
-        let field = |name: &str| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix(name))
-                .and_then(|rest| rest.split_whitespace().next())
-        };
-        if field("Uid:") == Some(user.as_str()) {
-            threads += field("Threads:")
-                .and_then(|number| number.parse::<u64>().ok())
-                .unwrap_or(0);
-        }
-    }
-    Ok(threads)
 }
 
 /// Put `/dev/null` in the place of every descriptor that is not one of the two outputs or one of
