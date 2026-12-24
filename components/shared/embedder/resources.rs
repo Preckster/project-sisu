@@ -137,6 +137,8 @@ pub enum Resource {
     /// The page shown where the answer to a form was, when showing it again would send the
     /// form again. Its one button sends the form.
     ResubmitFormHTML,
+    /// The same in a frame, where the form is not sent again: it has no button.
+    ResubmitFormInFrameHTML,
     /// A HTML page to display when a directory listing is requested.
     /// The page contains a js function `setData` that will then be used to build the list of directory.
     /// It can be empty but then nothing will be displayed when a directory listing is requested.
@@ -160,6 +162,7 @@ impl Resource {
             Resource::BrokenImageIcon => "rippy.png",
             Resource::CrashHTML => "crash.html",
             Resource::ResubmitFormHTML => "resubmit-form.html",
+            Resource::ResubmitFormInFrameHTML => "resubmit-form-in-frame.html",
             Resource::DirectoryListingHTML => "directory-listing.html",
             Resource::AboutMemoryHTML => "about-memory.html",
             Resource::DebuggerJS => "debugger.js",

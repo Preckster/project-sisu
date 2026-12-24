@@ -526,7 +526,7 @@ impl HTMLButtonElement {
     /// The last two make a click that is not trusted, so they ask here themselves (issue #926).
     pub(crate) fn resend_the_form_of_a_notice(&self) {
         let document = self.owner_document();
-        if document.is_resubmission_notice() && document.is_fully_active() {
+        if document.resubmission_notice_takes_a_press() && document.is_fully_active() {
             document
                 .window()
                 .send_to_constellation(ScriptToConstellationMessage::ResendForm);

@@ -27,19 +27,22 @@ that the form has to be sent again and has one button. Nothing is fetched for it
 - The first process decides, not the page: it shows the notice when the history would load a `POST`
   again (`activate_history_entry_in_browsing_context`), and when a page that answered a `POST` is
   reloaded, by the person or by a script (`load_url`).
+- Only the first process says that a page is the notice. It takes neither that nor the address
+  of a kept form from a page's process (`components/constellation/resubmission.rs`).
+- The button sends as any load that a page asks for: the embedder is asked about the form's
+  address, and one load is on the way at a time.
+- A press in the first second after the notice appears, or appears again, does nothing: the
+  page before it could otherwise time it under a press that was meant for that page.
+- In a frame there is no button and the form is not sent again: the page around a frame decides
+  what of it is seen. The notice says to open the page in a tab of its own.
 - The page is sandboxed with every flag, so its origin is its own and no script of the site reaches
   it. The button acts only on what the person did: a click, Enter or Space on the focused button,
   or the press of a screen reader. A click or a key that a script makes up sends nothing.
-- On a reload in a frame, and on the button in a frame, the load goes through the page around the
-  frame, as other loads of a frame do: the parent page's process gets it, with the form's bytes.
 - One press sends the form once, to the address that it was first sent to. The answer takes the
   notice's place in the history.
 - A `POST` that was answered with a redirect to a `GET` (301, 302, 303) is a `GET` from then on:
   the page it led to is loaded again without a question, and the form is not sent. A 307 or 308
   keeps the `POST`.
-
-Known: if the load that the button starts is stopped before its answer arrives, or does not start
-in a frame, the button does nothing more until the notice is reloaded.
 
 The history keeps the bytes of each form for as long as it keeps the entry, in memory only.
 

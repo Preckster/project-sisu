@@ -687,8 +687,10 @@ pub(crate) struct Document {
     status_code: Option<u16>,
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
     is_initial_about_blank: Cell<bool>,
-    /// Whether this is our page that says that a form has to be sent again (issue #926).
-    resubmission_notice: Cell<bool>,
+    /// Set if this is our page that says that a form has to be sent again (issue #926): since
+    /// when it has been shown.
+    #[no_trace]
+    resubmission_notice: Cell<Option<CrossProcessInstant>>,
     /// <https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>
     allow_declarative_shadow_roots: Cell<bool>,
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#insecure-requests-policy>
@@ -1235,6 +1237,9 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
+        if activity == DocumentActivity::FullyActive {
+            self.show_resubmission_notice_anew();
+        }
         let pipeline_id = self.window().pipeline_id();
         let client_context_id =
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
@@ -5887,6 +5892,9 @@ impl Document {
         }
         // Step 2 Set document's visibility state to visibilityState.
         self.visibility_state.set(visibility_state);
+        if visibility_state == DocumentVisibilityState::Visible {
+            self.show_resubmission_notice_anew();
+        }
         // Step 3 Queue a new VisibilityStateEntry whose visibility state is visibilityState and whose timestamp is
         // the current high resolution time given document's relevant global object.
         let entry = VisibilityStateEntry::new(
@@ -5940,11 +5948,28 @@ impl Document {
     }
 
     pub(crate) fn set_resubmission_notice(&self) {
-        self.resubmission_notice.set(true);
+        self.resubmission_notice
+            .set(Some(CrossProcessInstant::now()));
     }
 
     pub(crate) fn is_resubmission_notice(&self) -> bool {
-        self.resubmission_notice.get()
+        self.resubmission_notice.get().is_some()
+    }
+
+    /// Whether the notice has been shown long enough for a press to count. A page that brought
+    /// the person here could otherwise time it so that a press meant for that page lands on
+    /// the button.
+    pub(crate) fn resubmission_notice_takes_a_press(&self) -> bool {
+        self.resubmission_notice.get().is_some_and(|shown| {
+            CrossProcessInstant::now() - shown >= TimeDuration::seconds(1)
+        })
+    }
+
+    /// The notice is seen anew: the wait for a press starts again.
+    fn show_resubmission_notice_anew(&self) {
+        if self.is_resubmission_notice() {
+            self.set_resubmission_notice();
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>

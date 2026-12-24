@@ -124,6 +124,9 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) crashes: Cell<usize>,
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
+    /// The addresses that a navigation was asked for.
+    pub(crate) navigations: RefCell<Vec<url::Url>>,
+    pub(crate) deny_navigations: Cell<bool>,
 }
 
 #[allow(dead_code)] // Used by some tests and not others
@@ -144,6 +147,8 @@ impl WebViewDelegateImpl {
         self.crashes.set(0);
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
+        self.navigations.borrow_mut().clear();
+        self.deny_navigations.set(false);
     }
 
     pub fn last_embedder_control_rect(&self) -> DeviceIntRect {
@@ -166,6 +171,15 @@ impl WebViewDelegateImpl {
 }
 
 impl WebViewDelegate for WebViewDelegateImpl {
+    fn request_navigation(&self, _webview: WebView, request: servo::NavigationRequest) {
+        self.navigations.borrow_mut().push(request.url.clone());
+        if self.deny_navigations.get() {
+            request.deny();
+        } else {
+            request.allow();
+        }
+    }
+
     fn notify_url_changed(&self, _webview: servo::WebView, _url: url::Url) {
         self.url_changed.set(true);
     }

@@ -987,11 +987,7 @@ impl HTMLIFrameElement {
         history_handling: NavigationHistoryBehavior,
     ) {
         let target_snapshot_params = snapshot_self(self);
-        // The notice that a form has to be sent again keeps its own flags, which are all of
-        // them: it is not a page of this frame's (issue #926).
-        if !load_data.shows_resubmission_notice() {
-            load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        }
+        load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
         self.navigate_or_reload_child_browsing_context(
             cx,
             load_data,

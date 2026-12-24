@@ -4953,7 +4953,13 @@ impl ScriptThread {
         // the evaluation result into a response.
         let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
         let chunk = match incomplete.load_data.js_eval_result {
-            _ if is_resubmission_notice => resources::read_string(Resource::ResubmitFormHTML),
+            _ if is_resubmission_notice => resources::read_string(
+                if incomplete.parent_info.is_some() {
+                    Resource::ResubmitFormInFrameHTML
+                } else {
+                    Resource::ResubmitFormHTML
+                },
+            ),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };

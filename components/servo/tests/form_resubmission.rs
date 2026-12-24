@@ -249,11 +249,9 @@ impl Tab {
 
     fn press_enter(&self) {
         for state in [KeyState::Down, KeyState::Up] {
-            self.webview
-                .notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
-                    state,
-                    Key::Named(NamedKey::Enter),
-                )));
+            self.webview.notify_input_event(InputEvent::Keyboard(
+                KeyboardEvent::from_state_and_key(state, Key::Named(NamedKey::Enter)),
+            ));
         }
     }
 
@@ -320,6 +318,56 @@ fn test_back_shows_a_notice_and_its_button_sends_the_form() {
     tab.webview.go_back(1);
     tab.wait_for(NOTICE);
     spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+/// Enter on the button, at once: no time for the notice to have been seen.
+fn press_at_once(tab: &Tab) {
+    tab.wait_for(NOTICE);
+    tab.run("document.querySelector('button').focus()");
+    tab.press_enter();
+}
+
+#[test]
+fn test_a_press_right_after_the_notice_appears_sends_nothing() {
+    let tab = Tab::showing("/form?answer", 20);
+    tab.run("document.forms[0].submit()");
+    tab.wait_for("answer");
+    tab.webview.reload();
+    press_at_once(&tab);
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY], "a new notice");
+
+    // The notice is kept, and shown again by going back to it.
+    tab.load("/away");
+    tab.wait_for("away");
+    tab.webview.go_back(1);
+    press_at_once(&tab);
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY], "a notice that is shown again");
+
+    tab.press_enter();
+    tab.wait_for("answer");
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+#[test]
+fn test_the_embedder_is_asked_before_the_button_sends_the_form() {
+    let tab = Tab::send_the_form_and_leave(0);
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    let answer = tab.url.join("/answer").unwrap();
+    tab.delegate.deny_navigations.set(true);
+    tab.delegate.navigations.borrow_mut().clear();
+    tab.press_the_button();
+    spin_a_while(&tab.servo_test);
+    assert_eq!(*tab.delegate.navigations.borrow(), [answer]);
+    assert_eq!(tab.sent(), [BODY], "refused by the embedder");
+
+    tab.delegate.deny_navigations.set(false);
+    tab.press_the_button();
+    tab.wait_for("answer");
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
@@ -454,11 +502,10 @@ fn test_going_back_in_a_frame_does_not_send_the_form_again() {
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
 
+    // In a frame the form is not sent again, wherever the person clicks.
     tab.press_the_button();
-    spin_for(&tab.servo_test, "the answer in the frame again", || {
-        tab.run(in_frame) == Some(JSValue::String("answer".into()))
-    });
-    assert_eq!(tab.sent(), [BODY, BODY]);
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY]);
 }
 
 #[test]
@@ -480,11 +527,10 @@ fn test_reload_of_an_answer_in_a_frame_does_not_send_the_form_again() {
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
 
+    // In a frame the form is not sent again, wherever the person clicks.
     tab.press_the_button();
-    spin_for(&tab.servo_test, "the answer in the frame again", || {
-        tab.run(in_frame) == Some(JSValue::String("answer".into()))
-    });
-    assert_eq!(tab.sent(), [BODY, BODY]);
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY]);
 }
 
 #[test]

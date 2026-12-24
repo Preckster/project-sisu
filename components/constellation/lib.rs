@@ -31,6 +31,7 @@ mod logging;
 mod media_processes;
 mod pipeline;
 mod private_session;
+mod resubmission;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
 #[cfg(feature = "multiprocess")]
