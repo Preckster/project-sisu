@@ -345,6 +345,34 @@ pub fn JS_InitTestPrincipalsCallbacks(cx: &mut JSContext) {
     }
 }
 
+/// For the test build's runtime on SpiderMonkey: the callbacks that preserve a DOM object's wrapper, which
+/// `script`'s `Runtime::new` sets (to callbacks that do nothing, as here) for every runtime of the browser. Since
+/// SpiderMonkey 153.9 (`mozjs` 0.29) setting the prototype of a DOM object, which the generated `Wrap` of a global
+/// does, queues the object for preservation, and the next collection of the runtime (at the latest the one when
+/// it is dropped) calls the preserve callback for it, through a null pointer if it is not set. A safe wrapper,
+/// like `JS_InitTestPrincipalsCallbacks`.
+#[cfg(all(feature = "generator-tests", feature = "spidermonkey"))]
+#[allow(non_snake_case)]
+pub fn JS_InitTestPreserveWrapperCallbacks(cx: &mut JSContext) {
+    unsafe extern "C" fn preserve_wrapper(
+        _: *mut js::jsapi::JSContext,
+        _: js::jsapi::HandleObject,
+    ) -> bool {
+        true
+    }
+    unsafe extern "C" fn has_released_wrapper(_: js::jsapi::HandleObject) -> bool {
+        false
+    }
+    // SAFETY: `cx` is a context, and the callbacks are functions that live as long as the process.
+    unsafe {
+        js::rust::wrappers2::SetPreserveWrapperCallbacks(
+            cx,
+            Some(preserve_wrapper),
+            Some(has_released_wrapper),
+        );
+    }
+}
+
 // The test of `as_jsprop_flags`.
 #[cfg(test)]
 mod tests {

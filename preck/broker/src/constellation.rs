@@ -284,6 +284,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::ActivateDocument |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -501,6 +502,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -728,6 +730,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
