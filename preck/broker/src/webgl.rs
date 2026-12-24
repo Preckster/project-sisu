@@ -23,7 +23,10 @@
 //! * **make contexts for a window that is not its own**, and as many, and as large, as it liked:
 //!   each is a GL context and a drawing buffer of the first process's GPU memory;
 //! * **name any image key**, of any window's painter (`SetImageKey`);
-//! * **use another page's WebXR layer manager and its contexts** (`WebXRCommand`).
+//! * **use another page's WebXR layer manager and its contexts** (`WebXRCommand`), and **stop the
+//!   thread for every page** by asking for a manager that nobody makes: only the WebXR threads of
+//!   the first process send these;
+//! * **stop the thread for every page** with a `ClientWaitSync` that has no end.
 //!
 //! Now the process's sender is a gate of its own, and a context is the process's only if the
 //! WebGL thread made it in answer to the process's own request ([`interpose_context`]). What a
@@ -35,15 +38,17 @@ use std::sync::Arc;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::PainterId;
 use servo_canvas_traits::webgl::{
-    WebGLChan, WebGLCommand, WebGLContextId, WebGLCreateContextResult, WebGLMsg, WebGLMsgSender,
-    WebGLPipeline, WebXRCommand, WebXRLayerManagerId, tex_upload_data_len,
+    MAX_CLIENT_WAIT_TIMEOUT_WEBGL, WebGLChan, WebGLCommand, WebGLContextId,
+    WebGLCreateContextResult, WebGLMsg, WebGLMsgSender, WebGLPipeline, WebXRCommand,
+    tex_upload_data_len,
 };
 use webxr_api::Error as WebXRError;
 
 use crate::Refused;
-use crate::canvas::image_key_held;
+use crate::canvas::{image_key_held, image_key_refused};
 use crate::gate::gate_direct_inner;
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
+use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "webgl";
@@ -69,23 +74,6 @@ fn context_held(
         format!(
             "it named the WebGL context {}, which the first process did not make for it",
             context.0
-        ),
-    ))
-}
-
-fn manager_held(
-    record: &ProcessRecord,
-    message: &'static str,
-    manager: WebXRLayerManagerId,
-) -> Result<(), Refused> {
-    if record.holds_layer_manager(manager.get()) {
-        return Ok(());
-    }
-    Err(Refused::new(
-        message,
-        format!(
-            "it named the WebXR layer manager {}, which the first process did not make for it",
-            manager.get()
         ),
     ))
 }
@@ -160,7 +148,10 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             context_held(record, "WebGLCommand", *context)?;
             check_command(command)
         },
-        WebGLMsg::WebXRCommand(command) => check_webxr(record, command),
+        // The device of a WebXR session is in the first process, and what sends these with it
+        // (`WebXRBridgeGrandManager`, which has the thread's own sender). `CreateLayerManager`
+        // needs a factory that only the first process makes, and would take another session's.
+        WebGLMsg::WebXRCommand(command) => first_process_only(webxr_name(command)),
         WebGLMsg::SwapBuffers(contexts, ..) => {
             for context in contexts {
                 context_held(record, "SwapBuffers", *context)?;
@@ -183,8 +174,9 @@ const PACK_SKIP_ROWS: u32 = 0x0D03;
 const PACK_SKIP_PIXELS: u32 = 0x0D04;
 
 /// **Check 34, what a command does with the first process's memory.** A command for a context
-/// that the process holds is passed on, except the three kinds that make GL in the first process
-/// read memory that the process sizes (F34 covers the rest): `PixelStorei` for any name but the
+/// that the process holds is passed on, except a `ClientWaitSync` that would hold the thread for
+/// longer than the page is told that it may (F39 (h)), and the kinds that make GL in the first
+/// process read memory that the process sizes (F34 covers the rest): `PixelStorei` for any name but the
 /// four pack names, and an upload (`TexImage2D`, `TexImage3D`, `TexSubImage2D`) whose data is
 /// shorter than what it names: GL reads as many bytes as the size, depth, format, type and
 /// alignment call for, however long the data is.
@@ -193,6 +185,18 @@ const PACK_SKIP_PIXELS: u32 = 0x0D04;
 /// process holds is for F34.
 fn check_command(command: &WebGLCommand) -> Result<(), Refused> {
     match command {
+        WebGLCommand::ClientWaitSync(_, _, timeout, _) => {
+            if u128::from(*timeout) <= MAX_CLIENT_WAIT_TIMEOUT_WEBGL.as_nanos() {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "ClientWaitSync",
+                format!(
+                    "it asked for a wait of {timeout} ns, and the longest is \
+                     {MAX_CLIENT_WAIT_TIMEOUT_WEBGL:?}"
+                ),
+            ))
+        },
         WebGLCommand::PixelStorei(name, _) => {
             if matches!(
                 *name,
@@ -308,41 +312,15 @@ fn upload_held(
     Ok(())
 }
 
-/// **Check 34, WebXR.** A layer manager and the contexts that its layers draw into must be the
-/// process's.
-fn check_webxr(record: &ProcessRecord, command: &WebXRCommand) -> Result<(), Refused> {
+/// The name of a WebXR command, for the log.
+fn webxr_name(command: &WebXRCommand) -> &'static str {
     match command {
-        WebXRCommand::CreateLayerManager(_) => record.may_have_layer_manager().map_err(|reason| {
-            Refused::new(
-                "CreateLayerManager",
-                format!("it asked for a layer manager, and {reason}"),
-            )
-        }),
-        WebXRCommand::DestroyLayerManager(manager) => {
-            manager_held(record, "DestroyLayerManager", *manager)
-        },
-        WebXRCommand::CreateLayer(manager, context, ..) => {
-            manager_held(record, "CreateLayer", *manager)?;
-            context_held(record, "CreateLayer", WebGLContextId::from(*context))
-        },
-        WebXRCommand::DestroyLayer(manager, context, _) => {
-            manager_held(record, "DestroyLayer", *manager)?;
-            context_held(record, "DestroyLayer", WebGLContextId::from(*context))
-        },
-        WebXRCommand::BeginFrame(manager, layers, _) => {
-            manager_held(record, "BeginFrame", *manager)?;
-            for (context, _) in layers {
-                context_held(record, "BeginFrame", WebGLContextId::from(*context))?;
-            }
-            Ok(())
-        },
-        WebXRCommand::EndFrame(manager, layers, _) => {
-            manager_held(record, "EndFrame", *manager)?;
-            for (context, _) in layers {
-                context_held(record, "EndFrame", WebGLContextId::from(*context))?;
-            }
-            Ok(())
-        },
+        WebXRCommand::CreateLayerManager(..) => "CreateLayerManager",
+        WebXRCommand::DestroyLayerManager(..) => "DestroyLayerManager",
+        WebXRCommand::CreateLayer(..) => "CreateLayer",
+        WebXRCommand::DestroyLayer(..) => "DestroyLayer",
+        WebXRCommand::BeginFrame(..) => "BeginFrame",
+        WebXRCommand::EndFrame(..) => "EndFrame",
     }
 }
 
@@ -412,31 +390,8 @@ fn interpose_context(
     })
 }
 
-/// The same for a layer manager of WebXR.
-fn interpose_layer_manager(
-    record: &Arc<ProcessRecord>,
-    reply: GenericSender<Result<WebXRLayerManagerId, WebXRError>>,
-) -> Result<GenericSender<Result<WebXRLayerManagerId, WebXRError>>, Refused> {
-    interpose(
-        record,
-        "CreateLayerManager",
-        reply,
-        move |record, answer| {
-            match answer {
-                Ok(manager) if !record.grant_layer_manager(manager.get()) => {
-                    // The process is gone, or has more than it may by now. The manager is let go of
-                    // when the WebGL thread ends (F34): it is not named here, and the first process
-                    // does not hold the thread's sender in this closure.
-                    Some(Err(WebXRError::CommunicationError))
-                },
-                answer => Some(answer),
-            }
-        },
-    )
-}
-
 /// **Check 34, the rule of the gate**: the message goes on if [`check`] allows it; what is
-/// answered by the WebGL thread (a context, a layer manager) is made the process's own. A refusal
+/// answered by the WebGL thread (a context) is made the process's own. A refusal
 /// is kept on the record and a message that waits for an answer gets one.
 pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> {
     // A swap of buffers names the contexts of a page; the contexts that it holds are swapped and
@@ -457,10 +412,6 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
         message => message,
     };
     match check(record, &message) {
-        // Late: the image keys went with the process (check 33).
-        Ok(()) if record.is_closed() && matches!(message, WebGLMsg::SetImageKey(..)) => {
-            return None;
-        },
         Ok(()) => {},
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason);
@@ -481,6 +432,19 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
                 },
             }
         },
+        WebGLMsg::SetImageKey(context, key) => {
+            match record.give_key_to_context(context.0, key) {
+                ForCanvas::Free => WebGLMsg::SetImageKey(context, key),
+                // The process has ended, or its window is gone (check 33).
+                ForCanvas::Late => return None,
+                // Another of the process's gates has used it up since the check.
+                ForCanvas::No => {
+                    let refused = image_key_refused("SetImageKey", key);
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    return None;
+                },
+            }
+        },
         WebGLMsg::ResizeContext(context, size, reply, size_returner) => {
             let pixels = u64::from(size.width) * u64::from(size.height);
             let _ = record.resize_context(context.0, pixels);
@@ -489,21 +453,6 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
         WebGLMsg::RemoveContext(context) => {
             record.release_context(context.0);
             WebGLMsg::RemoveContext(context)
-        },
-        WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(reply)) => {
-            let spare = reply.clone();
-            match interpose_layer_manager(record, reply) {
-                Ok(reply) => WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(reply)),
-                Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
-                    let _ = spare.send(Err(WebXRError::CommunicationError));
-                    return None;
-                },
-            }
-        },
-        WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(manager)) => {
-            record.release_layer_manager(manager.get());
-            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(manager))
         },
         message => message,
     };
@@ -522,13 +471,6 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         |record, target| {
             for id in record.take_contexts() {
                 let _ = target.send(WebGLMsg::RemoveContext(WebGLContextId(id)));
-            }
-            for manager in record.take_layer_managers() {
-                if let Some(manager) = WebXRLayerManagerId::maybe_new(manager) {
-                    let _ = target.send(WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(
-                        manager,
-                    )));
-                }
             }
         },
         || {},

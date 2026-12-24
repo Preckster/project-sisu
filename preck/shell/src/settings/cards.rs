@@ -71,6 +71,28 @@ pub fn name_and_rest(line: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The places in a row of what stands on one line: the mark "Changed by you", with "Put back"
+/// right after it, and the setting's sentence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PutBackLine {
+    pub sentence: Option<usize>,
+    pub mark: usize,
+}
+
+/// Where the mark of a changed setting stands in its row, and the sentence that it stands
+/// beside: the last line of text under the name before the mark. A command of the keys has a
+/// mark too, but no button of this kind.
+pub fn put_back_line(row: &[Item]) -> Option<PutBackLine> {
+    let button = row
+        .iter()
+        .position(|item| matches!(item.stop, Some(Stop::PutBack(_))))?;
+    let mark = button.checked_sub(1)?;
+    let sentence = row[..mark]
+        .iter()
+        .rposition(|item| item.kind == Kind::Text && item.depth > 1);
+    Some(PutBackLine { sentence, mark })
+}
+
 /// Whether what a row holds stands under one another: a list and its entries, or a field.
 pub fn stacked(row: &[Item]) -> bool {
     row.iter()
@@ -362,6 +384,38 @@ mod tests {
             ("Your place", Some("No place chosen"))
         );
         assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
+    }
+
+    #[test]
+    fn the_mark_stands_beside_the_last_sentence_under_the_name() {
+        let mut button = main(2, Kind::Button);
+        button.stop = Some(Stop::PutBack("x"));
+        let switch = main(1, Kind::Switch { on: true });
+        let text = main(2, Kind::Text);
+        let row = [
+            switch.clone(),
+            text.clone(),
+            main(2, Kind::Status),
+            text.clone(),
+            button.clone(),
+        ];
+        assert_eq!(
+            put_back_line(&row),
+            Some(PutBackLine {
+                sentence: Some(1),
+                mark: 3
+            })
+        );
+        // The name of a row that begins with a line of text is no sentence.
+        let named = [main(1, Kind::Text), text.clone(), button];
+        assert_eq!(
+            put_back_line(&named),
+            Some(PutBackLine {
+                sentence: None,
+                mark: 1
+            })
+        );
+        assert_eq!(put_back_line(&[switch, text]), None);
     }
 
     #[test]

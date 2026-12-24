@@ -15,17 +15,18 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
+use paint_api::{ImageUpdate, PaintMessage};
 use pixels::PixelFormat;
 use preck_broker::webgl::check;
 use preck_broker::{
-    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
-    MOST_WEBGL_PIXELS, ProcessRecord, admit_webgl,
+    MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS, ProcessRecord,
+    admit_webgl,
 };
 use servo_base::generic_channel::{GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -58,7 +59,6 @@ type Seen = Vec<(u64, &'static str)>;
 struct Gl {
     sender: GenericSender<WebGLMsg>,
     live: Arc<Mutex<HashSet<u64>>>,
-    managers: Arc<Mutex<HashSet<u32>>>,
     bogus: Arc<AtomicUsize>,
     seen: Arc<Mutex<Seen>>,
 }
@@ -69,20 +69,17 @@ impl Gl {
         let gl = Gl {
             sender,
             live: Arc::default(),
-            managers: Arc::default(),
             bogus: Arc::default(),
             seen: Arc::default(),
         };
         {
             let thread_sender = gl.sender.clone();
-            let (live, managers, bogus, seen) = (
+            let (live, bogus, seen) = (
                 Arc::clone(&gl.live),
-                Arc::clone(&gl.managers),
                 Arc::clone(&gl.bogus),
                 Arc::clone(&gl.seen),
             );
             let next = AtomicU64::new(1);
-            let next_manager = AtomicU32::new(1);
             thread::spawn(move || {
                 while let Ok(message) = port.recv() {
                     let note = |id: u64, name: &'static str| {
@@ -158,75 +155,7 @@ impl Gl {
                             let _ = reply.send(());
                         },
                         WebGLMsg::Exit => note(0, "Exit"),
-                        WebGLMsg::WebXRCommand(command) => {
-                            let manager_known = |manager: &WebXRLayerManagerId| -> bool {
-                                let known = managers
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .contains(&manager.get());
-                                if !known {
-                                    bogus.fetch_add(1, Ordering::SeqCst);
-                                }
-                                known
-                            };
-                            match command {
-                                WebXRCommand::CreateLayerManager(reply) => {
-                                    let id = next_manager.fetch_add(1, Ordering::SeqCst);
-                                    managers
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner)
-                                        .insert(id);
-                                    note(u64::from(id), "CreateLayerManager");
-                                    let _ = reply.send(Ok(WebXRLayerManagerId::new(
-                                        NonZeroU32::new(id).expect("not zero"),
-                                    )));
-                                },
-                                WebXRCommand::DestroyLayerManager(manager) => {
-                                    if manager_known(&manager) {
-                                        managers
-                                            .lock()
-                                            .unwrap_or_else(PoisonError::into_inner)
-                                            .remove(&manager.get());
-                                        note(u64::from(manager.get()), "DestroyLayerManager");
-                                    }
-                                },
-                                WebXRCommand::CreateLayer(manager, context, _, reply) => {
-                                    if manager_known(&manager) &&
-                                        known(&WebGLContextId::from(context))
-                                    {
-                                        note(u64::from(manager.get()), "CreateLayer");
-                                    }
-                                    let _ = reply.send(Ok(LayerId::default()));
-                                },
-                                WebXRCommand::DestroyLayer(manager, context, _) => {
-                                    if manager_known(&manager) &&
-                                        known(&WebGLContextId::from(context))
-                                    {
-                                        note(u64::from(manager.get()), "DestroyLayer");
-                                    }
-                                },
-                                WebXRCommand::BeginFrame(manager, layers, reply) => {
-                                    if manager_known(&manager) &&
-                                        layers.iter().all(|(context, _)| {
-                                            known(&WebGLContextId::from(*context))
-                                        })
-                                    {
-                                        note(u64::from(manager.get()), "BeginFrame");
-                                    }
-                                    let _ = reply.send(Ok(Vec::new()));
-                                },
-                                WebXRCommand::EndFrame(manager, layers, reply) => {
-                                    if manager_known(&manager) &&
-                                        layers.iter().all(|(context, _)| {
-                                            known(&WebGLContextId::from(*context))
-                                        })
-                                    {
-                                        note(u64::from(manager.get()), "EndFrame");
-                                    }
-                                    let _ = reply.send(Ok(()));
-                                },
-                            }
-                        },
+                        WebGLMsg::WebXRCommand(_) => note(0, "WebXRCommand"),
                     }
                 }
             });
@@ -549,6 +478,41 @@ fn check_34_an_image_key_is_one_that_the_first_process_gave_the_process() {
     );
     assert_eq!(gl.count(their_id.0, "SetImageKey"), 1);
     assert_eq!(gl.bogus(), 0);
+}
+
+/// Issue #953: the thread adds, changes and deletes the image of a context's key, so nothing else
+/// may use that key.
+#[test]
+fn check_34_an_image_key_is_for_one_context_and_for_nothing_else() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    mine.record.hold_image_keys([first, second]);
+
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, first)]);
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+    for context in [id, marker] {
+        mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(context, first)]);
+    }
+    let delete = PaintMessage::UpdateImages(
+        PainterId::from(first.0),
+        vec![ImageUpdate::DeleteImage(first)].into(),
+    );
+    assert!(preck_broker::paint::rule(&mine.record, delete).is_none());
+    assert_eq!(mine.record.refused(), 3);
+    assert_eq!(gl.count(id.0, "SetImageKey"), 1);
+    assert_eq!(gl.count(marker.0, "SetImageKey"), 0);
+
+    // The thread deletes the image when the context gets another key, and when it is removed.
+    assert!(mine.record.holds_image_key(first));
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, second)]);
+    assert!(!mine.record.holds_image_key(first));
+    assert!(mine.record.holds_image_key(second));
+    mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
+    assert!(!mine.record.holds_image_key(second));
+    assert_eq!(mine.record.refused(), 3, "{:?}", mine.record.refusals());
 }
 
 /// Issue #780: the WebGL thread's `SetImageKey`, read after the process was collected.
@@ -962,23 +926,12 @@ fn check_34_what_the_process_held_is_removed_when_the_process_ends() {
     let first = mine.context().sender.context_id();
     let second = mine.context().sender.context_id();
     let their_context = theirs.context().sender.context_id();
-    // A WebXR layer manager as well.
-    let (reply, answers) = channel().expect("a channel");
-    mine.gate
-        .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
-            reply,
-        )))
-        .expect("the gate");
-    let manager = answers.recv().expect("an answer").expect("a manager");
-    assert!(gl.managers.lock().unwrap().contains(&manager.get()));
 
     mine.record.close();
     let Process { gate, .. } = mine;
     drop(gate);
     wait_until("the contexts of the process to be removed", || {
-        !gl.live(first.0) &&
-            !gl.live(second.0) &&
-            !gl.managers.lock().unwrap().contains(&manager.get())
+        !gl.live(first.0) && !gl.live(second.0)
     });
     assert!(
         gl.live(their_context.0),
@@ -987,28 +940,17 @@ fn check_34_what_the_process_held_is_removed_when_the_process_ends() {
     assert_eq!(gl.bogus(), 0, "something was removed twice");
 }
 
+/// The WebXR threads of the first process make and use layer managers with the WebGL thread's own
+/// sender, so a content process has none and sends none of these commands (#858). It gets an answer
+/// where one is waited for.
 #[test]
-fn check_34_a_layer_manager_and_the_contexts_of_its_layers_are_the_processs_own() {
+fn check_34_the_webxr_commands_are_the_first_processs_own() {
     let gl = Gl::new();
     let mine = process(&gl, 3);
-    let theirs = process(&gl, 4);
-    let own_context = mine.context().sender.context_id();
-    let marker = mine.context().sender.context_id();
-    let their_context = theirs.context().sender.context_id();
-    let manager = |process: &Process| -> WebXRLayerManagerId {
-        let (reply, answers) = channel().expect("a channel");
-        process
-            .gate
-            .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
-                reply,
-            )))
-            .expect("the gate");
-        answers.recv().expect("an answer").expect("a manager")
-    };
-    let own_manager = manager(&mine);
-    let their_manager = manager(&theirs);
-    assert_ne!(own_manager, their_manager);
-    let layer = || LayerInit::WebGLLayer {
+    let context = mine.context().sender.context_id();
+    let manager = WebXRLayerManagerId::new(NonZeroU32::MIN);
+    let layers = || vec![(ContextId(context.0), LayerId::default())];
+    let init = LayerInit::WebGLLayer {
         antialias: false,
         depth: false,
         stencil: false,
@@ -1016,104 +958,29 @@ fn check_34_a_layer_manager_and_the_contexts_of_its_layers_are_the_processs_own(
         ignore_depth_values: false,
         framebuffer_scale_factor: 1.0,
     };
-    let create = |manager, context: WebGLContextId| {
-        let (reply, answers) = channel().expect("a channel");
-        (
-            WebGLMsg::WebXRCommand(WebXRCommand::CreateLayer(
-                manager,
-                ContextId(context.0),
-                layer(),
-                reply,
-            )),
-            answers,
-        )
-    };
-
-    // Its own manager and its own context.
-    let (message, answers) = create(own_manager, own_context);
-    mine.send_all(&gl, marker, vec![message]);
-    assert!(answers.recv().expect("an answer").is_ok());
-    assert_eq!(gl.count(u64::from(own_manager.get()), "CreateLayer"), 1);
-    // Another process's manager, a manager that was never made, another process's context.
-    for (named_manager, named_context) in [
-        (their_manager, own_context),
-        (
-            WebXRLayerManagerId::new(NonZeroU32::new(9_999).expect("not zero")),
-            own_context,
-        ),
-        (own_manager, their_context),
-    ] {
-        let (message, answers) = create(named_manager, named_context);
-        mine.send_all(&gl, marker, vec![message]);
-        assert!(
-            matches!(
-                answers.recv().expect("an answer"),
-                Err(WebXRError::CommunicationError)
-            ),
-            "a refused layer is answered with an error"
-        );
-    }
-    assert_eq!(gl.count(u64::from(own_manager.get()), "CreateLayer"), 1);
-    assert_eq!(gl.count(u64::from(their_manager.get()), "CreateLayer"), 0);
-
-    // A frame of layers of its own contexts, and of one that is not its own.
+    let (make, made) = channel().expect("a channel");
+    let (create, created) = channel().expect("a channel");
     let (begin, begun) = channel().expect("a channel");
-    mine.send_all(
-        &gl,
-        marker,
-        vec![WebGLMsg::WebXRCommand(WebXRCommand::BeginFrame(
-            own_manager,
-            vec![(ContextId(own_context.0), LayerId::default())],
-            begin,
-        ))],
-    );
-    assert!(begun.recv().expect("an answer").is_ok());
-    assert_eq!(gl.count(u64::from(own_manager.get()), "BeginFrame"), 1);
     let (end, ended) = channel().expect("a channel");
+    let commands = [
+        WebXRCommand::CreateLayerManager(make),
+        WebXRCommand::CreateLayer(manager, ContextId(context.0), init, create),
+        WebXRCommand::BeginFrame(manager, layers(), begin),
+        WebXRCommand::EndFrame(manager, layers(), end),
+        WebXRCommand::DestroyLayer(manager, ContextId(context.0), LayerId::default()),
+        WebXRCommand::DestroyLayerManager(manager),
+    ];
+    let sent = commands.len();
     mine.send_all(
         &gl,
-        marker,
-        vec![WebGLMsg::WebXRCommand(WebXRCommand::EndFrame(
-            own_manager,
-            vec![(ContextId(their_context.0), LayerId::default())],
-            end,
-        ))],
+        context,
+        commands.into_iter().map(WebGLMsg::WebXRCommand).collect(),
     );
-    assert!(ended.recv().expect("an answer").is_err());
-    assert_eq!(gl.count(u64::from(own_manager.get()), "EndFrame"), 0);
-
-    // Destroying another's, then its own, and not its own again.
-    mine.send_all(
-        &gl,
-        marker,
-        vec![
-            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(their_manager)),
-            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(own_manager)),
-            WebGLMsg::WebXRCommand(WebXRCommand::DestroyLayerManager(own_manager)),
-        ],
-    );
-    assert!(gl.managers.lock().unwrap().contains(&their_manager.get()));
-    assert!(!gl.managers.lock().unwrap().contains(&own_manager.get()));
-    assert_eq!(gl.bogus(), 0);
-
-    // The number of managers.
-    for _ in 0..MOST_LAYER_MANAGERS {
-        let (reply, answers) = channel().expect("a channel");
-        mine.gate
-            .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
-                reply,
-            )))
-            .expect("the gate");
-        assert!(answers.recv().expect("an answer").is_ok());
-    }
-    let (reply, answers) = channel().expect("a channel");
-    mine.gate
-        .send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
-            reply,
-        )))
-        .expect("the gate");
-    assert!(
-        answers.recv().expect("an answer").is_err(),
-        "more managers than a process may have"
-    );
+    assert_eq!(gl.total("WebXRCommand"), 0, "one reached the thread");
+    assert_eq!(mine.record.refused(), sent);
+    let refused = |error| matches!(error, WebXRError::CommunicationError);
+    assert!(made.recv().expect("an answer").is_err_and(refused));
+    assert!(created.recv().expect("an answer").is_err_and(refused));
+    assert!(begun.recv().expect("an answer").is_err_and(refused));
+    assert!(ended.recv().expect("an answer").is_err_and(refused));
 }
