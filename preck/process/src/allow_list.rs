@@ -34,6 +34,8 @@ pub(crate) type Rules = BTreeMap<i64, Vec<SeccompRule>>;
 
 /// The system calls of the common base that are allowed whatever their arguments.
 fn common_calls() -> Vec<c_long> {
+    // Only x86-64 adds to the list below.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut calls = vec![
         // Rust's standard library, glibc and the engines: reading what may be read, and writing
         // to descriptors that there are (the log, the channels).
@@ -150,7 +152,6 @@ fn common_calls() -> Vec<c_long> {
         libc::SYS_epoll_wait,
         libc::SYS_pipe,
         libc::SYS_time,
-        libc::SYS_arch_prctl,
     ]);
     calls
 }

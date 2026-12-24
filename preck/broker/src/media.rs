@@ -51,7 +51,7 @@ pub fn rule(
                 reply,
             }),
             Err(reason) => {
-                record.refuse(CHANNEL, "Start", reason);
+                record.refuse_asked(CHANNEL, "Start", reason);
                 let _ = reply.send(None);
                 None
             },

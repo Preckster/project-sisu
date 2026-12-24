@@ -5,8 +5,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Where things stand below the toolbar's line. A page of the web goes to the edges of the window
-//! (issue #827). The window's own pages, the line under the toolbar, the find bar and what hangs
-//! over the page keep their room from the edges. The ring of the page is drawn over it.
+//! (issue #827), and so do the line under the toolbar and the find bar (issue #552). The window's
+//! own pages and what hangs over the page keep their room from the edges. The ring of the page is
+//! drawn over it.
 
 use iced::widget::{Column, Space, Stack, column, container};
 use iced::{Element, Fill, Padding};
@@ -19,15 +20,9 @@ use crate::tab::Content;
 /// the page area.
 pub(super) const PAGE_INSET: f32 = look::GAP + look::RING_WIDTH + look::RING_GAP;
 
-/// That room. Under the line or the find bar (`rows`) there is less of it above, because the
-/// rows have their own room below them.
-pub(super) fn inset(rows: bool) -> Padding {
-    let all = Padding::new(PAGE_INSET);
-    if rows {
-        all.top(look::RING_WIDTH + look::RING_GAP)
-    } else {
-        all
-    }
+/// That room, on all four sides.
+pub(super) fn inset() -> Padding {
+    Padding::new(PAGE_INSET)
 }
 
 /// The room that what fills the page area keeps: none for a page of the web, which goes to the
@@ -80,11 +75,7 @@ pub(super) fn below<'a, Message: 'a>(
     rows: Vec<impl Into<Element<'a, Message>>>,
     page: Element<'a, Message>,
 ) -> Column<'a, Message> {
-    let room = if rows.is_empty() { 0.0 } else { look::GAP };
-    let rows = Column::with_children(rows.into_iter().map(Into::into))
-        .spacing(look::GAP)
-        .padding(room)
-        .width(Fill);
+    let rows = Column::with_children(rows.into_iter().map(Into::into)).width(Fill);
     column![rows, page].width(Fill).height(Fill)
 }
 
@@ -159,7 +150,7 @@ mod tests {
 
     /// What the page is told when the pointer moves to `at`, in a window of this size.
     fn moved(mut window: Element<'_, PageEvent>, size: Size, at: Point) -> Option<PageEvent> {
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&window);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -212,6 +203,9 @@ mod tests {
     struct Drawn {
         quads: Vec<Rectangle>,
         pictures: Vec<Rectangle>,
+        /// The pictures that were asked to be copied to the card, and how many were drawn
+        /// by then.
+        copied: std::cell::RefCell<Vec<(image::Id, usize)>>,
     }
 
     impl renderer::Renderer for Drawn {
@@ -231,10 +225,19 @@ mod tests {
         }
     }
 
+    impl crate::drawing::Draws for Drawn {
+        fn drawer(&self) -> crate::drawing::Drawer {
+            crate::drawing::Drawer::Card
+        }
+    }
+
     impl image::Renderer for Drawn {
         type Handle = Handle;
 
-        fn load_image(&self, _handle: &Handle) -> Result<image::Allocation, image::Error> {
+        fn load_image(&self, handle: &Handle) -> Result<image::Allocation, image::Error> {
+            self.copied
+                .borrow_mut()
+                .push((handle.id(), self.pictures.len()));
             Err(image::Error::Unsupported)
         }
         fn measure_image(&self, _handle: &Handle) -> Option<Size<u32>> {
@@ -263,7 +266,8 @@ mod tests {
                         // What is above the rows: the toolbar (91), and what makes the page begin
                         // where it does under the find bar.
                         let mut window = web(rows, false);
-                        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+                        let renderer =
+                            crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
                         let mut tree = Tree::new(&window);
                         let room = Size::new(size.width, size.height - above);
                         let limits = layout::Limits::new(Size::ZERO, room);
@@ -320,6 +324,9 @@ mod tests {
                         assert_eq!(whole(told.width), width, "{case}");
                         assert_eq!(whole(told.height), height - top, "{case}");
                         assert_eq!((drawn.quads.len(), drawn.pictures.len()), (1, 1), "{case}");
+                        // The picture is on the card before it is drawn, or the GPU renderer
+                        // would show white first.
+                        assert_eq!(*drawn.copied.borrow(), [(frame.id(), 0)], "{case}");
                         for bounds in drawn.quads.iter().chain(&drawn.pictures) {
                             assert_eq!(whole(bounds.x), 0.0, "{case}");
                             assert_eq!(whole(bounds.y), top, "{case}");
@@ -343,9 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn under_a_row_the_page_begins_after_the_rows_own_room() {
+    fn under_a_row_the_page_begins_right_after_it() {
         let size = Size::new(1000.0, 500.0);
-        let top = 30.0 + 2.0 * look::GAP;
+        let top = 30.0;
         assert_eq!(
             moved(web(true, false), size, Point::new(0.0, top - 0.5)),
             None
@@ -356,14 +363,13 @@ mod tests {
         );
     }
 
-    /// The window's own pages and the panels are where they were: 10 from the edges below the
-    /// toolbar, and below a row the row's room and 4.
+    /// The window's own pages and the panels are 10 from the edges, below the toolbar and below
+    /// a row.
     #[test]
     fn the_windows_own_things_keep_their_room() {
-        assert_eq!(inset(false), Padding::new(10.0));
-        assert_eq!(inset(true), Padding::new(10.0).top(4.0));
-        let mut own: Element<'_, ()> = hung(Space::new().width(Fill).height(Fill), inset(false));
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        assert_eq!(inset(), Padding::new(10.0));
+        let mut own: Element<'_, ()> = hung(Space::new().width(Fill).height(Fill), inset());
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&own);
         let limits = layout::Limits::new(Size::ZERO, Size::new(600.0, 500.0));
         let node = own.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -375,7 +381,7 @@ mod tests {
 
     #[test]
     fn only_a_page_of_the_web_has_no_room_round_it() {
-        let inset = inset(false);
+        let inset = inset();
         assert_eq!(room(Content::Web, false, inset), Padding::ZERO);
         assert_eq!(room(Content::Web, true, inset), inset);
         assert_eq!(room(Content::Settings, false, inset), inset);

@@ -7,12 +7,10 @@
 //! The pieces of the Windows lockdown (issue #96, `docs/design/process-lockdown-windows.md`),
 //! each applied through the hook of this crate.
 //!
-//! **Nothing here is a security boundary yet, and nothing here has been audited.** The pieces
-//! exist so that each can be tried on a child, alone and together, and so that the work that a
-//! real lockdown still needs can be found by running the engine under them. `--sandbox` uses
-//! the ones that today's engine runs under ([`WindowsLockdown::TURNED_ON`], issue #270), which
-//! are not the ones that the design proposes; the environment variable
-//! [`WindowsLockdown::VARIABLE`] names others.
+//! **Nothing here has been audited.** `--sandbox` uses the shape that the design proposes
+//! ([`WindowsLockdown::TURNED_ON`], issue #945; section 5.15 says what it holds and what it does
+//! not); the environment variable [`WindowsLockdown::VARIABLE`] names other pieces, so that
+//! each can be tried on a child, alone and together.
 //!
 //! A [`WindowsLockdown`] is one token and any of the other pieces:
 //!
@@ -85,8 +83,8 @@
 
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::{io, mem, ptr, slice};
 
 use windows_sys::Win32::Foundation::{
@@ -347,24 +345,28 @@ impl WindowsLockdown {
     /// so that the child knows what to find itself under.
     pub const VARIABLE: &'static str = "PRECK_WINDOWS_LOCKDOWN";
 
-    /// The pieces that are turned on (issue #270): what `--sandbox` puts on a content process
-    /// when the environment names nothing else. They are the ones that today's engine was run
-    /// under and passed its smoke test (`docs/design/process-lockdown-windows.md`, section
-    /// 5.7): the token at low integrity, a job of the child's own with its limits on the window
-    /// system, the general policies, the system's fonts only, no child processes and strict
-    /// handle checks; and since issue #944 a desktop that is not the first process's.
+    /// The pieces that are turned on: what `--sandbox` puts on a content process when the
+    /// environment names nothing else. Since issue #945 this is the lockdown that the design
+    /// proposes (`docs/design/process-lockdown-windows.md`, section 5.15): the token that can
+    /// open nothing, untrusted integrity, a job of the child's own with its limits on the
+    /// window system, the general policies, no calls into the window system's kernel half,
+    /// the system's fonts only, no child processes, strict handle checks and a desktop that is
+    /// not the first process's. An engine that makes no machine code at run time gets the ban
+    /// on new machine code too (the crate's feature `engine-makes-machine-code`, which Servo's
+    /// `js_jit` turns on).
     ///
-    /// **This is not the lockdown that the design proposes, and it is no security boundary.**
-    /// A child under it can still read the user's files and registry and open the user's other
-    /// programs, as section 5.1 of that note shows for `low`. The restricted token, untrusted
-    /// integrity and the three policies that wait are the rest of that note's work list.
+    /// **Nobody has audited it** (section 8 of that note), and the first process does not yet
+    /// check everything that a content process asks it for.
     ///
     /// The probe (`tests/windows_lockdown.rs`) starts a child as `--sandbox` does and requires
-    /// of each of these pieces what only that piece gives, so a name that is taken out of this
-    /// list fails there. `preck-headless smoke --sandbox` has its own copy of the list, and
-    /// reads from outside what Windows says of servoshell's content processes.
-    pub const TURNED_ON: &'static str =
-        "low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
+    /// of it what the pieces refuse. `preck-headless smoke --sandbox` has its own copy of the
+    /// list, and reads from outside what Windows says of servoshell's content processes.
+    pub const TURNED_ON: &'static str = if cfg!(feature = "engine-makes-machine-code") {
+        "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
+    } else {
+        "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,\
+         strict-handles,desktop"
+    };
 
     /// The lockdown that `description` names: the names of pieces with commas between them, in
     /// any order. At most one may be a token; with none it is `low`. A name that is not a
@@ -434,6 +436,17 @@ impl WindowsLockdown {
             .chain(pieces)
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// The names in [`TURNED_ON`](WindowsLockdown::TURNED_ON) that this lockdown does not have,
+    /// its token included.
+    fn lacking_of_turned_on(&self) -> Vec<&'static str> {
+        let description = self.description();
+        let own: Vec<&str> = description.split(',').collect();
+        WindowsLockdown::TURNED_ON
+            .split(',')
+            .filter(|name| !own.contains(name))
+            .collect()
     }
 
     /// The lockdown that the environment variable [`VARIABLE`](WindowsLockdown::VARIABLE)
@@ -633,6 +646,20 @@ impl Lockdown for WindowsLockdown {
             )));
         }
         refuse_lower_levels(level)?;
+        // This process has the variable only if a person, or a program of theirs, set it.
+        if std::env::var_os(WindowsLockdown::VARIABLE).is_some() {
+            let lacking = self.lacking_of_turned_on();
+            if !lacking.is_empty() {
+                static SAID: Once = Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "warning: {} lowers the lockdown of the content processes; it lacks {}",
+                        WindowsLockdown::VARIABLE,
+                        lacking.join(", ")
+                    );
+                });
+            }
+        }
         command.env(WindowsLockdown::VARIABLE, self.description());
         if self.has(Piece::Desktop) {
             let desktop = step(
@@ -1661,6 +1688,16 @@ mod tests {
     }
 
     #[test]
+    fn what_a_lowered_shape_lacks_is_named() {
+        let turned_on = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
+        assert!(turned_on.lacking_of_turned_on().is_empty());
+        let low = WindowsLockdown::from_description("low").unwrap();
+        let lacking = low.lacking_of_turned_on();
+        assert!(lacking.contains(&"lockdown"), "{lacking:?}");
+        assert!(lacking.contains(&"no-win32k"), "{lacking:?}");
+    }
+
+    #[test]
     fn a_description_is_read_and_written_back() {
         for description in [
             "low",
@@ -1679,11 +1716,25 @@ mod tests {
     }
 
     /// What `--sandbox` puts on a child is written as a description is, in the crate's order,
-    /// so that the child, which is told it through the environment, reads the same pieces.
+    /// so that the child, which is told it through the environment, reads the same pieces. And
+    /// it is these pieces: the desktop, for one, shows in nothing that the probe's child can
+    /// try once it has no window system.
     #[test]
     fn the_pieces_that_are_turned_on_are_a_description() {
         let lockdown = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
         assert_eq!(lockdown.description(), WindowsLockdown::TURNED_ON);
+        let new_code = if cfg!(feature = "engine-makes-machine-code") {
+            ""
+        } else {
+            "no-new-code,"
+        };
+        assert_eq!(
+            WindowsLockdown::TURNED_ON,
+            format!(
+                "lockdown,untrusted,job,job-ui,policies,{new_code}no-win32k,system-fonts,\
+                 no-child,strict-handles,desktop"
+            )
+        );
     }
 
     #[test]

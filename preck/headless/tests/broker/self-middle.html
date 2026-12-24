@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame around the frame that navigates</title>
+<!-- The middle frame of `self-navigation.html` (issue #843). It shows the frame that
+     `?child=` names, passes on what the top page tells that frame, and tells the top page of
+     each `load` event of its `<iframe>`. -->
+<iframe id="frame"></iframe>
+<script>
+  const frame = document.getElementById("frame");
+  frame.addEventListener("load", () => {
+    if (frame.src) {
+      top.postMessage({ kind: "event" }, "*");
+    }
+  });
+  addEventListener("message", event => frame.contentWindow.postMessage(event.data, "*"));
+  frame.src = new URLSearchParams(location.search).get("child");
+</script>
