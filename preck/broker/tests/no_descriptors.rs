@@ -15,8 +15,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use app_units::Au;
 use embedder_traits::{EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource};
-use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use fonts_traits::{
+    FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
+};
 use net_traits::blob_url_store::{BlobResolver, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
 use net_traits::{CoreResourceMsg, ResourceThreads};
@@ -34,8 +37,11 @@ use servo_url::ServoUrl;
 use storage_traits::client_storage::{
     ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
+use stylo_atoms::Atom;
 use uuid::Uuid;
-use webrender_api::{FontInstanceKey, FontKey, ImageKey};
+use webrender_api::{
+    FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, ImageKey,
+};
 
 fn limit() -> libc::rlimit {
     let mut limit = libc::rlimit {
@@ -471,5 +477,36 @@ fn a_font_key_without_a_channel_is_refused_and_the_gate_goes_on() {
     );
     assert!(answers.try_recv_timeout(Duration::from_secs(10)).is_ok());
     as_usual();
-    assert_eq!(record.refused(), 4);
+
+    // The instance of a system font, for which the gate makes a channel of its own too (#1238).
+    let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
+    let message = SystemFontServiceMessage::GetFontInstance(
+        painter,
+        FontIdentifier::Local(LocalFontIdentifier {
+            path: Atom::from("/usr/share/fonts/a.ttf"),
+            face_index: 0,
+            named_instance_index: 0,
+        }),
+        Au::from_px(16),
+        FontInstanceOptions::default(),
+        FontInstancePlatformOptions::default(),
+        Vec::new(),
+        reply,
+    );
+    let refusals = record.refused();
+    let before = limit().rlim_cur;
+    let held = leave_room_for(3);
+    gated.send(message).expect("the gate takes it");
+    wait_until("the font instance to be refused", || {
+        record.refused() > refusals
+    });
+    set_soft_limit(before);
+    drop(held);
+    assert_eq!(
+        record.refusals().last().expect("a refusal").message,
+        "a font key"
+    );
+    assert!(answers.try_recv_timeout(Duration::from_secs(10)).is_ok());
+    as_usual();
+    assert_eq!(record.refused(), 5);
 }
