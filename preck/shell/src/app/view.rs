@@ -637,8 +637,7 @@ impl App {
             rows.push(bar_rule(paint));
         }
         let below = page_area::below(rows, page.into());
-        let window: Element<'_, Message> =
-            column![strip, toolbar, bar_rule(paint), below].into();
+        let window: Element<'_, Message> = column![strip, toolbar, bar_rule(paint), below].into();
         let edge = self.window_edge();
         let window = if edge > 0.0 {
             container(window)
