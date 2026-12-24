@@ -17,7 +17,6 @@ use rustc_hash::FxHashSet;
 use script_bindings::cell::DomRefCell;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
-use style::dom::OpaqueNode;
 use style::parser::ParserContext;
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
@@ -42,6 +41,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::inline_svg_pictures::{UsedElement, UsedId, UsedIds, svgs_around};
 use crate::dom::svg::picture_style::{PictureRoot, PictureStyle};
 use crate::dom::svg::svg_file::FileDefinitions;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
@@ -70,6 +70,9 @@ pub(crate) struct SVGSVGElement {
     /// The state of the page's elements that the cached source was made from.
     #[no_trace]
     serialized_content: DomRefCell<PictureContent>,
+    /// Whether a look at what the cached source was made from was put off, because this element
+    /// waited for an image. Which styles had changed by then is not known any more.
+    is_update_put_off: Cell<bool>,
 }
 
 /// The state of the elements that a picture is made from, to find out whether they have changed.
@@ -84,20 +87,9 @@ struct PictureContent {
     files: Vec<(ServoUrl, bool)>,
 }
 
-/// An element at one point in time. The node is only compared and never followed.
-#[derive(MallocSizeOf, PartialEq)]
-struct UsedElement {
-    node: OpaqueNode,
-    version: u64,
-}
-
-impl UsedElement {
-    fn new(element: &Element) -> Self {
-        let node = element.upcast::<Node>();
-        Self {
-            node: node.to_opaque(),
-            version: node.inclusive_descendants_version(),
-        }
+impl PictureContent {
+    fn used_ids(&self) -> impl Iterator<Item = &Atom> {
+        self.used.iter().map(|(id, _)| id)
     }
 }
 
@@ -172,6 +164,7 @@ impl SVGSVGElement {
             previous_serialized_data_url: Default::default(),
             serialized_styles: Default::default(),
             serialized_content: Default::default(),
+            is_update_put_off: Default::default(),
         }
     }
 
@@ -197,10 +190,16 @@ impl SVGSVGElement {
     pub(crate) fn update_serialized_subtree(&self, cx: &mut js::context::JSContext) -> bool {
         let is_serialized = self.cached_serialized_data_url.borrow().is_some();
         // One picture at a time: with a new one for each frame of a transition, none would ever
-        // be ready. This element is laid out again when the picture is, and then comes back here.
+        // be ready. A background image can keep this element waiting as well, and it is not always
+        // laid out again when that is there. So the document has to come back to it.
         if is_serialized && self.owner_window().is_waiting_for_image(self.upcast()) {
+            self.is_update_put_off.set(true);
+            self.owner_document()
+                .inline_svg_pictures()
+                .note_change(self);
             return false;
         }
+        self.is_update_put_off.set(false);
 
         let (content, used_elements) = self.collect_content(cx.no_gc());
         let styles: Vec<_> =
@@ -217,9 +216,12 @@ impl SVGSVGElement {
             *self.serialized_styles.borrow() == styles;
         if !is_same {
             let source = self.serialize_subtree(cx, &used_elements, &styles);
+            self.unregister_picture();
             *self.serialized_content.borrow_mut() = content;
             *self.serialized_styles.borrow_mut() = styles;
-            self.owner_document().register_inline_svg_picture(self);
+            self.owner_document()
+                .inline_svg_pictures()
+                .register(self, self.serialized_content.borrow().used_ids());
 
             // Not every change shows in the source.
             if self.cached_serialized_data_url.borrow().as_ref() != Some(&source) {
@@ -242,6 +244,12 @@ impl SVGSVGElement {
         false
     }
 
+    fn unregister_picture(&self) {
+        self.owner_document()
+            .inline_svg_pictures()
+            .unregister(self, self.serialized_content.borrow().used_ids());
+    }
+
     /// Whether the current picture was made while it needed this other file.
     pub(crate) fn has_picture_with_file(&self, url: &ServoUrl) -> bool {
         self.serialized_content
@@ -252,29 +260,33 @@ impl SVGSVGElement {
     }
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
-    /// only those of elements in `restyled` are taken into account, which are the inline SVGs that
-    /// the last reflow has styled anew.
+    /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
+    /// into account, and not if this element `is_restyled` itself: then it was already compared
+    /// with them. A second update would let go of the old picture before the new one is ready. An
+    /// element whose update was put off counts as outdated.
     pub(crate) fn has_outdated_picture(
         &self,
         no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
+        used_ids: &UsedIds,
+        is_restyled: bool,
     ) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
         }
+        if self.is_update_put_off.get() {
+            return true;
+        }
         let content = self.serialized_content.borrow();
-        content.own_version != self.content_version(no_gc) ||
-            content.used.iter().any(|(id, used)| {
-                let element = self.element_from_elsewhere(no_gc, id);
-                *used != element.as_deref().map(UsedElement::new) ||
-                    element.is_some_and(|element| {
-                        !restyled.is_empty() &&
-                            element
-                                .upcast::<Node>()
-                                .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-                                .any(|ancestor| restyled.contains(&ancestor.to_opaque()))
-                    })
-            })
+        if content.own_version != self.content_version(no_gc) {
+            return true;
+        }
+        let this_svg = self.upcast::<Node>().to_opaque();
+        content.used.iter().any(|(id, used)| {
+            let used_id = used_ids.get(id);
+            let now = used_id.and_then(|used_id| used_id.element_outside_of(this_svg));
+            used.as_ref() != now ||
+                (!is_restyled && now.is_some() && used_id.is_some_and(UsedId::is_restyled))
+        })
     }
 
     fn serialize_subtree(
@@ -407,25 +419,10 @@ impl SVGSVGElement {
     fn element_from_elsewhere(&self, no_gc: &NoGC, id: &Atom) -> Option<DomRoot<Element>> {
         let document = self.upcast::<Node>().owner_doc();
         let referenced_element = document.get_element_by_id(no_gc, id)?;
-        let referenced_node = referenced_element.upcast::<Node>();
-
-        // Don't use this node if it doesn't have an `<svg>` ancestor.
-        if !referenced_node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-            .any(|ancestor| ancestor.is::<SVGSVGElement>())
-        {
-            return None;
-        };
-
-        // Don't use this node if it already exists within the same `<svg>` element.
-        if referenced_node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
-            .any(|ancestor| *ancestor == self.upcast())
-        {
-            return None;
-        };
-
-        Some(referenced_element)
+        // Don't use this element if it isn't in an `<svg>`, or if it is in this one already.
+        let svgs = svgs_around(no_gc, &referenced_element);
+        let is_elsewhere = !svgs.is_empty() && !svgs.contains(&self.upcast::<Node>().to_opaque());
+        is_elsewhere.then_some(referenced_element)
     }
 
     /// Let go of a picture of this element. It stays in the caches while another `<svg>` with the
@@ -597,7 +594,7 @@ impl VirtualMethods for SVGSVGElement {
             s.unbind_from_tree(cx, context);
         }
 
-        self.owner_document().unregister_inline_svg_picture(self);
+        self.unregister_picture();
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
     }
 }

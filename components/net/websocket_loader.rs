@@ -38,6 +38,7 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
+use crate::connections::Counted;
 use crate::connector::{Road, TlsConfig};
 use crate::cookie::ServoCookie;
 use crate::door::{Door, Guarded};
@@ -242,9 +243,10 @@ async fn run_ws_loop(
     _http_state: Arc<HttpState>,
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
-    mut stream: WebSocketStream<ClientStream<Guarded>>,
+    mut stream: WebSocketStream<ClientStream<Counted<Guarded>>>,
     cancellation_listener: Arc<CancellationListener>,
 ) {
+    // The listener is kept here: the resource thread only holds it weakly.
     let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
         // Fair between the two: a page that has much to send must still hear its server.

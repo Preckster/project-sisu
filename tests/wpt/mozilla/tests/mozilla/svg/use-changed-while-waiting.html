@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>What an inline SVG shows changes while the SVG waits for its background image</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  /* Comes after two seconds. The green squares cover it in the end. */
+  .waiting .icon { background-image: url("/images/red.png?pipe=trickle(d2)"); }
+</style>
+<svg class="sprite">
+  <symbol id="attribute" viewBox="0 0 10 10"><polygon fill="#00aa00" points="0,0 1,0 1,1"/></symbol>
+  <symbol id="content" viewBox="0 0 10 10"><g></g></symbol>
+  <symbol id="gone" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol>
+  <symbol id="through" viewBox="0 0 10 10"><use href="#attribute"/></symbol>
+</svg>
+
+<!-- Changes in a symbol. -->
+<svg class="icon" viewBox="0 0 10 10"><use href="#attribute"/></svg>
+<svg class="icon" viewBox="0 0 10 10"><use href="#content"/></svg>
+<svg class="icon" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#gone"/></svg>
+<svg class="icon" viewBox="0 0 10 10"><use href="#through"/></svg>
+<!-- Changes in the SVG itself. -->
+<svg class="icon" viewBox="0 0 10 10"><g><polygon id="own" fill="#00aa00" points="0,0 1,0 1,1"/></g></svg>
+<svg class="icon" viewBox="0 0 10 10"><g id="own-content"></g></svg>
+<script>
+  const drawn = time => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), time));
+  const byId = id => document.getElementById(id);
+  const square = "0,0 10,0 10,10 0,10";
+  const shape = '<rect width="10" height="10" fill="#00aa00"/>';
+  window.onload = async () => {
+    // The first pictures have to be on the screen before the wait begins.
+    await drawn(300);
+    document.body.classList.add("waiting");
+    await drawn(300);
+    byId("attribute").firstChild.setAttribute("points", square);
+    byId("content").firstChild.innerHTML = shape;
+    byId("gone").remove();
+    byId("own").setAttribute("points", square);
+    byId("own-content").innerHTML = shape;
+    // Nothing else changes until the background image is there.
+    await drawn(3500);
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>
