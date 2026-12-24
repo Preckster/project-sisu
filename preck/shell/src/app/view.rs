@@ -225,7 +225,15 @@ impl App {
         let toolbar = row![
             history(Command::Back, Icon::Back, look::ICON_HISTORY),
             history(Command::Forward, Icon::Forward, look::ICON_HISTORY),
-            history(Command::Reload, Icon::Reload, look::ICON_RELOAD),
+            // While a page loads, the same button in the same place stops the load (NG1).
+            if state.stop {
+                watch(
+                    stop_button(paint, focus == Focus::Button(Command::Reload), scale),
+                    outside.clone(),
+                )
+            } else {
+                history(Command::Reload, Icon::Reload, look::ICON_RELOAD)
+            },
             field,
         ]
         .align_y(iced::Center);
@@ -732,7 +740,24 @@ pub(super) fn icon_button(
         .width(look::TARGET)
         .height(look::TARGET)
         .padding(0);
-    with_hint(paint, command, face, enabled, focused)
+    with_hint(paint, command, command.hint(), face, enabled, focused)
+}
+
+/// The reload button while a page loads (NG1): the same button in the same place, with the
+/// name "Stop". Its press is Reload's, which the window reads as a stop while there is a load.
+fn stop_button(paint: Paint, focused: bool, scale: f32) -> Element<'static, Message> {
+    let face = button(center(Picture::new(Icon::Stop, look::ICON_RELOAD, scale)))
+        .width(look::TARGET)
+        .height(look::TARGET)
+        .padding(0);
+    with_hint(
+        paint,
+        Command::Reload,
+        crate::strings::broken::LOAD_STOP.to_owned(),
+        face,
+        true,
+        focused,
+    )
 }
 
 /// A button that sends a command, with the command's label and key in its tooltip. The container
@@ -748,12 +773,13 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
-    with_hint(paint, command, face, enabled, focused)
+    with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
 fn with_hint(
     paint: Paint,
     command: Command,
+    hint: String,
     face: iced::widget::Button<'static, Message>,
     enabled: bool,
     focused: bool,
@@ -767,7 +793,7 @@ fn with_hint(
                 paint.tool_button(look::BUTTON_RADIUS),
                 enabled,
             ),
-            container(text(command.hint()).size(look::SMALL_TEXT))
+            container(text(hint).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
             tooltip::Position::Bottom,

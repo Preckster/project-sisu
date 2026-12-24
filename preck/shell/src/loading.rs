@@ -13,13 +13,12 @@
 //! and shows no percentage. Where the person has asked for less motion, or the system is set so,
 //! it is shown and stands still. No words are added for a slow page (NG3).
 //!
-//! **What is not here, and why.** The reload button is not a button named "Stop" while a page
-//! loads (NG1), and "Loading stopped" is not said (`load_stop`, `load_stopped`): the engine has no
-//! call that stops a load (section 16 of the specification), and a button of that name that did
-//! not stop anything would be a promise that is not kept (NV3). A page that is busy after it has
-//! loaded (NG4) waits for the engine, as the specification says. Less motion is
-//! what the system asks for, where there is one to read (`appearance::reduced_motion`), or the
-//! setting `accessibility.motion`.
+//! While a page loads, the reload button is a button named "Stop" (NG1), and "Loading stopped"
+//! is said when the person stops the load with it or with Escape.
+//!
+//! **What is not here, and why.** A page that is busy after it has loaded (NG4) waits for the
+//! engine, as the specification says. Less motion is what the system asks for, where there is
+//! one to read (`appearance::reduced_motion`), or the setting `accessibility.motion`.
 //!
 //! This file is plain data and rules with no window in it, so its tests need neither Iced nor the
 //! engine.
@@ -44,18 +43,23 @@ pub enum Load {
     Loading,
     /// The page that was loading has loaded.
     Loaded,
+    /// The person stopped the load.
+    Stopped,
 }
 
 impl Load {
-    /// What the load does next, given whether the engine says that a page is loading now and
-    /// whether the window shows a page of the web that the engine drew (a page of the window's
-    /// own, and a page of ours for a failure, are read as pages and say nothing of a load,
-    /// rule NA3).
-    pub fn next(self, loading: bool, shows_a_page: bool) -> Load {
+    /// What the load does next, given whether the engine says that a page is loading now,
+    /// whether the load is one that is told of ([`shows_a_page`]), and whether a document has
+    /// finished since the load began: a link that turns out to be a file, or an answer with no
+    /// content, ends a load with no page, and "Page loaded" is not said of it.
+    pub fn next(self, loading: bool, shows_a_page: bool, finished: bool) -> Load {
         match (self, loading, shows_a_page) {
+            // What a stop in a new tab leaves is not a page of the web, and it is still said.
+            (Load::Stopped, _, false) => Load::Stopped,
             (_, _, false) => Load::Idle,
             (_, true, true) => Load::Loading,
-            (Load::Loading, false, true) => Load::Loaded,
+            (Load::Loading, false, true) if finished => Load::Loaded,
+            (Load::Loading, false, true) => Load::Idle,
             (other, false, true) => other,
         }
     }
@@ -71,6 +75,7 @@ impl Load {
                 Some(words::fill(words::LOAD_STATUS, &[("host", &host)]))
             },
             Load::Loaded => Some(words::LOAD_DONE.to_owned()),
+            Load::Stopped => Some(words::LOAD_STOPPED.to_owned()),
         }
     }
 
@@ -78,6 +83,14 @@ impl Load {
     pub fn shows_the_line(self) -> bool {
         self == Load::Loading
     }
+}
+
+/// Whether a load of the tab has the line, the Stop button and the words. A page of the web that
+/// is waited for counts whatever stands on the screen. With none waited for, only a page of the
+/// web that the engine drew does: a page of the window's own, and a page of ours for a failure
+/// (`ours`), are read as pages and say nothing of a load (rule NA3).
+pub fn shows_a_page(web: bool, pending: bool, address: Option<&str>, ours: bool) -> bool {
+    web && (pending || (address.is_some_and(|url| url != "about:blank") && !ours))
 }
 
 /// The line, as three parts of the toolbar's width that make up the whole: before the line, the
@@ -107,6 +120,21 @@ pub fn portions(phase: f32, less_motion: bool) -> [u16; 3] {
 mod tests {
     use super::*;
 
+    /// A stop is said until the next load, also where the tab has no page of the web to show.
+    #[test]
+    fn a_stopped_load_is_said_until_another_begins() {
+        let stopped = Load::Stopped;
+        assert!(!stopped.shows_the_line());
+        for (loading, shows_a_page) in [(false, true), (false, false), (true, false)] {
+            assert_eq!(stopped.next(loading, shows_a_page, false), Load::Stopped);
+        }
+        assert_eq!(stopped.next(true, true, false), Load::Loading);
+        assert_eq!(
+            stopped.said("https://example.org/").as_deref(),
+            Some("Loading stopped")
+        );
+    }
+
     #[test]
     fn the_line_is_there_while_a_page_loads_and_not_otherwise() {
         assert!(Load::Loading.shows_the_line());
@@ -127,7 +155,7 @@ mod tests {
             false, false, true, true, true, true, true, false, false, false,
         ];
         for loading in rounds {
-            load = load.next(loading, true);
+            load = load.next(loading, true, true);
             let now = load.said(address);
             if now != last {
                 said.extend(now.clone());
@@ -141,17 +169,36 @@ mod tests {
     fn a_load_that_has_ended_says_nothing_more_until_another_starts() {
         let mut load = Load::Loaded;
         for _ in 0..5 {
-            load = load.next(false, true);
+            load = load.next(false, true, true);
             assert_eq!(load, Load::Loaded);
         }
-        assert_eq!(load.next(true, true), Load::Loading);
+        assert_eq!(load.next(true, true, false), Load::Loading);
+    }
+
+    /// A download or an answer with no content: the load ends and no page has loaded.
+    #[test]
+    fn a_load_that_brought_no_page_is_not_said_to_have_loaded() {
+        assert_eq!(Load::Loading.next(false, true, false), Load::Idle);
+        assert_eq!(Load::Loading.next(false, true, true), Load::Loaded);
+    }
+
+    /// "Try again" over a page for a failure waits for a page, and can be stopped.
+    #[test]
+    fn a_page_that_is_waited_for_counts_whatever_is_on_the_screen() {
+        let address = Some("http://example.org/");
+        assert!(shows_a_page(true, true, address, true));
+        assert!(shows_a_page(true, true, None, false));
+        assert!(shows_a_page(true, false, address, false));
+        assert!(!shows_a_page(true, false, address, true));
+        assert!(!shows_a_page(true, false, Some("about:blank"), false));
+        assert!(!shows_a_page(false, true, address, false));
     }
 
     /// Rule NA3: a page of the window's own and a page of ours for a failure are read as pages.
     #[test]
     fn a_page_that_is_not_one_the_engine_drew_says_nothing_of_a_load() {
-        assert_eq!(Load::Loading.next(true, false), Load::Idle);
-        assert_eq!(Load::Loaded.next(false, false), Load::Idle);
+        assert_eq!(Load::Loading.next(true, false, false), Load::Idle);
+        assert_eq!(Load::Loaded.next(false, false, true), Load::Idle);
         assert_eq!(Load::Idle.said("about:blank"), None);
     }
 

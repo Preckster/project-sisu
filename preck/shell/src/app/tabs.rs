@@ -162,6 +162,7 @@ impl App {
             notice: self.notice.swap_page(other.notice),
             notice_shown: std::mem::replace(&mut self.notice_shown, other.notice_shown),
             load: std::mem::replace(&mut self.load, other.load),
+            load_began_at: std::mem::replace(&mut self.load_began_at, other.load_began_at),
             loaded_at: std::mem::replace(&mut self.loaded_at, other.loaded_at),
             panel_closed_by_page: std::mem::replace(
                 &mut self.panel_closed_by_page,
@@ -563,6 +564,7 @@ impl App {
             let refused = engine.take_refused_of(index);
             let asks = engine.take_permission_asks_of(index);
             let loading = engine.is_loading_of(index);
+            let pending = engine.pending_url_of(index).is_some();
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
@@ -587,7 +589,13 @@ impl App {
                 .url
                 .clone()
                 .filter(|url| tab.content == Content::Web && url != "about:blank");
-            let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            let shows_a_page = loading::shows_a_page(
+                tab.content == Content::Web,
+                pending,
+                address.as_deref(),
+                tab.page.failure.is_some(),
+            );
+            let loads = tab.page.loads;
             // A page that a page of the window's own stands in front of is the same document
             // (section 3.6 of `docs/design/location.md`, rule PQ9 with LQ3): what it was
             // allowed "this time" goes on.
@@ -609,7 +617,10 @@ impl App {
                 )
             });
             let before = parked.load;
-            parked.load = before.next(loading, shows_a_page);
+            parked.load = before.next(loading, shows_a_page, loads > parked.load_began_at);
+            if before != Load::Loading && parked.load == Load::Loading {
+                parked.load_began_at = loads;
+            }
             if before == Load::Loading && parked.load == Load::Loaded {
                 parked.loaded_at = Some(Instant::now());
             }

@@ -124,6 +124,7 @@ impl App {
             notice_shown: None,
             report_text: text_editor::Content::new(),
             load: Load::default(),
+            load_began_at: 0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
             surfaces: Default::default(),
@@ -228,6 +229,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(
