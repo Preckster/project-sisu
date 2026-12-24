@@ -154,10 +154,7 @@ fn after_a_click_history_has_a_ring_on_its_field_only() {
     page.visit("https://example.com/", Some("Other"), 1_800_000_000 - 30);
     // The list, the menu of a row, and the list with the bar that offers "Undo".
     let row = |page: &history_page::Page, wanted: fn(&history_page::Stop) -> bool| {
-        page.stops()
-            .into_iter()
-            .find(&wanted)
-            .expect("a row")
+        page.stops().into_iter().find(&wanted).expect("a row")
     };
     let mut menu = page.clone();
     menu.click(row(&menu, |stop| {
