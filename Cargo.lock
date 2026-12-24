@@ -5533,7 +5533,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=86cc9e5c83b68bb4eafc745f47d12e9be7f079a9#86cc9e5c83b68bb4eafc745f47d12e9be7f079a9"
+source = "git+https://github.com/Preckster/ipc-channel?rev=662fa1fe5ab4d5be1876cf38cc58ca9db3370523#662fa1fe5ab4d5be1876cf38cc58ca9db3370523"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -10559,6 +10559,7 @@ dependencies = [
  "ipnet",
  "itertools 0.15.0",
  "jiff 1.0.3",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "mime",
