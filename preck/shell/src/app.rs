@@ -41,6 +41,7 @@ use url::Url;
 
 use crate::access::{self, Layout, Part};
 use crate::address::{AddressError, parse_address};
+use crate::blocked_days::{self, BlockedDays};
 use crate::bookmarks::describe::{self as bookmarks_describe, Item as BookmarkItem};
 use crate::bookmarks::page::{
     Kept as BookmarkKept, Key as BookmarkKey, OpenAt as BookmarkOpenAt, Page as BookmarkPage,
@@ -123,6 +124,7 @@ mod settings_page;
 mod sidebar;
 mod site_panel;
 mod startup;
+mod tab_menu;
 mod tabs;
 mod tree;
 mod view;
@@ -594,6 +596,12 @@ enum Message {
     CloseMenu,
     /// A click on the menu that is on none of its controls.
     InMenu,
+    /// The right button was pressed on the row of tabs.
+    TabsContext,
+    /// An entry of the menu of a tab was pressed.
+    TabMenuPressed(crate::tab_menu::Stop),
+    /// A click outside the menu of a tab, which closes it.
+    CloseTabMenu,
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -614,6 +622,8 @@ struct Parked {
     notice: PageNotice,
     notice_shown: Option<(String, u64)>,
     load: Load,
+    /// The count of finished loads of the page when the load began.
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     panel_closed_by_page: bool,
     held: Held,
@@ -665,6 +675,7 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
+    load_began_at: u64,
     load_phase: f32,
     loaded_at: Option<Instant>,
     less_motion: bool,
@@ -769,16 +780,23 @@ struct App {
     restore: Option<(SavedTabs, usize)>,
     /// The tabs that were last written for the next start (rule TB11).
     remembered: SavedTabs,
+    /// Once the engine draws no more: the tabs that were kept for the next start, and whether
+    /// the window may say that they come back (issue #1032).
+    after_restart: Option<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
     zoom: zoom::ZoomState,
+    /// What was blocked in the last 7 days, for the new tab page (`blocked_days.rs`).
+    blocked_days: BlockedDays,
     /// The files that were taken, and the list of them (`download_manager.rs`).
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
     /// Whether the menu is open, and the line about an update (`app/menu.rs`).
     menu: menu::MenuState,
+    /// The menu of a tab, while it is open (`app/tab_menu.rs`).
+    tab_menu: Option<tab_menu::Open>,
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
@@ -890,6 +908,10 @@ impl App {
         if self.menu.on.is_some() && !self.menu_is_open() {
             self.menu.on = None;
         }
+        // So is the menu of a tab, also when its tab is gone.
+        if self.tab_menu.is_some() && self.tab_menu_data().is_none() {
+            self.tab_menu = None;
+        }
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -958,7 +980,7 @@ impl App {
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
-                if self.load == Load::Loaded &&
+                if matches!(self.load, Load::Loaded | Load::Stopped) &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
@@ -1034,7 +1056,7 @@ impl App {
                 self.site.close_panel();
                 self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
-                Task::batch([moved, self.run(command)])
+                Task::batch([moved, self.press_button(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),
@@ -1053,6 +1075,9 @@ impl App {
                 Task::none()
             },
             Message::InMenu => Task::none(),
+            Message::TabsContext => self.tabs_context(),
+            Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
+            Message::CloseTabMenu => self.close_tab_menu(),
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),

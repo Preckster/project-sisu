@@ -9,9 +9,10 @@
 //!
 //! One test for each check, and in the tests of the messages a table with one row for each
 //! message, made with the same builder (`every`), so that a message that is added to the engine's
-//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads section 5.6
-//! of the design note and fails if a message has no row there). Each check was shown to be needed
-//! by making it pass everything, alone (section 4.1c of the design note).
+//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads
+//! `docs/design/process-broker/398-embedder-messages.md` and fails if a message has no row there).
+//! Each check was shown to be needed by making it pass everything, alone
+//! (`docs/design/process-broker/398-embedder-and-clipboard.md`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -396,11 +397,14 @@ fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
 
 /// What the rule says of `message`: `Ok`, or the reason that it was refused.
 fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
-    embedder::check(record, message).map_err(|refused| {
-        let name: &'static str = message.into();
-        assert_eq!(refused.message, name, "the refusal names the message");
-        refused.reason
-    })
+    match embedder::check(record, message) {
+        Ok(_) => Ok(()),
+        Err(refused) => {
+            let name: &'static str = message.into();
+            assert_eq!(refused.message, name, "the refusal names the message");
+            Err(refused.reason)
+        },
+    }
 }
 
 fn click() -> UserInput {
@@ -486,20 +490,12 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     assert_eq!(unique, in_classes);
 }
 
-/// Section 5.6 of the design note has a row for each message: the 29 that F3 listed, the two that
-/// were checked, and the two that the list left out (the cursors), 33 in all, and 31 of them
-/// built here (the other two, the gamepad's, only with its feature).
+/// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
+/// listed, the two that were checked, and the two that the list left out (the cursors), 33 in all,
+/// and 31 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
-    let note = include_str!("../../../docs/design/process-broker.md");
-    let start = note
-        .find("### 5.6 The embedder")
-        .expect("section 5.6 of the design note");
-    let end = note[start..]
-        .find("### 5.7 ")
-        .map(|at| start + at)
-        .expect("section 5.7 after it");
-    let section = &note[start..end];
+    let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
     // A row of a table whose first cell is one message in backticks.
     let rows: Vec<&str> = section
         .lines()

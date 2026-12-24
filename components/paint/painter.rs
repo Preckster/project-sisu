@@ -63,6 +63,7 @@ use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
 use crate::drawing::DrawingWatch;
+use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::KnownFonts;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{
@@ -147,6 +148,9 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Which page embeds which, in the display lists that WebRender holds.
+    embedded_pages: EmbeddedPages,
 
     /// The fonts that this painter's WebRender instance has been given.
     fonts: KnownFonts,
@@ -336,6 +340,7 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            embedded_pages: Default::default(),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background();
@@ -354,11 +359,11 @@ impl Painter {
         let scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
-            .filter_map(|webview_renderer| {
-                let (zoom, scroll_result) = webview_renderer
+            .flat_map(|webview_renderer| {
+                let (zoom, scroll_results) = webview_renderer
                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
-                scroll_result
+                scroll_results
             })
             .collect();
 
@@ -1045,6 +1050,7 @@ impl Painter {
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
             self.send_transaction(transaction);
@@ -1063,6 +1069,7 @@ impl Painter {
         let starting_epoch = Epoch(0);
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
         details.display_list_epoch = Some(starting_epoch);
+        self.embedded_pages.remove(pipeline_id);
 
         let mut txn = Transaction::new();
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
@@ -1083,6 +1090,7 @@ impl Painter {
         };
 
         let pipeline_id = pipeline_id.into();
+        webview_renderer.cancel_scroll_glide(pipeline_id, external_scroll_id);
         let Some(pipeline_details) = webview_renderer.pipelines.get_mut(&pipeline_id) else {
             return;
         };
@@ -1112,6 +1120,17 @@ impl Painter {
 
         self.generate_frame(&mut transaction, RenderReasons::APZ);
         self.send_transaction(transaction);
+    }
+
+    /// Move the glides of this `WebView` on. Returns whether some are still on their way.
+    pub(crate) fn advance_scroll_glides(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return false;
+        };
+        let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
+        let keep_observing = webview_renderer.keep_observing_scroll_glides();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+        keep_observing
     }
 
     pub(crate) fn scroll_viewport_by_delta(
@@ -1202,6 +1221,12 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
+        if !self
+            .embedded_pages
+            .install(pipeline_id, &display_list_info.iframes)
+        {
+            return warn!("The display list of {pipeline_id:?} embeds a page that it may not");
+        }
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1480,6 +1505,7 @@ impl Painter {
 
         let mut transaction = Transaction::new();
         for pipeline_id in webview_renderer.pipelines.keys() {
+            self.embedded_pages.remove(pipeline_id.into());
             transaction.remove_pipeline(pipeline_id.into());
         }
         self.send_transaction(transaction);
@@ -1708,7 +1734,13 @@ impl Painter {
             self.refresh_cursor()
         }
 
-        if repaint_needed || self.animation_callbacks_running() {
+        // A glide moves on when a frame is painted, also after one that looks like the last.
+        if repaint_needed ||
+            self.animation_callbacks_running() ||
+            self.webview_renderers
+                .values()
+                .any(WebViewRenderer::scroll_glides_running)
+        {
             self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
         }
 

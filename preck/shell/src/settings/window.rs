@@ -28,6 +28,8 @@ use super::page::Facts;
 use super::profile::{Context, Engine, Profile};
 use super::store::Store;
 use super::tree::Build;
+use crate::address::parse_address;
+use crate::broken::memory::WindowKind;
 use crate::commands::Command;
 use crate::look::Scheme;
 use crate::strings::settings as words;
@@ -209,6 +211,49 @@ impl Loaded {
         }
     }
 
+    /// Keeps the tabs for the next start, because the window has to be started again (issue
+    /// #1032): whatever `startup.open` says, and only for that one start. Answers whether all of
+    /// them will come back, which is what the window may say. Nothing of a private window is
+    /// kept, and nothing where there is no profile or its settings could not be read.
+    pub fn keep_for_restart(&self, tabs: &SavedTabs, window: WindowKind) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.unreadable.is_some() {
+            return false;
+        }
+        let mut kept = tabs.clone();
+        kept.retain(|address| parse_address(address).is_ok());
+        let written = if window == WindowKind::Private || kept.is_empty() {
+            store.clear_tabs_after_restart().map(|()| false)
+        } else {
+            store.write_tabs_after_restart(&kept).map(|()| true)
+        };
+        match written {
+            Ok(written) => written && kept.tabs.len() == tabs.tabs.len(),
+            Err(error) => {
+                eprintln!("preck-shell: the tabs could not be kept for the next start: {error}");
+                false
+            },
+        }
+    }
+
+    /// Whether this start opens the tabs that [`Loaded::keep_for_restart`] kept.
+    pub fn restarts_with_tabs(&self) -> bool {
+        self.unreadable.is_none() &&
+            self.store
+                .as_ref()
+                .is_some_and(Store::has_tabs_after_restart)
+    }
+
+    /// The tabs that [`Loaded::keep_for_restart`] kept, once.
+    pub fn take_tabs_after_restart(&self) -> Option<SavedTabs> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        self.store.as_ref()?.take_tabs_after_restart()
+    }
+
     /// Takes the file of the tabs of last time away, if the profile has one.
     pub fn forget_tabs(&self) {
         if let Some(store) = &self.store &&
@@ -301,6 +346,11 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether the new tab page counts what was blocked (rule EG5).
+pub fn counts_blocked(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "new_tab.blocked_count") != "off"
+}
+
 /// Whether the browser adds the pages that are visited to the history (the switch
 /// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
 pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
@@ -373,6 +423,69 @@ mod tests {
 
     use super::*;
     use crate::settings::tree::thing;
+
+    fn profile_in(folder: &std::path::Path) -> Loaded {
+        load(Some(folder), None, &Default::default())
+    }
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a folder")
+    }
+
+    #[test]
+    fn the_tabs_come_back_once_whatever_startup_open_says() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        assert!(!opens_last_tabs(&loaded.profile, &context()));
+        let tabs = SavedTabs::read("https://example.org/\nhttps://example.net/\n");
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        let next = profile_in(folder.path());
+        assert!(next.restarts_with_tabs());
+        assert_eq!(next.take_tabs_after_restart(), Some(tabs));
+        let after = profile_in(folder.path());
+        assert!(!after.restarts_with_tabs());
+        assert_eq!(after.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn nothing_of_a_private_window_is_kept() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        let tabs = SavedTabs::read("https://example.org/\n");
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Private));
+        assert!(!loaded.restarts_with_tabs());
+        assert_eq!(loaded.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn the_tabs_are_not_promised_where_they_do_not_all_come_back() {
+        let tabs = SavedTabs::read("https://example.org/\n");
+        // No profile folder.
+        assert!(
+            !load(None, None, &Default::default()).keep_for_restart(&tabs, WindowKind::Ordinary)
+        );
+        // Settings that cannot be read: nothing is written beside them.
+        let unreadable = folder();
+        std::fs::write(unreadable.path().join("settings.json"), "{").expect("a file");
+        let loaded = profile_in(unreadable.path());
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // The file cannot be written: something else stands in its place.
+        let blocked = folder();
+        std::fs::create_dir(blocked.path().join("tabs-after-restart.txt")).expect("a folder");
+        assert!(!profile_in(blocked.path()).keep_for_restart(&tabs, WindowKind::Ordinary));
+        // No tab with a page: what was kept a moment ago is taken away.
+        let emptied = folder();
+        let loaded = profile_in(emptied.path());
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.keep_for_restart(&SavedTabs::default(), WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // One of them has an address that a start would not open: the rest are kept, and the
+        // window does not say that the tabs come back.
+        let some = SavedTabs::read("https://example.org/\nftp://example.org/\n");
+        assert!(!loaded.keep_for_restart(&some, WindowKind::Ordinary));
+        assert_eq!(loaded.take_tabs_after_restart(), Some(tabs));
+    }
 
     /// Issue #963: About says what `--version` says.
     #[test]

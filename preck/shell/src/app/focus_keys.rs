@@ -18,9 +18,16 @@ impl App {
         // Where the keyboard was before it went into the question comes back when the question
         // closes (rule PK7).
         if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
+            // The menu of a tab closes for the question: what comes back is where the keyboard
+            // was before the menu.
+            self.leave_tab_menu();
             self.question_from = self.access_state().focus;
         }
         self.focus = focus;
+        // The menu of a tab is closed when the keyboard goes anywhere else.
+        if !matches!(focus, Focus::TabMenu(_)) {
+            self.tab_menu = None;
+        }
         // A tab or a label that has the keyboard is brought into sight.
         let scrolled = match focus {
             Focus::Tab(index) => self.reveal_in_row(Hit::Tab(index)),
@@ -56,7 +63,7 @@ impl App {
     /// Presses the button of a command, if it can be pressed now.
     pub(super) fn press(&mut self, command: Command) -> Task<Message> {
         if self.access_state().enabled(command) {
-            self.run(command)
+            self.press_button(command)
         } else {
             Task::none()
         }
@@ -66,6 +73,10 @@ impl App {
     pub(super) fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
         // The keys of the open menu.
         if let Some(task) = self.menu_key(shortcut) {
+            return task;
+        }
+        // The keys that open the menu of a tab, and those of the open one.
+        if let Some(task) = self.tab_menu_key(shortcut) {
             return task;
         }
         // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
@@ -334,6 +345,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Download(_) |
         Focus::MenuButton |
         Focus::Menu(_) |
+        Focus::TabMenu(_) |
         Focus::Side(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),

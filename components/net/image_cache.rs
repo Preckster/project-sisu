@@ -45,6 +45,7 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::svg_circles::without_circles;
 use crate::svg_drawing::{MAX_SVG_DRAWING, svg_drawing_work};
 use crate::svg_work::{
     GZIP_MAGIC_NUMBER, MAX_SVG_WORK, is_svg_source_simple, is_svg_type, take_svg_work, unpack_svg,
@@ -183,6 +184,15 @@ fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
     })
 }
 
+fn parse_svg_xml(text: &str) -> Result<usvg::roxmltree::Document<'_>, usvg::Error> {
+    let parsing_options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    usvg::roxmltree::Document::parse_with_options(text, parsing_options)
+        .map_err(usvg::Error::ParsingFailed)
+}
+
 fn parse_svg_tree(
     bytes: &[u8],
     usvg_options: &usvg::Options,
@@ -190,16 +200,20 @@ fn parse_svg_tree(
     let invalid = |error: usvg::Error| SvgError::Invalid(error.to_string());
     // This is what `usvg::Tree::from_data` does as well.
     let text = std::str::from_utf8(bytes).map_err(|_| invalid(usvg::Error::NotAnUtf8Str))?;
-    let parsing_options = usvg::roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
-        .map_err(|error| invalid(error.into()))?;
-    take_svg_work(&document, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
+    let document = parse_svg_xml(text).map_err(invalid)?;
+    let new_source = without_circles(&document, usvg_options.max_depth);
+    let new_document = new_source
+        .as_deref()
+        .map(parse_svg_xml)
+        .transpose()
+        .map_err(invalid)?;
+    // The work has to be counted on the document that `usvg` gets. In the original, the count would
+    // go round in a circle until it is too deep.
+    let drawn = new_document.as_ref().unwrap_or(&document);
+    take_svg_work(drawn, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
         SvgError::Refused("it is too large, or it uses its parts too often or too deeply")
     })?;
-    let svg_tree = usvg::Tree::from_xmltree(&document, usvg_options).map_err(invalid)?;
+    let svg_tree = usvg::Tree::from_xmltree(drawn, usvg_options).map_err(invalid)?;
     let natural_size = natural_size_of_svg_document(&document, &svg_tree);
     Ok((svg_tree, natural_size))
 }

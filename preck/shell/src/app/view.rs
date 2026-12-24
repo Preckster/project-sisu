@@ -11,8 +11,8 @@ use iced::widget::{center, column};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
-use crate::resting;
 use crate::resting_view::RestingText;
+use crate::{group_row, resting};
 
 impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
@@ -48,6 +48,8 @@ impl App {
         // The row of tabs. It is its own part of the layout, so that moving it into the title bar
         // later is a change to this one row.
         let focus = state.focus;
+        // Made now: what the page shows takes parts of the state with it.
+        let tab_menu = self.tab_menu_layer(&state);
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
@@ -72,6 +74,7 @@ impl App {
                     scale: self.pixel_scale(),
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
+                    hints: tab_menu.is_none(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),
@@ -89,6 +92,7 @@ impl App {
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
                     context: Message::Chrome(ChromeMessage::RightPressOnControl),
+                    tab_context: Message::TabsContext,
                 },
             ),
             outside.clone(),
@@ -206,7 +210,15 @@ impl App {
         let toolbar = row![
             history(Command::Back, Icon::Back, look::ICON_HISTORY),
             history(Command::Forward, Icon::Forward, look::ICON_HISTORY),
-            history(Command::Reload, Icon::Reload, look::ICON_RELOAD),
+            // While a page loads, the same button in the same place stops the load (NG1).
+            if state.stop {
+                watch(
+                    stop_button(paint, focus == Focus::Button(Command::Reload), scale),
+                    outside.clone(),
+                )
+            } else {
+                history(Command::Reload, Icon::Reload, look::ICON_RELOAD)
+            },
             field,
         ]
         .align_y(iced::Center);
@@ -299,9 +311,15 @@ impl App {
                     .input(self.page_input_field())
                     .into(),
             },
-            Content::Start(StartPage::NewTab) => {
-                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
-            },
+            Content::Start(StartPage::NewTab) => start_view::new_tab(
+                paint,
+                &self.pinned,
+                self.blocked_days
+                    .line(self.site.blocks_anything(), blocked_days::today()),
+                self.pixel_scale(),
+                stop,
+                Message::OpenSite,
+            ),
             Content::Start(StartPage::Welcome) => start_view::welcome(
                 paint,
                 self.site.blocks_anything(),
@@ -486,6 +504,7 @@ impl App {
                     question,
                     focus,
                     Message::QuestionAnswer,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ))
                 .padding(look::GAP)
                 .align_left(Fill)
@@ -624,6 +643,7 @@ impl App {
                         _ => None,
                     },
                     Message::LinePressed,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ),
                 close_menu.clone(),
             ));
@@ -648,13 +668,66 @@ impl App {
         } else {
             window
         };
-        self.with_edges(window)
+        let mut layers = Stack::new().push(window).width(Fill).height(Fill);
+        if let Some(menu) = tab_menu {
+            layers = layers.push(menu);
+        }
+        self.with_edges(layers.into())
+    }
+
+    /// The menu of a tab over the whole window, below the row and where its tab is. A click
+    /// outside it closes it and does nothing else. The window is in a stack also while no menu
+    /// is open, so that its widgets keep their state when one opens.
+    fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
+        let menu = state.tab_menu.as_ref()?;
+        let edge = self.window_edge();
+        let margin = look::GAP + edge;
+        let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
+        let place = self.tabs.place_of(menu.tab)?;
+        let left = self
+            .strip_now()
+            .items
+            .iter()
+            .find(|placed| {
+                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            })
+            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
+        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
+            .on_press(Message::CloseTabMenu)
+            .on_right_press(Message::CloseTabMenu);
+        let card = container(crate::tab_menu_view::menu(
+            self.paint,
+            menu,
+            match state.focus {
+                Focus::TabMenu(stop) => stop,
+                _ => None,
+            },
+            width,
+            Message::TabMenuPressed,
+            Message::InMenu,
+        ))
+        .padding(iced::Padding {
+            top: below,
+            left,
+            bottom: margin,
+            right: 0.0,
+        });
+        Some(
+            Stack::new()
+                .push(outside)
+                .push(card)
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        )
     }
 }
 
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
-fn icon_button(
+pub(super) fn icon_button(
     paint: Paint,
     command: Command,
     icon: Picture,
@@ -665,7 +738,24 @@ fn icon_button(
         .width(look::TARGET)
         .height(look::TARGET)
         .padding(0);
-    with_hint(paint, command, face, enabled, focused)
+    with_hint(paint, command, command.hint(), face, enabled, focused)
+}
+
+/// The reload button while a page loads (NG1): the same button in the same place, with the
+/// name "Stop". Its press is Reload's, which the window reads as a stop while there is a load.
+fn stop_button(paint: Paint, focused: bool, scale: f32) -> Element<'static, Message> {
+    let face = button(center(Picture::new(Icon::Stop, look::ICON_RELOAD, scale)))
+        .width(look::TARGET)
+        .height(look::TARGET)
+        .padding(0);
+    with_hint(
+        paint,
+        Command::Reload,
+        crate::strings::broken::LOAD_STOP.to_owned(),
+        face,
+        true,
+        focused,
+    )
 }
 
 /// A button that sends a command, with the command's label and key in its tooltip. The container
@@ -681,12 +771,13 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
-    with_hint(paint, command, face, enabled, focused)
+    with_hint(paint, command, command.hint(), face, enabled, focused)
 }
 
 fn with_hint(
     paint: Paint,
     command: Command,
+    hint: String,
     face: iced::widget::Button<'static, Message>,
     enabled: bool,
     focused: bool,
@@ -696,7 +787,7 @@ fn with_hint(
         container(tooltip(
             face.style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press_maybe(enabled.then_some(Message::Pressed(command))),
-            container(text(command.hint()).size(look::SMALL_TEXT))
+            container(text(hint).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
             tooltip::Position::Bottom,
