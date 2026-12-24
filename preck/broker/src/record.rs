@@ -1204,22 +1204,33 @@ impl ProcessRecord {
     /// nor is a page that another page took the place of (it is in the session history), nor one
     /// that the constellation closed.
     pub fn speaks_for_the_top_of(&self, webview: WebViewId) -> bool {
-        self.held().pipelines.values().any(|info| {
+        Self::speaks_for_the_top(&self.held(), webview)
+    }
+
+    fn speaks_for_the_top(held: &Held, webview: WebViewId) -> bool {
+        held.pipelines.values().any(|info| {
             info.webview_id == webview &&
                 matches!(info.standing, Standing::Waiting | Standing::Active(_))
         })
     }
 
-    /// Whether the process holds a page at the top of `webview` that another page took the place
+    /// `Some(true)` if the process [speaks for the top](ProcessRecord::speaks_for_the_top_of) of
+    /// `webview`. `Some(false)` if it did: it holds a page there that another page took the place
     /// of, or held one that was closed within [`RELEASED_GRACE`]. Such a page's title, icon or
-    /// load status may have been on its way when it lost the tab (check 26).
-    pub(crate) fn spoke_for_the_top_of(&self, webview: WebViewId) -> bool {
+    /// load status may have been on its way when it lost the tab (check 26). One question, because
+    /// the page can be shown again between two.
+    pub(crate) fn speaks_or_spoke_for_the_top_of(&self, webview: WebViewId) -> Option<bool> {
         let held = self.held();
-        held.pipelines
+        if Self::speaks_for_the_top(&held, webview) {
+            return Some(true);
+        }
+        let spoke = held
+            .pipelines
             .values()
             .any(|info| info.webview_id == webview && info.standing == Standing::Left) ||
             Self::released_within_grace(&held)
-                .any(|gone| !gone.is_frame && gone.webview_id == webview)
+                .any(|gone| !gone.is_frame && gone.webview_id == webview);
+        spoke.then_some(false)
     }
 
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the

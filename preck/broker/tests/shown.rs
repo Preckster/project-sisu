@@ -774,6 +774,61 @@ fn check_44_what_comes_too_late_uses_up_nothing() {
     assert_eq!(fate(&record, ask()), Fate::Refused);
 }
 
+/// The page is left and shown again on another thread (the constellation's) while its questions and
+/// reads are looked at. The rule asks the record once, so what it decides about a message holds for
+/// all that it does with it: a question that is dropped is not left open, and none is passed on
+/// that was not counted; a read is never passed on without an act; a title is in time or late, and
+/// never a fault.
+#[test]
+fn check_44_a_page_that_is_left_while_it_asks_leaves_no_question_open() {
+    const TIMES: usize = 100_000;
+    let [tab] = tabs();
+    let record = process_with_a_page_in(tab);
+    let ask = || permission(tab, page(1), false, callback());
+    let read = || {
+        let reader = ClipboardReader::Page(source(page(1), false));
+        EmbedderMsg::GetClipboardText(tab, reader, callback())
+    };
+    let ask_and_read = || {
+        let (mut asked, mut reads_passed, mut titles_refused) = (0, 0, 0);
+        for _ in 0..TIMES {
+            if embedder::rule(&record, ask()).is_some() {
+                asked += 1;
+                // As when the window answers.
+                record.close_question();
+            }
+            if embedder::rule(&record, read()).is_some() {
+                reads_passed += 1;
+            }
+            let title = EmbedderMsg::ChangePageTitle(tab, None);
+            if embedder::check(&record, &title).is_err() {
+                titles_refused += 1;
+            }
+        }
+        (asked, reads_passed, titles_refused)
+    };
+    let (asked, reads_passed, titles_refused) = std::thread::scope(|scope| {
+        let process = scope.spawn(ask_and_read);
+        while !process.is_finished() {
+            record.leave_tab(page(1));
+            std::thread::yield_now();
+            record.enter_tab(page(1));
+            std::thread::yield_now();
+        }
+        process.join().expect("the process's messages are ruled")
+    });
+    assert!(asked > 0 && asked < TIMES, "{asked} of {TIMES} were asked");
+    assert_eq!(reads_passed, 0, "reads without an act of the person");
+    assert_eq!(titles_refused, 0, "a late title is no fault");
+
+    // The page is shown, and every place for an open question is free.
+    let ask = || fate(&record, Said::Embedder(ask()));
+    for number in 1..=preck_broker::MOST_OPEN_QUESTIONS {
+        assert_eq!(ask(), Fate::Passed, "question {number}");
+    }
+    assert_eq!(ask(), Fate::Refused, "one more than may be open");
+}
+
 /// What shows nothing and asks nobody goes on for a page in the session history: it keeps its
 /// pictures and fonts, takes away its own menu, and gives back the events that it did not get to.
 #[test]

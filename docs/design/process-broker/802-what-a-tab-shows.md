@@ -19,7 +19,9 @@ A page of [the first process checks what a content process asks for](../process-
 | Is a frame that was made in a page that had been left | `MadeOutOfTab` | Dropped, answered and not counted, however late: such a frame may take a minute to load, and its process hears that it is not shown only when the answer to its request comes |
 | Was left longer ago | `No` | Refused, answered and counted |
 
-**What "on its way there" leaves open:** a page at the top that is still loading counts as shown while the tab still shows the page before it. So a process that the tab was sent to can show a dialog or a file picker, or ask for a permission, over the site that is still there, for as long as it does not end its load and no other navigation takes its place. For the question for a password [section 4.1t](../process-broker.md#41t-check-42-the-tab-that-a-request-is-for-717-f47) says the same.
+**The embedder's rule asks once.** The constellation says on another thread that a page was left or is shown again, so two questions about one message can have two answers. A question for a permission would stay open for good if its page was left between them, and a read of the clipboard would be passed on without its act if the page was shown again. So `embedder::check` asks the record once, and says with the same answer whether the message is refused, whether it is too late (`Timing`), and whether it takes a place among the open questions or uses up the act. The other channels ask twice: there nothing is counted or used up in between, so the later answer holds.
+
+**What "on its way there" leaves open:** a page at the top that is still loading counts as shown while the tab still shows the page before it. So a process that the tab was sent to can show a dialog or a file picker, or ask for a permission, or scroll or move the focus, over the site that is still there, for as long as it does not end its load and no other navigation takes its place. For the question for a password [section 4.1t](../process-broker.md#41t-check-42-the-tab-that-a-request-is-for-717-f47) says the same.
 
 When the person goes back, the answer is `Now` again before the page is woken. A frame whose number the constellation does not know yet is shown as much as the pages of its process in that tab.
 
@@ -75,7 +77,7 @@ By reading, one gap is left: a frame that becomes ready in the moment in which t
 
 **The constellation's calls have a test of the whole engine:** `test_records_are_told_what_a_tab_shows` in `components/servo/tests/multiprocess.rs`. A message sent in the wrong order is a race that an honest page nearly always wins, so the test does not look at pages. The records, and the constellation where it sends a page to its process or wakes it, write down each step while a test asks for it (`preck_broker::trail`), with what the record says of the page at that moment. The test loads a page with a frame of another site, goes on to a third site while the page makes two more frames as it is left (one without an address, one of another site), goes back, removes the frame, and ends the process of a page in another tab. It asserts that a page is shown, and speaks for the title if it is at the top, whenever it is woken; that a page has left the tab before the next one is woken or made active; that a frame made late is held as such; that the one without an address is told that it is not active, and is in the tab again before it is woken; that a removed frame and the page of a lost process leave the tab; and that nothing was refused.
 
-**Mutants.** For each piece of the check there is a mutant that takes it out of the code, alone, and a test that has to fail for it: 75 with the broker's tests, 9 with the engine test. What the runs gave is in the pull request (985).
+**Mutants.** For each piece of the check there is a mutant that takes it out of the code, alone, and a test that has to fail for it: 77 with the broker's tests, 9 with the engine test. What the runs gave is in the pull request (985).
 
 | Piece taken out | Test that has to fail |
 | --- | --- |
@@ -86,6 +88,7 @@ By reading, one gap is left: a frame that becomes ready in the moment in which t
 | WebXR: an act on a page that was left counts | `check_38_an_act_on_a_page_that_was_left_does_not_ask_for_an_immersive_session` |
 | What is dropped is not answered: the embedder's, the file picker, `window.open` | `check_44_what_comes_too_late_is_answered` |
 | A late read uses up the act; a late question is counted | `check_44_what_comes_too_late_uses_up_nothing` |
+| The embedder's rule asks the record a second time whether the page is shown; the title's rule asks in two steps | `check_44_a_page_that_is_left_while_it_asks_leaves_no_question_open` |
 | The four answers for a page, a page that was closed, a frame at the top, another page of the tab, a number that nobody knows | `check_44_a_frame_…`, `…_a_page_that_was_closed_…`, `…_another_page_…`, `…_a_number_that_nobody_knows_…` |
 | The title waits until the page is made active; the page that was left keeps it | `check_26_a_page_that_is_shown_again_…` |
 | **The constellation:** tells the records of Back, or of a navigation, only after it has woken the page; does not tell of a closed page; tells nobody that a page left; says of a late frame that it is in the tab; does not tell a frame without an address that it is not active; never makes a page active | `test_records_are_told_what_a_tab_shows` |
