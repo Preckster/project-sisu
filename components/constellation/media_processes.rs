@@ -13,11 +13,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender, select, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, select, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use log::warn;
-use preck_broker::ProcessRecord;
+use preck_broker::{LifelineRead, ProcessRecord, what_was_read};
 use preck_media::{FromMedia, MediaProcessRequest, ToMedia, TypeTable};
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 use serde::{Deserialize, Serialize};
@@ -141,16 +142,35 @@ fn run(
         },
     };
 
-    let lifeline = lifeline.route_preserving_errors();
+    let gone = watch_on_own_thread(lifeline);
     // The content process's ends leave this process with the answer: it keeps neither.
     let channels = (to_media, GenericReceiver::from_ipc(from_media));
     if reply.send(Some(channels)).is_ok() {
         select! {
-            recv(lifeline) -> _ => {},
+            recv(gone) -> _ => {},
             recv(ended) -> _ => {},
         }
     }
     process.kill();
+}
+
+/// What is returned closes when the media process has closed its lifeline or has broken its rule.
+/// The lifeline is read on a thread of its own and never by the router, which every process
+/// shares and which a media process could hold up with a message that it does not finish (#771).
+fn watch_on_own_thread(lifeline: GenericReceiver<()>) -> Receiver<()> {
+    let (watching, gone) = bounded::<()>(0);
+    let spawned = thread::Builder::new()
+        .name("MediaLifeline".to_owned())
+        .spawn(move || {
+            let tick = Duration::from_secs(5);
+            while what_was_read(lifeline.try_recv_timeout(tick)) == LifelineRead::Waiting {}
+            drop(watching);
+        });
+    // Without the thread the sender is dropped already, and the process is ended at once.
+    if let Err(error) = spawned {
+        warn!("No thread to watch a media process with: {error}");
+    }
+    gone
 }
 
 #[cfg(all(

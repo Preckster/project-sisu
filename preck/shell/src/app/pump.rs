@@ -84,6 +84,7 @@ impl App {
         }
         let tab = self.tabs.active_mut();
         let url_before = tab.page.url.clone();
+        let loads_before = tab.page.loads;
         tab.adopt(page);
         // A page that finished loading is a visit (rule HI1).
         let visited: Vec<_> = tab.take_visited().into_iter().collect();
@@ -138,6 +139,12 @@ impl App {
         if before == Load::Loading && self.load == Load::Loaded {
             self.loaded_at = Some(Instant::now());
         }
+        // A page that is arriving, or has arrived, has no ring round it.
+        if (before != Load::Loading && self.load == Load::Loading) ||
+            self.tabs.active().page.loads > loads_before
+        {
+            self.note(Cause::Loaded(self.focus));
+        }
         let moved = self.focus_new_notice();
         let focus = self.access_state().focus;
         let report = self.report_screen();
@@ -164,6 +171,7 @@ impl App {
             self.remembered.addresses(),
         );
         script.see_notification(self.notifications.shown().is_some());
+        script.see_rings(self.paint.rings());
         script.see_field(&self.tabs.active().address, self.access.caret);
         let action = script.poll(&self.tabs.active().page, self.frames, self.redraws, focus);
         // Said before the action is done, which may be what hangs.
@@ -196,10 +204,14 @@ impl App {
                 self.demo_panel = true;
                 self.run(Command::FocusAddress)
             },
-            Action::Key(shortcut) => self.key(shortcut),
+            // As a person's key arrives, so that the ring follows it.
+            Action::Key(shortcut) => self.handle(Message::Key(shortcut)),
+            Action::Pointer => self.handle(Message::PointerDown),
             Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
             Action::TypeText(typed) => self.settings_text(&typed),
-            Action::SettingsDown => self.settings_input(SettingsInput::Key(SettingsKey::Down)),
+            Action::SettingsDown => self.handle(Message::SettingsInput(SettingsInput::Key(
+                SettingsKey::Down,
+            ))),
             // A text for the report's description, put in as an assistive tool does it: the
             // request names the node of the stop that holds the field (`SetValue`).
             Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
