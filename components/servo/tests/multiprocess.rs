@@ -1521,8 +1521,9 @@ fn load_sandboxed_frames_and_windows(states_none: bool) {
         let mut preferences = prefs::Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_servo_helpers_enabled = true;
-        // Going back in the frame loads the page again.
-        preferences.session_history_max_length = 1;
+        // No document of the history is kept, so that going back or forward in the frame loads
+        // the page again.
+        preferences.session_history_max_length = 0;
         builder.opts(opts).preferences(preferences)
     });
     // After Servo: a server that is made first starts the async runtime, which Servo then cannot.
