@@ -243,7 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
-- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*` and `step5-topics-counted.tsv`.
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv` and `step5-release-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -530,11 +530,38 @@ Change of the instructions, one counted run for each build, first visit, step 3 
 | All added up | **-4.6%** | **-4.2%** | **-1.2%** | **-1.9%** |
 | Mean of the sites | -3.5% | -2.6% | -2.2% | -3.7% |
 
-- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They are to be counted again with the settings of the release.
+- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They were counted again with the settings of the release: next section.
 - **The columns must not be added up to a gain in time.** They are instructions, on eight or nine heavy sites, two of which (135 and 175) are more than half of the sum.
 - `binding-list` stands on one topic more in both of its builds, `cheaper-calls`, which is handed in with it.
 
 The file is `step5-topics-counted.tsv`.
+
+### Step 5, counted with the settings of the release
+
+One job on 24 December 2026, all builds with fat link-time optimisation and one codegen unit, one counted run each, first visit, step 3 on. Instructions in millions. Each column has the topics of the columns before it as well:
+
+| Position | Before | `lean-handlers`, `binding-list`, `lean-lexer` | and `simple-opcodes` | and `lean-calls` | All |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,993 | 2,761 | 2,708 | 2,701 | -9.7% |
+| 53 | 2,477 | 2,274 | 2,268 | 2,265 | -8.5% |
+| 119 | 4,025 | 3,619 | 3,599 | 3,597 | -10.6% |
+| 129 | 3,810 | 3,472 | 3,456 | 3,451 | -9.4% |
+| 135 | 24,584 | 21,547 | 20,864 | 20,584 | -16.3% |
+| 171 | 8,940 | 8,156 | 7,887 | 7,849 | -12.2% |
+| 173 | 4,681 | 4,088 | 4,057 | 4,022 | -14.1% |
+| 175 | 24,642 | 21,156 | 19,849 | 19,487 | -20.9% |
+| 184 | 10,410 | 9,401 | 9,316 | 9,268 | -11.0% |
+| All added up | 86,562 | 76,474 | 74,005 | 73,225 | **-15.4%** |
+| Mean of the sites | | -10.3% | -1.9% more | -0.6% more | -12.5% |
+
+- **"Before"** is the fork's `preck-0.22` with `own-write` and `check-names` (`c77172e2`).
+- **The three topics of the first step hold:** 11.7% together, where the single counts of the section before come to about 10%. They were not counted apart from each other here.
+- **`simple-opcodes`:** opcodes that only move, compare or count run within the loop of the machine, and so do reads and writes of captured variables. 3.2% in the sum, up to 6.2% (position 175), hardly anything where little code runs. Without the captured variables it is 1.4%; two jobs with the old settings had said the opposite.
+- **`lean-calls`:** a call no longer writes to a second list for backtraces, and does not count its variables again. 1.1% in the sum, up to 1.8%.
+- **With these settings small changes can be read.** Compared function by function, nearly all of the difference is in the functions that a topic changes: for `lean-calls`, 777 of 781 million in five functions that a call goes through.
+- `simple-opcodes` and `lean-calls` were not merged when this was written.
+
+The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
 
 ### Where the time goes on all 99 sites after that
 
