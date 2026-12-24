@@ -67,14 +67,42 @@ const TESTS: &[(&str, fn())] = &[
         "test_frame_with_cancelled_load_in_several_processes",
         test_frame_with_cancelled_load_in_several_processes,
     ),
-    (
-        "test_typed_address_cuts_ties_in_one_process",
-        test_typed_address_cuts_ties_in_one_process,
-    ),
-    (
-        "test_typed_address_cuts_ties_in_several_processes",
-        test_typed_address_cuts_ties_in_several_processes,
-    ),
+    ("test_typed_address_cuts_ties_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::KeepsAndCuts)
+    }),
+    ("test_typed_address_cuts_ties_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::KeepsAndCuts)
+    }),
+    ("test_typed_address_of_openers_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::OpenersAndEmptyPages)
+    }),
+    ("test_typed_address_of_openers_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::OpenersAndEmptyPages)
+    }),
+    ("test_typed_address_late_ties_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::LateTies)
+    }),
+    ("test_typed_address_late_ties_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::LateTies)
+    }),
+    ("test_typed_address_left_page_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::LeftPage)
+    }),
+    ("test_typed_address_left_page_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::LeftPage)
+    }),
+    ("test_typed_address_left_frame_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::LeftFrame)
+    }),
+    ("test_typed_address_left_frame_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::LeftFrame)
+    }),
+    ("test_typed_address_saved_openers_in_one_process", || {
+        typed_address_in_one_process(typed_address::Part::SavedOpenersAndHistory)
+    }),
+    ("test_typed_address_saved_openers_in_several_processes", || {
+        typed_address_in_several_processes(typed_address::Part::SavedOpenersAndHistory)
+    }),
     (
         "test_fonts_of_pages_that_go_in_one_process",
         test_fonts_of_pages_that_go_in_one_process,
@@ -849,16 +877,16 @@ fn test_frame_with_cancelled_load_in_several_processes() {
     test_frame_with_cancelled_load(true);
 }
 
-fn test_typed_address_cuts_ties_in_one_process() {
-    typed_address::test(false, || 0);
+fn typed_address_in_one_process(part: typed_address::Part) {
+    typed_address::test(part, false, || 0);
 }
 
-fn test_typed_address_cuts_ties_in_several_processes() {
+fn typed_address_in_several_processes(part: typed_address::Part) {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
     );
-    typed_address::test(true, || content_processes(&list).len());
+    typed_address::test(part, true, || content_processes(&list).len());
 }
 
 /// A web font, and so one whose bytes WebRender holds and counts.

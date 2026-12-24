@@ -260,9 +260,40 @@ impl Browser {
     }
 }
 
-/// Run all of it. `content_processes` counts the content processes started so far.
-pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
+/// The parts of the test. Each is a test of its own, because together they take longer than one
+/// test may.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    /// Which navigations keep the ties, and what a cut leaves of them.
+    KeepsAndCuts,
+    /// The opener sent away, empty pop-ups and the process of the new page.
+    OpenersAndEmptyPages,
+    /// Ties that come while the new page is on its way.
+    LateTies,
+    /// A page that has been left opens no tab.
+    LeftPage,
+    /// A frame of a page that has been left opens no tab.
+    LeftFrame,
+    /// Saved openers, and the pages kept for going back.
+    SavedOpenersAndHistory,
+}
+
+/// Run `part`. `content_processes` counts the content processes started so far.
+pub(crate) fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
     let browser = Browser::new(multiprocess);
+    match part {
+        Part::KeepsAndCuts => keeps_and_cuts(&browser),
+        Part::OpenersAndEmptyPages => {
+            openers_and_empty_pages(&browser, multiprocess, content_processes)
+        },
+        Part::LateTies => late_ties(&browser, multiprocess, content_processes),
+        Part::LeftPage => left_page_opens_no_tab(&browser, "open('', 'afterwards')"),
+        Part::LeftFrame => left_page_opens_no_tab(&browser, "frames[0].open('', 'afterwards')"),
+        Part::SavedOpenersAndHistory => saved_openers_and_history(&browser),
+    }
+}
+
+fn keeps_and_cuts(browser: &Browser) {
     let opener = browser.tab(browser.one("/opener"));
 
     // An address of the same site, and a link and a form in the page, keep the ties.
@@ -317,6 +348,14 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
     cut.go_forward(1);
     browser.shows(&cut, &browser.other("/typed"));
     browser.has_no_opener(&cut);
+}
+
+fn openers_and_empty_pages(
+    browser: &Browser,
+    multiprocess: bool,
+    content_processes: impl Fn() -> usize,
+) {
+    let opener = browser.tab(browser.one("/opener"));
 
     // The person sends the opener away.
     let second = browser.tab(browser.one("/second"));
@@ -344,7 +383,9 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
     }
     browser.has_no_opener(&away);
     assert_eq!(browser.ask(&third, "away.closed"), "true");
+}
 
+fn late_ties(browser: &Browser, multiprocess: bool, content_processes: impl Fn() -> usize) {
     // A tab that gets a tie only while the new page is on its way.
     let late = browser.tab(browser.one("/late"));
     let slow = browser.other("/slow");
@@ -392,27 +433,29 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
         // One for the new page, and one for the child, which is of the same site.
         assert_eq!(content_processes(), before + 2);
     }
+}
 
-    // A page that has been left opens no tab, and neither does a frame of it.
-    for (path, script) in [
-        ("/left", "open('', 'afterwards')"),
-        ("/left-frame", "frames[0].open('', 'afterwards')"),
-    ] {
-        let left = browser.tab(browser.one(path));
-        browser.run(
-            &left,
-            "document.body.append(document.createElement('iframe'))",
-        );
-        let count = browser.opened.borrow().len();
-        left.load(slow.clone());
-        left.evaluate_javascript(
-            format!("const end = Date.now() + 6000; while (Date.now() < end) {{}} {script}"),
-            |_| {},
-        );
-        browser.shows(&left, &slow);
-        browser.wait(Duration::from_secs(7));
-        assert_eq!(browser.opened.borrow().len(), count, "{script}");
-    }
+/// A page that has been left opens no tab with `script`.
+fn left_page_opens_no_tab(browser: &Browser, script: &str) {
+    let slow = browser.other("/slow");
+    let left = browser.tab(browser.one("/left"));
+    browser.run(
+        &left,
+        "document.body.append(document.createElement('iframe'))",
+    );
+    let count = browser.opened.borrow().len();
+    left.load(slow.clone());
+    left.evaluate_javascript(
+        format!("const end = Date.now() + 6000; while (Date.now() < end) {{}} {script}"),
+        |_| {},
+    );
+    browser.shows(&left, &slow);
+    browser.wait(Duration::from_secs(7));
+    assert_eq!(browser.opened.borrow().len(), count, "{script}");
+}
+
+fn saved_openers_and_history(browser: &Browser) {
+    let opener = browser.tab(browser.one("/opener"));
 
     // A `window.opener` that a page of another site kept is cut too, also while that page is
     // too busy to have been told.
