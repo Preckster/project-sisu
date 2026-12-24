@@ -26,7 +26,9 @@
 # Enforced, an empty refused.tsv says something only for a run whose content processes were locked
 # down, so summary.md gives their number for each smoke run and each directory. For each directory
 # it also counts and names the tests that ended with CRASH: a refused call of a thread that blocks
-# SIGSYS ends the process without a line in the log.
+# SIGSYS ends the process without a line in the log. A run that should have locked content processes
+# down and did not, and a test that ended with CRASH, are findings: they are listed at the end of
+# summary.md, and the script then ends with status 1, after it has written all results.
 # LOCKDOWN_CALLS_DIRECTORIES (names under tests/wpt/tests, with spaces between) takes the place of
 # the list of directories, and LOCKDOWN_CALLS_DIRECTORY_SECONDS (default 1500) is the most one
 # directory may take.
@@ -42,6 +44,7 @@ enforced=${LOCKDOWN_CALLS_ENFORCED:-}
 most=${LOCKDOWN_CALLS_DIRECTORY_SECONDS:-1500}
 work=$(mktemp -d)
 mkdir -p "${results}"
+: > "${work}/findings"
 start=$(date +%s)
 
 case "${part}" in
@@ -126,6 +129,8 @@ smoke() {
         note=", $(locked "${work}/${name}.log")"
         if [[ " $* " != *" --sandbox "* && ${note} == *"NO content"* ]]; then
             note=", no content process was locked down, as expected without --sandbox"
+        elif [[ ${note} == *"NO content"* ]]; then
+            echo "- ${name}: no content process was locked down" >> "${work}/findings"
         fi
     fi
     echo "- ${name}: exit status ${status}${note}" >> "${results}/summary.md"
@@ -185,6 +190,12 @@ for directory in "${directories[@]}"; do
             "${work}/${name}.raw")
         echo "$(cat "${work}/line"), $(grep -c . <<< "${crashed}" || true) with CRASH," \
             "$(locked "${work}/${name}.wpt-log")" > "${work}/line"
+        if grep -q 'NO content process' "${work}/line"; then
+            echo "- ${directory}: no content process was locked down" >> "${work}/findings"
+        fi
+        if [[ ${crashed} ]]; then
+            echo "- ${directory}: $(grep -c . <<< "${crashed}") tests ended with CRASH" >> "${work}/findings"
+        fi
     fi
     cat "${work}/line" >> "${results}/summary.md"
     if [[ ${crashed} ]]; then
@@ -212,3 +223,7 @@ for file in peaks.txt smoke-unlisted.tsv refused.tsv wpt-unlisted.tsv; do
     head -n 200 "${results}/${file}" >> "${results}/summary.md" || true
     echo '~~~' >> "${results}/summary.md"
 done
+if [[ -s ${work}/findings ]]; then
+    { printf '\n## Findings\n\n'; cat "${work}/findings"; } >> "${results}/summary.md"
+    exit 1
+fi
