@@ -1081,17 +1081,13 @@ fn test_late_writes_of_an_ended_private_session() {
     old.run(
         "setTimeout(() => {
              const url = URL.createObjectURL(new Blob(['x']));
-             console.log('old script: busy');
              const end = Date.now() + 3000;
              while (Date.now() < end) {}
-             console.log('old script: back');
              localStorage.setItem('late', '1');
              document.cookie = 'late=1; max-age=1000';
              new BroadcastChannel('late').postMessage('late');
              fetch('/late', {keepalive: true});
-             console.log('old script: fetched');
              new SharedWorker(url);
-             console.log('old script: done');
          }, 0)",
     );
     std::thread::sleep(Duration::from_millis(200));
@@ -1100,7 +1096,6 @@ fn test_late_writes_of_an_ended_private_session() {
     let next = Page::open(&servo_test, &url, PRIVATE);
     let ordinary = Page::open(&servo_test, &url, ORDINARY);
     for page in [&next, &ordinary] {
-        eprintln!("listening");
         page.run(
             "window.heard = 0;
              window.channel = new BroadcastChannel('late');
@@ -1118,7 +1113,7 @@ fn test_late_writes_of_an_ended_private_session() {
         );
     }
     assert_eq!(requests(&seen, "/late"), 0);
-    // The blob of the old script did not end the thread that ordinary pages share.
+    // Ordinary pages can still fetch after what the old script did.
     assert_eq!(
         ordinary.await_string("return (await fetch('/alive')).status"),
         "200"
@@ -1447,6 +1442,31 @@ fn test_shared_worker_of_the_next_private_session() {
         let page = Page::open(&servo_test, &url, PRIVATE);
         assert_eq!(page.await_string(ASK), "1,true", "round {round}");
     }
+}
+
+/// A shared worker that asked to outlive its page does not outlive the private session.
+#[test]
+fn test_shared_worker_with_extended_lifetime_ends_with_its_private_session() {
+    const ASK: &str = "
+        const worker = new SharedWorker('/shared.js', {extendedLifetime: true});
+        return await new Promise((resolve, reject) => {
+            worker.onerror = () => reject('worker error');
+            worker.port.onmessage = event => resolve(event.data);
+        })";
+    let servo_test = servo_test();
+    let (_server, url, _seen) = session_server();
+    // What the option does: while the session lasts, the worker outlives the page.
+    let other = Page::open(&servo_test, &url, PRIVATE);
+    let page = Page::open(&servo_test, &url, PRIVATE);
+    assert_eq!(page.await_string(ASK), "1,true");
+    drop(page);
+    let page = Page::open(&servo_test, &url, PRIVATE);
+    assert_eq!(page.await_string(ASK), "2,true");
+    drop(page);
+    drop(other);
+
+    let next = Page::open(&servo_test, &url, PRIVATE);
+    assert_eq!(next.await_string(ASK), "1,true");
 }
 
 /// A service worker registration ends with its session.
