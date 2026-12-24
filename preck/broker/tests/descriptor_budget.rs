@@ -32,8 +32,8 @@ use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, channel, lazy_callback, use_ipc,
 };
 use servo_base::id::{
-    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_WEBVIEW_ID,
-    WebViewId,
+    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+    TEST_WEBVIEW_ID, WebViewId,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -80,6 +80,13 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 fn own_url() -> ServoUrl {
     ServoUrl::parse("http://own.example/").expect("an address")
+}
+
+/// The process holds the page at [`own_url`] in the tab that its requests name: the rules of the
+/// network let them pass (checks 8 and 42).
+fn hold_the_tab(record: &ProcessRecord) {
+    record.hold_url(&own_url());
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own_url());
 }
 
 fn fetch(mode: RequestMode, callback: GenericCallback<FetchResponseMsg>) -> CoreResourceMsg {
@@ -238,8 +245,7 @@ fn check_532_what_watches_an_answer_is_in_the_budget() {
         AnswerBounds::with_channels(8),
         Arc::clone(&budget),
     );
-    // The site of the requests is the process's: the rules of the network let them pass.
-    record.hold_url(&own_url());
+    hold_the_tab(&record);
     let (target, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = gate_answering(
         &record,
@@ -436,7 +442,7 @@ fn with_the_rules(
         AnswerBounds::with_channels(1024),
         Arc::clone(budget),
     );
-    record.hold_url(&own_url());
+    hold_the_tab(&record);
     let (target, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = gate_answering(
         &record,
@@ -680,7 +686,7 @@ fn check_532_an_admitted_process_takes_its_requests_with_it() {
         embedder,
         Box::new(NoWaker),
     );
-    admitted.record.hold_url(&own_url());
+    hold_the_tab(&admitted.record);
     let (callback, _answers) =
         GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
     let builder = request();
@@ -750,6 +756,7 @@ fn check_532_a_navigation_that_cannot_be_watched_is_refused() {
         namespace_id: PipelineNamespaceId(7),
         index: Index::new(1).expect("an index"),
     };
+    record.hold_pipeline(pipeline, TEST_WEBVIEW_ID, &own_url());
     record.name_page(pipeline, &own_url());
     let (callback, answers) =
         GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");

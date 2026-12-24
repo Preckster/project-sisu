@@ -1984,7 +1984,13 @@ fn check_heavy_frames_of_other_sites(
         .map(|site| site.url(&format!("/gallery.html?{query}")))
         .collect();
     let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
-    let mut run = match Run::start(options) {
+    // The load event waits for every frame's images, and three frames can take a debug build
+    // longer than one page may take. The check is that all arrive, not how fast.
+    let options = LoadOptions {
+        page_load_timeout: 20 * PAGE_PATIENCE,
+        ..options.clone()
+    };
+    let mut run = match Run::start(&options) {
         Ok(run) => run,
         Err(error) => {
             result
@@ -1995,6 +2001,7 @@ fn check_heavy_frames_of_other_sites(
     };
     let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
     let all_say = |text: &str| text.matches(&all).count() == totals.len();
+    // (The load event has a bound of its own, `page_load_timeout`, set above.)
     let page = collect_text_when(&mut run, &url, 20 * PAGE_PATIENCE, all_say);
     let content = run.content_processes();
     run.finish();
