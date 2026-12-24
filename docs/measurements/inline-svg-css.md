@@ -72,6 +72,24 @@ The first drawing costs about 0.03 s more for 500 icons, which is within the spr
 
 A change that has nothing to do with the icons costs about what it did: the ranges overlap, and the highest values, 0.14 and 0.78, are both from the first run. If the symbols change, all 1,000 icons get a new source, and that takes 29 to 44 ms. Before, it was free because the icons kept their old color. Other work ran on the same machine here too.
 
+**With copies of their own** (issue #863). The page has two more kinds of change since then, and `uses.html?colors` gives each icon a color of its own, so that all 1,000 need a copy with different styles. Release build, headless, five runs in turn, median of the runs, lowest and highest in brackets, 24 December 2026. "Before" is the state just before issue #863. The first five rows are the milliseconds that the page is busy after a change. The last two are for the whole run of the page:
+
+| | 5 different copies: before | after | 1,000 different copies: before | after |
+| --- | --- | --- | --- | --- |
+| The color of a paragraph | 0.19 (0.15 to 0.21) | 0.16 (0.12 to 0.22) | 0.16 (0.13 to 0.22) | 0.18 (0.12 to 0.21) |
+| The color of an SVG that no icon uses | 0.90 (0.67 to 0.97) | 0.87 (0.69 to 1.00) | 0.94 (0.75 to 1.04) | 0.89 (0.68 to 1.06) |
+| The color that the icons pass on | 41 (35 to 52) | 37 (35 to 54) | 54 (47 to 62) | 63 (56 to 89) |
+| The color of the 5 symbols where they are written | 45 (34 to 63) | 7 (7 to 17) | 53 (45 to 59) | 27 (24 to 40) |
+| A new rule for what the icons show | 7 (6 to 9) | 48 (33 to 76) | 11 (10 to 15) | 77 (58 to 86) |
+| CPU seconds, user and system | 12.7 (12.4 to 13.0) | 13.8 (13.4 to 13.9) | 38.1 (33.5 to 39.6) | 41.1 (36.8 to 45.9) |
+| Largest memory of the process, MiB | 518 (423 to 529) | 559 (449 to 568) | 539 (454 to 545) | 651 (611 to 677) |
+
+- **The rows of the symbols and of the new rule belong together.** The rule for the symbols begins at an element outside of them (`#symbols.changed .line`). It no longer reaches the copies, so the icons are now only compared and not drawn again. The new rule does reach them, so all icons are drawn again. Before, it was the other way round: the first rule reached the icons, and because it was still in force and is the stronger one, the new rule changed nothing. So to draw all icons again took 45 ms before and takes 48 ms now with 5 different copies, and 53 ms before and 77 ms now with 1,000.
+- **Another style sheet or rule** makes the engine compare all icons that use a symbol, also if the rule has nothing to do with them. The row of the symbols shows about what such a comparison costs.
+- **Memory**: about 40 MiB more with 5 different copies, where the ranges overlap, and about 110 MiB more with 1,000. With empty boxes in place of the icons, the median was 372 MiB before and 353 MiB after, so the runs differ by some 20 MiB by themselves.
+
+Other work ran on the same machine, and the milliseconds are wall time, so their ranges are wide. The CPU time is the surer figure: 9 % more with 5 different copies and 8 % more with 1,000.
+
 ## Beside Firefox
 
 The page [`site-looks/pages/svg-page-css.html`](site-looks/pages/svg-page-css.html) shows four green squares, as in Firefox 162.0.2. Before, it showed four black ones and a red one that should be hidden.
