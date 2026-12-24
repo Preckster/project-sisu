@@ -599,7 +599,10 @@ pub fn visible_part_within_viewport(
     told: Rect<f32, CSSPixel>,
     viewport: Size2D<f32, CSSPixel>,
 ) -> Option<Rect<f32, CSSPixel>> {
-    let viewport = Box2D::new(Point2D::zero(), Point2D::new(viewport.width, viewport.height));
+    let viewport = Box2D::new(
+        Point2D::zero(),
+        Point2D::new(viewport.width, viewport.height),
+    );
     let part = told.to_box2d().intersection_unchecked(&viewport);
     (!part.is_negative()).then(|| part.to_rect())
 }
@@ -619,19 +622,37 @@ mod tests {
     fn a_told_visible_part_stays_within_the_viewport() {
         let bound = |told| visible_part_within_viewport(told, Size2D::new(300., 150.));
         // Within the viewport.
-        assert_eq!(bound(rect(10., 20., 30., 40.)), Some(rect(10., 20., 30., 40.)));
+        assert_eq!(
+            bound(rect(10., 20., 30., 40.)),
+            Some(rect(10., 20., 30., 40.))
+        );
         // Larger than the viewport.
-        assert_eq!(bound(rect(-50., -50., 1000., 1000.)), Some(rect(0., 0., 300., 150.)));
+        assert_eq!(
+            bound(rect(-50., -50., 1000., 1000.)),
+            Some(rect(0., 0., 300., 150.))
+        );
         // Partly outside, and with a negative origin.
-        assert_eq!(bound(rect(200., 100., 300., 300.)), Some(rect(200., 100., 100., 50.)));
-        assert_eq!(bound(rect(-10., -20., 30., 40.)), Some(rect(0., 0., 20., 20.)));
+        assert_eq!(
+            bound(rect(200., 100., 300., 300.)),
+            Some(rect(200., 100., 100., 50.))
+        );
+        assert_eq!(
+            bound(rect(-10., -20., 30., 40.)),
+            Some(rect(0., 0., 20., 20.))
+        );
         // Wholly outside: below, to the right, above and to the left.
         assert_eq!(bound(rect(0., 151., 300., 10.)), None);
         assert_eq!(bound(rect(301., 0., 10., 150.)), None);
         assert_eq!(bound(rect(0., -20., 300., 10.)), None);
         assert_eq!(bound(rect(-20., 0., 10., 150.)), None);
         // No area, on the edge.
-        assert_eq!(bound(rect(0., 150., 300., 0.)), Some(rect(0., 150., 300., 0.)));
-        assert_eq!(bound(rect(300., 150., 0., 0.)), Some(rect(300., 150., 0., 0.)));
+        assert_eq!(
+            bound(rect(0., 150., 300., 0.)),
+            Some(rect(0., 150., 300., 0.))
+        );
+        assert_eq!(
+            bound(rect(300., 150., 0., 0.)),
+            Some(rect(300., 150., 0., 0.))
+        );
     }
 }
