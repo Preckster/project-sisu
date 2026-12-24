@@ -67,8 +67,8 @@ const LINE: u64 = 100;
 const SUBROWS: usize = 4;
 /// `tiny_skia` draws a layer that is larger than this in tiles, and each shape again for each tile.
 const TILE: u32 = 8191;
-/// A pixel along a line that is one pixel wide or less.
-const HAIRLINE_PIXEL: u64 = 700;
+/// A pixel along a line that is one pixel wide or less. It is drawn in two runs.
+const HAIRLINE_PIXEL: u64 = 400;
 /// One of the lines that a curve of that width is made of.
 const HAIRLINE: u64 = 1_500;
 
@@ -837,7 +837,7 @@ impl Work {
             };
         }
         self.take(lines, HAIRLINE)?;
-        self.take(pixels, HAIRLINE_PIXEL + shader.run + shader.pixel)
+        self.take(pixels, HAIRLINE_PIXEL + 2 * shader.run + shader.pixel)
     }
 
     /// As `apply_inner` of the filters in `resvg`. Each part works on the whole region.
