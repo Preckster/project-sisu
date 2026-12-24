@@ -323,7 +323,6 @@ impl HTMLIFrameElement {
         };
 
         let window = self.owner_window();
-        let old_pipeline_id = self.pipeline_id();
         let new_pipeline_id = PipelineId::new();
         self.pending_pipeline_id.set(Some(new_pipeline_id));
         // The end of a load that history started is no longer waited for.
@@ -350,7 +349,6 @@ impl HTMLIFrameElement {
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id,
             viewport_details,
         };
         window
@@ -701,7 +699,6 @@ impl HTMLIFrameElement {
         let load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
-            old_pipeline_id: None,
             viewport_details,
         };
         window
@@ -1046,7 +1043,7 @@ impl HTMLIFrameElement {
             .script_to_constellation_chan()
             .send(msg)
             .unwrap();
-        let _exited_pipeline_ids = receiver.recv().unwrap();
+        receiver.recv().unwrap();
         let Some(pipeline_id) = pipeline_id else {
             return;
         };

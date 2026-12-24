@@ -77,6 +77,10 @@ Options:
                        coordinates as three decimals, and the page, told nothing while Settings
                        is in front of it, is told the place when Back shows it again. Needs
                        --profile DIR. Exit code 0 only if every step did what it should.
+  --check-stop         Run the page test of stopping a load: a small server on the loopback
+                       address, one of whose addresses is never answered; the load is stopped
+                       with the button and with Escape. Cannot be combined with an address or
+                       another check.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -189,9 +193,14 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
+<<<<<<< HEAD
     /// Scroll a page, open and close a tab and the menu, and print how smooth it was
     /// (`smooth.rs`).
     pub check_smooth: bool,
+=======
+    /// Run the page test of stopping a load in the window (`check_stop.rs`).
+    pub check_stop: bool,
+>>>>>>> origin/dev
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
 }
@@ -225,6 +234,7 @@ impl Default for Options {
             check_system_location: false,
             check_place: false,
             check_smooth: false,
+            check_stop: false,
             multiprocess: false,
         }
     }
@@ -243,7 +253,8 @@ impl Options {
             self.check_typing ||
             self.check_downloads ||
             self.check_place ||
-            self.check_smooth
+            self.check_smooth ||
+            self.check_stop
     }
 }
 
@@ -278,6 +289,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
             "--check-smooth" => options.check_smooth = true,
+            "--check-stop" => options.check_stop = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -389,6 +401,27 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-tabs, --check-tabs-again and --check-tabs-restarted keep the tabs in a \
                  profile: give --profile DIR"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_stop {
+        let others = options.address.is_some() ||
+            options.check ||
+            options.welcome ||
+            options.check_start_pages ||
+            options.check_tabs ||
+            options.check_tabs_again ||
+            options.check_typing ||
+            options.check_downloads ||
+            options.check_place ||
+            options.check_location ||
+            options.check_system_location ||
+            options.licences;
+        if others {
+            return Err(
+                "--check-stop opens its own pages, and runs alone: leave the address and the \
+                 other checks out"
                     .to_string(),
             );
         }
@@ -735,6 +768,12 @@ mod tests {
         };
         assert!(options.check_place);
         assert!(!Options::default().check_place);
+        let Ok(Command::Run(stopping)) = parse_all(&["--check-stop"]) else {
+            panic!("--check-stop is a run");
+        };
+        assert!(stopping.check_stop && stopping.has_time_limit());
+        assert!(parse_all(&["--check-stop", "a.org"]).is_err());
+        assert!(parse_all(&["--check-stop", "--check"]).is_err());
         assert!(parse_all(&["--check-place"]).is_err(), "no profile");
         for other in [
             "--check",

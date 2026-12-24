@@ -139,6 +139,10 @@ pub struct CachedResource {
     body: Arc<ParkingLotMutex<ResponseBody>>,
     #[conditional_malloc_size_of]
     aborted: Arc<AtomicBool>,
+    /// The body may have been cut off: see [`Response::end_unknown`]. Not written to disk.
+    #[conditional_malloc_size_of]
+    #[serde(skip)]
+    end_unknown: Arc<AtomicBool>,
     metadata: CachedMetadata,
     location_url: Option<Result<ServoUrl, String>>,
     status: HttpStatus,
@@ -156,17 +160,27 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
+    /// Whether the body has arrived, all of it: a load that breaks off ends its body too.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.is_done() && !self.is_not_the_answer()
+    }
+
+    /// Whether the body broke off, or may have: nobody is answered with it.
+    fn is_not_the_answer(&self) -> bool {
+        self.aborted.load(Ordering::Acquire) || self.end_unknown.load(Ordering::Acquire)
+    }
+
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
     /// is true if:
     ///
-    /// 1. The resource is not for an aborted load.
+    /// 1. The resource is not for a load that broke off.
     /// 2. The fields named in the `Vary` header match those of the `Request`.
     /// 3. It is not a partial (206) response or the request has a `Range` header. When the request
     ///    has a `Range` header the caller is expected to decide which part of the resource to use.
     /// 4. It is not the answer that a range could not be satisfied (416): that was about the
     ///    range of another request.
     fn can_be_used_to_answer(&self, request: &Request) -> bool {
-        if self.aborted.load(Ordering::Acquire) {
+        if self.is_not_the_answer() {
             return false;
         }
         if !self.vary_header_matches(&request.headers) {
@@ -684,14 +698,16 @@ fn create_cached_response(
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
     debug!("creating a cached response for {:?}", request.url());
-    if cached_resource.aborted.load(Ordering::Acquire) {
+    let channel = wait_for_body(&cached_resource.body);
+    // Looked at after the body: a load that breaks off marks the answer before it ends the body.
+    if cached_resource.is_not_the_answer() {
         return None;
     }
     let resource_timing = ResourceFetchTiming::new(request.timing_type());
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
     response.body = cached_resource.body.clone();
-    if let Some(channel) = wait_for_body(&cached_resource.body) {
+    if let Some(channel) = channel {
         debug!("existing body is in progress");
         *done_chan = Some(channel);
     }
@@ -771,6 +787,7 @@ fn create_resource_with_bytes_from_resource(
         request_headers: resource.request_headers.clone(),
         body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(bytes.to_owned()))),
         aborted: Arc::new(AtomicBool::new(false)),
+        end_unknown: Default::default(),
         metadata: CachedMetadata {
             headers: Arc::new(ParkingLotRwLock::new(headers)),
             ..resource.metadata.clone()
@@ -824,6 +841,11 @@ fn handle_range_request(
         let ResponseBody::Done(ref body) = *body else {
             return None;
         };
+        // Looked at after the body, as in `create_cached_response`: the part that is cut here
+        // carries no mark of its own.
+        if complete_resource.is_not_the_answer() {
+            return None;
+        }
         let total = body.len() as u64;
         let (first, last) = range.within(total)?;
         let bytes = body.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
@@ -855,6 +877,9 @@ fn handle_range_request(
             let ResponseBody::Done(ref body) = *body else {
                 return None;
             };
+            if partial_resource.is_not_the_answer() {
+                return None;
+            }
             let from = usize::try_from(first - stored_first).ok()?;
             let to = usize::try_from(last - stored_first).ok()?;
             let bytes = body.get(from..=to)?;
@@ -944,6 +969,11 @@ pub fn refresh(
         // The response constructed here will replace the 304 one from the network.
         let cached_resource = &mut cached_resources[cached_resource_index];
         *done_chan = wait_for_body(&cached_resource.body);
+        // The load may have broken off since the resource was chosen. Looked at after the body,
+        // as in `create_cached_response`.
+        if cached_resource.is_not_the_answer() {
+            return None;
+        }
         // Received a response with 304 status code, in response to a request that matches a cached resource.
         // 1. update the headers of the cached resource.
         // 2. return a response, constructed from the cached resource.
@@ -1188,6 +1218,7 @@ impl<'a> CachedResourcesOrGuard<'a> {
             request_headers: Serde(request.headers.clone()),
             body: response.body.clone(),
             aborted: response.aborted.clone(),
+            end_unknown: response.end_unknown.clone(),
             metadata: cacheable_metadata,
             location_url: response.location_url.clone(),
             status: response.status.clone(),
