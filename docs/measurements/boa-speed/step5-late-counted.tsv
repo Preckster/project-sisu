@@ -1,0 +1,17 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+count	1	all	first	053				12010533505	1
+count	1	late	first	053				4429134847	1
+count	1	all	first	119				14141995619	1
+count	1	late	first	119				5898608249	1
+count	1	all	first	129				13882343813	1
+count	1	late	first	129				6311895528	1
+count	1	all	first	135				32178731527	1
+count	1	late	first	135				28336481153	1
+count	1	all	first	171				14432190213	1
+count	1	late	first	171				11115991769	1
+count	1	all	first	173				5676145237	1
+count	1	late	first	173				5099770520	1
+count	1	all	first	175				34804437210	1
+count	1	late	first	175				27678861152	1
+count	1	all	first	184				20437161178	1
+count	1	late	first	184				13008509349	1

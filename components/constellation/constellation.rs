@@ -200,12 +200,15 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
 };
-use crate::sharedworker::{SharedWorkerManagerHost, SharedWorkerUnprivilegedContent};
+use crate::sharedworker::{
+    SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
+};
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::webdriver_cookies;
 
@@ -1367,7 +1370,7 @@ where
                     .expect("Unexpected service worker manager channel panic in constellation")
                     .map(|message| Request::ServiceWorkerManager(message, true)),
                 _ => {
-                    // This can only be a error reading on a closed lifeline receiver.
+                    // A process has ended and has been collected.
                     let process_index = index - 7;
                     #[cfg(feature = "multiprocess")]
                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
@@ -1394,9 +1397,7 @@ where
                             }
                         },
                         #[cfg(feature = "multiprocess")]
-                        SharedWorkerManagerHost::Process(process) => {
-                            self.process_manager.reap(process, None)
-                        },
+                        SharedWorkerManagerHost::Process => {},
                     }
                 }
             },
@@ -1415,7 +1416,7 @@ where
             },
             #[cfg(feature = "multiprocess")]
             Request::RemoveProcess(index) => {
-                // The lifeline of a content process has closed: the process has ended. If
+                // A content process has ended (the thread of its lifeline collected it). If
                 // pages were still running in it, it did not end because they were done.
                 if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
                     self.process_manager.remove(index)
@@ -1671,6 +1672,17 @@ where
                     for event_loop in event_loops {
                         let _ = event_loop
                             .send(ScriptThreadMessage::PreferencesUpdated(updates.clone()));
+                    }
+                }
+            },
+            EmbedderToConstellationMessage::SetConnectionIsDirect(direct) => {
+                // For the content processes that start from now on, and for those there are.
+                self.connection_is_direct = direct;
+                for event_loop in self.event_loops() {
+                    if let Err(error) =
+                        event_loop.send(ScriptThreadMessage::SetConnectionIsDirect(direct))
+                    {
+                        warn!("Could not tell an event loop about the proxy: {error}");
                     }
                 }
             },
@@ -1972,6 +1984,9 @@ where
             },
             ScriptToConstellationMessage::DiscardDocument => {
                 self.handle_discard_document(webview_id, source_pipeline_id);
+            },
+            ScriptToConstellationMessage::DiscardLeftPage => {
+                self.handle_discard_left_page(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::DiscardTopLevelBrowsingContext => {
                 self.handle_close_top_level_browsing_context(webview_id);
@@ -2626,7 +2641,7 @@ where
         &self,
         key: &(ImmutableOrigin, bool),
         senders: &mut SharedWorkerManagerSenders,
-    ) {
+    ) -> Option<SharedWorkerRecord> {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess &&
             let Some(channels) = self.shared_worker_channels.get(key)
@@ -2643,9 +2658,11 @@ where
                 record,
                 senders.namespace_request_sender.clone(),
             );
+            return Some(record.clone());
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (key, senders);
+        None
     }
 
     /// The page `pipeline_id` is closed: the shared worker managers that it connected to no longer
@@ -2681,23 +2698,24 @@ where
 
     /// The channel to the network that the manager of the service workers of `origin` is given:
     /// in several processes, one of its own that the first process checks, for a record that holds
-    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9).
+    /// the site of `origin` and no other (docs/design/process-broker.md, section 5.9). The record
+    /// is returned too: the manager's lifeline is watched with it.
     fn service_worker_resource_threads(
         resource_threads: &ResourceThreads,
         origin: &ImmutableOrigin,
-    ) -> ResourceThreads {
+    ) -> (ResourceThreads, Option<Arc<preck_broker::ProcessRecord>>) {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
-            return preck_broker::admit_worker(
+            let admitted = preck_broker::admit_worker(
                 format!("ServiceWorkerManager({})", origin.ascii_serialization()),
                 origin,
                 resource_threads,
-            )
-            .resource_threads;
+            );
+            return (admitted.resource_threads, Some(admitted.record));
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = origin;
-        resource_threads.clone()
+        (resource_threads.clone(), None)
     }
 
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
@@ -3242,20 +3260,23 @@ where
                 let (own_sender, receiver) =
                     generic_channel::channel().expect("Failed to create IPC channel!");
 
+                #[cfg_attr(not(feature = "multiprocess"), expect(unused_variables))]
+                let (resource_threads, manager_record) = Self::service_worker_resource_threads(
+                    if is_private {
+                        &self.private_resource_threads
+                    } else {
+                        &self.public_resource_threads
+                    },
+                    &origin,
+                );
+
                 let sw_senders = SWManagerSenders {
                     constellation_sender: if is_private {
                         self.private_sw_manager_sender.clone()
                     } else {
                         self.sw_manager_sender.clone()
                     },
-                    resource_threads: Self::service_worker_resource_threads(
-                        if is_private {
-                            &self.private_resource_threads
-                        } else {
-                            &self.public_resource_threads
-                        },
-                        &origin,
-                    ),
+                    resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
@@ -3271,12 +3292,11 @@ where
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
                     if let Ok(process) = content.spawn_multiprocess() {
-                        let crossbeam_receiver = receiver.route_preserving_errors();
                         self.process_manager.add(
-                            crossbeam_receiver,
+                            receiver,
                             process,
                             crate::process_manager::ProcessOwner::ServiceWorkerManager,
-                            None,
+                            manager_record.expect("a manager's process has a record"),
                         );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
@@ -7355,6 +7375,39 @@ where
             },
         };
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
+    /// does, if `left_page_to_discard` allows it.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_discard_left_page(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return warn!("{pipeline_id}: Discarding after closure of {webview_id}");
+        };
+        let context_of = |id: PipelineId| {
+            self.pipelines
+                .get(&id)
+                .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
+        };
+        let top = left_page_to_discard(
+            pipeline_id,
+            webview_id,
+            |id| self.pipelines.get(&id).map(|pipeline| pipeline.webview_id),
+            |id| context_of(id)?.parent_pipeline_id,
+            |id| context_of(id).map(|context| context.pipeline_id),
+            webview
+                .pending_changes
+                .iter()
+                .map(|change| change.new_pipeline_id),
+            |id| {
+                self.pipelines
+                    .get(&id)
+                    .is_some_and(|pipeline| pipeline.load_data.method.as_str() == "GET")
+            },
+        );
+        if let Some(top) = top {
+            self.handle_discard_document(webview_id, top);
+        }
     }
 
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.

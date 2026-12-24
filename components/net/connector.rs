@@ -31,7 +31,7 @@ use servo_config::pref;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::door::{Door, ProxyConfig};
+use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -691,8 +691,23 @@ pub fn create_tls_config(
     override_manager: CertificateErrorOverrideManager,
     proxy: &ProxyConfig,
 ) -> TlsConfig {
-    let verifier = CertificateVerificationOverrideVerifier::new(
+    tls_config_with(
         verifier_for(proxy),
+        ca_certificates,
+        ignore_certificate_errors,
+        override_manager,
+    )
+}
+
+/// [`create_tls_config`] with a verifier that is already chosen.
+pub(crate) fn tls_config_with(
+    choice: VerifierChoice,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    override_manager: CertificateErrorOverrideManager,
+) -> TlsConfig {
+    let verifier = CertificateVerificationOverrideVerifier::new(
+        choice,
         ca_certificates,
         ignore_certificate_errors,
         override_manager,
@@ -899,13 +914,49 @@ impl std::error::Error for ConnectionError {
 
 pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
 
-pub fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>) -> ServoClient {
+/// What connects under one proxy configuration: the configuration, the HTTP client that was made
+/// for it and the connections that were opened with it. A change of the configuration closes all
+/// of it and makes a new one (XP10), so that nothing of the old one is used again: not an idle
+/// connection, and not the certificate verifier, which depends on the configuration (XP14).
+pub struct Road {
+    pub proxy: Arc<ProxyConfig>,
+    /// What the certificates of `client`, and of WebSockets, are checked with.
+    pub verifier: VerifierChoice,
+    pub(crate) client: ServoClient,
+    pub(crate) gate: Gate,
+}
+
+impl Road {
+    pub fn new(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+    ) -> Self {
+        let gate = Gate::default();
+        let tls_config = tls_config_with(
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+        );
+        Self {
+            client: create_http_client(tls_config, proxy.clone(), gate.clone()),
+            proxy,
+            verifier,
+            gate,
+        }
+    }
+}
+
+fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>, gate: Gate) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::new(proxy));
+        .wrap_connector(Door::new(proxy, gate));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)
