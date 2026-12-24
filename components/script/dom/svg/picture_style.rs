@@ -59,13 +59,7 @@ const PROPERTIES: [&str; 7] = [
 ];
 
 /// Those of [`PROPERTIES`] that an element inherits.
-const INHERITED: [&str; 5] = [
-    "color",
-    "fill",
-    "stroke",
-    "stroke-width",
-    "visibility",
-];
+const INHERITED: [&str; 5] = ["color", "fill", "stroke", "stroke-width", "visibility"];
 
 /// Where an element is in the picture.
 #[derive(Clone, Copy, PartialEq)]
