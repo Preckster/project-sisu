@@ -1949,6 +1949,58 @@ mod tests {
         assert!(!delayer.give_up_on_late_images(after(5000)));
     }
 
+    /// Says when it was woken.
+    #[derive(Clone)]
+    struct WakeTimes(crossbeam_channel::Sender<Instant>);
+
+    impl EventLoopWaker for WakeTimes {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(self.clone())
+        }
+
+        fn wake(&self) {
+            let _ = self.0.send(Instant::now());
+        }
+    }
+
+    #[test]
+    fn the_timer_of_a_wait_wakes_the_event_loop_once_for_each_wait() {
+        const AFTER: Duration = Duration::from_millis(200);
+        let (sender, wakes) = crossbeam_channel::unbounded();
+        let next_wake = || wakes.recv_timeout(Duration::from_secs(30));
+        let timer = CanvasImageTimer {
+            event_loop_waker: Box::new(WakeTimes(sender)),
+            timer_refresh_driver: Rc::new(TimerRefreshDriver::default()),
+            scheduled: Default::default(),
+        };
+
+        // The thread of the timers is held up until both calls are made, so that the second one
+        // surely comes while the first timer is under way.
+        let (release, held) = crossbeam_channel::bounded::<()>(0);
+        timer.timer_refresh_driver.queue_timer(
+            Duration::ZERO,
+            Box::new(move || {
+                let _ = held.recv();
+            }),
+        );
+        let start = Instant::now();
+        timer.schedule(AFTER);
+        timer.schedule(Duration::ZERO);
+        drop(release);
+        let first = next_wake().expect("the first wait ends");
+        assert!(first >= start + AFTER, "woken too early");
+
+        // The next wait has a timer of its own.
+        let start = Instant::now();
+        timer.schedule(AFTER);
+        let second = next_wake().expect("the second wait ends");
+        assert!(second >= start + AFTER, "woken too early");
+
+        // This ends the thread of the timers.
+        drop(timer);
+        assert!(wakes.try_recv().is_err(), "two waits, two wakes");
+    }
+
     #[test]
     fn a_canvas_image_that_comes_late_is_drawn() {
         let key = ImageKey::new(IdNamespace(1), 1);
