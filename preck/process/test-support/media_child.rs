@@ -5,8 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The child that the tests of the media process's lockdown start (issue #460): it enters the
-//! lockdown, tries what the table of section 8.3 of `docs/design/process-broker.md` allows and
-//! refuses, and reports what each call returned. On a system with no such lockdown it does
+//! lockdown, tries what the table of section 8.3 of
+//! `docs/design/process-broker/454-media-process.md` allows and refuses, and reports what each call returned. On a system with no such lockdown it does
 //! nothing.
 
 #[cfg(all(
@@ -26,6 +26,7 @@ mod linux {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixStream};
     use std::process::exit;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use ipc_channel::ipc::IpcSharedMemory;
@@ -38,7 +39,9 @@ mod linux {
         SeccompRule, apply_filter,
     };
 
-    use crate::media_probe::{BEFORE_VARIABLE, FLOOD_DESCRIPTORS, HOLD_THREADS_ARGUMENT, Tries};
+    use crate::media_probe::{
+        BEFORE_VARIABLE, FLOOD_DESCRIPTORS, HOLD_THREADS_ARGUMENT, ThreadStack, Tries,
+    };
 
     /// The lockdown with something done before it, as the test asks.
     struct Hook {
@@ -706,7 +709,7 @@ mod linux {
         let Some(when) = &tries.threads_when else {
             return;
         };
-        let wanted = when.recv().expect("the test says when");
+        let (wanted, stack) = when.recv().expect("the test says when");
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -720,6 +723,9 @@ mod linux {
         report
             .0
             .push(format!("hard thread limit: {}", limit.rlim_max));
+        if stack == ThreadStack::OfTheCLibrary {
+            return threads_of_the_c_library(report, wanted);
+        }
         // One thread more than the limit is enough to be over it; no more than the test asks for,
         // for where no limit is set.
         // SAFETY: `getuid` takes no arguments.
@@ -743,6 +749,54 @@ mod linux {
             }
         }
         report.0.push(format!("threads started: {}", threads.len()));
+        report.add("more threads", failure);
+    }
+
+    /// Held by the child while it counts, so that its threads stay.
+    static THREADS_STAY: Mutex<()> = Mutex::new(());
+
+    extern "C" fn stay(_: *mut libc::c_void) -> *mut libc::c_void {
+        drop(THREADS_STAY.lock());
+        std::ptr::null_mut()
+    }
+
+    /// Start at most `wanted` threads as a C library does, with the default stack, and say how
+    /// many there were. Not `std::thread`: with the addresses used up, a new thread of Rust's
+    /// that cannot map its signal stack ends the process. All are joined before anything else is
+    /// done, so that there is room again for the report.
+    fn threads_of_the_c_library(report: &mut Report, wanted: usize) {
+        let mut size: libc::size_t = 0;
+        // SAFETY: the attributes are initialised before they are read, and destroyed once.
+        unsafe {
+            let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+            assert_eq!(libc::pthread_attr_init(&mut attributes), 0);
+            assert_eq!(libc::pthread_attr_getstacksize(&attributes, &mut size), 0);
+            libc::pthread_attr_destroy(&mut attributes);
+        }
+        let mut threads = Vec::with_capacity(wanted);
+        let mut failure = Ok(());
+        let hold = THREADS_STAY.lock().expect("nothing else holds it");
+        while threads.len() < wanted {
+            let mut thread: libc::pthread_t = 0;
+            // SAFETY: a valid place for the thread, the default attributes, and a function that
+            // takes no argument.
+            let error = unsafe {
+                libc::pthread_create(&mut thread, std::ptr::null(), stay, std::ptr::null_mut())
+            };
+            if error != 0 {
+                failure = Err(io::Error::from_raw_os_error(error));
+                break;
+            }
+            threads.push(thread);
+        }
+        drop(hold);
+        let started = threads.len();
+        for thread in threads {
+            // SAFETY: each was started above and is joined once.
+            unsafe { libc::pthread_join(thread, std::ptr::null_mut()) };
+        }
+        report.0.push(format!("stack size: {size}"));
+        report.0.push(format!("threads started: {started}"));
         report.add("more threads", failure);
     }
 

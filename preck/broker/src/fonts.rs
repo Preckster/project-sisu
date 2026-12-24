@@ -91,7 +91,7 @@ pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Resu
                 },
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "GetFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -174,15 +174,15 @@ pub fn rule(
                     variations,
                 ))
                 .err()
-                .map(|reason| Refused::new("GetFontInstance", reason)),
+                .map(|reason| Refused::asked_by_a_page("GetFontInstance", reason)),
             SystemFontServiceMessage::GetFontKey(..) => record
                 .note_font_key()
                 .err()
-                .map(|reason| Refused::new("GetFontKey", reason)),
+                .map(|reason| Refused::asked_by_a_page("GetFontKey", reason)),
             SystemFontServiceMessage::GetFontInstanceKey(..) => record
                 .note_font_instance_key()
                 .err()
-                .map(|reason| Refused::new("GetFontInstanceKey", reason)),
+                .map(|reason| Refused::asked_by_a_page("GetFontInstanceKey", reason)),
             SystemFontServiceMessage::GetFontTemplates(..) |
             SystemFontServiceMessage::GetFontData(..) |
             SystemFontServiceMessage::PrefetchFontKeys(_) |
@@ -195,7 +195,7 @@ pub fn rule(
     match refused {
         None => Some(message),
         Some(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message);
             None
         },
@@ -205,7 +205,7 @@ pub fn rule(
 /// The first process cannot make the channel that the service answers into: the process has
 /// chosen when, so the request is refused and answered, and the gate goes on (#532).
 fn no_channel_for_a_key<T>(record: &ProcessRecord, message: SystemFontServiceMessage) -> Option<T> {
-    record.refuse(
+    record.refuse_asked(
         CHANNEL,
         "a font key",
         "the first process cannot make a channel for the key".to_owned(),

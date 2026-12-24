@@ -514,6 +514,9 @@ fn ask_in_waves(count: usize, mut ask: impl FnMut() -> Receiver<Answer>) -> Vec<
     answers
 }
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
 #[test]
 fn check_38_a_process_may_make_only_so_many_requests_in_a_minute() {
     let main = Main::new();
@@ -539,6 +542,9 @@ fn check_38_a_process_may_make_only_so_many_requests_in_a_minute() {
     // And another process has its own count.
     let mut other = process(&main, 4, false);
     assert_eq!(next(&other.supports()), Answer::Passed);
+    never_ends::never_ends(&mine.record.clone(), || {
+        assert_eq!(next(&mine.supports()), Answer::Refused);
+    });
 }
 
 #[test]

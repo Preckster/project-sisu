@@ -74,7 +74,9 @@ fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
     if number != UNUSED_KEY_NUMBER {
         return Ok(());
     }
-    Err(Refused::new(
+    // Not one that ends the process: the font service answers with this key when a page has all
+    // the keys that it may have, and the engine adds under it all the same (check 50).
+    Err(Refused::asked_by_a_page(
         message,
         "it named the key of no font".to_string(),
     ))
@@ -299,6 +301,9 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::ScreenshotReadinessReponse(..) => {
             first_process_only("ScreenshotReadinessReponse")
         },
+        // The font service's, which is in the first process: it asks for keys in batches and
+        // gives them to the processes through its own gate (check 32).
+        PaintMessage::GenerateFontKeys(..) => first_process_only("GenerateFontKeys"),
 
         // A pipeline of a web view.
         PaintMessage::PipelineExited(view, named, _) => {
@@ -349,9 +354,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             updates.iter().try_for_each(image_update)?;
             record.may_update_images(*named, updates)
         },
-        PaintMessage::GenerateFontKeys(_, _, _, named) => {
-            painter(record, "GenerateFontKeys", *named)
-        },
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
@@ -371,15 +373,17 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
+                    // A font under the key of none was refused, as above.
                     return Err(Refused::new(
                         "AddFontInstance",
                         format!("it named {font:?}, a font that it has not added or has deleted"),
-                    ));
+                    )
+                    .asked_by_a_page_if(font.1 == UNUSED_KEY_NUMBER));
                 }
                 given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "AddFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -421,24 +425,22 @@ const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
 /// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
-/// keys (one each). A waiting list holds two descriptors of the first process, and a waiting
-/// request for keys three, because its sender is already replaced (check 39 for font keys,
-/// `interpose` for image keys). The message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
+/// image keys (one each). A waiting list holds two descriptors of the first process, and a
+/// waiting request for a key three, because its sender is already replaced (`interpose`). The
+/// message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
 /// or, unfinished, as long as the process lives.
 ///
 /// The bound is far above what a process that keeps to the rules has waiting: it sends a list for
 /// each of its documents that changed, one after the other, and may be well ahead of the thread.
 /// A list that is refused is lost, and its page shows the old one until it changes again. One
-/// process can make the first process hold about 2,850 of its 8,192 descriptors here
+/// process can make the first process hold about 2,100 of its 8,192 descriptors here
 /// (`docs/design/process-broker.md`, 5.7a).
 pub const MOST_WAITING_WITH_CHANNELS: usize = 1024;
 
 fn carries_channels(message: &PaintMessage) -> bool {
     matches!(
         message,
-        PaintMessage::SendDisplayList { .. } |
-            PaintMessage::GenerateImageKey(..) |
-            PaintMessage::GenerateFontKeys(..)
+        PaintMessage::SendDisplayList { .. } | PaintMessage::GenerateImageKey(..)
     )
 }
 
@@ -469,7 +471,7 @@ pub(crate) fn gate(
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
                 // Dropping the message closes its channels.
-                record.refuse(
+                record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
@@ -548,7 +550,7 @@ fn with_its_data(
                 format!("the {part} of its display list could not be read: {error:?}")
             },
         };
-        record.refuse(CHANNEL, "SendDisplayList", reason);
+        record.refuse_asked(CHANNEL, "SendDisplayList", reason);
     };
     let display_list_info = display_list_info_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
@@ -558,7 +560,7 @@ fn with_its_data(
     let named = display_list_info.pipeline_id;
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let display_list_data = display_list_data_receiver
@@ -712,7 +714,7 @@ fn may_embed(
 /// message, and is no refusal. So is a deleted image that painting is asked to wait for.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let is_shown = match &mut message {
@@ -732,7 +734,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
             let held = match record.answers().hold_descriptors(1) {
                 Ok(held) => held,
                 Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateImageKey", reason);
+                    record.refuse_asked(CHANNEL, "GenerateImageKey", reason);
                     return None;
                 },
             };
@@ -748,28 +750,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
             ) {
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
-                    None
-                },
-            }
-        },
-        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
-            // The message was read by the router, not inside the scope: the answer is written
-            // by painting, a thread that serves every page, so it goes through the first
-            // process's own sender (F31).
-            let scope = record.answers().scope_of(CHANNEL);
-            match reply.proxied(&scope) {
-                Ok(reply) => {
-                    record.note_passed(CHANNEL);
-                    Some(PaintMessage::GenerateFontKeys(
-                        first, second, reply, painter,
-                    ))
-                },
-                // Late: the message passed the check, and its sender cannot be answered into
-                // because the process has ended.
-                Err(_) if record.is_closed() => None,
-                Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                    record.turn_away(CHANNEL, &refused);
                     None
                 },
             }
@@ -820,7 +801,9 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {
-                record.refuse(
+                // Not one that ends the process: the engine also names the keys of instances that
+                // were refused for a limit (check 50).
+                record.refuse_asked(
                     CHANNEL,
                     "RemoveFonts",
                     format!("it named {others} fonts or instances that it has not added"),
