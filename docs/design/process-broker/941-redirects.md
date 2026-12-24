@@ -19,7 +19,9 @@ Part of [The first process checks what a content process asks for](../process-br
 
 **What the new process is given** is the load without what the redirect drops; the referrer in it is the one the load began with, not yet cut down by the referrer policy. A body that the redirect drops (301 and 302 after a `POST`, 303) is taken out of the load, with its headers, before the load is sent, and so is `Authorization`.
 
-**A redirect within a site** is the process's to follow, as before.
+**A redirect within a site** is the process's to follow, as before. The gate tells the constellation its status (`on_redirect_within_the_site`), and the constellation changes the method, body and headers that it keeps for the page as the redirect does. So a `POST` that became a `GET` is not sent as a `POST` again, at another site or on a reload.
+
+The gate reads the redirect that a process sends back as the network does.
 
 **What this does not close.** A taken-over process can still have a page of any site started by its address (`LoadUrl`), as a link does. That page runs in the other site's process, so the sender reads nothing of it. The new process learns the address that redirected to it, as a process that follows a redirect always has.
 
@@ -29,5 +31,7 @@ Part of [The first process checks what a content process asks for](../process-br
 | --- | --- |
 | The process is told nothing and given nothing; a redirect within the site is followed as before | `check_8_a_redirect_to_another_site_is_told_to_the_constellation_and_not_to_the_process`, `check_8_a_named_page_that_redirects_is_not_a_way_to_read_another_site` (`preck/broker/tests/rules.rs`) |
 | The other process follows the redirect once, and is given neither the address nor the site that redirected | `check_8_the_process_of_the_other_site_follows_the_redirect_once` |
-| What a redirect takes out of the load | the tests of `components/constellation/redirect.rs` |
+| What a redirect takes out of the load, also after an earlier one | the tests of `components/constellation/redirect.rs` |
+| The redirect that a process sends back | `check_8_the_gate_reads_a_redirect_as_the_network_does` |
+| The constellation hears of a redirect within the site | `check_8_the_constellation_hears_the_status_of_a_redirect_within_the_site` |
 | In the engine: another process; 307, 308, 302 and 303 with a body; there and back; history; a history entry that is loaded again; `window.open`; a frame, by its address and by a form | `components/servo/tests/multiprocess/redirect_to_another_site.rs` |

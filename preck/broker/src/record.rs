@@ -886,7 +886,13 @@ pub struct ProcessRecord {
     /// Told of a navigation of the process that the network redirected to another site
     /// ([`on_redirect_to_another_site`](ProcessRecord::on_redirect_to_another_site)).
     redirects: OnceLock<RedirectListener>,
+    /// Told of the status of a redirect that the process is given to follow
+    /// ([`on_redirect_within_the_site`](ProcessRecord::on_redirect_within_the_site)).
+    followed_redirects: OnceLock<FollowedListener>,
 }
+
+/// Told of the page whose navigation the process is to follow a redirect for, and of its status.
+type FollowedListener = Box<dyn Fn(PipelineId, u16) + Send + Sync>;
 
 /// Told of the page whose navigation was redirected to another site, and of the redirect.
 type RedirectListener = Box<dyn Fn(PipelineId, PendingRedirect) + Send + Sync>;
@@ -910,6 +916,7 @@ impl ProcessRecord {
             answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
             unreadable: OnceLock::new(),
             redirects: OnceLock::new(),
+            followed_redirects: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -943,6 +950,7 @@ impl ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds)),
             unreadable: OnceLock::new(),
             redirects: OnceLock::new(),
+            followed_redirects: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -1132,6 +1140,21 @@ impl ProcessRecord {
     ) {
         Self::hold_redirect(&mut self.held(), pipeline, from, to);
         self.note_initiator_and_body(pipeline, load);
+    }
+
+    /// Set who is told of the status of each redirect that the network answers a navigation of
+    /// the process with and that stays in its site. The first call counts.
+    pub fn on_redirect_within_the_site(
+        &self,
+        listener: impl Fn(PipelineId, u16) + Send + Sync + 'static,
+    ) {
+        let _ = self.followed_redirects.set(Box::new(listener));
+    }
+
+    pub(crate) fn redirected_within_the_site(&self, pipeline: PipelineId, status: u16) {
+        if let Some(listener) = self.followed_redirects.get() {
+            listener(pipeline, status);
+        }
     }
 
     /// Set who is told of the navigations of the process that are redirected to another site.

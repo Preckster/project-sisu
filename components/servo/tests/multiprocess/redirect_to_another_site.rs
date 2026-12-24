@@ -29,6 +29,7 @@ tests![
     test_a_redirect_to_another_site_moves_the_page_to_another_process,
     test_a_redirected_post_of_307_or_308_keeps_its_body_in_the_other_process,
     test_a_redirected_post_of_302_or_303_loses_its_body_in_the_other_process,
+    test_a_post_that_became_a_get_within_the_site_stays_one_at_the_other_site,
     test_a_redirect_to_another_site_and_back_is_followed,
     test_a_page_that_was_redirected_to_another_site_is_in_the_history,
     test_a_redirect_while_history_loads_a_page_again_is_followed,
@@ -69,6 +70,8 @@ fn answer(
     let path = target.split('?').next().unwrap_or_default();
     match path.split('/').collect::<Vec<_>>().as_slice() {
         ["", "r", status] => redirect(status.parse().unwrap_or(302), &format!("{other}/land")),
+        // Within the site first, then to the other one.
+        ["", "r2"] => redirect(302, &format!("http://localhost:{port}/r/307")),
         // To the other site and from there back.
         ["", "there-and-back"] => redirect(307, &format!("{other}/back")),
         ["", "back"] => redirect(307, &format!("http://localhost:{port}/land")),
@@ -260,6 +263,15 @@ fn test_a_redirected_post_of_302_or_303_loses_its_body_in_the_other_process() {
         test.submit(&webview);
         test.assert_title(&webview, "landed GET");
     }
+}
+
+fn test_a_post_that_became_a_get_within_the_site_stays_one_at_the_other_site() {
+    let test = RedirectTest::new(None);
+    let webview = test.open("/post/r2");
+    test.assert_title(&webview, "post");
+    test.submit(&webview);
+    test.assert_title(&webview, "landed GET");
+    test.assert_at_the_other_site(&webview);
 }
 
 fn test_a_redirect_to_another_site_and_back_is_followed() {

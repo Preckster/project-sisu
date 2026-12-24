@@ -39,6 +39,8 @@ use crate::Constellation;
 use crate::media_processes::MediaProcessInfo;
 #[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
+#[cfg(feature = "multiprocess")]
+use crate::redirect::Redirected;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
 pub struct EventLoop {
@@ -143,7 +145,15 @@ impl EventLoop {
             admitted
                 .record
                 .on_redirect_to_another_site(move |pipeline, redirect| {
-                    let _ = redirects.send((pipeline, redirect));
+                    let _ = redirects.send((pipeline, Redirected::Away(Box::new(redirect))));
+                });
+            // Both go down one channel, so the constellation has heard of the earlier redirects
+            // of a chain when it hears that the page leaves.
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_within_the_site(move |pipeline, status| {
+                    let _ = redirects.send((pipeline, Redirected::Within(status)));
                 });
             let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
                 &admitted.record,

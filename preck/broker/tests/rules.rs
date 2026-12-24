@@ -1019,7 +1019,7 @@ fn redirect_with(
         .redirect_mode(redirect_mode),
         net_traits::response::ResponseInit {
             url: url(request_for),
-            headers: http::HeaderMap::new(),
+            headers: location_header(&location),
             status_code: 302,
             referrer: None,
             location_url: location,
@@ -1027,6 +1027,68 @@ fn redirect_with(
         callback,
     );
     (message, receiver)
+}
+
+/// The headers of an answer that redirects to `location`.
+fn location_header(location: &Option<Result<ServoUrl, String>>) -> http::HeaderMap {
+    let mut headers = http::HeaderMap::new();
+    if let Some(Ok(to)) = location {
+        let value = http::HeaderValue::from_str(to.as_str()).expect("a header");
+        headers.insert(http::header::LOCATION, value);
+    }
+    headers
+}
+
+/// Check 8: the gate reads a redirect that the process sends back as the network does.
+#[test]
+fn check_8_the_gate_reads_a_redirect_as_the_network_does() {
+    let page = "http://www.own.example/redirect.html";
+    let next = url("https://login.own.example/next");
+    let follows = |header: Option<&str>, status: u16| {
+        let record = holding_one_site();
+        record.hold_answer(PAGE, &url(page), Some(&next));
+        let (message, _answered) = redirect_to(page, Some(Ok(next.clone())), RequestMode::Navigate);
+        let CoreResourceMsg::FetchRedirect(builder, mut answer, callback) = message else {
+            panic!("a redirect");
+        };
+        answer.status_code = status;
+        answer.headers.clear();
+        if let Some(header) = header {
+            let value = http::HeaderValue::from_str(header).expect("a header");
+            answer.headers.insert(http::header::LOCATION, value);
+        }
+        let message = CoreResourceMsg::FetchRedirect(builder, answer, callback);
+        resource::rule(&record, message).is_some()
+    };
+    for status in [301, 302, 303, 307, 308] {
+        assert!(follows(Some(next.as_str()), status), "{status}");
+    }
+    // A fragment is not a difference; another scheme, host or path is.
+    assert!(follows(Some("https://login.own.example/next#part"), 302));
+    assert!(!follows(Some("//login.own.example/next"), 302));
+    assert!(!follows(Some(other().as_str()), 302));
+    assert!(!follows(Some("/next"), 302));
+    assert!(!follows(None, 302));
+    for status in [200, 300, 304] {
+        assert!(!follows(Some(next.as_str()), status), "{status}");
+    }
+}
+
+/// Check 8, the redirect within the site: the constellation is told its status.
+#[test]
+fn check_8_the_constellation_hears_the_status_of_a_redirect_within_the_site() {
+    let record = holding_one_site();
+    let (tell, told) = mpsc::channel();
+    record.on_redirect_within_the_site(move |page, status| {
+        let _ = tell.send((page, status));
+    });
+    let page = "http://www.own.example/redirect.html";
+    let next = url("https://login.own.example/next");
+    record.name_page(PAGE, &url(page));
+    let (message, _answered) = watched_fetch(page, RequestMode::Navigate);
+    let network = network_side(resource::rule(&record, message).expect("the named page"));
+    network_redirects(&network, page, &next, 303);
+    assert_eq!(told.recv_timeout(Duration::from_secs(10)), Ok((PAGE, 303)));
 }
 
 fn answered_with_an_error(received: &mpsc::Receiver<FetchResponseMsg>) -> bool {

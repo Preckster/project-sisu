@@ -414,6 +414,29 @@ fn redirect_that_the_network_answered(
             ),
         ));
     }
+    if !matches!(answer.status_code, 301 | 302 | 303 | 307 | 308) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it followed a redirect with the status {}, which is not one of a redirect",
+                answer.status_code
+            ),
+        ));
+    }
+    // The address is read as the network reads it (`location_url_for_response`).
+    let goes_to = answer
+        .headers
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| ServoUrl::parse_with_base(Some(&answer.url), value).ok());
+    if let Some(Ok(location)) = &answer.location_url &&
+        goes_to.as_ref().map(navigation_key) != Some(navigation_key(location))
+    {
+        return Err(Refused::new(
+            message,
+            format!("it followed a redirect to {location}, and its answer reads as {goes_to:?}"),
+        ));
+    }
     let followed = match (&answer.location_url, builder.pipeline_id, using) {
         (Some(Ok(location)), Some(pipeline), Use::Look) => {
             record.is_answered_with(pipeline, &answer.url, location)
@@ -1427,6 +1450,13 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        // What the redirect does to the method and the body of the load is for the
+        // constellation to keep, from the network's status.
+        if location.is_some() &&
+            let Some(status) = metadata.status.try_code()
+        {
+            record.redirected_within_the_site(pipeline, status.as_u16());
+        }
         if location.is_none() {
             record.page_answered(pipeline, &metadata.final_url);
         }

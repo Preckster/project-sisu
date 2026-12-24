@@ -211,7 +211,7 @@ use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::{Pipeline, TabPage};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
-use crate::redirect::redirected_load;
+use crate::redirect::{Redirected, follow_redirect, redirected_load};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
@@ -396,9 +396,9 @@ pub struct Constellation<STF, SWF> {
     /// The navigations of content processes that were redirected to another site, from the
     /// gates of their network channels (#941).
     #[cfg(feature = "multiprocess")]
-    redirect_receiver: Receiver<(PipelineId, PendingRedirect)>,
+    redirect_receiver: Receiver<(PipelineId, Redirected)>,
     #[cfg(feature = "multiprocess")]
-    pub(crate) redirect_sender: Sender<(PipelineId, PendingRedirect)>,
+    pub(crate) redirect_sender: Sender<(PipelineId, Redirected)>,
 
     /// What content processes say about their media processes, through their gates.
     #[cfg(feature = "multiprocess")]
@@ -1464,7 +1464,7 @@ where
             #[cfg(feature = "multiprocess")]
             MediaProcess(MediaProcessRequest),
             #[cfg(feature = "multiprocess")]
-            RedirectToAnotherSite(PipelineId, PendingRedirect),
+            Redirect(PipelineId, Redirected),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1547,7 +1547,7 @@ where
                     let (pipeline_id, redirect) = oper
                         .recv(&self.redirect_receiver)
                         .expect("The constellation holds a sender of the redirects");
-                    Ok(Request::RedirectToAnotherSite(pipeline_id, redirect))
+                    Ok(Request::Redirect(pipeline_id, redirect))
                 },
                 _ => {
                     // A process has ended and has been collected.
@@ -1590,8 +1590,16 @@ where
             #[cfg(feature = "multiprocess")]
             Request::MediaProcess(message) => self.handle_media_process_request(message),
             #[cfg(feature = "multiprocess")]
-            Request::RedirectToAnotherSite(pipeline_id, redirect) => {
-                self.handle_redirect_to_another_site(pipeline_id, redirect)
+            Request::Redirect(pipeline_id, Redirected::Away(redirect)) => {
+                self.handle_redirect_to_another_site(pipeline_id, *redirect)
+            },
+            #[cfg(feature = "multiprocess")]
+            Request::Redirect(pipeline_id, Redirected::Within(status)) => {
+                // The load of the page is now the request that follows the redirect: what a
+                // later redirect or a reload starts from.
+                if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+                    follow_redirect(&mut pipeline.load_data, status);
+                }
             },
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {

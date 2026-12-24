@@ -16,20 +16,18 @@ use http::{Method, StatusCode};
 use net_traits::response::PendingRedirect;
 use servo_constellation_traits::LoadData;
 
-/// The load of the page after `redirect`, for a page that was loaded with `load`: `None` for a
-/// redirect that leads nowhere.
-///
-/// The new process is given what the request that follows the redirect carries and no more, so
-/// what the redirect takes away is taken away here, as
-/// <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch> does: a body that is not sent again
-/// is not the other site's to read.
-pub(crate) fn redirected_load(load: &LoadData, redirect: &PendingRedirect) -> Option<LoadData> {
-    let Some(Ok(location)) = &redirect.response.location_url else {
-        return None;
-    };
-    let mut load = load.clone();
-    load.url = location.clone();
-    let becomes_get = match StatusCode::from_u16(redirect.response.status_code) {
+/// What the gate of the network tells of a redirect that it answered a navigation with.
+pub(crate) enum Redirected {
+    /// It stays in the site, and the process follows it: its status.
+    Within(u16),
+    /// It leads to another site, and the page is the constellation's to start again.
+    Away(Box<PendingRedirect>),
+}
+
+/// What a redirect with `status` does to the method, the body and the headers of `load`, as
+/// <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch> says.
+pub(crate) fn follow_redirect(load: &mut LoadData, status: u16) {
+    let becomes_get = match StatusCode::from_u16(status) {
         Ok(StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND) => load.method == Method::POST,
         Ok(StatusCode::SEE_OTHER) => load.method != Method::GET && load.method != Method::HEAD,
         _ => false,
@@ -47,6 +45,22 @@ pub(crate) fn redirected_load(load: &LoadData, redirect: &PendingRedirect) -> Op
             load.headers.remove(name);
         }
     }
+}
+
+/// The load of the page after `redirect`, for a page that was loaded with `load`: `None` for a
+/// redirect that leads nowhere.
+///
+/// The new process is given what the request that follows the redirect carries and no more, so
+/// what the redirect takes away is taken away here, as
+/// <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch> does: a body that is not sent again
+/// is not the other site's to read.
+pub(crate) fn redirected_load(load: &LoadData, redirect: &PendingRedirect) -> Option<LoadData> {
+    let Some(Ok(location)) = &redirect.response.location_url else {
+        return None;
+    };
+    let mut load = load.clone();
+    load.url = location.clone();
+    follow_redirect(&mut load, redirect.response.status_code);
     // Another site is another origin.
     load.headers.remove(AUTHORIZATION);
     Some(load)
@@ -112,6 +126,16 @@ mod tests {
             assert!(!load.headers.contains_key(AUTHORIZATION));
             assert_eq!(load.url, address("https://second.example/next"));
         }
+    }
+
+    #[test]
+    fn a_request_that_became_a_get_stays_one_through_a_307() {
+        let mut load = post(Method::POST);
+        follow_redirect(&mut load, 302);
+        let load = redirected_load(&load, &redirect(307)).unwrap();
+        assert_eq!(load.method, Method::GET);
+        assert!(load.data.is_none());
+        assert!(!load.headers.contains_key(CONTENT_TYPE));
     }
 
     #[test]
