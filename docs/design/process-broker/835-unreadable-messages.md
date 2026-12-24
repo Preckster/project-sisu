@@ -33,7 +33,7 @@ A request body that is collected before it is sent is not sent at all when a chu
 | The fetch thread's answers (`shared/net/lib.rs`) | the network (`unwrap`) | the same |
 | A request body made from a string (`create_request_body_with_content`) | the network (`unwrap`); used by content processes only | the same |
 
-**Should the router also survive a panic in a callback?** As a second line of defence, **yes**, in our `ipc-channel` fork and as a change of its own: catch the panic, drop that one route and never call its callback again, and log it. For: the table above is only as good as the last reading of it, every merge of Servo may add an `unwrap`, and the cost of one that is missed is every page. Against: a callback that panicked may have left a lock poisoned or a count wrong, and a router that goes on can hide the fault from a test. It does not replace the handling here: a dropped route would neither fail the WebSocket nor count the message. Not built here.
+**The router also survives a panic in a callback** ([#917](917-router-panic.md)), as a second line of defence. It does not replace the handling here: a dropped route neither fails the WebSocket nor counts the message.
 
 **Mutants** (Linux, each taken out alone; the first five tests of `components/net/tests/unreadable_messages.rs`). All nine are caught:
 
@@ -49,7 +49,7 @@ A request body that is collected before it is sent is not sent at all when a chu
 | A collected body that is not whole is closed as if it were | the collected body |
 | A collected body that is not whole is waited for | the collected body |
 
-**Mutants of the body of a form** (Linux, each taken out alone). The three tests are `an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer` (net, below "net") and, in `preck/broker/tests/pages.rs`, `a_process_cannot_say_whom_is_told_of_its_body` ("says") and `a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer` ("carried"). All eight are caught. No test covers the one call of `carry_body` in `constellation.rs`.
+**Mutants of the body of a form** (Linux, each taken out alone). The three tests are `an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer` (net, below "net") and, in `preck/broker/tests/pages.rs`, `a_process_cannot_say_whom_is_told_of_its_body` ("says") and `a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer` ("carried"). All eight are caught. That the constellation's send to the parent notes the writer (`EventLoop::navigate_iframe`) has a test of its own since #917, `the_body_of_a_load_that_is_sent_to_an_iframes_parent_keeps_its_writer` in `components/constellation/event_loop.rs`.
 
 | Taken out or changed | Tests that fail |
 | --- | --- |

@@ -5187,20 +5187,14 @@ where
             Some(parent_pipeline_id) => {
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
-                if let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id) {
-                    parent_pipeline
-                        .event_loop
-                        .carry_body(browsing_context_id, &load_data);
-                }
-                let msg = ScriptThreadMessage::NavigateIframe(
-                    parent_pipeline_id,
-                    browsing_context_id,
-                    load_data,
-                    history_handling,
-                    target_snapshot_params,
-                );
                 let result = match self.pipelines.get(&parent_pipeline_id) {
-                    Some(parent_pipeline) => parent_pipeline.event_loop.send(msg),
+                    Some(parent_pipeline) => parent_pipeline.event_loop.navigate_iframe(
+                        parent_pipeline_id,
+                        browsing_context_id,
+                        load_data,
+                        history_handling,
+                        target_snapshot_params,
+                    ),
                     None => {
                         warn!("{}: Child loaded after closure", parent_pipeline_id);
                         return None;
