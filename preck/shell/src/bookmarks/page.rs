@@ -1040,8 +1040,11 @@ mod tests {
         let mut page = page();
         choose(&mut page, Stop::Edit(vec![0]));
         tab_to(&mut page, Stop::Folder);
-        // The top is where it is; the next place is "Reading".
+        // The top is where it is; the next places are the bar, then "Reading".
         page.press(Key::Enter);
+        assert!(page.editing.as_ref().unwrap().to_bar);
+        page.press(Key::Enter);
+        assert!(!page.editing.as_ref().unwrap().to_bar);
         assert_eq!(page.editing.as_ref().unwrap().folder, vec![1]);
         page.press(Key::Tab);
         assert_eq!(page.focus, Stop::Save);
@@ -1052,10 +1055,13 @@ mod tests {
         };
         assert_eq!(folder.items.len(), 2);
         assert_eq!(page.focus, Stop::More(vec![0, 1]));
-        // The folder's own form offers the top only.
+        // The folder's own form offers the top and the bar only.
         choose(&mut page, Stop::Edit(vec![0]));
         tab_to(&mut page, Stop::Folder);
         page.press(Key::Enter);
+        assert!(page.editing.as_ref().unwrap().to_bar);
+        page.press(Key::Enter);
+        assert!(!page.editing.as_ref().unwrap().to_bar);
         assert_eq!(page.editing.as_ref().unwrap().folder, Vec::<usize>::new());
     }
 

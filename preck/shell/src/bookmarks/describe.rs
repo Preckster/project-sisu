@@ -12,6 +12,7 @@
 use super::model::Item as Kept;
 use super::page::{Mode, Page, Row, Stop};
 use crate::strings::bookmarks as words;
+use crate::strings::history::shown_address;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -196,7 +197,7 @@ fn list(page: &Page, name: &str, rows: &[Row], items: &mut Vec<Item>) {
             Kept::Link(link) => {
                 open.description.push(link.url.clone());
                 items.push(open);
-                items.push(inside(3, Kind::Text, &link.url));
+                items.push(inside(3, Kind::Text, shown_address(&link.url)));
             },
             Kept::Folder(_) => {
                 open.expanded = Some(page.is_open(&row.path));
@@ -405,6 +406,8 @@ mod tests {
         let buttons = names(&items);
         assert!(buttons.contains(&"More for The Rust Book".to_owned()));
         assert!(buttons.contains(&"More for Reading".to_owned()));
+        // The row shows the address as the history does; the button says it whole.
+        assert!(buttons.contains(&"doc.rust-lang.org/book/".to_owned()));
     }
 
     #[test]
@@ -460,7 +463,7 @@ mod tests {
             .collect();
         assert!(after_row.contains(&"Name".to_owned()));
         assert!(after_row.contains(&"Address".to_owned()));
-        assert!(after_row.contains(&"Folder: None (the top)".to_owned()));
+        assert!(after_row.contains(&"Folder: Other bookmarks".to_owned()));
         assert!(after_row.contains(&words::NO_NAME.to_owned()));
         assert_eq!(
             items.iter().find(|item| item.name == "Name").unwrap().value,
