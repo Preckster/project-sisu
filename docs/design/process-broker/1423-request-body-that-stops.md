@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # A request body that stops coming (#1423)
 
 The body of a request is written by the process that made it, one chunk for each time the network asks. The first process waited for the next chunk without a limit, so a page, or a content process that has been taken over, could make a request hold its connection and the part of the body that had come for as long as it liked.
