@@ -168,6 +168,24 @@ fn gr3_close_tab_closes_the_tab_of_the_menu_and_not_the_shown_one() {
 }
 
 #[test]
+fn gr3_the_menu_closes_when_the_keyboard_goes_elsewhere() {
+    let mut app = window();
+    let _ = app.open_tab_menu(1, true);
+    let _ = app.set_focus(Focus::Address);
+    assert!(app.tab_menu_data().is_none());
+}
+
+#[test]
+fn gr3_a_command_of_another_part_of_the_window_closes_the_menu() {
+    let mut app = window();
+    let _ = app.set_focus(Focus::Tab(1));
+    key(&mut app, false, false, Key::Menu);
+    app.menu_gives_way(Command::Reload);
+    assert!(app.tab_menu_data().is_none());
+    assert_eq!(app.focus, Focus::Tab(1));
+}
+
+#[test]
 fn gr3_showing_another_tab_closes_the_menu() {
     let mut app = window();
     let _ = app.open_tab_menu(1, false);
