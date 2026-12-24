@@ -105,14 +105,29 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Ends the content process `pid`. It may have ended by itself since it was listed: a process
+/// with no page left does so.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn end(pid: u32) {
-    let pid = pid.to_string();
+    let number = pid.to_string();
     let status = if cfg!(target_os = "windows") {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill")
+            .args(["/F", "/PID", &number])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid]).status()
+        Command::new("kill").args(["-KILL", &number]).status()
     };
-    assert!(status.expect("a program that ends a process").success());
+    if status.expect("a program that ends a process").success() {
+        return;
+    }
+    let started = Instant::now();
+    while content_processes(std::process::id()).contains(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the content process {pid} could not be ended"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn until(engine: &Engine, what: &str, done: impl Fn(&Engine) -> bool) {
