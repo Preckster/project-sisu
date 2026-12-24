@@ -303,7 +303,8 @@ def free_mib() -> float:
 
     class Status(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
-            (name, ctypes.c_uint64) for name in ("total", "free", "file", "file_free", "virtual", "virtual_free", "more")
+            (name, ctypes.c_uint64)
+            for name in ("total", "free", "file", "file_free", "virtual", "virtual_free", "more")
         ]
 
     status = Status(size=ctypes.sizeof(Status))
@@ -687,7 +688,8 @@ return {
   title: document.title.length, error: document.title === 'Error loading page', ready: document.readyState,
   text: body ? body.innerText.length : 0, elements: all.length, frames: document.querySelectorAll('iframe').length,
   height: document.documentElement.scrollHeight, sheets: document.styleSheets.length,
-  images: document.images.length, broken: [...document.images].filter(i => i.complete && !i.naturalWidth && i.currentSrc).length
+  images: document.images.length,
+  broken: [...document.images].filter(i => i.complete && !i.naturalWidth && i.currentSrc).length
 };
 """
 
@@ -723,7 +725,8 @@ def measure_sites(results: Results, pages: Pages, rounds: int) -> None:
                 values["page"] = f"no answer: {str(error)[:80]}"
             values["alive"] = browser.process.poll() is None
             if values["alive"]:
-                values.update({key: value for key, value in memory(browser.process.pid).items() if key != "children_mib"})
+                values.update(memory(browser.process.pid))
+                del values["children_mib"]
             values["said"] = browser.said()
         finally:
             guard.set()
