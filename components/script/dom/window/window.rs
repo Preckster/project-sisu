@@ -79,9 +79,7 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{
-    ConstellationInputEvent, ScriptThreadMessage, WebViewState, visible_part_within_viewport,
-};
+use script_traits::{ConstellationInputEvent, ScriptThreadMessage, ToldVisiblePart, WebViewState};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
@@ -370,7 +368,7 @@ pub(crate) struct Window {
     /// another script thread said. See [`Window::visible_part`].
     #[no_trace]
     #[ignore_malloc_size_of = "plain numbers"]
-    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+    visible_part: ToldVisiblePart,
 
     /// The viewport at the time of the last "run the resize steps".
     ///
@@ -3869,16 +3867,13 @@ impl Window {
     /// The part of this window's viewport that the person can see, as the page that embeds it
     /// said, when that page runs in another script thread. `None` if no part is, or if nothing
     /// has been said yet.
-    ///
-    /// It is cut to the viewport here, at the time of use, so that a resize that is still on
-    /// its way does not cut off what the embedding page said for good.
     pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
-        visible_part_within_viewport(self.visible_part.get()?, self.viewport_details().size)
+        self.visible_part.within(self.viewport_details().size)
     }
 
     /// Set [`Self::visible_part`]. Returns whether it changed.
     pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
-        self.visible_part.replace(part) != part
+        self.visible_part.set(part)
     }
 
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
@@ -4558,7 +4553,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
-            visible_part: Cell::new(None),
+            visible_part: Default::default(),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),

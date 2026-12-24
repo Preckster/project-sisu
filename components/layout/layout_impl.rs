@@ -507,13 +507,7 @@ impl Layout for LayoutThread {
             let node = unsafe { ServoLayoutNode::new(&node) };
             let stacking_context_tree = self.stacking_context_tree.borrow();
             let stacking_context_tree = stacking_context_tree.as_ref()?;
-            process_content_box_mapping_request(
-                self,
-                stacking_context_tree,
-                node,
-                rect,
-                direction,
-            )
+            process_content_box_mapping_request(self, stacking_context_tree, node, rect, direction)
         })
     }
 
