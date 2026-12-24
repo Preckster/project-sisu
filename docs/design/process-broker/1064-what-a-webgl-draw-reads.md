@@ -35,7 +35,7 @@ Two more rules follow from what GL is given:
 * **A buffer holds at most 2,147,483,647 bytes, and no offset is higher**, because the offsets of a draw go to GL as signed 32-bit numbers. Longer data is refused, and the buffer counts as empty.
 * **When the vertex array that is bound is deleted, the first one is bound again**, in GL and here. GL's own vertex array 0 cannot be used in every context.
 
-This replaces the questions that the thread asked GL before each draw (section 4.1i of [the broker's page](../process-broker.md)).
+This replaces the questions that the thread asked GL before each draw ([the page on what a WebGL draw reads](400-webgl-draws.md)).
 
 ## Why a check of the indices and not a context for robust access
 

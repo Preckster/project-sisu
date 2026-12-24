@@ -4,19 +4,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The test lockdown on Linux (issue #92, `docs/design/process-lockdown-linux.md`).
+//! The lockdown of content and worker processes on Linux (issues #92 and #937,
+//! `docs/design/process-lockdown-linux.md`).
 //!
-//! **This is a test tool, not a security boundary.** It makes the gaps of
-//! `docs/design/process-split.md` (G4 to G7) visible where they can be fixed quickly: a child that
-//! has entered it cannot open a file, make a socket or start a program, and says what it asked
-//! for. It is a list of what to refuse, not of what to allow, so a system call that is not on the
-//! list works as before, and a child that tries hard enough gets round it.
+//! A child that has entered it can make only the system calls of
+//! [`allow_list::content_rules`], and says what else it asked for. `--sandbox` is off by default
+//! and nothing may call it a sandbox yet: what stays open is listed in the design note.
 //!
 //! What it does, in the child, from [`Lockdown::enter`], besides the rule over paths below:
 //!
 //! 1. It installs a handler for `SIGSYS`.
-//! 2. It installs a system call filter (seccomp, through the crate `seccompiler`) that answers the
-//!    refused calls with `SECCOMP_RET_TRAP` and lets every other call through.
+//! 2. It installs a system call filter (seccomp, through the crate `seccompiler`) that lets the
+//!    listed calls through and answers every other with `SECCOMP_RET_TRAP` (with `ENOSYS`, if
+//!    its number is newer than the list).
 //! 3. A refused call therefore does not run. The kernel sends the calling thread `SIGSYS`; the
 //!    handler writes one line to standard error that names what was asked for (the path of an
 //!    open, the family of a socket, the program of an exec), and makes the call return `-EPERM`.
@@ -40,8 +40,8 @@
 //! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
 //! on the list. A path that is not on the list is refused as before, and so is any open that
 //! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
-//! the filter passes every `openat` whose directory is the descriptor, whatever its path and
-//! flags, without the handler seeing it.
+//! the filter passes every `openat` to read whose directory is the descriptor, whatever its
+//! path, without the handler seeing it.
 //!
 //! **So a kernel rule over paths holds the process too** (issue #621): before the descriptor is
 //! opened, a mount namespace, or Landlock where that is refused, leaves the process the short list
@@ -76,7 +76,8 @@ use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use crate::lockdown_log::{self, LogCalls};
-use crate::media_lockdown::{self, MediaLockdown, PathRule};
+use crate::media_lockdown::{self, Held, MediaLockdown, PathRule};
+use crate::{allow_list, call_names};
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
 const PR_SET_MDWE: c_int = 65;
@@ -239,6 +240,57 @@ pub(crate) const ARCHITECTURE: TargetArch = TargetArch::x86_64;
 #[cfg(target_arch = "aarch64")]
 pub(crate) const ARCHITECTURE: TargetArch = TargetArch::aarch64;
 
+/// The most threads of a content or worker process, where the kernel counts them by themselves
+/// ([`counts_threads_per_namespace`]). The kernel does not apply the limit to the user `root`.
+const MOST_THREADS: u64 = 512;
+
+/// The most addresses of a content or worker process, in bytes, not memory in use. SpiderMonkey
+/// reserves several GiB for each memory of a Wasm module.
+const MOST_ADDRESS_SPACE: u64 = 1 << 40;
+
+/// Whether the kernel of `release` (as `uname` gives it) counts the threads for `RLIMIT_NPROC`
+/// in each user namespace by itself, which it does from Linux 5.14.
+fn counts_threads_per_namespace(release: &str) -> bool {
+    let mut numbers = release
+        .split(|character: char| !character.is_ascii_digit())
+        .map(str::parse::<u32>);
+    matches!(
+        (numbers.next(), numbers.next()),
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (5, 14)
+    )
+}
+
+/// The release of the running kernel, or nothing if it does not say.
+fn kernel_release() -> String {
+    // SAFETY: `uname` fills the structure that it is given, with NUL-terminated strings.
+    unsafe {
+        let mut system: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut system) != 0 {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(system.release.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+/// Whether a limit on threads would count this process's threads alone: in a user namespace of
+/// its own (which comes with the mount namespace), on a kernel of `release` that counts by it.
+fn threads_are_counted_alone(held: Held, release: &str) -> bool {
+    held == Held::MountNamespace && counts_threads_per_namespace(release)
+}
+
+/// Limit the threads of this process to `most`, where the kernel counts them by themselves.
+/// Anywhere else it counts all of the user's for as long as the process lives, so that other
+/// tabs and programs would use up the limit: none is set there. The lockdown of the media
+/// process uses it too.
+pub(crate) fn limit_threads(held: Held, most: u64) -> io::Result<()> {
+    if threads_are_counted_alone(held, &kernel_release()) {
+        media_lockdown::limit(libc::RLIMIT_NPROC, most)?;
+    }
+    Ok(())
+}
+
 /// The Linux test lockdown. See the [module documentation](self).
 #[derive(Clone, Debug)]
 pub struct LinuxLockdown {
@@ -352,21 +404,30 @@ impl Lockdown for LinuxLockdown {
 
         // Before the root directory is held, so that what is opened through it is under the
         // same rule.
-        let held =
-            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true, || Ok(()))?;
+        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
+        media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
+        limit_threads(held, MOST_THREADS)?;
 
         let root = open_root_directory()?;
         ROOT_DIRECTORY.store(root, Ordering::Relaxed);
 
-        for program in build_filters(root)? {
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        let log = lockdown_log::Channel::from_environment()?;
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        let logging = log.is_some();
+        #[cfg(not(all(debug_assertions, target_env = "gnu")))]
+        let logging = false;
+        let makes_machine_code = !self.forbid_new_machine_code;
+        // While the calls are written down, the list is not enforced: the call goes on.
+        for program in build_filters(root, (!logging).then_some(makes_machine_code))? {
             apply_filter_all_threads(&program).map_err(|error| {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
         }
         // Last, so that the lockdown's own filters are on before the first call is asked about.
         #[cfg(all(debug_assertions, target_env = "gnu"))]
-        if let Some(channel) = lockdown_log::Channel::from_environment()? {
-            channel.start()?;
+        if let Some(channel) = log {
+            channel.start(allow_list::content_rules(root, makes_machine_code)?)?;
         }
         // One `write`, so that a line of another process cannot come in between its pieces:
         // `preck-headless smoke --sandbox` reads the process number from the start of this line
@@ -551,35 +612,55 @@ fn refused_calls() -> Vec<c_long> {
 }
 
 /// The filters, which are applied one after the other. Where two give different answers to one
-/// call, the kernel takes the stricter, and these never overlap.
-fn build_filters(root: c_int) -> io::Result<Vec<BpfProgram>> {
-    let arch = ARCHITECTURE;
-
-    // The refused calls, which trap, so that the handler can say what was asked for.
-    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
-        .into_iter()
-        // An empty list of rules matches every call to it.
-        .map(|call| (call, Vec::new()))
-        .collect();
-    // Except `openat` in the directory that the handler opens the machine's information through.
-    let not_the_root = SeccompRule::new(vec![
-        SeccompCondition::new(
-            0,
-            SeccompCmpArgLen::Dword,
-            SeccompCmpOp::Ne,
-            root as u32 as u64,
-        )
-        .map_err(invalid)?,
-    ])
-    .map_err(invalid)?;
-    rules.insert(libc::SYS_openat, vec![not_the_root]);
-    let refusing = SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Trap, arch)
+/// call, the kernel takes the stricter.
+///
+/// With `enforced` (whether the engine makes machine code) only what is on the list of
+/// [`allow_list::content_rules`] is let through. Without it, which is the mode that writes the
+/// calls down, only the calls of [`refused_calls`] are refused.
+fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgram>> {
+    let mut programs = Vec::new();
+    if enforced.is_some() {
+        programs.push(allow_list::threads_only()?);
+    } else {
+        // The refused calls, which trap, so that the handler can say what was asked for.
+        let mut rules: BTreeMap<i64, Vec<SeccompRule>> = refused_calls()
+            .into_iter()
+            // An empty list of rules matches every call to it.
+            .map(|call| (call, Vec::new()))
+            .collect();
+        // Except `openat` in the directory that the handler opens the machine's information
+        // through.
+        let not_the_root = SeccompRule::new(vec![
+            SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Dword,
+                SeccompCmpOp::Ne,
+                root as u32 as u64,
+            )
+            .map_err(invalid)?,
+        ])
         .map_err(invalid)?;
-
-    let mut programs = vec![BpfProgram::try_from(refusing).map_err(invalid)?];
+        rules.insert(libc::SYS_openat, vec![not_the_root]);
+        let refusing = SeccompFilter::new(
+            rules,
+            SeccompAction::Allow,
+            SeccompAction::Trap,
+            ARCHITECTURE,
+        )
+        .map_err(invalid)?;
+        programs.push(BpfProgram::try_from(refusing).map_err(invalid)?);
+    }
     #[cfg(target_arch = "x86_64")]
     programs.push(trap_x32_calls());
     programs.extend(keep_the_handler_and_hide_clone3()?);
+    // Last: once the list is on, no further filter can be installed, because neither the call
+    // that does it nor the `prctl` before it is on the list.
+    if let Some(makes_machine_code) = enforced {
+        programs.push(allow_list::filter(allow_list::content_rules(
+            root,
+            makes_machine_code,
+        )?)?);
+    }
     Ok(programs)
 }
 
@@ -1025,6 +1106,11 @@ fn describe(line: &mut Line, call: &Registers) {
                 line.text(b"open_by_handle_at()");
             } else if number == libc::SYS_io_uring_setup {
                 line.text(b"io_uring_setup()");
+            } else if let Some(&(_, name)) =
+                call_names::NAMES.iter().find(|known| known.0 == number)
+            {
+                line.text(name.as_bytes());
+                line.text(b"()");
             } else {
                 line.text(b"system call ");
                 line.number(number as u64);
@@ -1097,9 +1183,33 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::{
-        MACHINE_INFORMATION, TIME_ZONE_DATABASES, first_time, is_machine_information, paths_for,
-        readable_paths, without_directories,
+        Held, MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
+        is_machine_information, paths_for, readable_paths, threads_are_counted_alone,
+        without_directories,
     };
+
+    #[test]
+    fn threads_are_counted_in_each_user_namespace_from_linux_5_14() {
+        for release in [
+            "5.14.0",
+            "5.14.0-70.el9.x86_64",
+            "5.15.0-1-generic",
+            "6.1",
+            "10.0",
+        ] {
+            assert!(counts_threads_per_namespace(release), "{release}");
+        }
+        for release in ["5.13.19", "5.4.0-150-generic", "4.19.0", "5", "", "linux"] {
+            assert!(!counts_threads_per_namespace(release), "{release}");
+        }
+    }
+
+    #[test]
+    fn threads_are_limited_only_in_a_user_namespace_that_counts_them() {
+        assert!(threads_are_counted_alone(Held::MountNamespace, "5.14.0"));
+        assert!(!threads_are_counted_alone(Held::MountNamespace, "5.13.19"));
+        assert!(!threads_are_counted_alone(Held::Landlock, "6.8.0"));
+    }
 
     /// Issue #621: the list holds no directory but the process's own threads and the time zone
     /// databases, so that the descriptor of `/` reads no more than the handler opens.
