@@ -727,11 +727,9 @@ fn serve(
             &[("Cache-Control", "no-store")],
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
-        "/left-scripts-split.html" => respond_in_two(
-            &mut stream,
-            LEFT_SCRIPTS_FRAME,
-            asks(target, "held-rest"),
-        ),
+        "/left-scripts-split.html" => {
+            respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME, asks(target, "held-rest"))
+        },
         "/left-scripts-big.html" => respond_left_big(&mut stream),
         "/left-big-dropped" => {
             // The page that the left page went to asks for this. It says that the left page is
