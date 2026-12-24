@@ -12,8 +12,9 @@
 use std::process::Command;
 
 use super::*;
-use crate::settings::profile::Mode;
+use crate::data_folder;
 use crate::settings::store::Store;
+use crate::settings::tree::Mode;
 
 const TEST: &str = "app::kept_tests::the_window_deletes_site_data_and_refuses_what_is_no_address";
 const RUN: &str = "PRECK_WINDOW_KEPT_RUN";
@@ -75,7 +76,7 @@ fn the_window_deletes_site_data_and_refuses_what_is_no_address() {
         std::fs::create_dir_all(&websites).expect("made");
         std::fs::write(websites.join("left-behind"), "").expect("written");
         if run == "on" {
-            let profile = settings_window::load(Some(folder.path()), None, Vec::new())
+            let profile = settings_window::load(Some(folder.path()), None, &Default::default())
                 .profile
                 .in_mode(Mode::PrivacyFirst);
             Store::new(folder.path()).write(&profile).expect("written");

@@ -31,6 +31,8 @@ const BASE: &str = "PRECK_KEPT_BASE";
 const KEPT: &str = "kept-4471";
 const SESSION: &str = "session-8823";
 const EXPIRING: &str = "expiring-5567";
+/// Written by the run that ends as a killed window does, just before it ends.
+const KILLED: &str = "about-to-be-killed";
 
 fn page(script: &str) -> String {
     format!(
@@ -125,9 +127,12 @@ fn one_run(run: &str, folder: &Path, base: &str) {
         },
         "set-and-be-killed" => {
             assert_eq!(title_of(&engine), "set");
-            // As a killed window: the engine is not dropped. `localStorage` is on disk by then.
+            // `localStorage` is on disk by then.
             thread::sleep(Duration::from_secs(3));
-            std::process::exit(0);
+            std::fs::write(folder.join(KILLED), "").expect("written");
+            // As a killed window: nothing runs any more. `exit` would still take apart what
+            // the engine holds, under its running threads, and fail by itself.
+            std::process::abort();
         },
         "start-and-forget" => {
             assert_eq!(title_of(&engine), "cookie=|local=none|session=none")
@@ -164,15 +169,17 @@ fn what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it() {
         }
     });
     let folder = tempfile::tempdir().expect("a folder");
-    let run = |run: &str| {
-        let status = Command::new(std::env::current_exe().expect("this program"))
+    let status_of = |run: &str| {
+        Command::new(std::env::current_exe().expect("this program"))
             .args(["--exact", TEST, "--nocapture"])
             .env(RUN, run)
             .env(FOLDER, folder.path())
             .env(BASE, &base)
             .status()
-            .expect("started");
-        assert!(status.success(), "the run {run:?} failed");
+            .expect("started")
+    };
+    let run = |run: &str| {
+        assert!(status_of(run).success(), "the run {run:?} failed");
     };
 
     run("set");
@@ -198,6 +205,10 @@ fn what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it() {
         assert!(!folder.path().join(file).exists(), "{file}");
     }
     run("cleared");
-    run("set-and-be-killed");
+    assert!(!status_of("set-and-be-killed").success());
+    assert!(
+        folder.path().join(KILLED).exists(),
+        "the run ended before it could be killed"
+    );
     run("start-and-forget");
 }
