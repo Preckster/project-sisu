@@ -381,6 +381,24 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         },
         M::MediaSessionEvent(named, _) => own_pipeline(record, "MediaSessionEvent", *named),
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
+        // Check 41: a visible part is a rectangle. Which frames the sender may say it of is
+        // the constellation's to check ([`named`]).
+        M::IFrameVisibleParts(parts) => {
+            let is_rectangle = parts.iter().filter_map(|part| part.visible_part).all(|rect| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .iter()
+                    .all(|value| value.is_finite()) &&
+                    rect.size.width >= 0. &&
+                    rect.size.height >= 0.
+            });
+            if is_rectangle {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "IFrameVisibleParts",
+                "it gave a visible part that is not a rectangle".to_owned(),
+            ))
+        },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
@@ -505,6 +523,10 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::IFrameSizes(sizes) => sizes
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
+            .collect(),
+        M::IFrameVisibleParts(parts) => parts
+            .iter()
+            .map(|part| Named::IFrameOfProcess(part.browsing_context_id))
             .collect(),
         M::ScriptLoadedURLInIFrame(load) => {
             let mut named = vec![Named::IFrameOfProcess(load.info.browsing_context_id)];
@@ -794,6 +816,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
         M::IFrameSizes(_) |
+        M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
         M::PostMessage { .. } => false,

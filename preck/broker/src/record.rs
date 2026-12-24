@@ -284,6 +284,10 @@ impl FileTokens {
 pub(crate) struct TokenGates {
     pub(crate) revoke: GenericSender<CoreResourceMsg>,
     pub(crate) refresh: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for revoking, behind `revoke`.
+    pub(crate) network_revoke: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for refreshing, behind `refresh`.
+    pub(crate) network_refresh: GenericSender<CoreResourceMsg>,
 }
 
 /// Where a page stands in its web view, as the constellation tells the first process. A page at
@@ -2399,6 +2403,11 @@ impl ProcessRecord {
     /// The process revokes `token` for `blob`.
     pub fn drop_token(&self, blob: Uuid, token: Uuid) {
         self.held().file_tokens.remove(blob, token);
+    }
+
+    /// The gates for this process's tokens, if it has been given any.
+    pub(crate) fn token_gates(&self) -> Option<TokenGates> {
+        self.held().token_gates.clone()
     }
 
     /// The gates for this process's tokens: the ones that were made, or the ones that `make`

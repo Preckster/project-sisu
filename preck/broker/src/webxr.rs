@@ -771,6 +771,7 @@ where
             let prefs = (prefs_late.lock().unwrap_or_else(PoisonError::into_inner))();
             look(record, &for_late.state(), prefs, Instant::now(), message).is_ok()
         })),
+        None,
     );
     (Registry::for_process(gate), shared)
 }
