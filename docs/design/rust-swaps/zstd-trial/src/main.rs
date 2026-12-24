@@ -10,6 +10,7 @@
 //! * `zstd-trial speed FILE..`: MB of output a second, the best of the runs of two seconds.
 //! * `zstd-trial memory`: the most that a decoder takes from Rust's allocator for a frame of a few bytes.
 //! * `zstd-trial damage SECONDS SEED FILE..`: damaged frames, compared with the C library.
+//! * `zstd-trial why SECONDS SEED FILE..`: why a candidate refuses damaged frames that the C library takes.
 //! * `zstd-trial seeds DIRECTORY FILE..`: small frames for the fuzzer to begin with.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -55,6 +56,11 @@ fn main() {
         "speed" => speed(&read(rest)),
         "memory" => memory(),
         "damage" => damage(
+            rest[0].parse().expect("seconds"),
+            rest[1].parse().expect("a seed"),
+            &read(&rest[2..]),
+        ),
+        "why" => why(
             rest[0].parse().expect("seconds"),
             rest[1].parse().expect("a seed"),
             &read(&rest[2..]),
@@ -229,6 +235,38 @@ fn damaged(random: &mut Random, frames: &[Vec<u8>]) -> Vec<u8> {
         }
     }
     frame
+}
+
+fn why(seconds: u64, seed: u64, files: &[(String, Vec<u8>)]) {
+    const MOST: usize = 16 << 20;
+    let frames = small_frames(files);
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut reasons: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut inputs = 0_u64;
+    let mut taken_by_c = 0_u64;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(seconds) {
+        let frame = damaged(&mut random, &frames);
+        inputs += 1;
+        let Outcome::Frame(expected, taken) = decode(Decoder::C, &frame, 8192, MOST) else {
+            continue;
+        };
+        taken_by_c += 1;
+        for candidate in CANDIDATES {
+            let reason = match decode(candidate, &frame[..taken], 8192, MOST) {
+                Outcome::Frame(output, _) if output == expected => continue,
+                Outcome::Refused(error) => error,
+                _ => "OTHER OUTPUT".to_owned(),
+            };
+            *reasons
+                .entry((format!("{candidate:?}"), reason))
+                .or_default() += 1;
+        }
+    }
+    println!("why: {inputs} inputs, seed {seed}; the C library takes {taken_by_c}");
+    for ((candidate, reason), count) in reasons {
+        println!("{candidate}: {count}: {reason}");
+    }
 }
 
 fn damage(seconds: u64, seed: u64, files: &[(String, Vec<u8>)]) {

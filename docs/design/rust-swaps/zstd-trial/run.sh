@@ -33,7 +33,8 @@ if [[ "${JOB_PART}" == 1 ]]; then
     "${TRIAL}" check "${FILES[@]}" "${NOISE}" | tee "${JOB_RESULTS}/check.txt"
     "${TRIAL}" memory | tee "${JOB_RESULTS}/memory.txt"
     "${TRIAL}" speed "${FILES[@]}" "${NOISE}" | tee "${JOB_RESULTS}/speed.txt"
-    "${TRIAL}" damage "${DURATION}" 1 "${FILES[@]}" | tee "${JOB_RESULTS}/damage.txt"
+    "${TRIAL}" why 120 2 "${FILES[@]}" | tee "${JOB_RESULTS}/why.txt"
+    "${TRIAL}" damage 600 3 "${FILES[@]}" | tee "${JOB_RESULTS}/damage.txt"
     exit 0
 fi
 
