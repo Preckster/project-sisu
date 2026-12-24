@@ -85,14 +85,13 @@
 | Suggestion row, search engine | "Suggestion from" and the engine | [Address field](address-field.md#41-the-rules) G9 | **not built, no code** | | `search` | |
 | Enter line | What Enter will do | [Address field 4.2](address-field.md#42-the-enter-line-and-what-happens-with-no-match); sketches 2 | **not built, no code** | | `search` | |
 | Mark "in use" on a tab | Camera or microphone in use (in the tab's name) | [Permissions](permission-prompts.md) PI3; [tabs](tabs.md) TB10; sketches 1 | **not built, no code** | | `video` | Microphone alone has no name; candidate `mic`. Beside the site button the mark is words (PI2) |
-| Permission question, its kind | Which permission is asked for | [Permissions](permission-prompts.md) PQ5; sketches 4 | **not built, no code** (the question is built without an icon, `question_view.rs` `card`) | | `map-pin` | For the location. Notifications have no name; candidate `bell` |
 | New tab page, pin a site | "Pin a site" | Sketches 5 | **not built, no code** | | `plus` | |
 | New tab page, blocked line | What was blocked | [Settings](settings.md) EG5; sketches 5 | `start_view.rs` `new_tab` | | `shield` | |
 | Window, minimise | "Minimise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `minus` | #546 |
 | Window, maximise | "Maximise" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `square` | #546 |
 | Window, close | "Close" | `main-window.md` section 5 | **not built, no code** (the system's title bar) | | `x` | #546 |
 | Failed page heading and its tab | The page could not be loaded | [A broken site](broken-site.md) section 5; `main-window.md` section 5 | **not built, no code** | | `circle-exclamation-point` | Formerly `circle-alert` |
-| Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **not built, no code** | | `info` | NM3: carries no meaning |
+| Line under the toolbar, information | An information mark | [A broken site](broken-site.md) NM3; `main-window.md` section 5 | **yes**: `notice_view.rs` `line` | Lucide, 16. Quiet colour; the text's in high contrast. No name | `info` | NM3: carries no meaning |
 | Sidebar, the Library | Bookmarks; History; Downloads | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | Lucide, 17 (15 in a narrow window). Quiet colour; the text's on the shown page and in high contrast | `bookmark`, `rotate-ccw-clock`, `download` | #548 |
 | Sidebar, Settings categories | The seven categories | [Settings](settings.md) EL2; `main-window.md` section 5 | **yes**: `sidebar_view.rs` `face` | As above | `sliders-horizontal`, `shield`, `search`, `palette`, `keyboard`, `person-wheelchair-mobility`, `info` | #548. The accessibility one is formerly `accessibility` |
 | Settings filter | "Only settings that can send something" | [Settings](settings.md) EF11 | **yes**: `settings_view.rs` | 15, beside the words | `funnel` | #548. Formerly `filter` |
@@ -102,7 +101,8 @@
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |
 | Downloaded file, its kind | A text or PDF file; an archive; any other | `main-window.md` section 5 | **not built, no code** | | `file-text`, `archive`, `file` | #549 |
 | Panel, clear the site's data | "Clear this site's cookies and data" | [Site button](site-button.md) SD2; sketches 3 | **not built, no code** | | `trash` | #552 |
-| Panel, settings for all sites | "Settings for all sites" | [Site button](site-button.md) SD8; sketches 3 | **not built, no code** | | `settings` | #552. `panel.rs` leaves it out until the panel can lead to the settings |
+| Panel, settings for all sites | "Settings for all sites" | [Site button](site-button.md) SD8; sketches 3 | **yes**: `site_view.rs` `rows` | Lucide, 15, before the words. Button colours | `settings` | #552 |
+| Permission question, what is asked for | None: the sentence says it | [Permission questions](permission-prompts.md) PQ5; sketches 4 | **yes**: `question_view.rs` `card` | Lucide, 18, `text` | `map-pin`, `video`, `mic`, `bell`, `clipboard` | Camera and microphone together have `video` |
 | Downloads row, try again | "Retry" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | `rotate-cw` | The design says "Try again" (#549) |
 | Cookies | Cookies and site data | `main-window.md` section 5 (palettes page) | **not built, no code** | | `cookie` | |
 

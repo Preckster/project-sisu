@@ -2376,6 +2376,11 @@ impl ScriptThread {
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
+                    document.report_load_status_again();
+                }
+            },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
@@ -4322,10 +4327,7 @@ impl ScriptThread {
         // "complete" for the page before. The document is only initialized once enough of the
         // body has come, so say here already that a load is under way (issue #1112).
         if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders
@@ -4658,13 +4660,18 @@ impl ScriptThread {
         };
 
         let url_str = incomplete.load_data.url.as_str();
-        if url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some() {
+        // The page shown for a crash is fetched, whatever the page that crashed was made of:
+        // what is parsed here and now is that page's own content.
+        let is_crash_page = incomplete.load_data.crash.is_some();
+        if !is_crash_page &&
+            (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if url_str == "about:srcdoc" {
+        if !is_crash_page && url_str == "about:srcdoc" {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
@@ -5072,16 +5079,10 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        let webview_id = window.webview_id();
-        // A reload that was stopped before its document arrived leaves a page that was loaded
-        // long ago, so `stop_loading` says nothing. The embedder ignores this for a page that
-        // it already takes to be complete. A frame says nothing of the page's load.
-        if window.is_top_level() {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Stopped,
-            ));
-        }
+        // A page that was to take this one's place may have said that it loads just before it
+        // was told to exit, after the embedder asked to stop. So this page says its own status
+        // once more, or the tab would load for good (issue #1245).
+        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 

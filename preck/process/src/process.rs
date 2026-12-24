@@ -24,6 +24,10 @@ pub struct ChildProcess {
     kind: ChildKind,
     /// The readers of the child's pipes, if the launcher made any.
     output: Option<Output>,
+    /// The most threads that the child's lockdown lets it have ([`Lockdown::thread_limit`]).
+    ///
+    /// [`Lockdown::thread_limit`]: crate::Lockdown::thread_limit
+    thread_limit: Option<u64>,
 }
 
 /// How the child came to be.
@@ -49,6 +53,7 @@ impl ChildProcess {
             child: Started::ByRust(command.spawn()?),
             kind,
             output: None,
+            thread_limit: None,
         })
     }
 
@@ -58,6 +63,7 @@ impl ChildProcess {
             child: Started::ByTheLockdown(process),
             kind,
             output: None,
+            thread_limit: None,
         }
     }
 
@@ -183,6 +189,43 @@ impl ChildProcess {
         #[cfg(not(target_os = "linux"))]
         {
             Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    pub(crate) fn set_thread_limit(&mut self, limit: Option<u64>) {
+        self.thread_limit = limit;
+    }
+
+    /// The most threads that the child's lockdown lets it have, if it says one.
+    pub fn thread_limit(&self) -> Option<u64> {
+        self.thread_limit
+    }
+
+    /// The number of the child's threads and its limit, if it has more than that: what the
+    /// kernel cannot hold for one process without a user namespace, the first process looks at
+    /// itself (issue #1236). Nothing where there is no limit, where the number cannot be read
+    /// and on a system other than Linux. To be asked only of a child that has not been
+    /// collected, while its number is its own.
+    pub fn threads_over_limit(&self) -> Option<(u64, u64)> {
+        #[cfg(target_os = "linux")]
+        {
+            let limit = self.thread_limit?;
+            // As bytes: the `Name:` line holds what the process calls itself, which need not be
+            // UTF-8.
+            let status = std::fs::read(format!("/proc/{}/status", self.pid())).ok()?;
+            let threads = status
+                .split(|&byte| byte == b'\n')
+                .find_map(|line| line.strip_prefix(b"Threads:"))?;
+            let threads = std::str::from_utf8(threads)
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            (threads > limit).then_some((threads, limit))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
         }
     }
 

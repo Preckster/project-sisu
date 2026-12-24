@@ -38,18 +38,34 @@ impl Reveal {
     }
 }
 
-impl<T: 'static> Operation<T> for Reveal {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
-        operate(self);
-    }
-
-    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+impl Reveal {
+    fn note(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
         if id == Some(&self.first) {
             self.top = Some(bounds.y);
         }
         if id == Some(&self.last) {
             self.bottom = Some(bounds.y + bounds.height);
         }
+    }
+}
+
+impl<T: 'static> Operation<T> for Reveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        self.note(id, bounds);
+    }
+
+    /// Iced's text field reports its place here, not as a container.
+    fn text_input(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        _state: &mut dyn TextInput,
+    ) {
+        self.note(id, bounds);
     }
 
     fn scrollable(
@@ -91,13 +107,14 @@ mod tests {
     use iced::advanced::layout::{Layout, Limits};
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::scrollable::scroll_to;
-    use iced::{Element, Font, Pixels, Renderer, Size, Vector};
+    use iced::{Element, Font, Pixels, Size, Vector};
 
     use super::*;
     use crate::history::describe::{Item, describe};
     use crate::history::model::History;
     use crate::history::page::{Page, Stop};
-    use crate::{history_view, look};
+    use crate::tab::Tabs;
+    use crate::{group_menu, group_menu_view, history_view, look};
 
     const WINDOW: Size = Size::new(1000.0, 700.0);
 
@@ -120,14 +137,24 @@ mod tests {
     }
 
     /// Walks the page and then what hangs over it, in the order of Iced's `UserInterface`.
-    fn walk(element: &mut Element<'_, Stop>, tree: &mut Tree, operation: &mut dyn Operation) {
-        let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
-        let limits = Limits::new(Size::ZERO, WINDOW);
+    fn walk<M>(element: &mut Element<'_, M>, tree: &mut Tree, operation: &mut dyn Operation) {
+        walk_in(WINDOW, element, tree, operation);
+    }
+
+    /// [`walk`] in a window of the size `window`.
+    fn walk_in<M>(
+        window: Size,
+        element: &mut Element<'_, M>,
+        tree: &mut Tree,
+        operation: &mut dyn Operation,
+    ) {
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
+        let limits = Limits::new(Size::ZERO, window);
         let node = element.as_widget_mut().layout(tree, &renderer, &limits);
         element
             .as_widget_mut()
             .operate(tree, Layout::new(&node), &renderer, operation);
-        let viewport = Rectangle::with_size(WINDOW);
+        let viewport = Rectangle::with_size(window);
         let overlay = element.as_widget_mut().overlay(
             tree,
             Layout::new(&node),
@@ -136,7 +163,7 @@ mod tests {
             Vector::ZERO,
         );
         if let Some(mut overlay) = overlay {
-            let node = overlay.as_overlay_mut().layout(&renderer, WINDOW);
+            let node = overlay.as_overlay_mut().layout(&renderer, window);
             overlay
                 .as_overlay_mut()
                 .operate(Layout::new(&node), &renderer, operation);
@@ -242,5 +269,72 @@ mod tests {
         let (dots, entry) = menu_far_down(WINDOW.height - look::LIST_BUTTON - 10.0);
         let over = dots.y - (entry.y + entry.height);
         assert!((0.0..60.0).contains(&over), "{dots:?} {entry:?}");
+    }
+
+    /// How far the part that scrolls has been scrolled.
+    struct Shown(f32);
+
+    impl Operation for Shown {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            _id: Option<&widget::Id>,
+            _bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            self.0 = translation.y;
+        }
+    }
+
+    #[test]
+    fn gr4_the_name_of_a_group_menu_in_a_low_window_is_scrolled_back_into_view() {
+        const LOW: Size = Size::new(1000.0, 300.0);
+        let mut tabs = Tabs::default();
+        let (group, _) = tabs.new_group(0).expect("a tab");
+        let menu = group_menu::GroupMenu::new(&tabs, group).expect("the group");
+        let mut element = group_menu_view::menu(
+            crate::paint::Paint::new(look::Colours::new(
+                look::Scheme::Fjord,
+                look::Variant::Light,
+                &look::System::default(),
+            )),
+            &menu,
+            Some(group_menu::Stop::Name),
+            240.0,
+            1.0,
+            group_menu_view::Handlers {
+                press: |_| (),
+                named: |_| (),
+                inside: (),
+            },
+        );
+        let mut tree = Tree::new(&element);
+        let scroll = widget::Id::new(group_menu_view::SCROLL_ID);
+        let mut to_the_end = scroll_to::<()>(
+            scroll.clone(),
+            AbsoluteOffset {
+                x: None,
+                y: Some(10_000.0),
+            },
+        );
+        walk_in(LOW, &mut element, &mut tree, &mut to_the_end);
+        let mut shown = Shown(0.0);
+        walk_in(LOW, &mut element, &mut tree, &mut shown);
+        assert!(shown.0 > 0.0, "the menu is taller than the window");
+
+        let name = group_menu_view::stop_id(group_menu::Stop::Name);
+        let mut reveal = Reveal::new(name.clone(), name, scroll);
+        walk_in(LOW, &mut element, &mut tree, &mut reveal);
+        let Outcome::Chain(mut back) = Operation::<()>::finish(&reveal) else {
+            panic!("the name is not scrolled to");
+        };
+        walk_in(LOW, &mut element, &mut tree, back.as_mut());
+        walk_in(LOW, &mut element, &mut tree, &mut shown);
+        assert_eq!(shown.0, 0.0);
     }
 }
