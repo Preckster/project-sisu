@@ -23,7 +23,7 @@ use servo_canvas_traits::webgl::WebGLError::*;
 use servo_canvas_traits::webgl::{
     AlphaTreatment, GLContextAttributes, InternalFormatParameter, TexComponentType, TexDataType,
     TexFormat, WebGLCommand, WebGLContextId, WebGLResult, WebGLVersion, YAxisTreatment,
-    bytes_per_pixel, webgl_channel,
+    attribute_columns, bytes_per_pixel, webgl_channel,
 };
 use servo_config::pref;
 use url::Host;
@@ -301,9 +301,15 @@ impl WebGL2RenderingContext {
                 constants::FLOAT
             };
 
+            // Every matrix is one of floats.
+            let program_type = if attribute_columns(prog_attrib.type_) > 1 {
+                constants::FLOAT
+            } else {
+                prog_attrib.type_
+            };
             let contains = groups
                 .iter()
-                .find(|g| g.contains(&attrib_data_base_type) && g.contains(&prog_attrib.type_));
+                .find(|g| g.contains(&attrib_data_base_type) && g.contains(&program_type));
             if contains.is_none() {
                 self.base.webgl_error(InvalidOperation);
                 return;
