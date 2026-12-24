@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_tungstenite::WebSocketStream;
 use async_tungstenite::tokio::{ClientStream, client_async_tls_with_connector_and_config};
+use futures::future::Either;
 use futures::stream::StreamExt;
 use headers::{
     Authorization, Connection, HeaderMapExt, SecWebsocketKey, SecWebsocketVersion, Upgrade,
@@ -23,7 +24,7 @@ use headers::{
 use http::HeaderMap;
 use http::header::{self, HeaderName, HeaderValue};
 use log::{debug, trace, warn};
-use net_traits::request::{RequestBuilder, RequestMode};
+use net_traits::request::{RequestBuilder, RequestMode, UnreadableReport};
 use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetworkEvent};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
@@ -40,6 +41,7 @@ use crate::async_runtime::spawn_task;
 use crate::connector::{Road, TlsConfig};
 use crate::cookie::ServoCookie;
 use crate::door::{Door, Guarded};
+use crate::fetch::methods::CancellationListener;
 use crate::http_loader::HttpState;
 
 /// Create a Request object for the initial HTTP request.
@@ -165,6 +167,8 @@ enum DomMsg {
     Abort,
     Send(Message),
     Close(Option<(u16, String)>),
+    /// The process wrote an action that cannot be read: the connection fails.
+    Fail,
 }
 
 /// Initialize a listener for DOM actions. These are routed from the IPC channel
@@ -172,11 +176,29 @@ enum DomMsg {
 fn setup_dom_listener(
     dom_action_receiver: CallbackSetter<WebSocketDomAction>,
     initiated_close: Arc<AtomicBool>,
+    unreadable_report: UnreadableReport,
 ) -> UnboundedReceiver<DomMsg> {
     let (sender, receiver) = unbounded_channel();
 
+    let mut failed = false;
+
     dom_action_receiver.set_callback(move |message| {
-        let dom_action = message.expect("Ws dom_action message to deserialize");
+        // The process writes these, and this runs on the router, which is one thread for every
+        // process: an action that cannot be read ends this WebSocket only.
+        let dom_action = match message {
+            Ok(dom_action) => dom_action,
+            Err(error) => {
+                warn!("A WebSocket action cannot be read: {error}");
+                unreadable_report.tell(&error.to_string());
+                failed = true;
+                let _ = sender.send(DomMsg::Fail);
+                return;
+            },
+        };
+        // A `Close` or `Abort` handled now would mark the closing as ours: no `Fail` for the page.
+        if failed {
+            return;
+        }
         trace!("handling WS DOM action: {:?}", dom_action);
         match dom_action {
             WebSocketDomAction::Abort => {
@@ -212,14 +234,36 @@ fn setup_dom_listener(
 /// closes the connection or an error occurs. Since this is an async
 /// function that uses the select operation, it will run as a task
 /// on the WS tokio runtime.
+///
+/// The loop holds the state that its connection was made with. A change of the proxy closes the
+/// connections of the states that are still held (XP10), also those of an ended private session.
 async fn run_ws_loop(
+    _http_state: Arc<HttpState>,
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
     mut stream: WebSocketStream<ClientStream<Guarded>>,
+    cancellation_listener: Arc<CancellationListener>,
 ) {
+    let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
-        select! {
-            dom_msg = dom_receiver.recv() => {
+        // Fair between the two: a page that has much to send must still hear its server.
+        let next = async {
+            select! {
+                dom_msg = dom_receiver.recv() => Either::Left(dom_msg),
+                ws_msg = stream.next() => Either::Right(ws_msg),
+            }
+        };
+        let next = select! {
+            // The cancellation goes first: once it can be seen, nothing more is written.
+            biased;
+            _ = &mut cancelled => {
+                let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
+                break;
+            }
+            next = next => next,
+        };
+        match next {
+            Either::Left(dom_msg) => {
                 trace!("processing dom msg: {:?}", dom_msg);
                 let dom_msg = match dom_msg {
                     Some(msg) => msg,
@@ -227,24 +271,29 @@ async fn run_ws_loop(
                 };
                 match dom_msg {
                     DomMsg::Abort => break,
+                    DomMsg::Fail => {
+                        let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
+                        break;
+                    },
                     DomMsg::Send(m) => {
                         if let Err(e) = stream.send(m).await {
                             warn!("error sending websocket message: {:?}", e);
                         }
                     },
                     DomMsg::Close(frame) => {
-                        if let Err(e) = stream.close(frame.map(|(code, reason)| {
-                            CloseFrame {
+                        if let Err(e) = stream
+                            .close(frame.map(|(code, reason)| CloseFrame {
                                 code: code.into(),
                                 reason: reason.into(),
-                            }
-                        })).await {
+                            }))
+                            .await
+                        {
                             warn!("error closing websocket: {:?}", e);
                         }
                     },
                 }
-            }
-            ws_msg = stream.next() => {
+            },
+            Either::Right(ws_msg) => {
                 trace!("processing WS stream: {:?}", ws_msg);
                 let msg = match ws_msg {
                     Some(Ok(msg)) => msg,
@@ -257,7 +306,7 @@ async fn run_ws_loop(
                         warn!("Error in WebSocket communication");
                         let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
                         break;
-                    }
+                    },
                 };
                 match msg {
                     Message::Text(s) => {
@@ -268,7 +317,7 @@ async fn run_ws_loop(
                             warn!("Error sending websocket notification: {:?}", e);
                             break;
                         }
-                    }
+                    },
 
                     Message::Binary(v) => {
                         let message = MessageData::Binary(v.to_vec());
@@ -278,28 +327,29 @@ async fn run_ws_loop(
                             warn!("Error sending websocket notification: {:?}", e);
                             break;
                         }
-                    }
+                    },
 
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Ping(_) | Message::Pong(_) => {},
 
                     Message::Close(frame) => {
                         let (reason, code) = match frame {
                             Some(frame) => (frame.reason, Some(frame.code.into())),
                             None => ("".into(), None),
                         };
-                        debug!("Websocket connection closing due to ({:?}) {}", code, reason);
-                        let _ = resource_event_sender.send(WebSocketNetworkEvent::Close(
-                            code,
-                            reason.to_string(),
-                        ));
+                        debug!(
+                            "Websocket connection closing due to ({:?}) {}",
+                            code, reason
+                        );
+                        let _ = resource_event_sender
+                            .send(WebSocketNetworkEvent::Close(code, reason.to_string()));
                         break;
-                    }
+                    },
 
                     Message::Frame(_) => {
                         warn!("Unexpected websocket frame message");
-                    }
+                    },
                 }
-            }
+            },
         }
     }
 }
@@ -307,6 +357,7 @@ async fn run_ws_loop(
 /// Initiate a new async WS connection. Returns an error if the connection fails
 /// for any reason, or if the response isn't valid. Otherwise, the endless WS
 /// listening loop will be started.
+#[expect(clippy::too_many_arguments)]
 pub(crate) async fn start_websocket(
     http_state: Arc<HttpState>,
     road: &Road,
@@ -315,11 +366,16 @@ pub(crate) async fn start_websocket(
     client: &net_traits::request::Request,
     tls_config: TlsConfig,
     dom_action_receiver: CallbackSetter<WebSocketDomAction>,
+    cancellation_listener: Arc<CancellationListener>,
 ) -> Result<Response, Error> {
     trace!("starting WS connection to {}", client.url());
 
     let initiated_close = Arc::new(AtomicBool::new(false));
-    let mut dom_receiver = setup_dom_listener(dom_action_receiver, initiated_close.clone());
+    let mut dom_receiver = setup_dom_listener(
+        dom_action_receiver,
+        initiated_close.clone(),
+        client.unreadable_report,
+    );
 
     let url = client.url();
     let host = url
@@ -368,6 +424,9 @@ pub(crate) async fn start_websocket(
         // No messages can be sent while CONNECTING, so the first DOM action
         // must be Abort or Close. Dropping `connection` releases the pending socket.
         _ = dom_receiver.recv() => return Err(Error::ConnectionClosed),
+        _ = cancellation_listener.clone().cancellation_notified() => {
+            return Err(Error::ConnectionClosed);
+        },
         result = connection => result?,
     };
 
@@ -382,7 +441,13 @@ pub(crate) async fn start_websocket(
         }
 
         trace!("about to start ws loop for {}", url);
-        spawn_task(run_ws_loop(dom_receiver, resource_event_sender, stream));
+        spawn_task(run_ws_loop(
+            http_state,
+            dom_receiver,
+            resource_event_sender,
+            stream,
+            cancellation_listener,
+        ));
     } else {
         trace!("client closed connection for {}, not running loop", url);
     }

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Frames of other sites on several levels</title>
+<!-- The smoke test's check of what a frame learns of the pages above it (issue #737). Each part of
+     the address, `name=host,host/page`, is a frame of the first host with a frame of the second in
+     it, and so on; the last one shows `page`, which says its `ancestorOrigins`. Then this page is
+     left and comes back with Back, and makes the same frames once more. They are made one after the
+     other, so that each is judged alone. The test reads the text. -->
+<pre id="state">levels: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const chains = Array.from(new URLSearchParams(location.search));
+  const said = new Map();
+  let round = "first";
+
+  function open([name, chain]) {
+    const [hosts, page] = chain.split("/");
+    const [host, ...rest] = hosts.split(",");
+    const frame = document.createElement("iframe");
+    const query = new URLSearchParams({ who: round + " " + name, hosts: rest.join(), page });
+    frame.src = "http://" + host + ":" + location.port + "/levels.html?" + query;
+    document.body.append(frame);
+  }
+
+  addEventListener("message", function (event) {
+    const { who, ancestors } = event.data;
+    // The page that holds the last frame says "refused" some time after the frame's load event,
+    // whether the frame has spoken or not.
+    if (said.has(who)) {
+      return;
+    }
+    said.set(who, ancestors);
+    const lines = Array.from(said, ([who, ancestors]) => who + ": " + ancestors).sort();
+    state.textContent = "levels: " +
+      (said.size === 2 * chains.length ? lines.join("; ") + "." : "waiting, heard " + lines.join("; "));
+    if (said.size === chains.length) {
+      round = "again";
+      location.assign("/left-away.html");
+    } else if (said.size < 2 * chains.length) {
+      open(chains[said.size % chains.length]);
+    }
+  });
+  addEventListener("load", () => open(chains[0]));
+  addEventListener("pageshow", function (event) {
+    if (event.persisted) {
+      open(chains[0]);
+    }
+  });
+</script>
