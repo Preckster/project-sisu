@@ -55,8 +55,20 @@ const OUTLINE_SEGMENT: u64 = 600;
 const DASH: u64 = 10_000;
 /// The same limit as in `tiny_skia`, which draws nothing beyond it.
 const MAX_DASHES: f64 = 1_000_000.0;
+/// A number in the list of dashes, which is copied and added up for each shape.
+const DASH_NUMBER: u64 = 50;
+/// A piece of a curve with dashes. `tiny_skia` halves the curve until each piece is nearly
+/// straight, and keeps all the pieces.
+const CURVE_PIECE: u64 = 2_000;
+/// It halves a curve at most 21 times.
+const MAX_CURVE_PIECES: f64 = 2_097_152.0;
 /// A row of pixels of a shape.
 const ROW: u64 = 200;
+/// A column of pixels of a shape. The count itself goes through all of them.
+const COLUMN: u64 = 40;
+/// The most rows or columns that a shape may have. The count keeps some numbers for each of them,
+/// so without this a tile that is one pixel wide could take gigabytes.
+const MAX_SIDE: u64 = 1_000_000;
 /// A line that crosses one of the four rows that `tiny_skia` makes of each row of pixels.
 const CROSSED_ROW: u64 = 250;
 /// Two lines that may cross each other: `tiny_skia` keeps them in order, step by step.
@@ -104,6 +116,8 @@ const PRIMITIVE_PIXEL: u64 = 120;
 const INPUT_PIXEL: u64 = 200;
 /// An earlier part that is looked at to find an input by its name.
 const NAME: u64 = 30;
+/// A byte of the name of a part, which is copied each time.
+const NAME_BYTE: u64 = 3;
 /// A blur of two pixels or more. A smaller one is made in another way, which takes longer.
 const BLUR_PIXEL: u64 = 1_500;
 const SMALL_BLUR_PIXEL: u64 = 3_300;
@@ -595,7 +609,11 @@ impl Work {
         };
         let width = (extent.right - extent.left) as u64;
         let height = (extent.bottom - extent.top) as usize;
+        if u64::max(width, height as u64) > MAX_SIDE {
+            return Err(TooMuchWork);
+        }
         self.take(height as u64, ROW)?;
+        self.take(width, COLUMN)?;
 
         self.lines.clear();
         let mut area = 0.0;
@@ -732,15 +750,24 @@ impl Work {
     ) -> Result<()> {
         self.take(1, SHAPE)?;
         let scale = PathStroker::compute_resolution_scale(&transform);
+        let numbers = stroke.dasharray().map_or(0, <[f32]>::len) as u64;
+        self.take(numbers, DASH_NUMBER)?;
         let style = stroke.to_tiny_skia();
 
         let dashed;
         let mut path = path;
         if let (Some(dash), Some(lengths)) = (&style.dash, stroke.dasharray()) {
             self.take(path.len() as u64, STROKED_SEGMENT)?;
+            self.take(curve_pieces(path, scale), CURVE_PIECE)?;
             let dashes =
                 length(path) / f64::from(lengths.iter().sum::<f32>()) * (lengths.len() / 2) as f64;
             self.take(dashes.min(MAX_DASHES) as u64, DASH)?;
+            // Each contour begins the list again, and may end anywhere in it. The dashes at the
+            // start can be far shorter than the others.
+            let contours = path
+                .segments()
+                .filter(|segment| matches!(segment, PathSegment::MoveTo(_)));
+            self.take(contours.count() as u64 * (numbers / 2), DASH)?;
             let Some(path_with_dashes) = path.dash(dash, scale) else {
                 return Ok(());
             };
@@ -854,6 +881,7 @@ impl Work {
 
         for (index, primitive) in filter.primitives().iter().enumerate() {
             self.take(1, PRIMITIVE)?;
+            self.take(primitive.result().len() as u64, NAME_BYTE)?;
             self.take(pixels, PRIMITIVE_PIXEL)?;
             let mut inputs: [Option<&Input>; 2] = [None; 2];
             let weight = match primitive.kind() {
@@ -1038,10 +1066,57 @@ fn length(path: &Path) -> f64 {
     length
 }
 
+/// At most how many pieces `tiny_skia` makes of the curves of a path before it puts dashes on them.
+fn curve_pieces(path: &Path, scale: f32) -> u64 {
+    // As in `ContourMeasureIter`.
+    let tolerance = 0.5 / f64::from(scale);
+    let mut pieces = 0;
+    let mut last = Point::zero();
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(point) | PathSegment::LineTo(point) => last = point,
+            PathSegment::QuadTo(control, point) => {
+                pieces += pieces_of_curve(&[last, control, point], tolerance);
+                last = point;
+            },
+            PathSegment::CubicTo(control, second, point) => {
+                pieces += pieces_of_curve(&[last, control, second, point], tolerance);
+                last = point;
+            },
+            PathSegment::Close => {},
+        }
+    }
+    pieces
+}
+
+/// How far a curve is from a straight line is a quarter for each half of it. Far from the origin the
+/// coordinates are so coarse that the halves never become straight.
+fn pieces_of_curve(points: &[Point], tolerance: f64) -> u64 {
+    const ROUNDING: f64 = 16.0 * f32::EPSILON as f64;
+    let mut farthest = 0.0_f64;
+    let mut bend = 0.0_f64;
+    for axis in [|point: &Point| point.x, |point: &Point| point.y] {
+        for point in points {
+            farthest = farthest.max(f64::from(axis(point)).abs());
+        }
+        for part in points.windows(3) {
+            let [a, b, c] = [&part[0], &part[1], &part[2]].map(|point| f64::from(axis(point)));
+            bend = bend.max((a - 2.0 * b + c).abs());
+        }
+    }
+    // One half of the tolerance is for the bend, the other for the rounding.
+    let tolerance = tolerance / 2.0;
+    if farthest * ROUNDING > tolerance {
+        return MAX_CURVE_PIECES as u64;
+    }
+    (2.0 * (bend / tolerance).sqrt()).clamp(1.0, MAX_CURVE_PIECES) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use resvg::tiny_skia::PathBuilder;
     use resvg::usvg::{Options, Tree};
 
     use super::*;
@@ -1243,7 +1318,8 @@ mod tests {
         };
         let apart = each("", &path("M90 0"));
         let near = each("", &path("M20 0"));
-        assert_eq!(apart, near);
+        // Only the columns between them count.
+        assert_eq!(apart, near + 70 * COLUMN);
         // A contour that is not closed counts as well.
         let open = path("M20 0").replace('z', "");
         assert!(each("", &open) >= near - 10 * SEGMENT);
@@ -1353,6 +1429,82 @@ mod tests {
             );
             assert!(each("", &path) >= 99 * DASH);
         }
+    }
+
+    #[test]
+    fn test_long_lists_of_dashes() {
+        // The first dash is longer than the line, and nothing is on the picture.
+        let line = |numbers: usize, path: &str| {
+            let zeros = " 0".repeat(numbers - 2);
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-width="2" stroke-dasharray="1000000 1{zeros}" d="{path}"/>"#
+                ),
+            )
+        };
+        let one = "M0 -900h1";
+        assert_eq!(
+            line(2002, one) - line(1002, one),
+            1000 * DASH_NUMBER + 500 * DASH
+        );
+        // Each contour begins the list again.
+        let two = "M0 -900h1M0 -800h1";
+        assert_eq!(
+            line(2002, two) - line(1002, two),
+            1000 * DASH_NUMBER + 2 * 500 * DASH
+        );
+    }
+
+    #[test]
+    fn test_pieces_of_curves_with_dashes() {
+        let pieces = |scale: f32, points: [f32; 6]| {
+            let [a, b, c, d, e, f] = points;
+            let mut path = PathBuilder::new();
+            path.move_to(0.0, 0.0);
+            path.cubic_to(a, b, c, d, e, f);
+            curve_pieces(&path.finish().unwrap(), scale)
+        };
+        // A quarter as far from a straight line is half as many pieces.
+        let curve = [100.0, 0.0, 0.0, 100.0, 100.0, 100.0];
+        assert_eq!(pieces(1.0, curve), 56);
+        assert_eq!(pieces(4.0, curve), 113);
+        assert_eq!(pieces(1.0, curve.map(|number| 4.0 * number)), 113);
+        assert_eq!(pieces(1.0, [1.0, 0.0, 2.0, 0.0, 3.0, 0.0]), 1);
+        // A straight one too is cut to the end if its coordinates are too coarse.
+        let most = MAX_CURVE_PIECES as u64;
+        assert_eq!(pieces(1.0, [1e12, 0.0, 2e12, 0.0, 3e12, 0.0]), most);
+        assert_eq!(pieces(1e-9, [1e12, 0.0, 2e12, 0.0, 3e12, 0.0]), 1);
+        let mut path = PathBuilder::new();
+        path.move_to(0.0, 0.0);
+        path.quad_to(100.0, 0.0, 100.0, 100.0);
+        path.quad_to(100.0, 0.0, 0.0, 0.0);
+        assert_eq!(curve_pieces(&path.finish().unwrap(), 1.0), 2 * 40);
+
+        // They count only if there are dashes, and outside of the picture as well.
+        let line = |dash: &str| {
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-width="2" stroke-dasharray="{dash}" d="M0 -900c100 0 0 100 100 100"/>"#
+                ),
+            )
+        };
+        assert!(line("1000000") >= line("none") + 56 * CURVE_PIECE);
+    }
+
+    #[test]
+    fn test_shapes_have_a_largest_width_and_height() {
+        let tile = |width: u32, height: u32| {
+            let defs = format!(
+                r#"<pattern id="c" width="{width}" height="{height}" patternUnits="userSpaceOnUse">
+                <rect width="{width}" height="{height}"/></pattern>"#
+            );
+            count(&tree(&defs, &shape(r#"fill="url(#c)""#)), 100, u64::MAX)
+        };
+        assert!(tile(100_000, 1).is_ok());
+        assert_eq!(tile(1_100_000, 1), Err(TooMuchWork));
+        assert_eq!(tile(1, 1_100_000), Err(TooMuchWork));
     }
 
     #[test]
@@ -1575,6 +1727,13 @@ mod tests {
         };
         let (second, last) = (named(2) - named(1), named(11) - named(10));
         assert_eq!(last - second, 9 * (NAME + 3));
+
+        // The name of each part is copied, also if nothing uses it.
+        let result = |length: usize| {
+            let name = "a".repeat(length);
+            filter(&format!(r#"<feFlood result="{name}"/>"#))
+        };
+        assert_eq!(result(1010) - result(10), 1000 * NAME_BYTE);
     }
 
     #[test]
