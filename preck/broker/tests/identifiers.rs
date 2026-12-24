@@ -1130,6 +1130,7 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::AddSlicedURLEntry(
                 id,
                 RelativePos::full_range(),
+                String::new(),
                 slice,
                 o(),
             )),
