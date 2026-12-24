@@ -19,9 +19,10 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 | The numbers of the spatial tree | The nodes are numbered in turn, after the two that every page has. Each is defined once, and its parent before it |
 | References to spatial nodes | Every item, clip, shadow, stacking context and embedded page names a node that the list defines, of its own page |
 | Clips and clip chains | Numbered in turn. A chain names clips and a parent that are defined before it, and an item a chain that is defined before it, or none |
+| Reference frames | What is in a stacking context or a shadow is in its reference frame, or in one further in. The clips of a chain are in one reference frame, and it is that of what they clip. This does not hold for hit tests, which are not drawn |
 | Pushes and pops | What is pushed last is popped first, by its own kind, and nothing is left at the end. A shadow ends before a layer begins or ends |
 | Arrays | An array has as many entries as it says. A piece of text has at most `MAX_TEXT_RUN_LENGTH` glyphs, a gradient 2 to 720 colour stops |
-| Tiles | A pattern that covers anything has a tile with a size |
+| Tiles | A pattern that covers anything has a tile with a size, which is no subnormal number |
 | Depth | Spatial nodes, clips and stacking contexts are nested at most 512 deep (`MOST_NESTED`), each counted apart. A stacking context counts with its filters, and one more for a blend mode or a 3D context |
 | Masks | Only a stacking context has the image of a mask among its clips: no other item, no embedded page, and no parent of a clip chain. A stacking context with a mask is no 3D context and not directly in one, and neither is an embedded page |
 | Scroll frames and animations | The numbers that painting keeps for a whole window are those of the list's own page |
@@ -31,6 +32,8 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 **All of it is checked at the gate, and nothing in the WebRender fork.** The gate knows which process sent the list, so it can refuse and count it; scene building knows neither. The gate also works before anything has been changed in painting, and on a thread that no other page waits for. And the fork stays close to its origin, so that a merge of WebRender does not have to carry these rules along. The gate reads with WebRender's own reader. A new kind of item or filter there does not compile in the gate until it has a rule.
 
 **Layout keeps to the 720 colour stops.** In a colour space other than sRGB it adds stops between the colours of a gradient. `MOST_GRADIENT_STOPS` (`components/shared/paint/display_list.rs`) is the number for both sides. Of a longer list, layout keeps that many stops, spread evenly, the first and the last among them.
+
+**Layout keeps to the reference frames.** An element with a transform or a perspective is the containing block of everything in it, so nothing in it is placed by something outside. Its clips begin anew: those from outside belong to a stacking context around it (`visit_stacking_context_reference_frame_info` in `components/layout/display_list/mod.rs`).
 
 **Pages in each other are counted together.** Painting goes down through the embedded pages in one recursion, so for spatial nodes and stacking contexts the 512 are the limit for all the pages of a window that are in each other. The gate sees one list at a time. It says with each list how deep the list goes and how deep in it each embedded page is (`DisplayListDepth`), and the painter adds that up for the lists that WebRender holds (`EmbeddedPages`, `components/paint/embedded_pages.rs`). A new list that is too deep for the place of its page is left out. If a page around it changes, and the page in the frame is too deep then, the page in the frame is taken out: a frame cannot keep the page around it from being painted. This is not counted as a refusal. With every page in one process nobody reads the lists, and the painter adds up nothing.
 

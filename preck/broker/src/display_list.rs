@@ -36,6 +36,8 @@ const ROOT_SPATIAL_NODES: usize = 2;
 const FIRST_CLIP: usize = 1;
 
 const NOT_LAYOUTS: &str = "asks for something that layout never makes";
+const OUTSIDE: &str = "has something outside the reference frame of what it is in";
+const CLIP_OUTSIDE: &str = "has a clip in another reference frame than what it clips";
 const MASK_IN_3D: &str = "has a mask or an embedded page directly in a 3D context";
 /// The one fault here that a page's script can bring about.
 pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
@@ -163,10 +165,12 @@ fn enough_stops(stops: usize) -> Checked {
     Ok(())
 }
 
-/// That a pattern moves on from one tile to the next, if it covers anything.
+/// That a pattern moves on from one tile to the next, if it covers anything. Painting scales a
+/// small tile up to a pixel, which a subnormal number is too small for.
 fn tiles(bounds: &LayoutRect, tile: LayoutSize, spacing: LayoutSize) -> Checked {
     let step = tile + spacing;
-    if bounds.is_empty() || (step.width > 0.0 && step.height > 0.0) {
+    let too_small = tile.width.is_subnormal() || tile.height.is_subnormal();
+    if bounds.is_empty() || (step.width > 0.0 && step.height > 0.0 && !too_small) {
         return Ok(());
     }
     Err("repeats a tile without a size")
@@ -256,6 +260,16 @@ fn filter(filter: FilterOp) -> Checked {
     }
 }
 
+/// A node of the spatial tree. A node's number is its place in [`Reader::spatial_nodes`].
+#[derive(Clone, Copy)]
+struct SpatialNode {
+    depth: usize,
+    /// The number of the reference frame that it is in, or its own if it is one.
+    frame: usize,
+    /// The number of the reference frame around that one. The page's own has itself here.
+    outer_frame: usize,
+}
+
 /// The stacking contexts that are open.
 #[derive(Clone, Copy, Default)]
 struct Contexts {
@@ -264,6 +278,8 @@ struct Contexts {
     depth: usize,
     /// Whether the innermost is a 3D context.
     in_3d: bool,
+    /// The reference frame of the innermost, or the page's own.
+    frame: usize,
 }
 
 /// What was pushed and is not popped yet.
@@ -279,23 +295,30 @@ struct ClipChain {
     clips: usize,
     /// Whether one of them is the image of a mask.
     has_mask: bool,
+    /// The reference frame that all of them are in, if there is a clip.
+    frame: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Clip {
+    is_mask: bool,
+    frame: usize,
 }
 
 /// What a list has defined up to the item that is read.
 struct Reader {
     page: PipelineId,
-    /// How deep each spatial node is. The place in here is the node's number.
-    spatial_nodes: Vec<usize>,
-    /// Whether each clip is the image of a mask. The place in here is the clip's number.
-    clips: Vec<bool>,
+    spatial_nodes: Vec<SpatialNode>,
+    /// The place in here is the clip's number.
+    clips: Vec<Clip>,
     /// The place in here is the chain's number.
     clip_chains: Vec<ClipChain>,
     open: Vec<Open>,
     contexts: Contexts,
     /// The most stacking contexts, counted in the same way, that were open at once.
     deepest: usize,
-    /// Whether there is a shadow that is not popped yet.
-    in_shadow: bool,
+    /// The reference frame of the last shadow that is not popped yet.
+    shadow_frame: Option<usize>,
     /// The colour stops and the filters that belong to the next item.
     stops: usize,
     filters: usize,
@@ -306,13 +329,25 @@ impl Reader {
     fn new(page: PipelineId) -> Self {
         Self {
             page,
-            spatial_nodes: (1..=ROOT_SPATIAL_NODES).collect(),
-            clips: vec![false; FIRST_CLIP],
+            spatial_nodes: (1..=ROOT_SPATIAL_NODES)
+                .map(|depth| SpatialNode {
+                    depth,
+                    frame: 0,
+                    outer_frame: 0,
+                })
+                .collect(),
+            clips: vec![
+                Clip {
+                    is_mask: false,
+                    frame: 0,
+                };
+                FIRST_CLIP
+            ],
             clip_chains: Vec::new(),
             open: Vec::new(),
             contexts: Contexts::default(),
             deepest: 0,
-            in_shadow: false,
+            shadow_frame: None,
             stops: 0,
             filters: 0,
             embedded: Vec::new(),
@@ -357,8 +392,16 @@ impl Reader {
         if id != SpatialId::new(self.spatial_nodes.len(), self.page) {
             return Err("defines a spatial node out of turn");
         }
-        self.spatial_nodes
-            .push(deeper(self.spatial_nodes[parent.0], 1)?);
+        let around = self.spatial_nodes[parent.0];
+        let mut added = SpatialNode {
+            depth: deeper(around.depth, 1)?,
+            ..around
+        };
+        if matches!(node, SpatialTreeItem::ReferenceFrame(_)) {
+            added.frame = id.0;
+            added.outer_frame = around.frame;
+        }
+        self.spatial_nodes.push(added);
         Ok(())
     }
 
@@ -395,12 +438,48 @@ impl Reader {
         Ok(())
     }
 
+    /// That something in this space is inside the reference frame of the stacking context or the
+    /// shadow that it is in: painting maps the one into the other. A frame has a higher number
+    /// than those around it, so this takes no more steps than frames are nested.
+    fn inside(&self, space: SpatialId) -> Checked {
+        let around = self.shadow_frame.unwrap_or(self.contexts.frame);
+        let mut frame = self.spatial_nodes[space.0].frame;
+        while frame > around {
+            frame = self.spatial_nodes[frame].outer_frame;
+        }
+        if frame != around {
+            return Err(OUTSIDE);
+        }
+        Ok(())
+    }
+
+    /// That the clips of a chain are in the reference frame of what they clip.
+    fn clips_in_frame_of(&self, chain: ClipChain, space: SpatialId) -> Checked {
+        match chain.frame {
+            Some(frame) if frame != self.spatial_nodes[space.0].frame => Err(CLIP_OUTSIDE),
+            _ => Ok(()),
+        }
+    }
+
+    /// The space and the clip chain of something that is drawn and is no stacking context.
+    fn place(&self, space: SpatialId, chain: ClipChainId) -> Checked {
+        self.space(space)?;
+        self.inside(space)?;
+        if chain != ClipChainId::INVALID {
+            self.clips_in_frame_of(self.clip_chain_without_mask(chain)?, space)?;
+        }
+        Ok(())
+    }
+
     fn define_clip(&mut self, id: ClipId, space: SpatialId, is_mask: bool) -> Checked {
         self.space(space)?;
         if id != ClipId(self.clips.len(), self.page) {
             return Err("defines a clip out of turn");
         }
-        self.clips.push(is_mask);
+        self.clips.push(Clip {
+            is_mask,
+            frame: self.spatial_nodes[space.0].frame,
+        });
         Ok(())
     }
 
@@ -413,6 +492,7 @@ impl Reader {
         let mut chain = ClipChain {
             clips: 0,
             has_mask: false,
+            frame: None,
         };
         if let Some(parent) = parent {
             chain = self.clip_chain_without_mask(parent)?;
@@ -423,7 +503,11 @@ impl Reader {
             if clip.1 != self.page || !(FIRST_CLIP..self.clips.len()).contains(&clip.0) {
                 return Err("names a clip that it has not defined");
             }
-            chain.has_mask |= self.clips[clip.0];
+            let clip = self.clips[clip.0];
+            chain.has_mask |= clip.is_mask;
+            if *chain.frame.get_or_insert(clip.frame) != clip.frame {
+                return Err(CLIP_OUTSIDE);
+            }
             chain.clips = deeper(chain.clips, usize::from(index > 0))?;
         }
         if id != ClipChainId(self.clip_chains.len() as u64, self.page) {
@@ -434,14 +518,13 @@ impl Reader {
     }
 
     fn common(&self, common: &CommonItemProperties) -> Checked {
-        self.space(common.spatial_id)?;
-        self.clip_chain_or_none(common.clip_chain_id)?;
+        self.place(common.spatial_id, common.clip_chain_id)?;
         primitive_flags(common.flags)
     }
 
     /// Nothing that begins or ends a layer is between a shadow and its end.
     fn not_in_shadow(&self) -> Checked {
-        if self.in_shadow {
+        if self.shadow_frame.is_some() {
             return Err("has a shadow that does not end where it began");
         }
         Ok(())
@@ -543,8 +626,8 @@ impl Reader {
             },
 
             DisplayItem::Iframe(frame) => {
-                self.space(frame.space_and_clip.spatial_id)?;
-                self.clip_chain_or_none(frame.space_and_clip.clip_chain_id)?;
+                let place = frame.space_and_clip;
+                self.place(place.spatial_id, place.clip_chain_id)?;
                 self.not_in_shadow()?;
                 if !frame.ignore_missing_pipeline {
                     return Err(NOT_LAYOUTS);
@@ -553,7 +636,7 @@ impl Reader {
                 self.not_in_3d()?;
                 let around = Nesting {
                     stacking_contexts: self.contexts.depth,
-                    spatial_nodes: self.spatial_nodes[frame.space_and_clip.spatial_id.0],
+                    spatial_nodes: self.spatial_nodes[place.spatial_id.0].depth,
                 };
                 self.embedded.push((frame.pipeline_id, around));
             },
@@ -565,13 +648,16 @@ impl Reader {
                 let context = &pushed.stacking_context;
                 let is_3d = context.transform_style == TransformStyle::Preserve3D;
                 self.space(pushed.spatial_id)?;
+                self.inside(pushed.spatial_id)?;
                 // "No clip" is `None` here.
-                if let Some(chain) = context.clip_chain_id &&
-                    self.clip_chain(chain)?.has_mask
-                {
-                    self.not_in_3d()?;
-                    if is_3d {
-                        return Err(MASK_IN_3D);
+                if let Some(chain) = context.clip_chain_id {
+                    let chain = self.clip_chain(chain)?;
+                    self.clips_in_frame_of(chain, pushed.spatial_id)?;
+                    if chain.has_mask {
+                        self.not_in_3d()?;
+                        if is_3d {
+                            return Err(MASK_IN_3D);
+                        }
                     }
                 }
                 primitive_flags(pushed.prim_flags)?;
@@ -585,6 +671,7 @@ impl Reader {
                 self.contexts = Contexts {
                     depth,
                     in_3d: is_3d,
+                    frame: self.spatial_nodes[pushed.spatial_id.0].frame,
                 };
             },
             DisplayItem::PopReferenceFrame => {
@@ -601,12 +688,12 @@ impl Reader {
                 self.contexts = outside;
             },
             DisplayItem::PushShadow(shadow) => {
-                self.space(shadow.space_and_clip.spatial_id)?;
-                self.clip_chain_or_none(shadow.space_and_clip.clip_chain_id)?;
-                self.in_shadow = true;
+                let place = shadow.space_and_clip;
+                self.place(place.spatial_id, place.clip_chain_id)?;
+                self.shadow_frame = Some(self.spatial_nodes[place.spatial_id.0].frame);
             },
             DisplayItem::PopAllShadows => {
-                if !std::mem::take(&mut self.in_shadow) {
+                if self.shadow_frame.take().is_none() {
                     return Err("pops a shadow that it did not push");
                 }
             },
@@ -626,7 +713,12 @@ impl Reader {
         Ok(DisplayListDepth {
             deepest: Nesting {
                 stacking_contexts: self.deepest,
-                spatial_nodes: self.spatial_nodes.into_iter().max().unwrap_or_default(),
+                spatial_nodes: self
+                    .spatial_nodes
+                    .iter()
+                    .map(|node| node.depth)
+                    .max()
+                    .unwrap_or_default(),
             },
             embedded: self.embedded,
         })

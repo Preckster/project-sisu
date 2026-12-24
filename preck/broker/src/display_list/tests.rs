@@ -239,6 +239,9 @@ fn everything(builder: &mut DisplayListBuilder) {
 
     let rectangle = builder.define_clip_rect(scrolled, bounds());
     let outer = builder.define_clip_chain(None, [rectangle]);
+    // The clips outside a transform are those of a stacking context around it.
+    let turned_rectangle = builder.define_clip_rect(turned, bounds());
+    let parent = builder.define_clip_chain(None, [turned_rectangle]);
     let region = ComplexClipRegion::new(bounds(), BorderRadius::uniform(4.0), ClipMode::Clip);
     let rounded = builder.define_clip_rounded_rect(turned, region);
     let mask = ImageMask {
@@ -246,8 +249,13 @@ fn everything(builder: &mut DisplayListBuilder) {
         rect: bounds(),
     };
     let mask = builder.define_clip_image_mask(turned, mask, &[], FillRule::Nonzero);
-    let masked = builder.define_clip_chain(Some(outer), [mask, rectangle, rounded]);
-    let inner = builder.define_clip_chain(Some(outer), [rectangle, rounded]);
+    let masked = builder.define_clip_chain(Some(parent), [mask, turned_rectangle, rounded]);
+    let inner = builder.define_clip_chain(Some(parent), [turned_rectangle, rounded]);
+    let place = SpaceAndClipInfo {
+        spatial_id: turned,
+        clip_chain_id: ClipChainId::INVALID,
+    };
+    let common = || CommonItemProperties::new(bounds(), place);
     let clipped = CommonItemProperties::new(
         bounds(),
         SpaceAndClipInfo {
@@ -281,8 +289,8 @@ fn everything(builder: &mut DisplayListBuilder) {
 
     let font = FontInstanceKey(IdNamespace(1), 1);
     let glyphs = vec![GlyphInstance::default(); MAX_TEXT_RUN_LENGTH + 1];
-    builder.push_shadow(&root(), shadow(), true);
-    builder.push_shadow(&root(), shadow(), true);
+    builder.push_shadow(&place, shadow(), true);
+    builder.push_shadow(&place, shadow(), true);
     let line = LineStyle::Wavy;
     builder.push_line(
         &common(),
@@ -351,7 +359,7 @@ fn everything(builder: &mut DisplayListBuilder) {
         white,
     );
     builder.push_backdrop_filter(&common(), &[FilterOp::Blur(1.0, 1.0)], &[]);
-    builder.push_iframe(bounds(), bounds(), &root(), OTHER_PAGE, true);
+    builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
     builder.pop_stacking_context();
     builder.pop_stacking_context();
 }
@@ -450,6 +458,196 @@ fn push_styled(
         StackingContextFlags::empty(),
         None,
     );
+}
+
+/// Spaces for the two tests below: a scroll frame, two transforms in it, a scroll frame in the
+/// first of those, and a transform in that.
+struct Spaces {
+    scrolled: SpatialId,
+    turned: SpatialId,
+    sibling: SpatialId,
+    scrolled_in_turned: SpatialId,
+    turned_twice: SpatialId,
+}
+
+impl Spaces {
+    fn define(builder: &mut DisplayListBuilder) -> Self {
+        let plain = ReferenceFrameKind::default;
+        let scrolled = push_scroll_frame(builder, root().spatial_id, ExternalScrollId(7, PAGE));
+        let turned = push_transform(builder, scrolled, turn(), plain());
+        let sibling = push_transform(builder, scrolled, turn(), plain());
+        let scrolled_in_turned = push_scroll_frame(builder, turned, ExternalScrollId(8, PAGE));
+        let turned_twice = push_transform(builder, scrolled_in_turned, turn(), plain());
+        Self {
+            scrolled,
+            turned,
+            sibling,
+            scrolled_in_turned,
+            turned_twice,
+        }
+    }
+}
+
+fn in_space(spatial_id: SpatialId) -> SpaceAndClipInfo {
+    SpaceAndClipInfo {
+        spatial_id,
+        clip_chain_id: ClipChainId::INVALID,
+    }
+}
+
+/// Pushes something that is in this space.
+type Placed = fn(&mut DisplayListBuilder, SpatialId);
+
+/// Everything that has a place on a surface, each by itself.
+const PLACED: [(&str, Placed); 5] = [
+    ("an item", |builder, space| {
+        let common = CommonItemProperties::new(bounds(), in_space(space));
+        builder.push_rect(&common, bounds(), ColorF::BLACK)
+    }),
+    ("a filter of the backdrop", |builder, space| {
+        let common = CommonItemProperties::new(bounds(), in_space(space));
+        builder.push_backdrop_filter(&common, &[FilterOp::Blur(1.0, 1.0)], &[])
+    }),
+    ("a stacking context", |builder, space| {
+        push_context(builder, space, None, &[FilterOp::Blur(1.0, 1.0)]);
+        let common = CommonItemProperties::new(bounds(), in_space(space));
+        builder.push_rect(&common, bounds(), ColorF::BLACK);
+        builder.pop_stacking_context()
+    }),
+    ("a shadow", |builder, space| {
+        builder.push_shadow(&in_space(space), shadow(), true);
+        let common = CommonItemProperties::new(bounds(), in_space(space));
+        builder.push_rect(&common, bounds(), ColorF::BLACK);
+        builder.pop_all_shadows()
+    }),
+    ("an embedded page", |builder, space| {
+        builder.push_iframe(bounds(), bounds(), &in_space(space), OTHER_PAGE, true)
+    }),
+];
+
+#[test]
+fn check_18_what_is_in_a_stacking_context_is_in_its_reference_frame() {
+    type Pick = fn(&Spaces) -> SpatialId;
+    let blur = [FilterOp::Blur(2.0, 2.0)];
+    let with = |around: Pick, inside: Pick, push: Placed| {
+        list(|builder| {
+            let spaces = Spaces::define(builder);
+            push_context(builder, around(&spaces), None, &blur);
+            push(builder, inside(&spaces));
+            builder.pop_stacking_context();
+            // Outside of it the page's own space can be used again.
+            push(builder, root().spatial_id);
+        })
+    };
+    let allowed: [(&str, Pick, Pick); 5] = [
+        ("the same", |s| s.turned, |s| s.turned),
+        (
+            "a scroll frame in it",
+            |s| s.turned,
+            |s| s.scrolled_in_turned,
+        ),
+        ("one transform further in", |s| s.turned, |s| s.turned_twice),
+        ("two further in", |s| s.scrolled, |s| s.turned_twice),
+        ("not scrolled", |s| s.scrolled, |_| root().spatial_id),
+    ];
+    let outside: [(&str, Pick, Pick); 4] = [
+        ("the page's own", |s| s.turned, |_| root().spatial_id),
+        (
+            "one transform out",
+            |s| s.turned_twice,
+            |s| s.scrolled_in_turned,
+        ),
+        ("another transform", |s| s.turned, |s| s.sibling),
+        ("another transform before", |s| s.sibling, |s| s.turned),
+    ];
+    for (what, push) in PLACED {
+        for (which, around, inside) in allowed {
+            let list = with(around, inside, push);
+            assert!(embedded_pages(&list, PAGE).is_ok(), "{what}, {which}");
+            draw(list);
+        }
+        for (which, around, inside) in outside {
+            let checked = embedded_pages(&with(around, inside, push), PAGE);
+            assert_eq!(checked, Err(OUTSIDE), "{what}, {which}");
+        }
+    }
+    // The same for what is in a shadow.
+    let shadowed = |around: Pick, inside: Pick| {
+        check(|builder| {
+            let spaces = Spaces::define(builder);
+            builder.push_shadow(&in_space(around(&spaces)), shadow(), true);
+            let common = CommonItemProperties::new(bounds(), in_space(inside(&spaces)));
+            builder.push_rect(&common, bounds(), ColorF::BLACK);
+            builder.pop_all_shadows();
+            builder.push_rect(&self::common(), bounds(), ColorF::BLACK);
+        })
+    };
+    assert_eq!(shadowed(|s| s.turned, |s| s.turned_twice), Ok(vec![]));
+    assert_eq!(shadowed(|s| s.turned, |s| s.scrolled), Err(OUTSIDE));
+}
+
+#[test]
+fn check_18_clips_are_in_the_reference_frame_of_what_they_clip() {
+    let clipped: [(&str, Masked); 4] = [
+        ("an item", |builder, common| {
+            builder.push_rect(common, bounds(), ColorF::BLACK)
+        }),
+        ("a stacking context", |builder, common| {
+            push_context(builder, common.spatial_id, Some(common.clip_chain_id), &[]);
+            builder.push_rect(common, bounds(), ColorF::BLACK);
+            builder.pop_stacking_context()
+        }),
+        ("a shadow", |builder, common| {
+            let place = SpaceAndClipInfo {
+                spatial_id: common.spatial_id,
+                clip_chain_id: common.clip_chain_id,
+            };
+            builder.push_shadow(&place, shadow(), true);
+            builder.pop_all_shadows()
+        }),
+        ("an embedded page", |builder, common| {
+            let place = SpaceAndClipInfo {
+                spatial_id: common.spatial_id,
+                clip_chain_id: common.clip_chain_id,
+            };
+            builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true)
+        }),
+    ];
+    // Clips in these spaces, for something in a transform.
+    type Clips = fn(&Spaces) -> [SpatialId; 2];
+    let wrong: [Clips; 4] = [
+        |s| [s.scrolled, s.scrolled],
+        |s| [s.turned_twice, s.turned_twice],
+        |s| [s.turned, s.scrolled],
+        |s| [s.scrolled, s.turned],
+    ];
+    let with = |clips: Clips, as_parent: bool, push: Masked| {
+        check(|builder| {
+            let spaces = Spaces::define(builder);
+            let [first, second] =
+                clips(&spaces).map(|space| builder.define_clip_rect(space, bounds()));
+            let chain = if as_parent {
+                let parent = builder.define_clip_chain(None, [first]);
+                builder.define_clip_chain(Some(parent), [second])
+            } else {
+                builder.define_clip_chain(None, [first, second])
+            };
+            let place = SpaceAndClipInfo {
+                spatial_id: spaces.turned,
+                clip_chain_id: chain,
+            };
+            push(builder, &CommonItemProperties::new(bounds(), place));
+        })
+    };
+    for (what, push) in clipped {
+        for as_parent in [false, true] {
+            let scrolled = with(|s| [s.turned, s.scrolled_in_turned], as_parent, push);
+            assert!(scrolled.is_ok(), "{what}: {scrolled:?}");
+            for clips in wrong {
+                assert_eq!(with(clips, as_parent, push), Err(CLIP_OUTSIDE), "{what}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -566,7 +764,10 @@ fn check_18_only_a_stacking_context_has_a_mask() {
             });
             if has_mask {
                 let reason = checked.expect_err(what);
-                assert!(reason.contains("not of a stacking context"), "{what}: {reason}");
+                assert!(
+                    reason.contains("not of a stacking context"),
+                    "{what}: {reason}"
+                );
             } else {
                 assert!(checked.is_ok(), "{what}: {checked:?}");
             }
@@ -693,12 +894,15 @@ fn nested(builder: &mut DisplayListBuilder, deeper: [usize; 3]) {
         let filters = if has_filter { &half[..] } else { &[] };
         push_context(builder, root().spatial_id, None, filters);
     }
+    // Clips are in the reference frame of what they clip, so these are two items.
     let place = SpaceAndClipInfo {
-        spatial_id: space,
+        spatial_id: root().spatial_id,
         clip_chain_id: chain.expect("a clip chain"),
     };
-    let common = CommonItemProperties::new(bounds(), place);
-    builder.push_rect(&common, bounds(), ColorF::BLACK);
+    for place in [place, in_space(space)] {
+        let common = CommonItemProperties::new(bounds(), place);
+        builder.push_rect(&common, bounds(), ColorF::BLACK);
+    }
     for _ in 0..contexts.div_ceil(2) {
         builder.pop_stacking_context();
     }
@@ -1207,6 +1411,8 @@ fn check_18_a_tile_has_a_size() {
             (LayoutSize::new(8.0, 0.0), none),
             (LayoutSize::new(0.0, 8.0), none),
             (LayoutSize::new(f32::NAN, 8.0), none),
+            (LayoutSize::new(1e-40, 8.0), none),
+            (LayoutSize::new(8.0, 1e-40), tile),
             (tile, LayoutSize::new(-8.0, 0.0)),
         ] {
             let refused = check(|builder| item(builder, bounds(), tile, spacing));
