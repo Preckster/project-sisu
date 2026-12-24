@@ -7,6 +7,9 @@
 //! Every stop of the keyboard on the pages that use the search field and the rings of the
 //! settings page draws exactly one ring (issue #724). The pages are built as the window builds
 //! them, in every look, and the rings that are lit are counted as they are styled.
+//!
+//! The rings here are those after a key (`Paint::new` draws them). What is left of them after a
+//! press of the pointer (issue #730) is counted in `focus_ring_tests.rs`.
 
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::widget::operation::Operation;

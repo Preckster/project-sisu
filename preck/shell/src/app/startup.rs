@@ -77,6 +77,8 @@ impl App {
             blocker_failed,
             panel_closed_by_page: false,
             focus: Focus::default(),
+            by_keyboard: false,
+            keyboard_cues: appearance::keyboard_cues(),
             system,
             // Set from the settings below (`restyle`).
             paint: Paint::new(look::Colours::new(
@@ -125,6 +127,7 @@ impl App {
             downloads_said: None,
             options,
         };
+        app.show_rings();
         app.apply_permission_settings();
         app.apply_blocking();
         app.restyle();

@@ -843,7 +843,10 @@ fn list_items(
             }),
         );
     }
-    if let Some(field) = &page.adding {
+    // Only the list with "Add a site" has the field.
+    if let Some(field) = &page.adding &&
+        buttons.contains(&ListButton::Add)
+    {
         items.push(
             Item::new(depth + 1, region, Kind::Field, words::ADD_FIELD).with(|item| {
                 item.value = field.text.clone();
