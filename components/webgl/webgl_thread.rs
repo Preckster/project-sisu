@@ -5754,7 +5754,8 @@ mod tests {
         fn check_34_no_buffer_is_bound_while_gl_is_given_an_address() {
             let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
             let bound = |context: &SoftwareContext, name| {
-                unsafe { context.gl.get_parameter_i32(name) } != 0
+                let id = unsafe { context.gl.get_parameter_i32(name) };
+                id != 0
             };
             fill_red(&context);
             context.buffer(gl::PIXEL_PACK_BUFFER, &[0; 16]);
@@ -5866,7 +5867,8 @@ mod tests {
         fn check_34_a_buffer_is_bound_to_a_target_of_webgl_only() {
             let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
             let bound = |context: &SoftwareContext, name| {
-                unsafe { context.gl.get_parameter_i32(name) } != 0
+                let id = unsafe { context.gl.get_parameter_i32(name) };
+                id != 0
             };
             context.buffer(gl::COPY_READ_BUFFER, &[0; 16]);
             assert!(

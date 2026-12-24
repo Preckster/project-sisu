@@ -332,7 +332,9 @@ fn clear_buffer_held(message: &'static str, buffer: u32, held: usize) -> Result<
     }
     Err(Refused::new(
         message,
-        format!("it sent {held} values for the buffer {buffer:#x}, and GL reads more or takes none"),
+        format!(
+            "it sent {held} values for the buffer {buffer:#x}, and GL reads more or takes none"
+        ),
     ))
 }
 
