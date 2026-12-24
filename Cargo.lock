@@ -8259,7 +8259,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -10106,6 +10106,8 @@ dependencies = [
  "stylo",
  "uuid",
  "webrender_api",
+ "winapi",
+ "wio",
 ]
 
 [[package]]
