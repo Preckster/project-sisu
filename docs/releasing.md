@@ -16,7 +16,7 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 ## How to use it
 
-1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`, which is what the tag will hold if nothing else is merged in between, so a fault is found before anything is public.
+1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`; read the tip of the release branch instead (`origin/release/<version>` for `origin/dev`; only step 16 stays with `dev`), which is what the tag will hold, so a fault is found before anything is public.
 2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (the build takes 25 to 40 minutes, and the whole run can take about 50), download them, and go through every step. Do this before the release is announced anywhere.
 3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
 4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.

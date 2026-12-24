@@ -11,7 +11,7 @@ A content process sends WebGL commands to the WebGL thread of the first process,
 There are two places for a check:
 
 * **The gate** (`check_command` in `preck/broker/src/webgl.rs`) refuses what is wrong by itself, and counts it as a refusal. It does not know the state of a context.
-* **The WebGL thread** (`components/webgl/webgl_thread.rs`) asks the driver for the state: which buffer is bound, and how long it is. It drops the command, or answers 0, and writes a line in the log. It makes the gate's checks as well, because with one process there is no gate. Both take them from the same functions (`components/shared/canvas/webgl.rs`).
+* **The WebGL thread** (`components/webgl/webgl_thread.rs`) knows the state of the context: which buffer is bound, and how long it is. For a draw it keeps that itself ([#1064](1064-what-a-webgl-draw-reads.md)); for the pixel buffers it asks the driver. It drops the command, or answers 0, and writes a line in the log. It makes the gate's checks as well, because with one process there is no gate. Both take them from the same functions (`components/shared/canvas/webgl.rs`).
 
 ## What is new
 
@@ -34,9 +34,9 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 
 | Commands | What the driver is given | What checks it |
 | --- | --- | --- |
-| `BufferData`, `BufferSubData` | The address of the message's data and its length; an offset in the buffer | Address and length come from one slice. The offset: the driver |
+| `BufferData`, `BufferSubData` | The address of the message's data and its length; an offset in the buffer | Address and length come from one slice. The offset and the length of the buffer: the thread (#1064) |
 | `GetBufferSubData` | An offset and a length; the driver answers with an address | Check 36: both must fit 32 bits, and no more is read than the driver mapped |
-| `CopyBufferSubData` | Two offsets and a length | The driver |
+| `CopyBufferSubData` | Two offsets and a length | The thread: both ranges lie inside of their buffers (#1064) |
 | `TexImage2D`, `TexImage3D`, `TexSubImage2D` | The address of the pixels, with no length | Check 34: the gate and the thread compare the length with what the size, the format, the type and the alignment ask for. New: no buffer is bound |
 | `CompressedTexImage2D`, `CompressedTexSubImage2D` | The address of the data and its length | Address and length come from one slice. That the length fits the size of the image: the driver. New: no buffer is bound |
 | `TexImage2DPBO` | An offset in a buffer | New: the thread |
@@ -45,9 +45,9 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 | `PixelStorei` | A number that moves where pixels are read or written | Check 34: only the four pack names pass. The thread sets the layout to 0 before it gives an address, and counts it for `ReadPixelsPP` |
 | `TexStorage2D`, `TexStorage3D` | Sizes and levels; the address of zeros, for each band of rows | New: the gate and the thread. The zeros are as long as the band |
 | `VertexAttribPointer`, `VertexAttribPointer2f`, `VertexAttribIPointer` | An offset in a buffer, or an address if none is bound | Check 34: the thread requires a buffer for an offset other than 0, and a stride from 0 to 255 |
-| `DrawElements`, `DrawElementsInstanced` | An offset in the index buffer | Check 34, and new: the thread holds the range against the buffer |
-| `DrawArrays`, `DrawArraysInstanced`, and the two above | Which vertices are read | Check 34: every enabled array has a buffer. That the vertices lie inside of it: **the driver (F51)** |
-| `BindBufferRange` | An offset and a length, used by a later draw | **The driver (F51)** |
+| `DrawElements`, `DrawElementsInstanced` | An offset in the index buffer | The thread holds the range against the buffer (#1064) |
+| `DrawArrays`, `DrawArraysInstanced`, and the two above | Which vertices are read | The thread: every enabled array has a buffer, and the vertices lie inside of it (#1064) |
+| `BindBufferRange` | An offset and a length, used by a later draw | The thread, at the draw: the uniform block lies inside of the range and of the buffer (#1064). For transform feedback: the driver, which stops at the end of the buffer |
 | `BindBufferBase`, `BeginTransformFeedback` | A buffer that a later draw writes to | The driver, which stops at the end of the buffer |
 | `Uniform…v`, `UniformMatrix…v` | An address and a number of values | `glow` takes the number from the length of the list. That the uniform takes so many: the driver |
 | `GetUniform…` | The address of room, with no length | New: the room is that of the largest uniform |
@@ -90,6 +90,5 @@ The one that was not caught took the shared rule of `TexStorage…` out of the t
 
 ## What is left
 
-* **F51:** which vertices a draw reads, and which part of a uniform buffer, only the driver checks.
 * A command can still make the thread panic, for example with a name of an object that was never made (F34 (b)).
 * The tests ran on Mesa's software renderer only.

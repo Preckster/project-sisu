@@ -6,7 +6,7 @@
 
 # Tab groups
 
-- **Status:** specification; being built ([#538](https://github.com/preck-dev/project-sisu/issues/538)). Built: the list of tabs and groups, the keys that move a tab or a group, the file of the tabs of last time, the look, folding by a press or a key, and what a screen reader hears of a label and a tab. Not yet: the menus (GR3, GR4), dragging onto a tab or a label (GR5), leaving a group at the band's edge and Escape restoring the group (GR6), dragging a label (GR7)
+- **Status:** specification; being built ([#538](https://github.com/preck-dev/project-sisu/issues/538)). Built: the list of tabs and groups, the keys that move a tab or a group, the file of the tabs of last time, the look, folding by a press or a key, what a screen reader hears of a label and a tab, and the menu of a tab (GR3; a group that it makes does not yet open its own menu). Not yet: the menu of a group (GR4), dragging onto a tab or a label (GR5), leaving a group at the band's edge and Escape restoring the group (GR6), dragging a label (GR7)
 - **Date:** 23 December 2026
 - **Builds on:** [the tabs](tabs.md) (rules TB1 to TB12), [the main window](main-window.md) (the look and the sizes), [the palette](palette.md) (the six colours), [the commands table](commands.md)
 - **Not here:** saved groups that stay after they are closed, a list of the tabs of a folded group on pointing at its label, choosing several tabs at once, a second window, vertical tabs
