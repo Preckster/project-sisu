@@ -282,6 +282,8 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::AbortLoadUrl |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -525,6 +527,8 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -822,6 +826,8 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::DiscardDocument |
         M::DiscardLeftPage |
         M::PipelineExited |

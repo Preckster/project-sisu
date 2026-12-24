@@ -12,10 +12,12 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::dom::UnrootedDom;
+use servo_constellation_traits::ScriptToConstellationMessage;
 use style::selector_parser::PseudoElement;
 use stylo_dom::ElementState;
 
 use crate::dom::activation::Activatable;
+use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLButtonElementBinding::HTMLButtonElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
@@ -536,7 +538,7 @@ impl Activatable for HTMLButtonElement {
     fn activation_behavior(
         &self,
         cx: &mut js::context::JSContext,
-        _: &Event,
+        event: &Event,
         event_target: &EventTarget,
     ) {
         // Step 1. If element is disabled, then return.
@@ -550,6 +552,18 @@ impl Activatable for HTMLButtonElement {
             .owner_document_unrooted(cx.no_gc())
             .is_fully_active()
         {
+            return;
+        }
+
+        // The button of the page that says that a form has to be sent again. Only the person
+        // presses it: a click that a script makes is not trusted (issue #926).
+        let document = self.owner_document();
+        if document.is_resubmission_notice() {
+            if event.IsTrusted() {
+                document
+                    .window()
+                    .send_to_constellation(ScriptToConstellationMessage::ResendForm);
+            }
             return;
         }
 

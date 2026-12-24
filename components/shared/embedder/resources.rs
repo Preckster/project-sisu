@@ -134,6 +134,9 @@ pub enum Resource {
     /// The message can contain a placeholder `${details}` for the error details.
     /// It can be empty but then nothing will be displayed when a crash occurs.
     CrashHTML,
+    /// The page shown where the answer to a form was, when showing it again would send the
+    /// form again. Its one button sends the form.
+    ResubmitFormHTML,
     /// A HTML page to display when a directory listing is requested.
     /// The page contains a js function `setData` that will then be used to build the list of directory.
     /// It can be empty but then nothing will be displayed when a directory listing is requested.
@@ -156,6 +159,7 @@ impl Resource {
             Resource::NetErrorHTML => "neterror.html",
             Resource::BrokenImageIcon => "rippy.png",
             Resource::CrashHTML => "crash.html",
+            Resource::ResubmitFormHTML => "resubmit-form.html",
             Resource::DirectoryListingHTML => "directory-listing.html",
             Resource::AboutMemoryHTML => "about-memory.html",
             Resource::DebuggerJS => "debugger.js",

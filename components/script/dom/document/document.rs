@@ -689,6 +689,8 @@ pub(crate) struct Document {
     status_code: Option<u16>,
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
     is_initial_about_blank: Cell<bool>,
+    /// Whether this is our page that says that a form has to be sent again (issue #926).
+    resubmission_notice: Cell<bool>,
     /// <https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>
     allow_declarative_shadow_roots: Cell<bool>,
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#insecure-requests-policy>
@@ -4755,6 +4757,7 @@ impl Document {
             visibility_state: Cell::new(DocumentVisibilityState::Visible),
             status_code,
             is_initial_about_blank: Cell::new(is_initial_about_blank),
+            resubmission_notice: Default::default(),
             allow_declarative_shadow_roots: Cell::new(allow_declarative_shadow_roots),
             inherited_insecure_requests_policy: Cell::new(inherited_insecure_requests_policy),
             has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
@@ -5906,6 +5909,14 @@ impl Document {
         // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
         self.upcast::<EventTarget>()
             .fire_bubbling_event(cx, atom!("visibilitychange"));
+    }
+
+    pub(crate) fn set_resubmission_notice(&self) {
+        self.resubmission_notice.set(true);
+    }
+
+    pub(crate) fn is_resubmission_notice(&self) -> bool {
+        self.resubmission_notice.get()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>

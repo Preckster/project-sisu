@@ -190,6 +190,8 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
         ("ActivateDocument", M::ActivateDocument),
         ("DiscardDocument", M::DiscardDocument),
         ("DiscardLeftPage", M::DiscardLeftPage),
+        ("PostRedirectedToGet", M::PostRedirectedToGet),
+        ("ResendForm", M::ResendForm),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (

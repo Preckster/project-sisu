@@ -2236,6 +2236,14 @@ where
                     warn!("constellation got set final url message for dead pipeline");
                 }
             },
+            ScriptToConstellationMessage::PostRedirectedToGet => {
+                if let Some(pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    pipeline.load_data.drop_body();
+                }
+            },
+            ScriptToConstellationMessage::ResendForm => {
+                self.handle_resend_form(webview_id, source_pipeline_id);
+            },
             ScriptToConstellationMessage::PostMessage {
                 target: browsing_context_id,
                 source: source_pipeline_id,
@@ -5575,6 +5583,18 @@ where
             },
         };
 
+        // A reload of the answer to a form, asked for by the person or by a script, does not
+        // send the form again either (issue #926).
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.is_unsafe_to_repeat()
+        {
+            load_data = shown;
+            load_data.turn_into_resubmission_notice();
+        }
+
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
 
         #[cfg(feature = "devtools")]
@@ -6331,6 +6351,11 @@ where
                 if load_data.crash.is_none() {
                     load_data.creation_sandboxing_flag_set =
                         target_snapshot_params.sandboxing_flags;
+                }
+                // Loading the answer to a form once more would send the form once more, and
+                // nobody asked for that: the person is told, and decides (issue #926).
+                if load_data.crash.is_none() && load_data.is_unsafe_to_repeat() {
+                    load_data.turn_into_resubmission_notice();
                 }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
@@ -7824,6 +7849,46 @@ where
             load_data.url = pipeline.url.clone();
             load_data
         })
+    }
+
+    /// Send the form of the page that says it has to be sent again, because the person pressed
+    /// its button. The answer takes the place of that page in the history.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_resend_form(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return warn!("{pipeline_id}: Form sent again after closure");
+        };
+        let Some(context) = self.browsing_contexts.get(&pipeline.browsing_context_id) else {
+            return warn!("{pipeline_id}: Form sent again in a closed frame");
+        };
+        // Only the notice that is shown may ask.
+        if context.pipeline_id != pipeline_id || !pipeline.load_data.resubmission_notice {
+            return warn!("{pipeline_id}: Asked to send a form that no notice stands for");
+        }
+        let target_snapshot_params = context.target_snapshot_params;
+        let mut load_data = pipeline.load_data.clone();
+        let Some(form_post) = load_data.form_post.clone() else {
+            return;
+        };
+        load_data.url = form_post.url;
+        load_data.resubmission_notice = false;
+        load_data.history_navigation = false;
+        load_data.has_transient_activation = true;
+        // `load_url` adds what the frame or window that holds the page has now.
+        load_data.creation_sandboxing_flag_set = SandboxingFlagSet::empty();
+        // One press sends the form once.
+        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+            pipeline.load_data.resubmission_notice = false;
+        }
+        let new_pipeline_id = self.load_url(
+            webview_id,
+            pipeline_id,
+            load_data,
+            NavigationHistoryBehavior::Replace,
+            target_snapshot_params,
+            LoadAskedBy::Page(Some(pipeline_id)),
+        );
+        debug!("{pipeline_id}: Sending the form again in {new_pipeline_id:?}");
     }
 
     // Discard the pipeline for a given document, udpdate the joint session history.
