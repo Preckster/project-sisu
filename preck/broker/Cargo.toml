@@ -8,7 +8,7 @@
 name = "preck-broker"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "What the first process checks of what a content process asks for: the process's own channels, the sites it holds, and the rules that refuse the rest (gap G7 of docs/design/process-split.md)."
 license.workspace = true
 edition.workspace = true
@@ -56,6 +56,7 @@ log = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
+preck-media = { workspace = true }
 preck-process = { workspace = true }
 profile_traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

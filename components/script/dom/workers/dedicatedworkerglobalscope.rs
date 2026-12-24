@@ -74,7 +74,9 @@ use crate::dom::workerglobalscope::{
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::ScriptThreadEventCategory::WorkerEvent;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::script_module::fetch_a_module_script_graph;
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
 use crate::tasks::task_source::TaskSourceName;
@@ -303,6 +305,7 @@ impl DedicatedWorkerGlobalScope {
         own_sender: Sender<DedicatedWorkerScriptMsg>,
         receiver: Receiver<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
         browsing_context_id: BrowsingContextId,
@@ -323,6 +326,7 @@ impl DedicatedWorkerGlobalScope {
                 runtime,
                 from_devtools_receiver,
                 closing,
+                told_to_end,
                 #[cfg(feature = "webgpu")]
                 gpu_id_hub,
                 insecure_requests_policy,
@@ -364,6 +368,7 @@ impl DedicatedWorkerGlobalScope {
         own_sender: Sender<DedicatedWorkerScriptMsg>,
         receiver: Receiver<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
         browsing_context_id: BrowsingContextId,
@@ -389,6 +394,7 @@ impl DedicatedWorkerGlobalScope {
             own_sender,
             receiver,
             closing,
+            told_to_end,
             animation_frame_provider_supported,
             image_cache,
             browsing_context_id,
@@ -431,6 +437,7 @@ impl DedicatedWorkerGlobalScope {
         worker_load_origin: WorkerScriptLoadOrigin,
         worker_options: &WorkerOptions,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         animation_frame_provider_supported: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
         browsing_context_id: BrowsingContextId,
@@ -463,6 +470,7 @@ impl DedicatedWorkerGlobalScope {
 
         thread::Builder::new()
             .name(format!("WW:{}", worker_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
@@ -566,6 +574,7 @@ impl DedicatedWorkerGlobalScope {
                     own_sender,
                     receiver,
                     closing,
+                    told_to_end,
                     animation_frame_provider_supported,
                     image_cache,
                     browsing_context_id,

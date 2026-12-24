@@ -66,7 +66,7 @@ use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsResult, JsSymbol, JsValue, js_string};
 
-use super::window_proxy::WindowProxyData;
+use super::window_proxy::{WindowProxyData, is_window_checked, mark_window_checked};
 use super::world::{ContextAccess, WorldData, set_world_proxy_handler};
 
 /// `getter` with an unsigned long: the value at an index, or `None` if the index is not supported.
@@ -169,6 +169,9 @@ pub(super) fn make_proxy(context: &mut Context, target: &JsObject, handler: &JsO
         )
         .expect("a proxy of an ordinary object with an ordinary handler");
     set_proxy_data(&proxy, target);
+    if is_window_checked(handler) {
+        mark_window_checked(&proxy);
+    }
     proxy
 }
 

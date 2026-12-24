@@ -1,0 +1,135 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A backend that has its media process started when it is needed (issue #460): at the first
+//! player, again after a process is lost, and with an error where none can be started.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use common::*;
+use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
+use preck_media::{Channels, FromMedia, RemoteBackend, Starter, Timeouts, ToMedia};
+use servo_media_dummy::DummyBackend;
+use servo_media_player::{PlayerEvent, StreamType};
+
+/// Gives what the test hands it, one for each start.
+struct Handed {
+    next: Mutex<Receiver<Option<Channels>>>,
+    starts: AtomicUsize,
+    /// The number of starts there were when each process was said to be lost.
+    lost: Mutex<Vec<usize>>,
+}
+
+impl Starter for Handed {
+    fn start(&self) -> Option<Channels> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        self.next.lock().unwrap().recv().ok().flatten()
+    }
+
+    fn lost(&self) {
+        let starts = self.starts.load(Ordering::SeqCst);
+        self.lost.lock().unwrap().push(starts);
+    }
+}
+
+fn backend(timeouts: Timeouts) -> (RemoteBackend, Arc<Handed>, Sender<Option<Channels>>) {
+    let (hand, next) = mpsc::channel();
+    let starter = Arc::new(Handed {
+        next: Mutex::new(next),
+        starts: Default::default(),
+        lost: Default::default(),
+    });
+    let backend =
+        RemoteBackend::starting(starter.clone(), types(), Box::new(DummyBackend), timeouts);
+    (backend, starter, hand)
+}
+
+/// A media process that the test plays itself: the backend's two ends, what it is told, and where
+/// it answers.
+fn silent() -> (Channels, IpcReceiver<ToMedia>, IpcSender<FromMedia>) {
+    let (to_media, from_content) = ipc::channel().unwrap();
+    let (to_content, from_media) = ipc::channel().unwrap();
+    ((to_media, from_media), from_content, to_content)
+}
+
+fn is_create(message: ToMedia) -> bool {
+    matches!(message, ToMedia::Create { .. })
+}
+
+#[test]
+fn a_process_is_started_at_the_first_player_and_again_after_it_is_lost() {
+    let (backend, starter, hand) = backend(patient());
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 0);
+
+    // The player is made and used before the process is there, without a wait.
+    let first = Element::new(&backend, 1, StreamType::Seekable);
+    first.player.lock().unwrap().play().unwrap();
+    let (channels, from_content, to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    assert!(is_create(from_content.try_recv_timeout(PATIENCE).unwrap()));
+    assert!(matches!(
+        from_content.try_recv_timeout(PATIENCE),
+        Ok(ToMedia::Play { .. })
+    ));
+    let second = Element::new(&backend, 1, StreamType::Seekable);
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 1);
+
+    // The process ends.
+    drop((from_content, to_content));
+    first.wait_for_error();
+    second.wait_for_error();
+    assert_eq!(*starter.lost.lock().unwrap(), [1]);
+
+    let third = Element::new(&backend, 1, StreamType::Seekable);
+    let (channels, from_content, _to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    assert!(is_create(from_content.try_recv_timeout(PATIENCE).unwrap()));
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
+    assert!(third.player.lock().unwrap().play().is_ok());
+    assert!(
+        !third
+            .events
+            .try_iter()
+            .any(|event| matches!(event, PlayerEvent::Error(_)))
+    );
+}
+
+#[test]
+fn a_process_that_cannot_be_started_is_an_error_and_not_one_that_is_lost() {
+    let (backend, starter, hand) = backend(patient());
+    let first = Element::new(&backend, 1, StreamType::Seekable);
+    hand.send(None).unwrap();
+    first.wait_for_error();
+    assert!(starter.lost.lock().unwrap().is_empty());
+    // The next player tries again.
+    let second = Element::new(&backend, 1, StreamType::Seekable);
+    hand.send(None).unwrap();
+    second.wait_for_error();
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn the_time_of_a_start_is_not_time_without_an_answer() {
+    let (backend, starter, hand) = backend(Timeouts {
+        ping_every: Duration::from_millis(10),
+        answer_within: Duration::from_millis(50),
+    });
+    let element = Element::new(&backend, 1, StreamType::Seekable);
+    thread::sleep(Duration::from_millis(300));
+    assert!(element.events.try_recv().is_err());
+
+    // Once it is there it has to answer, and one that does not is reported.
+    let (channels, _from_content, _to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    element.wait_for_error();
+    assert_eq!(*starter.lost.lock().unwrap(), [1]);
+}

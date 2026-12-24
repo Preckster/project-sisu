@@ -26,7 +26,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, UNUSED_KEY_NUMBER,
+    check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
@@ -55,6 +56,17 @@ fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Re
     Err(Refused::new(
         message,
         format!("it named a key of another window than {painter}"),
+    ))
+}
+
+/// That a key which a font or an instance is added under is not the key of none (#1031).
+fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
+    if number != UNUSED_KEY_NUMBER {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "it named the key of no font".to_string(),
     ))
 }
 
@@ -171,7 +183,7 @@ fn image(descriptor: &ImageDescriptor, data: &SerializableImageData) -> Result<(
     }
 }
 
-/// **Check 18, the images.** The keys are not looked at (F19 (b)).
+/// **Check 18, the pixels of the images.** Whose the images are is `crate::images`'s to say.
 fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
     match update {
         ImageUpdate::AddImage(_, descriptor, data, _) => image(descriptor, data),
@@ -222,8 +234,11 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::GenerateImageKeysForPipeline(view, named) => {
             pipeline(record, "GenerateImageKeysForPipeline", *view, *named)
         },
-        PaintMessage::DelayNewFrameForCanvas(view, named, ..) => {
-            pipeline(record, "DelayNewFrameForCanvas", *view, *named)
+        PaintMessage::DelayNewFrameForCanvas(view, named, _, keys) => {
+            pipeline(record, "DelayNewFrameForCanvas", *view, *named)?;
+            record
+                .images_to_wait_for(PainterId::from(*view), keys)
+                .map(|_| ())
         },
 
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
@@ -247,7 +262,8 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         },
         PaintMessage::UpdateImages(named, updates) => {
             painter(record, "UpdateImages", *named)?;
-            updates.iter().try_for_each(image_update)
+            updates.iter().try_for_each(image_update)?;
+            record.may_update_images(*named, updates)
         },
         PaintMessage::GenerateFontKeys(_, _, _, named) => {
             painter(record, "GenerateFontKeys", *named)
@@ -255,6 +271,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
+            not_unused("AddFont", key.1)?;
             room("AddFont", &record.fonts().fonts, key)
         },
         // The handle names a file of the system's fonts, which painting opens: the font service
@@ -266,6 +283,7 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             painter(record, "AddFontInstance", *named)?;
             of_painter("AddFontInstance", *named, instance.0)?;
             of_painter("AddFontInstance", *named, font.0)?;
+            not_unused("AddFontInstance", instance.1)?;
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
@@ -342,10 +360,11 @@ pub(crate) fn gate(
     let (queue, queued) = unbounded();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
+    let group = record.router_group();
     let api = {
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
-        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), move |message| {
+        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
             if carries_channels(&message) &&
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
@@ -454,6 +473,9 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
 /// A request for an image key is passed on with a reply of its own: the key that painting answers
 /// with is recorded as the process's before the process has it (check 33: a canvas may be given
 /// only a key that the process was given).
+///
+/// An update of an image that the process has deleted was on its way: it is taken out of its
+/// message, and is no refusal. So is a deleted image that painting is asked to wait for.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
     match check(record, &message) {
         Ok(()) => {},
@@ -497,6 +519,37 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 Err(_) if record.is_closed() => None,
                 Err(reason) => {
                     record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                    None
+                },
+            }
+        },
+        PaintMessage::UpdateImages(painter, mut updates) => {
+            // Looked at once more, because another of the process's gates may have used a key up
+            // since the check.
+            match record.update_images(painter, &updates) {
+                Ok(passes) => {
+                    let mut passes = passes.into_iter();
+                    updates.retain(|_| passes.next().unwrap_or(false));
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::UpdateImages(painter, updates))
+                },
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    None
+                },
+            }
+        },
+        PaintMessage::DelayNewFrameForCanvas(view, pipeline, epoch, keys) => {
+            match record.images_to_wait_for(PainterId::from(view), &keys) {
+                // Also with no key left: the page waits to hear that painting has them all.
+                Ok(keys) => {
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::DelayNewFrameForCanvas(
+                        view, pipeline, epoch, keys,
+                    ))
+                },
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
                     None
                 },
             }

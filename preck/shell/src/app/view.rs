@@ -313,6 +313,7 @@ impl App {
                 stop,
                 Message::Choose,
                 Message::Proceed,
+                self.pixel_scale(),
             ),
             Content::Settings => match &self.settings {
                 Some(page) => settings_view::page(
@@ -345,6 +346,11 @@ impl App {
                 Message::BookmarksAct,
                 focus == Focus::Page,
                 rows,
+                bookmarks_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::BookmarksMenuClose,
+                },
             ),
             Content::History => history_view::page(
                 paint,
@@ -373,6 +379,7 @@ impl App {
                         edit: Message::ReportEdit,
                         press: Message::ReportPressed,
                     },
+                    self.pixel_scale(),
                 ),
                 None => Space::new().into(),
             },

@@ -629,6 +629,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         crash: _,
         is_internal_request: _,
         backpressure_mode: _,
+        // Written over by the first process (`rule`), so that what the content process wrote in
+        // it is never used.
+        unreadable_report: _,
     } = builder;
     if let Some(client) = client {
         let RequestClient {
@@ -1068,6 +1071,8 @@ fn check_using(
         // sends it (follow-up F16).
         CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
         CoreResourceMsg::ForgetPreloadsOfPage(_) => first_process_only("ForgetPreloadsOfPage"),
+        CoreResourceMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
+        CoreResourceMsg::RetirePrivateSession => first_process_only("RetirePrivateSession"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },
@@ -1343,8 +1348,11 @@ fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
 
 /// Put the first process between the process and the answer that the file manager gives to a
 /// request for a token (check 24).
-fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
-    match message {
+fn interpose_replies(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> Option<CoreResourceMsg> {
+    Some(match message {
         CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
                 blob,
@@ -1352,9 +1360,17 @@ fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> C
             ))
         },
         message @ (CoreResourceMsg::RevokeTokenForFile(..) |
-        CoreResourceMsg::RefreshTokenForFile(..)) => files::pass_token_message(record, message),
+        CoreResourceMsg::RefreshTokenForFile(..)) => {
+            match files::pass_token_message(record, message) {
+                Ok(message) => message,
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    return None;
+                },
+            }
+        },
         message => message,
-    }
+    })
 }
 
 /// The body of a request that the page streams: the network asks the process for each chunk of it
@@ -1425,11 +1441,30 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
     Some(Box::new(move || answer_refusal(message, &reason)))
 }
 
+/// The network reads the body of a request and the actions of a WebSocket from the process itself,
+/// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
+/// Every request is written over, so that a process cannot have its messages counted against
+/// another. The one exception is a navigation with a body that the constellation put into the
+/// process: the body was written by whoever submitted the form, and it is that process that is
+/// told of.
+fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
+    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+        message
+    {
+        let writer = match builder.pipeline_id {
+            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+            _ => None,
+        };
+        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     match check_using(record, &message, Use::UseUp) {
         Ok(()) => {
             number_kept_answers(record, &mut message);
+            report_unreadable(record, &mut message);
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
@@ -1439,7 +1474,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
                 answer_refusal(message, &reason);
                 return None;
             }
-            watch(record, interpose_replies(record, message))
+            watch(record, interpose_replies(record, message)?)
         },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());

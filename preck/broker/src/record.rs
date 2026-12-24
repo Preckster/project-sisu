@@ -17,18 +17,21 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
-use net_traits::request::{PreloadId, PreloadedResources, RequestId};
+use net_traits::request::{
+    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+};
 use servo_base::Epoch;
-use servo_base::generic_channel::GenericSender;
+use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
     BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
     ScriptEventLoopId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
 use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
@@ -36,7 +39,9 @@ use uuid::Uuid;
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
+use crate::resource;
 
 /// How long after an input event of the user a page may still write to the clipboard. This is the
 /// HTML standard's "transient activation duration" as the engine sets it
@@ -251,7 +256,8 @@ impl FileTokens {
         }
     }
 
-    fn remove(&mut self, blob: Uuid, token: Uuid) {
+    /// Whether the token was there.
+    fn remove(&mut self, blob: Uuid, token: Uuid) -> bool {
         if let Some(set) = self.by_blob.get_mut(&blob) &&
             set.remove(&token)
         {
@@ -259,7 +265,9 @@ impl FileTokens {
             if set.is_empty() {
                 self.by_blob.remove(&blob);
             }
+            return true;
         }
+        false
     }
 
     fn contains(&self, blob: Uuid, token: Uuid) -> bool {
@@ -279,6 +287,10 @@ impl FileTokens {
 pub(crate) struct TokenGates {
     pub(crate) revoke: GenericSender<CoreResourceMsg>,
     pub(crate) refresh: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for revoking, behind `revoke`.
+    pub(crate) network_revoke: GenericSender<CoreResourceMsg>,
+    /// The network's own channel for refreshing, behind `refresh`.
+    pub(crate) network_refresh: GenericSender<CoreResourceMsg>,
 }
 
 /// Where a page stands in its web view, as the constellation tells the first process. A page at
@@ -294,6 +306,17 @@ enum Standing {
     Waiting,
     Active(Epoch),
     Left,
+}
+
+/// The media process of a content process, as far as the first process knows (check 19).
+#[derive(Clone, Copy, Default)]
+enum Media {
+    #[default]
+    None,
+    /// One was asked for and passed on, and has not ended. It is this number of them.
+    Running(u64),
+    /// It ended, and the process has not said so: one report of it is still to be expected.
+    Ended,
 }
 
 /// Whether a page is part of what its web view shows, as the constellation tells the first process
@@ -425,6 +448,23 @@ struct Initiator {
     origin: ImmutableOrigin,
 }
 
+/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
+/// it put the page into the process.
+#[derive(Clone, Copy, Debug)]
+struct BodyWriter {
+    pipeline: PipelineId,
+    report: UnreadableReport,
+}
+
+/// A body that the constellation sent to this process inside a load for one of its iframes, which
+/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+#[derive(Debug)]
+struct CarriedBody {
+    context: BrowsingContextId,
+    address: String,
+    report: UnreadableReport,
+}
+
 /// A redirect that the network answered a navigation of the process with, which the process may
 /// follow once: the address that answered and the address that it redirects to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -549,6 +589,12 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// The process's media process (check 19).
+    media: Media,
+    /// How many media processes the process has been given, and when the last of them were,
+    /// the oldest first (check 19).
+    media_number: u64,
+    media_starts: VecDeque<Instant>,
     refusals: Vec<Refusal>,
     refused: usize,
     /// The channels on which a message of this process has passed the first process's rule at
@@ -562,6 +608,10 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// Who wrote the bodies of those navigations (issue #835).
+    body_writers: VecDeque<BodyWriter>,
+    /// The bodies that the process was sent for its iframes and has not sent back yet.
+    carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
     /// process has not followed yet. The network's word, not the process's: they are written
     /// where the answer is read. A redirect is followed once, and for the page that it answers.
@@ -651,6 +701,9 @@ pub struct ProcessRecord {
     /// answers into the senders that the process wrote without waiting for the process (F31,
     /// `crate::answers`).
     answers: Arc<Answers>,
+    /// Counts the messages of a request's own channel that the network could not read
+    /// ([`unreadable_report`](ProcessRecord::unreadable_report)).
+    unreadable: OnceLock<UnreadableListener>,
 }
 
 impl ProcessRecord {
@@ -663,6 +716,7 @@ impl ProcessRecord {
         let label = label.into();
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, true, AnswerBounds::default())),
+            unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -693,6 +747,7 @@ impl ProcessRecord {
         let label = label.into();
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds)),
+            unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -787,6 +842,86 @@ impl ProcessRecord {
                 origin: origin.clone(),
             },
         );
+    }
+
+    /// The constellation puts the page of `pipeline` into this process with `load`: it names the
+    /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
+    /// it.
+    pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
+        self.name_page(pipeline, &load.url);
+        if let LoadOrigin::Script(initiator) = &load.load_origin {
+            self.name_initiator(pipeline, initiator.immutable());
+        }
+        let mut held = self.held();
+        held.body_writers
+            .retain(|writer| writer.pipeline != pipeline);
+        if let Some(body) = &load.data {
+            keep_newest(
+                &mut held.body_writers,
+                MOST_NAMED_PAGES,
+                BodyWriter {
+                    pipeline,
+                    report: body.unreadable_report(),
+                },
+            );
+        }
+    }
+
+    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
+    /// page into this process with a body.
+    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+        self.held()
+            .body_writers
+            .iter()
+            .find(|writer| writer.pipeline == pipeline)
+            .map(|writer| writer.report)
+    }
+
+    /// The constellation sends `load` to this process, for the iframe `context` of one of its
+    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
+    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
+    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+        let Some(body) = &load.data else {
+            return;
+        };
+        keep_newest(
+            &mut self.held().carried_bodies,
+            MOST_NAMED_PAGES,
+            CarriedBody {
+                context,
+                address: navigation_key(&load.url),
+                report: body.unreadable_report(),
+            },
+        );
+    }
+
+    /// Write into the body of a load that the process sent who wrote it: whoever the
+    /// constellation sent it from, if it is the body that the process was sent for the iframe
+    /// `context` ([`carry_body`](ProcessRecord::carry_body)), and the process itself otherwise.
+    /// What the process put there is written over.
+    pub(crate) fn stamp_body(
+        self: &Arc<Self>,
+        context: Option<BrowsingContextId>,
+        load: &mut LoadData,
+    ) {
+        let Some(body) = &mut load.data else {
+            return;
+        };
+        let carried = context.and_then(|context| {
+            let address = navigation_key(&load.url);
+            let mut held = self.held();
+            let position = held
+                .carried_bodies
+                .iter()
+                .position(|carried| carried.context == context && carried.address == address)?;
+            held.carried_bodies.remove(position)
+        });
+        let report = match carried {
+            Some(carried) => carried.report,
+            None => self.unreadable_report(),
+        };
+        body.set_unreadable_report(report);
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
@@ -1862,6 +1997,52 @@ impl ProcessRecord {
         Ok(())
     }
 
+    /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
+    /// process has none and has not been given too many lately.
+    pub(crate) fn start_media(&self) -> Result<u64, String> {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(_)) {
+            return Err("it asked for a second media process while it has one".to_owned());
+        }
+        let now = Instant::now();
+        while held
+            .media_starts
+            .front()
+            .is_some_and(|when| now.duration_since(*when) >= MEDIA_START_WINDOW)
+        {
+            held.media_starts.pop_front();
+        }
+        if held.media_starts.len() >= MOST_MEDIA_STARTS {
+            return Err(format!(
+                "it asked for a media process after {MOST_MEDIA_STARTS} of them in \
+                 {MEDIA_START_WINDOW:?}"
+            ));
+        }
+        held.media_starts.push_back(now);
+        held.media_number += 1;
+        held.media = Media::Running(held.media_number);
+        Ok(held.media_number)
+    }
+
+    /// **Check 19.** The process says that its media process is lost: the number of the one to
+    /// end, or `None` if it has ended and been collected already.
+    pub(crate) fn report_media_lost(&self) -> Result<Option<u64>, String> {
+        match std::mem::take(&mut self.held().media) {
+            Media::Running(number) => Ok(Some(number)),
+            Media::Ended => Ok(None),
+            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
+        }
+    }
+
+    /// The media process `number` of this process has ended, or could not be started, and the
+    /// first process has seen it (check 19).
+    pub fn media_ended(&self, number: u64) {
+        let mut held = self.held();
+        if matches!(held.media, Media::Running(running) if running == number) {
+            held.media = Media::Ended;
+        }
+    }
+
     /// **Check 32.** Say that the font service gave the process a font key, if it has been given
     /// fewer than [`MOST_FONT_KEYS`].
     pub(crate) fn note_font_key(&self) -> Result<(), String> {
@@ -2117,9 +2298,16 @@ impl ProcessRecord {
         self.held().file_tokens.holds_any_of(blob)
     }
 
-    /// The process revokes `token` for `blob`.
-    pub fn drop_token(&self, blob: Uuid, token: Uuid) {
-        self.held().file_tokens.remove(blob, token);
+    /// Take `token` for `blob` from the process, which revokes it or passes it on. Says whether
+    /// the process held it. It is one step under the lock, so of two that take a token at once
+    /// (the gate that revokes it and the constellation that hands it over) only one is told yes.
+    pub fn take_token(&self, blob: Uuid, token: Uuid) -> bool {
+        self.held().file_tokens.remove(blob, token)
+    }
+
+    /// The gates for this process's tokens, if it has been given any.
+    pub(crate) fn token_gates(&self) -> Option<TokenGates> {
+        self.held().token_gates.clone()
     }
 
     /// The gates for this process's tokens: the ones that were made, or the ones that `make`
@@ -2137,6 +2325,30 @@ impl ProcessRecord {
 
     pub fn may_select_files_for_testing(&self) -> bool {
         self.held().file_selection_for_testing
+    }
+
+    /// The group of the router that what this process writes counts against (issue #645): its
+    /// own, the same as the one that a request of it names to the network
+    /// ([`UnreadableReport::group`]).
+    pub fn router_group(self: &Arc<Self>) -> RouterGroup {
+        self.unreadable_report().group()
+    }
+
+    /// What goes into a request of this process that is passed on, so that the network can have a
+    /// message of the request's own channels counted against the process (issue #835): the body's
+    /// chunks and a WebSocket's actions are written by the process and read past the gates.
+    pub fn unreadable_report(self: &Arc<Self>) -> UnreadableReport {
+        self.unreadable
+            .get_or_init(|| {
+                // Not the record itself: a listener must not keep a lost process's record.
+                let record = Arc::downgrade(self);
+                UnreadableListener::new(move |error| {
+                    if let Some(record) = record.upgrade() {
+                        record.refuse(resource::CHANNEL, "(unreadable)", error.to_owned());
+                    }
+                })
+            })
+            .report()
     }
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.

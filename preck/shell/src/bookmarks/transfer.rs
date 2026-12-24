@@ -129,6 +129,7 @@ pub fn run(page: &mut Page, now: u64) {
                         words::imported_folder(path.file_name().and_then(|name| name.to_str()));
                     let folder = Item::Folder(Folder {
                         name,
+                        bar: false,
                         added: now,
                         items: parsed.items,
                     });
@@ -163,6 +164,14 @@ mod tests {
 
     fn type_into(page: &mut Page, text: &str) {
         page.text(text);
+    }
+
+    /// "Edit" and "Delete" are in the menu of the row's dots.
+    fn choose(page: &mut Page, stop: Stop) {
+        if let Stop::Edit(path) | Stop::Delete(path) = &stop {
+            page.click(Stop::More(path.clone()));
+        }
+        page.click(stop);
     }
 
     #[test]
@@ -309,9 +318,9 @@ mod tests {
             )
         );
         assert!(page.take_changed());
-        assert_eq!(page.focus, Stop::Edit(vec![1]));
+        assert_eq!(page.focus, Stop::More(vec![1]));
         // It can be taken away at once, with the folder's own Delete and Undo.
-        page.click(Stop::Delete(vec![1]));
+        choose(&mut page, Stop::Delete(vec![1]));
         assert_eq!(page.bookmarks.count(), 1);
         page.click(Stop::Undo);
         assert_eq!(page.bookmarks.count(), 2);
