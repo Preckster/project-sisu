@@ -1237,6 +1237,27 @@ fn check_18_what_a_list_pushes_it_pops() {
     );
 }
 
+/// The spatial tree says how reference frames are nested. Their items stand one after the other.
+#[test]
+fn check_18_a_reference_frame_is_popped_before_the_next_is_pushed() {
+    let frames = |nested: usize, times: usize| {
+        check(|builder| {
+            for _ in 0..times {
+                for _ in 0..nested {
+                    builder.push_item(&DisplayItem::PushReferenceFrame(Default::default()));
+                }
+                for _ in 0..nested {
+                    builder.pop_reference_frame();
+                }
+            }
+        })
+    };
+    assert_eq!(frames(1, 1), Ok(vec![]));
+    assert_eq!(frames(1, MOST_NESTED + 1), Ok(vec![]));
+    assert_eq!(frames(2, 1), Err(NOT_LAYOUTS));
+    assert_eq!(frames(MOST_NESTED + 1, 1), Err(NOT_LAYOUTS));
+}
+
 #[test]
 fn check_18_a_shadow_ends_where_it_began() {
     let inside: Vec<(&str, Step)> = vec![

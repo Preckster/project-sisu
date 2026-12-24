@@ -20,7 +20,7 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 | References to spatial nodes | Every item, clip, shadow, stacking context and embedded page names a node that the list defines, of its own page |
 | Clips and clip chains | Numbered in turn. A chain names clips and a parent that are defined before it, and an item a chain that is defined before it, or none |
 | Reference frames | What is in a stacking context or a shadow is in its reference frame, or in one further in. The clips of a chain are in one reference frame, and it is that of what they clip. This does not hold for hit tests, which are not drawn |
-| Pushes and pops | What is pushed last is popped first, by its own kind, and nothing is left at the end. A shadow ends before a layer begins or ends |
+| Pushes and pops | What is pushed last is popped first, by its own kind, and nothing is left at the end. A shadow ends before a layer begins or ends. The item of a reference frame is not directly in that of another one: how frames are nested is in the spatial tree |
 | Arrays | An array has as many entries as it says. A piece of text has at most `MAX_TEXT_RUN_LENGTH` glyphs, a gradient 2 to 720 colour stops |
 | Tiles | A pattern that covers anything has a tile with a size, which is no subnormal number |
 | Depth | Spatial nodes, clips and stacking contexts are nested at most 512 deep (`MOST_NESTED`), each counted apart. A stacking context counts with its filters, and one more for a blend mode or a 3D context |

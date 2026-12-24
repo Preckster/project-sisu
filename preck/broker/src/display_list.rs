@@ -647,6 +647,10 @@ impl Reader {
             },
             DisplayItem::PushReferenceFrame(_) => {
                 self.not_in_shadow()?;
+                // Layout pops each at once: how frames are nested is said by the spatial tree.
+                if matches!(self.open.last(), Some(Open::ReferenceFrame)) {
+                    return Err(NOT_LAYOUTS);
+                }
                 self.open.push(Open::ReferenceFrame);
             },
             DisplayItem::PushStackingContext(pushed) => {
