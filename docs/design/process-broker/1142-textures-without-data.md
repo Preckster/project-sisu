@@ -23,6 +23,7 @@ A page can make a texture and give no data for some or all of it. WebGL then ask
 * Before each read the script looks at the attachments again (`validate_read_framebuffer`). A texture and a renderbuffer tell only one of their framebuffers when they get another size. A side of a cube map counts with its own size and format.
 * In WebGL 2 this is the framebuffer that is bound for reading, not the one for drawing.
 * Whether a renderbuffer has been cleared is known to the renderbuffer alone. With new storage it counts as empty in every framebuffer that holds it.
+* An image is not copied into itself. `copyTexImage2D` and `copyTexSubImage2D` give `INVALID_OPERATION` when they would write the image that is read (the same texture, level and side), and nothing is sent.
 * An attachment goes to the target that the page names; a deleted framebuffer is unbound from both targets; a canvas that gets another size leaves both bound; and only a 2D texture can be attached as one.
 
 ## A texture that could not be filled
@@ -56,7 +57,7 @@ GL keeps an error until it is asked. A command that wants to know its own error 
 ## Tests
 
 * `components/webgl/webgl_thread.rs`: every format that a page can ask for, in all four kinds of texture, is filled with something else and then with zeros, and each level, side, layer and slice is read back. The software renderer clears new memory itself, so a test that only looks at a new texture would pass without us. Others look at a filling that fails, one that has no time, what the page can still do with the texture, and the log.
-* `components/servo/tests/webgl_copy.rs`: a page copies over the edges of the framebuffer and from beside it, in WebGL 1 and 2, and reads and copies from cube maps, from images that got another size, and from renderbuffers that nothing was drawn to. On Linux it chooses the renderer of Mesa that does not clear new memory.
+* `components/servo/tests/webgl_copy.rs`: a page copies over the edges of the framebuffer and from beside it, in WebGL 1 and 2, and reads and copies from cube maps, from images that got another size, and from renderbuffers that nothing was drawn to. It also copies images into themselves. On Linux it chooses the renderer of Mesa that does not clear new memory.
 
 ## What is left
 
