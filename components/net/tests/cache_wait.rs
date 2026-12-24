@@ -25,6 +25,8 @@ use net_traits::request::{
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{FetchTaskTarget, NetworkError};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use servo_base::id::TEST_PIPELINE_ID;
 use servo_url::ServoUrl;
 
@@ -507,4 +509,134 @@ fn test_a_request_after_a_cut_connection_asks_the_server() {
     let later = start(request(&server.url).build(), &context);
     assert_eq!(end(&later), Ok(b"again".to_vec()));
     assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+}
+
+/// An HTTPS server that closes each connection without `close_notify`. It sends `head` and
+/// `body` to the first request, and "again" with its length to each later one. The first answer
+/// is held back after its body until the test says so.
+fn unclosed_server(head: &'static str, body: &'static str) -> (Server, FetchContext) {
+    let certificates: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/self_signed_certificate_for_testing.crt"
+    ))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap();
+    let key = PrivateKeyDer::from_pem_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/privatekey_for_testing.key"
+    ))
+    .unwrap();
+    let context = new_fetch_context(None, None, None);
+    context
+        .state
+        .override_manager
+        .add_override(&certificates[0]);
+    let config = Arc::new(
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (release, released) = channel::<()>();
+    let (not_modified, _) = channel::<()>();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asked_in_server = asked.clone();
+    std::thread::spawn(move || {
+        // One connection at a time: none is used twice.
+        for mut tcp in listener.incoming().flatten() {
+            let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut stream = rustls::Stream::new(&mut tls, &mut tcp);
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                request.push(byte[0]);
+            }
+            if request.is_empty() {
+                continue;
+            }
+            let first = asked_in_server.fetch_add(1, Ordering::SeqCst) == 0;
+            let answer = if first {
+                format!("{head}Cache-Control: max-age=1000\r\nConnection: close\r\n\r\n{body}")
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nagain".to_owned()
+            };
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+            if first {
+                let _ = released.recv();
+            }
+            let _ = tcp.shutdown(std::net::Shutdown::Write);
+            let mut rest = [0; 1024];
+            while matches!(tcp.read(&mut rest), Ok(read) if read > 0) {}
+        }
+    });
+    let server = Server {
+        url: ServoUrl::parse(&format!("https://localhost:{port}/start")).unwrap(),
+        release,
+        not_modified,
+        asked,
+    };
+    (server, context)
+}
+
+/// Neither a length nor chunks, and no `close_notify`: the person gets the answer, but it may
+/// have been cut off, so who waits for it in the cache asks the server.
+#[test]
+fn test_an_answer_that_only_an_unclosed_connection_ends_is_used() {
+    let (server, context) = unclosed_server("HTTP/1.1 200 OK\r\n", "somebody");
+    let (first, waiting) = first_and_waiting(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    let (response, chunks) = first.recv_timeout(WAIT).expect("the load did not end");
+    assert_eq!(response.get_network_error(), None);
+    // What a download looks at.
+    assert!(!response.actual_response().aborted.load(Ordering::Acquire));
+    assert_eq!(chunks, b"somebody");
+    assert_eq!(end(&waiting), Ok(b"again".to_vec()));
+}
+
+#[test]
+fn test_a_request_after_an_unclosed_connection_without_a_length_asks_the_server() {
+    let (server, context) = unclosed_server("HTTP/1.1 200 OK\r\n", "somebody");
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    assert_eq!(end(&first), Ok(b"somebody".to_vec()));
+
+    let later = start(request(&server.url).build(), &context);
+    assert_eq!(end(&later), Ok(b"again".to_vec()));
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+}
+
+/// With a length that was reached, the answer is whole and is kept, `close_notify` or not.
+#[test]
+fn test_an_answer_with_its_whole_length_is_kept_without_close_notify() {
+    let (server, context) =
+        unclosed_server("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n", "somebody");
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    assert_eq!(end(&first), Ok(b"somebody".to_vec()));
+
+    let later = start(request(&server.url).build(), &context);
+    let (response, _) = later.recv_timeout(WAIT).expect("the load did not end");
+    assert_eq!(
+        *response.actual_response().body.lock(),
+        ResponseBody::Done(b"somebody".to_vec())
+    );
+    assert_eq!(server.asked.load(Ordering::SeqCst), 1);
+}
+
+/// Chunks that end too early are a failure, not an answer of unknown end.
+#[test]
+fn test_chunks_that_break_off_over_tls_are_a_failure() {
+    let (server, context) = unclosed_server(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n",
+        "4\r\nsome\r\n",
+    );
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    let (response, _) = first.recv_timeout(WAIT).expect("the load did not end");
+    assert!(response.actual_response().aborted.load(Ordering::Acquire));
 }

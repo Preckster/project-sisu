@@ -93,7 +93,7 @@ use crate::connector::{
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
-use crate::decoder::Decoder;
+use crate::decoder::{Decoder, EndUnknown};
 #[cfg(feature = "devtools")]
 use crate::devtools::{
     body_for_devtools, prepare_devtools_request, send_request_to_devtools,
@@ -2621,6 +2621,7 @@ async fn http_network_fetch(
     let url2 = request.url();
     let gate = answering_road.map(|road| road.gate.clone());
     let aborted = response.aborted.clone();
+    let end_unknown = response.end_unknown.clone();
     spawn_task(async move {
         handle_response_stream(
             response_stream,
@@ -2632,6 +2633,7 @@ async fn http_network_fetch(
             timing_ptr2,
             gate,
             aborted,
+            end_unknown,
             #[cfg(feature = "devtools")]
             devtools_context,
         )
@@ -2695,8 +2697,10 @@ async fn handle_response_stream(
     timing_ptr: ResourceFetchTimingContainer,
     gate: Option<Gate>,
     aborted: ServoArc<AtomicBool>,
+    end_unknown: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
+    let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
@@ -2812,6 +2816,9 @@ async fn handle_response_stream(
         } else {
             None
         };
+        // Marked before the body ends, as below.
+        let unknown = unclosed.is_some_and(|unclosed| unclosed.0.load(Ordering::Acquire));
+        end_unknown.store(unknown, Ordering::Release);
         *body = ResponseBody::Done(completed_body);
         #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
@@ -2824,7 +2831,9 @@ async fn handle_response_stream(
         );
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
-        Data::Done
+        // The request that started the load has its answer. Who waits for it in the cache,
+        // which does not keep it, asks the server.
+        if unknown { Data::Cancelled } else { Data::Done }
     }).map_err(|error| {
         // The body broke off: the connection was cut, it could not be decompressed, or the load
         // was cancelled. It is not the whole answer, and the cache must not give it out. Marked
