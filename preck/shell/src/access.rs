@@ -88,8 +88,6 @@ use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
 use self::menu::{menu_button_node, menu_nodes};
-use self::tab_menu::tab_menu_nodes;
-pub use self::tab_menu::{tab_menu_stop_node, tab_menu_stop_of};
 pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
 pub use self::notice::{line_button_node, line_button_of, ours_button_node, ours_button_of};
@@ -110,6 +108,8 @@ use self::sidebar::sidebar_nodes;
 pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};
+use self::tab_menu::tab_menu_nodes;
+pub use self::tab_menu::{tab_menu_stop_node, tab_menu_stop_of};
 
 #[cfg(test)]
 mod tests;

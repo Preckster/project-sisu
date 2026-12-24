@@ -68,7 +68,10 @@ impl TabMenu {
             }
             seen.push(id);
             if let Some(group) = tabs.group(id) {
-                about_groups.push(item(Stop::AddTo(id), &strings::tab_menu_add_to(group.label())));
+                about_groups.push(item(
+                    Stop::AddTo(id),
+                    &strings::tab_menu_add_to(group.label()),
+                ));
             }
         }
         if own.is_some() {
@@ -106,8 +109,9 @@ impl TabMenu {
             Step::First => 0,
             Step::Last => count.checked_sub(1)?,
             Step::Down | Step::Tab => at.map_or(0, |at| (at + 1) % count.max(1)),
-            Step::Up | Step::ShiftTab => at
-                .map_or(count.checked_sub(1)?, |at| (at + count - 1) % count),
+            Step::Up | Step::ShiftTab => {
+                at.map_or(count.checked_sub(1)?, |at| (at + count - 1) % count)
+            },
             Step::Left | Step::Right => return here,
         };
         stops.get(next).copied()

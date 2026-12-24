@@ -71,11 +71,11 @@ fn gr3_tab_stays_in_the_menu_and_a_menu_that_is_gone_leaves_the_keyboard_on_the_
     assert_eq!(Focus::order(&state_open), [new, close]);
     assert_eq!(close.next(&state_open), new);
     assert_eq!(new.previous(&state_open), close);
-    assert_eq!(Focus::TabMenu(None).settled(&state_open), Focus::TabMenu(None));
-    // An entry that is not offered gives way to the first one.
     assert_eq!(
-        Focus::TabMenu(Some(Stop::Remove)).settled(&state_open),
-        new
+        Focus::TabMenu(None).settled(&state_open),
+        Focus::TabMenu(None)
     );
+    // An entry that is not offered gives way to the first one.
+    assert_eq!(Focus::TabMenu(Some(Stop::Remove)).settled(&state_open), new);
     assert_eq!(new.settled(&state()), Focus::Tab(0));
 }

@@ -9,11 +9,10 @@
 use iced::widget::{center, column};
 
 use super::*;
-use crate::group_row;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
-use crate::resting;
 use crate::resting_view::RestingText;
+use crate::{group_row, resting};
 
 impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
@@ -49,6 +48,8 @@ impl App {
         // The row of tabs. It is its own part of the layout, so that moving it into the title bar
         // later is a change to this one row.
         let focus = state.focus;
+        // Made now: what the page shows takes parts of the state with it.
+        let tab_menu = self.tab_menu_layer(&state);
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
@@ -643,7 +644,7 @@ impl App {
             window
         };
         let mut layers = Stack::new().push(window).width(Fill).height(Fill);
-        if let Some(menu) = self.tab_menu_layer(&state) {
+        if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
         self.with_edges(layers.into())
@@ -667,8 +668,7 @@ impl App {
             })
             .map_or(0.0, |placed| placed.x - self.tab_scroll);
         let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
-        let below =
-            edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
         let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
             .on_press(Message::CloseTabMenu)
             .on_right_press(Message::CloseTabMenu);
