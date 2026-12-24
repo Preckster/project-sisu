@@ -150,7 +150,7 @@ def self_test():
 
     # The whole pass, against a GitHub in memory.
     refs = {"job/old": "head", "job/busy": "head", "job/new": "head", "job/again": "head", "job/x#1": "head"}
-    runs = {
+    runs_of = {
         "job/old": [run(30)],
         "job/busy": [run(30), run(0, None, "in_progress")],
         "job/new": [run(1)],
@@ -173,11 +173,11 @@ def self_test():
         # A run of job/again is started between the first look and the second.
         if name in once and name in asked:
             once.remove(name)
-            return [json.dumps(r) for r in runs[name] + [run(0, None, "queued")]]
+            return [json.dumps(r) for r in runs_of[name] + [run(0, None, "queued")]]
         asked.append(name)
         if name == "job/broken":
             raise RuntimeError("no answer")
-        return [json.dumps(r) for r in runs[name]]
+        return [json.dumps(r) for r in runs_of[name]]
 
     def output(dry_run):
         asked.clear()
