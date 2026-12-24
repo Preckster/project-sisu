@@ -353,23 +353,31 @@ fn test_broken_upload_resets_an_http2_stream() {
                 let data = data.clone();
                 let end = end.clone();
                 async move {
-                    let mut body = request.into_body();
-                    let whole = loop {
-                        match body.frame().await {
-                            Some(Ok(frame)) => {
-                                let _ = data.send(frame.into_data().unwrap_or_default());
-                            },
-                            Some(Err(_)) => break false,
-                            None => break true,
-                        }
-                    };
-                    let _ = end.send(whole);
+                    // In a task of its own: hyper drops this future when the stream is reset,
+                    // which may be before the body has said so.
+                    let reading = tokio::spawn(async move {
+                        let mut body = request.into_body();
+                        let whole = loop {
+                            match body.frame().await {
+                                Some(Ok(frame)) => {
+                                    let _ = data.send(frame.into_data().unwrap_or_default());
+                                },
+                                Some(Err(_)) => break false,
+                                None => break true,
+                            }
+                        };
+                        let _ = end.send(whole);
+                    });
+                    let _ = reading.await;
                     Ok::<_, std::convert::Infallible>(hyper::Response::new(Empty::<Bytes>::new()))
                 }
             });
             let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
+            // The client may close the connection right away. Keep the runtime until the
+            // task that reads the body has seen how the body ended.
+            tokio::time::sleep(WAIT).await;
         });
     });
 
