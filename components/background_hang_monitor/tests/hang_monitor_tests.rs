@@ -189,7 +189,7 @@ fn test_hang_monitoring_unregister() {
 // <https://github.com/servo/servo/issues/27191>.
 #[test]
 fn test_hang_monitoring_exit_signal1() {
-    test_hang_monitoring_exit_signal_inner(|e1, e2| {
+    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
         e1();
         thread::sleep(Duration::from_millis(100));
         e2();
@@ -198,7 +198,7 @@ fn test_hang_monitoring_exit_signal1() {
 
 #[test]
 fn test_hang_monitoring_exit_signal2() {
-    test_hang_monitoring_exit_signal_inner(|e1, e2| {
+    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
         e1();
         e2();
     });
@@ -206,7 +206,7 @@ fn test_hang_monitoring_exit_signal2() {
 
 #[test]
 fn test_hang_monitoring_exit_signal3() {
-    test_hang_monitoring_exit_signal_inner(|e1, e2| {
+    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
         e2();
         e1();
     });
@@ -214,14 +214,17 @@ fn test_hang_monitoring_exit_signal3() {
 
 #[test]
 fn test_hang_monitoring_exit_signal4() {
-    test_hang_monitoring_exit_signal_inner(|e1, e2| {
+    test_hang_monitoring_exit_signal_inner(BackgroundHangMonitorControlMsg::Exit, |e1, e2| {
         e2();
         thread::sleep(Duration::from_millis(100));
         e1();
     });
 }
 
-fn test_hang_monitoring_exit_signal_inner(op_order: fn(&mut dyn FnMut(), &mut dyn FnMut())) {
+fn test_hang_monitoring_exit_signal_inner(
+    message: BackgroundHangMonitorControlMsg,
+    op_order: fn(&mut dyn FnMut(), &mut dyn FnMut()),
+) {
     let _lock = SERIAL.lock().unwrap();
 
     let (background_hang_monitor_ipc_sender, _background_hang_monitor_receiver) =
@@ -265,7 +268,7 @@ fn test_hang_monitoring_exit_signal_inner(op_order: fn(&mut dyn FnMut(), &mut dy
         &mut || {
             // Send the exit message.
             control_sender
-                .send(BackgroundHangMonitorControlMsg::Exit)
+                .send(message.clone())
                 .unwrap();
         },
     );
@@ -281,4 +284,26 @@ fn test_hang_monitoring_exit_signal_inner(op_order: fn(&mut dyn FnMut(), &mut dy
     join_handle
         .join()
         .expect("Failed to join on the BHM worker thread");
+}
+
+/// One component is told to exit, after it registered and before it did (issue #855).
+#[test]
+fn test_hang_monitoring_exit_component() {
+    let id = || MonitoredComponentId(TEST_SCRIPT_EVENT_LOOP_ID, MonitoredComponentType::Script);
+    test_hang_monitoring_exit_signal_inner(
+        BackgroundHangMonitorControlMsg::ExitComponent(id()),
+        |register, send| {
+            register();
+            thread::sleep(Duration::from_millis(100));
+            send();
+        },
+    );
+    test_hang_monitoring_exit_signal_inner(
+        BackgroundHangMonitorControlMsg::ExitComponent(id()),
+        |register, send| {
+            send();
+            thread::sleep(Duration::from_millis(100));
+            register();
+        },
+    );
 }

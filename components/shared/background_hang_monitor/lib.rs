@@ -190,4 +190,6 @@ pub trait BackgroundHangMonitorExitSignal: Send {
 pub enum BackgroundHangMonitorControlMsg {
     /// Propagate exit signal to monitored components, and shutdown when they have.
     Exit,
+    /// Signal one component to exit, also while it runs a script that never ends. The others go on.
+    ExitComponent(MonitoredComponentId),
 }

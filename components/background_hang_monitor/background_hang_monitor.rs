@@ -12,7 +12,7 @@ use background_hang_monitor_api::{
 };
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use log::{error, warn};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, RoutedReceiver};
 
 use crate::SamplerImpl;
@@ -178,6 +178,8 @@ struct BackgroundHangMonitorWorker {
     control_port: Option<RoutedReceiver<BackgroundHangMonitorControlMsg>>,
     monitoring_enabled: bool,
     shutting_down: bool,
+    /// Components that were told to exit before they registered.
+    exiting_components: FxHashSet<MonitoredComponentId>,
 }
 
 type MonitoredComponentSender = Sender<(MonitoredComponentId, MonitoredComponentMsg)>;
@@ -199,6 +201,7 @@ impl BackgroundHangMonitorWorker {
             control_port: Some(control_port),
             monitoring_enabled,
             shutting_down: Default::default(),
+            exiting_components: Default::default(),
         }
     }
 
@@ -214,6 +217,7 @@ impl BackgroundHangMonitorWorker {
         enum BhmMessage {
             ComponentMessage((MonitoredComponentId, MonitoredComponentMsg)),
             Exit,
+            ExitComponent(MonitoredComponentId),
             ControlError(String),
             ControlDisconnected,
             Tick,
@@ -231,6 +235,9 @@ impl BackgroundHangMonitorWorker {
                 recv(control_port) -> event => {
                     match event {
                         Ok(Ok(BackgroundHangMonitorControlMsg::Exit)) => BhmMessage::Exit,
+                        Ok(Ok(BackgroundHangMonitorControlMsg::ExitComponent(id))) => {
+                            BhmMessage::ExitComponent(id)
+                        },
                         Ok(Err(e)) => BhmMessage::ControlError(format!("{e:?}")),
                         Err(_) => BhmMessage::ControlDisconnected,
                     }
@@ -266,6 +273,15 @@ impl BackgroundHangMonitorWorker {
                 // even to components that have yet to register themselves,
                 // from this point on.
                 self.shutting_down = true;
+            },
+            BhmMessage::ExitComponent(component_id) => {
+                match self.monitored_components.get(&component_id) {
+                    Some(component) => component.exit_signal.signal_to_exit(),
+                    // Its thread has not registered it yet.
+                    None => {
+                        self.exiting_components.insert(component_id);
+                    },
+                }
             },
             BhmMessage::ControlError(e) => {
                 warn!("BackgroundHangMonitorWorker control message deserialization error: {e}");
@@ -318,7 +334,7 @@ impl BackgroundHangMonitorWorker {
                 // propagate it to the component,
                 // and register it(the component will unregister itself
                 // as part of handling the exit).
-                if self.shutting_down {
+                if self.exiting_components.remove(&component_id) || self.shutting_down {
                     exit_signal.signal_to_exit();
                 }
 
