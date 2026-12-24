@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 
 # The page, the tag of its lines and how many of them say PASS.
-PAGES = [("index.html", "W625", 79), ("named.html", "W632", 26)]
+PAGES = [("index.html", "W625", 81), ("named.html", "W632", 26)]
 TIMEOUT = 240
 
 

@@ -529,18 +529,23 @@ fn get_own_property_descriptor(
 }
 
 /// `[[GetOwnProperty]]` of a `Location` for the same origin: the wrapper's own answer (it has its unforgeable
-/// members itself, and they are not configurable).
+/// members itself, and they are not configurable). The answer is handed on without a prototype: what reads a
+/// trap's result also reads inherited properties.
 fn own_property_descriptor_as_it_is(
     ctx: &mut Context,
     forward: &Forward,
     target: JsValue,
     args: &[JsValue],
 ) -> JsResult<JsValue> {
-    call(
+    let found = call(
         ctx,
         &forward.get_own_property_descriptor,
         &[target, argument(args, 0)],
-    )
+    )?;
+    let Some(found) = found.as_object() else {
+        return Ok(found);
+    };
+    Ok(descriptor_of(ctx, &found)?.into())
 }
 
 /// `[[DefineOwnProperty]]` of a `Location` for the same origin: the wrapper's own.

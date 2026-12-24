@@ -152,6 +152,22 @@ async function location_(o) {
       location.added === 1 && delete location.added && location.added === undefined &&
       Object.getPrototypeOf(location) === Location.prototype && Object.isExtensible(location);
   });
+  // What the page puts on `Object.prototype` is no part of a descriptor of the `Location`.
+  for (const [key, value] of [["get", function () {}], ["value", 1]]) {
+    tried("location: descriptors with Object.prototype." + key, () => {
+      Object.prototype[key] = value;
+      try {
+        location.x = 1;
+        location.x = 2;
+        return Object.keys(location).includes("x") &&
+          typeof Object.getOwnPropertyDescriptor(location, "href").get === "function" &&
+          Object.getOwnPropertyDescriptor(location, "x").value === 2;
+      } finally {
+        delete Object.prototype[key];
+        delete location.x;
+      }
+    });
+  }
   tried("location: the prototype and extensibility are fixed", () => {
     for (const f of [() => Object.setPrototypeOf(location, {}), () => Object.preventExtensions(location)]) {
       try { f(); return false; } catch (e) { if (!(e instanceof TypeError)) return false; }
