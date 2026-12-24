@@ -790,7 +790,14 @@ fn from_a_proxy_that_is_not_in_the_list_down_goes_to_the_first_value_and_up_to_t
         for mut p in proxy_not_in_the_list() {
             keys(&mut p, &["Enter", arrow]);
             assert_eq!(p.on.as_deref(), Some(value), "{arrow}");
+            let before = p.value(proxy::CHOICE);
             keys(&mut p, &["Enter"]);
+            // "No proxy" asks first; "Tab" goes from "Cancel" to the answer.
+            if value == proxy::NONE {
+                assert!(p.question.is_some());
+                assert_eq!(p.value(proxy::CHOICE), before);
+                keys(&mut p, &["Tab", "Enter"]);
+            }
             assert_eq!(p.value(proxy::CHOICE), value, "{arrow}");
         }
     }

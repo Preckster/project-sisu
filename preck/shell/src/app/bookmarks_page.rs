@@ -18,6 +18,8 @@ impl App {
 
     /// Shows the bookmarks page in this tab (rule BK5).
     pub(super) fn show_bookmarks(&mut self, at: BookmarkOpenAt) {
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.bookmarks.open(at);
         let tab = self.tabs.active_mut();
         tab.content = Content::Bookmarks;

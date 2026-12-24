@@ -527,6 +527,47 @@ mod tests {
         assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 
+    /// Leaves the settings for another page in the same tab, and expects the typed server to
+    /// have been taken.
+    fn taken_when_left_by(leave: impl FnOnce(&mut App)) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        leave(&mut app);
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_downloads_open_in_its_tab_and_back() {
+        taken_when_left_by(|app| {
+            let _ = app.open_downloads();
+            assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+            let _ = app.close_downloads_page();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_history_opens_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_history();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_bookmarks_open_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_bookmarks(BookmarkOpenAt::Top);
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_on_back_out_of_the_settings() {
+        taken_when_left_by(|app| {
+            let _ = app.close_settings_page();
+            assert!(app.settings.is_none());
+        });
+    }
+
     #[test]
     fn a_typed_server_is_written_when_the_window_is_closed() {
         let folder = tempfile::tempdir().expect("a folder");
