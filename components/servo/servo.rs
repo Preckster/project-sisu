@@ -956,6 +956,11 @@ impl ServoInner {
                         .notify_crashed(webview, reason, backtrace);
                 }
             },
+            ConstellationToEmbedderMsg::PendingLoadChanged(webview_id, url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.set_pending_load_url(url.map(ServoUrl::into_url));
+                }
+            },
             ConstellationToEmbedderMsg::PipelineExited(pipeline_id) => {
                 let orphaned = self
                     .geolocation_watches

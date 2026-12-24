@@ -954,7 +954,7 @@ impl App {
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
-                if self.load == Load::Loaded &&
+                if matches!(self.load, Load::Loaded | Load::Stopped) &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
@@ -1029,7 +1029,7 @@ impl App {
                 self.site.close_panel();
                 self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
-                Task::batch([moved, self.run(command)])
+                Task::batch([moved, self.press_button(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),

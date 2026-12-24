@@ -556,6 +556,7 @@ impl App {
             let refused = engine.take_refused_of(index);
             let asks = engine.take_permission_asks_of(index);
             let loading = engine.is_loading_of(index);
+            let pending = engine.pending_url_of(index).is_some();
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
@@ -579,7 +580,8 @@ impl App {
                 .url
                 .clone()
                 .filter(|url| tab.content == Content::Web && url != "about:blank");
-            let shows_a_page = address.is_some() && tab.page.failure.is_none();
+            let shows_a_page = (address.is_some() || (pending && tab.content == Content::Web)) &&
+                tab.page.failure.is_none();
             // A page that a page of the window's own stands in front of is the same document
             // (section 3.6 of `docs/design/location.md`, rule PQ9 with LQ3): what it was
             // allowed "this time" goes on.

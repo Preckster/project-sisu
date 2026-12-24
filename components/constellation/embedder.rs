@@ -41,6 +41,9 @@ pub enum ConstellationToEmbedderMsg {
     AllowNavigationRequest(WebViewId, PipelineId, ServoUrl, bool),
     /// The history state has changed.
     HistoryChanged(WebViewId, Vec<ServoUrl>, usize),
+    /// The address of the page that a `WebView` waits for at the top level, or `None` once it
+    /// waits for none.
+    PendingLoadChanged(WebViewId, Option<ServoUrl>),
     /// A pipeline exited, whether cleanly or because its content process died.
     PipelineExited(PipelineId),
 }

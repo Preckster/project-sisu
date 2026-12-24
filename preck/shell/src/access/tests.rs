@@ -53,6 +53,7 @@ fn state() -> State {
         can_go_back: true,
         can_go_forward: false,
         can_reload: true,
+        stop: false,
         address: "http://example.org/".to_owned(),
         caret: None,
         site: crate::site_button::button(Connection::NotEncrypted, Some(Blocking::On), 3),

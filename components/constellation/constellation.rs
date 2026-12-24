@@ -561,6 +561,10 @@ pub struct Constellation<STF, SWF> {
     /// The pipelines that were told to reload for the person, and have not asked for it yet.
     reloads_asked_for: FxHashSet<PipelineId>,
 
+    /// The pipelines that were told to stop and have not answered. What they ask for meanwhile
+    /// was asked before they stopped, so it is not loaded.
+    stopping: FxHashSet<PipelineId>,
+
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
     pressed_mouse_buttons: MouseButtons,
@@ -843,6 +847,7 @@ where
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
                     reloads_asked_for: Default::default(),
+                    stopping: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -909,6 +914,7 @@ where
             self.maybe_close_random_pipeline();
             self.handle_request();
             self.finish_completed_session_history_traversal_requests();
+            self.report_pending_loads();
             self.update_shared_worker_lifetimes();
             self.clean_up_finished_script_event_loops();
         }
@@ -1600,6 +1606,9 @@ where
             EmbedderToConstellationMessage::Reload(webview_id) => {
                 self.handle_reload_msg(webview_id);
             },
+            EmbedderToConstellationMessage::Stop(webview_id) => {
+                self.handle_stop_msg(webview_id);
+            },
             EmbedderToConstellationMessage::LogEntry(event_loop_id, thread_name, entry) => {
                 self.handle_log_entry(event_loop_id, thread_name, entry);
             },
@@ -2037,6 +2046,9 @@ where
                     history_handling,
                     target_snapshot_params,
                 );
+            },
+            ScriptToConstellationMessage::Stopped => {
+                self.stopping.remove(&source_pipeline_id);
             },
             ScriptToConstellationMessage::AbortLoadUrl => {
                 self.handle_abort_load_url_msg(webview_id, source_pipeline_id);
@@ -4971,6 +4983,9 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
     ) {
+        if self.stopping.contains(&source_id) && !load_data.is_initial_about_blank {
+            return;
+        }
         // The first reload that a page asks for after the person asked for one is the person's.
         let asked_by = if load_data.reload_navigation && self.reloads_asked_for.remove(&source_id) {
             LoadAskedBy::Person
@@ -5690,7 +5705,11 @@ where
     /// the entry of the document that the tab shows. Returns how far it was from there, and the
     /// pipelines of the ended load, which the caller closes. A tab whose first page has not come
     /// has no document to go back to, and is left alone.
-    fn end_pending_load(&mut self, webview_id: WebViewId) -> (isize, Vec<PipelineId>) {
+    fn end_pending_load(
+        &mut self,
+        webview_id: WebViewId,
+        frames_too: bool,
+    ) -> (isize, Vec<PipelineId>) {
         let top_level = BrowsingContextId::from(webview_id);
         if !self.browsing_contexts.contains_key(&top_level) {
             return Default::default();
@@ -5698,7 +5717,19 @@ where
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return Default::default();
         };
-        let changes = webview.remove_pending_changes_for_browsing_context_id(top_level);
+        let mut changes = webview.remove_pending_changes_for_browsing_context_id(top_level);
+        if frames_too {
+            // Only of frames that show a document: that one stays.
+            let frames: Vec<_> = webview
+                .pending_changes
+                .iter()
+                .map(|change| change.browsing_context_id)
+                .filter(|id| self.browsing_contexts.contains_key(id))
+                .collect();
+            for frame in frames {
+                changes.extend(webview.remove_pending_changes_for_browsing_context_id(frame));
+            }
+        }
         let distance = changes
             .iter()
             .map(|change| change.history_distance)
@@ -6167,7 +6198,7 @@ where
         };
 
         // What is pending ends, and the page that is shown is loaded again.
-        let (_, pipelines_to_close) = self.end_pending_load(webview_id);
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id, false);
         if !pipelines_to_close.is_empty() {
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
@@ -6182,6 +6213,76 @@ where
             "Got reload event after closure",
         ) {
             self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+        }
+    }
+
+    /// The person asked to stop what the tab is loading: a page that has not come yet ends, and
+    /// the page that is shown, with its frames, stops loading.
+    /// <https://html.spec.whatwg.org/multipage/#nav-stop>
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_stop_msg(&mut self, webview_id: WebViewId) {
+        let top_level = BrowsingContextId::from(webview_id);
+        let Some(pipeline_id) = self
+            .browsing_contexts
+            .get(&top_level)
+            .map(|context| context.pipeline_id)
+        else {
+            // The first page of the tab has not come: there is no document to stay on, so the
+            // tab gets the empty one.
+            let is_pending = self
+                .webviews
+                .get(&webview_id)
+                .is_some_and(|webview| !webview.pending_changes.is_empty());
+            if is_pending && let Ok(blank) = ServoUrl::parse("about:blank") {
+                self.replace_first_page(webview_id, LoadData::new_for_new_unrelated_webview(blank));
+            }
+            return;
+        };
+
+        // What waits for the embedder's answer, or for a page told to reload, is not loaded.
+        self.forget_reload_asked_for(pipeline_id);
+        let pipelines = &self.pipelines;
+        self.pending_approval_navigations.retain(|source, _| {
+            pipelines
+                .get(source)
+                .is_none_or(|pipeline| pipeline.webview_id != webview_id)
+        });
+
+        let (_, pipelines_to_close) = self.end_pending_load(webview_id, true);
+        if !pipelines_to_close.is_empty() {
+            self.notify_history_changed(webview_id);
+            self.set_frame_tree_for_webview(webview_id);
+            self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+
+        if self.send_message_to_pipeline(
+            pipeline_id,
+            ScriptThreadMessage::Stop(pipeline_id),
+            "Got stop event after closure",
+        ) {
+            self.stopping.insert(pipeline_id);
+        }
+    }
+
+    /// Tells the embedder of each `WebView` whose pending top-level page changed.
+    fn report_pending_loads(&mut self) {
+        for (webview_id, webview) in &mut self.webviews {
+            let top_level = BrowsingContextId::from(*webview_id);
+            let url = webview
+                .pending_changes
+                .iter()
+                .rev()
+                .find(|change| change.browsing_context_id == top_level)
+                .and_then(|change| self.pipelines.get(&change.new_pipeline_id))
+                .map(|pipeline| pipeline.url.clone());
+            if url != webview.reported_pending_load {
+                webview.reported_pending_load.clone_from(&url);
+                self.constellation_to_embedder_proxy
+                    .send(ConstellationToEmbedderMsg::PendingLoadChanged(
+                        *webview_id,
+                        url,
+                    ));
+            }
         }
     }
 
@@ -7433,6 +7534,7 @@ where
     fn close_pipeline(&mut self, pipeline_id: PipelineId, dbc: DiscardBrowsingContext) {
         debug!("{}: Closing", pipeline_id);
         self.reloads_asked_for.remove(&pipeline_id);
+        self.stopping.remove(&pipeline_id);
 
         // Sever connection to browsing context
         let Some((webview_id, browsing_context_id)) = self

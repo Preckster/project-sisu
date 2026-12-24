@@ -215,6 +215,17 @@ impl App {
             );
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
         // The page test of the place in Settings (`check_place.rs`).
         if self.options.check_place &&
             let Err(error) = self.start_place_check()

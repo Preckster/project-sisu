@@ -13,13 +13,12 @@
 //! and shows no percentage. Where the person has asked for less motion, or the system is set so,
 //! it is shown and stands still. No words are added for a slow page (NG3).
 //!
-//! **What is not here, and why.** The reload button is not a button named "Stop" while a page
-//! loads (NG1), and "Loading stopped" is not said (`load_stop`, `load_stopped`): the engine has no
-//! call that stops a load (section 16 of the specification), and a button of that name that did
-//! not stop anything would be a promise that is not kept (NV3). A page that is busy after it has
-//! loaded (NG4) waits for the engine, as the specification says. The setting
-//! `accessibility.motion` does not exist
-//! yet (#79), so only the system's own setting is read, where there is one to read
+//! While a page loads, the reload button is a button named "Stop" (NG1), and "Loading stopped"
+//! is said when the person stops the load with it or with Escape.
+//!
+//! **What is not here, and why.** A page that is busy after it has loaded (NG4) waits for the
+//! engine, as the specification says. The setting `accessibility.motion` does not exist yet
+//! (#79), so only the system's own setting is read, where there is one to read
 //! (`appearance::reduced_motion`).
 //!
 //! This file is plain data and rules with no window in it, so its tests need neither Iced nor the
@@ -46,6 +45,8 @@ pub enum Load {
     Loading,
     /// The page that was loading has loaded.
     Loaded,
+    /// The person stopped the load.
+    Stopped,
 }
 
 impl Load {
@@ -55,6 +56,8 @@ impl Load {
     /// rule NA3).
     pub fn next(self, loading: bool, shows_a_page: bool) -> Load {
         match (self, loading, shows_a_page) {
+            // What a stop in a new tab leaves is not a page of the web, and it is still said.
+            (Load::Stopped, _, false) => Load::Stopped,
             (_, _, false) => Load::Idle,
             (_, true, true) => Load::Loading,
             (Load::Loading, false, true) => Load::Loaded,
@@ -73,6 +76,7 @@ impl Load {
                 Some(words::fill(words::LOAD_STATUS, &[("host", &host)]))
             },
             Load::Loaded => Some(words::LOAD_DONE.to_owned()),
+            Load::Stopped => Some(words::LOAD_STOPPED.to_owned()),
         }
     }
 
@@ -115,6 +119,21 @@ pub fn portions(phase: f32, less_motion: bool) -> [u16; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop is said until the next load, also where the tab has no page of the web to show.
+    #[test]
+    fn a_stopped_load_is_said_until_another_begins() {
+        let stopped = Load::Stopped;
+        assert!(!stopped.shows_the_line());
+        for (loading, shows_a_page) in [(false, true), (false, false), (true, false)] {
+            assert_eq!(stopped.next(loading, shows_a_page), Load::Stopped);
+        }
+        assert_eq!(stopped.next(true, true), Load::Loading);
+        assert_eq!(
+            stopped.said("https://example.org/").as_deref(),
+            Some("Loading stopped")
+        );
+    }
 
     #[test]
     fn the_line_is_there_while_a_page_loads_and_not_otherwise() {

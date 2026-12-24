@@ -116,6 +116,7 @@ impl App {
                 .and_then(Script::tabs_seen)
                 .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
                 .or_else(|| self.script.as_ref().and_then(Script::place_seen))
+                .or_else(|| self.script.as_ref().and_then(Script::stop_seen))
                 .or_else(|| self.script.as_ref().and_then(Script::typing_seen))
                 .map(|seen| format!(" ({seen})"))
                 .unwrap_or_default();
@@ -124,15 +125,21 @@ impl App {
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
+        // The page left a press of Escape alone while it loaded.
+        if self.engine.as_ref().is_some_and(Engine::take_unused_escape) && self.can_stop() {
+            let _ = self.stop_load();
+        }
         // The load, for the moving line and the two things said of it (NG1 to NG3): only a page
         // of the web that the engine drew has one; a page of ours for a failure is read as a page.
         let loading = self.engine.as_ref().is_some_and(Engine::is_loading);
+        let pending = self.engine.as_ref().and_then(Engine::pending_url).is_some();
         let tab = self.tabs.active();
         let shows_a_page = tab.content == Content::Web &&
-            tab.page
-                .url
-                .as_deref()
-                .is_some_and(|url| url != "about:blank") &&
+            (pending ||
+                tab.page
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| url != "about:blank")) &&
             self.ours().is_none();
         let before = self.load;
         self.load = before.next(loading, shows_a_page);
@@ -152,6 +159,7 @@ impl App {
         let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let place_facts = self.options.check_place.then(|| self.place_facts());
         let typing_facts = self.options.check_typing.then(|| self.typing_facts());
+        let stop_facts = self.options.check_stop.then(|| self.stop_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
@@ -163,6 +171,9 @@ impl App {
         }
         if let Some(facts) = typing_facts {
             script.see_typing(facts, &tab_facts, self.tabs.active_index());
+        }
+        if let Some(facts) = stop_facts {
+            script.see_stop(facts);
         }
         script.see_report(report);
         script.see_tabs(
@@ -194,6 +205,19 @@ impl App {
             Action::Back => self.run(Command::Back),
             Action::Forward => self.run(Command::Forward),
             Action::Reload => self.run(Command::Reload),
+            // As a click arrives.
+            Action::PressButton(command) => self.handle(Message::Pressed(command)),
+            // As a person's key arrives: the window reads it, and the page is given it.
+            Action::PageEscape => {
+                let window = self.handle(Message::Key(Shortcut {
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    key: Key::Escape,
+                }));
+                let page = self.handle(Message::PageKey(escape_press()));
+                Task::batch([window, page])
+            },
             Action::TypeInField(typed) => self.type_address(typed),
             Action::PressEnter => self.run(Command::GoToAddress),
             // The thread that sleeps wakes the window, which then looks at the script again.
@@ -409,5 +433,20 @@ impl App {
             self.stats_printed = true;
             print!("{}", self.stats.report());
         }
+    }
+}
+
+/// A press of Escape, as Iced reports one, for the page test of stopping a load.
+fn escape_press() -> iced::keyboard::Event {
+    use iced::keyboard::{Event, Key, Location, Modifiers, key};
+
+    Event::KeyPressed {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Code(key::Code::Escape),
+        location: Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
     }
 }

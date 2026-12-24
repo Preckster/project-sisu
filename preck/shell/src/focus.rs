@@ -529,6 +529,7 @@ mod tests {
             can_go_back: true,
             can_go_forward: true,
             can_reload: true,
+            stop: false,
             address: "https://example.org/".to_owned(),
             ..State::default()
         }

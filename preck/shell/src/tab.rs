@@ -243,11 +243,12 @@ impl Tab {
         remembered
     }
 
-    /// What the tab shows after an address that was typed turned out to be a file (rule DL1 of
-    /// `docs/design/ux/downloads.md`): the tab is still on the page it was on, so the field says
+    /// What the tab shows after an address that was typed gave no page: the load was stopped, or
+    /// the answer was a file (rule DL1 of
+    /// `docs/design/ux/downloads.md`). The tab is still on the page it was on, so the field says
     /// that page's address again, unless the person has typed in it since. A tab that was on
     /// the engine's blank page goes back to the window's new tab page.
-    pub fn after_download(&mut self) {
+    pub fn after_no_page(&mut self) {
         if self.address_edited || self.content != Content::Web {
             return;
         }
@@ -716,13 +717,13 @@ mod tests {
         tab.page.url = Some("https://example.org/".to_string());
         // What `submit_address` leaves: the file's address, not edited since.
         tab.address = "https://example.org/a.zip".to_string();
-        tab.after_download();
+        tab.after_no_page();
         assert_eq!(tab.address, "https://example.org/");
         assert_eq!(tab.content, Content::Web);
         // The person typed again: what they typed stays.
         tab.address = "exam".to_string();
         tab.address_edited = true;
-        tab.after_download();
+        tab.after_no_page();
         assert_eq!(tab.address, "exam");
         // From the new tab page, the tab goes back to it.
         let mut blank = Tab {
@@ -731,7 +732,7 @@ mod tests {
             ..Tab::default()
         };
         blank.page.url = Some("about:blank".to_string());
-        blank.after_download();
+        blank.after_no_page();
         assert_eq!(blank.content, Content::Start(StartPage::NewTab));
         assert!(blank.address.is_empty());
         // A page of the window is left as it is.
@@ -740,7 +741,7 @@ mod tests {
             address: "about:settings".to_string(),
             ..Tab::default()
         };
-        settings.after_download();
+        settings.after_no_page();
         assert_eq!(settings.content, Content::Settings);
         assert_eq!(settings.address, "about:settings");
     }
