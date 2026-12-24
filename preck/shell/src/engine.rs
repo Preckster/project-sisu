@@ -494,6 +494,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        eprintln!("DBG status {status:?}");
         if status == LoadStatus::Started {
             // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
@@ -563,6 +564,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_pending_load_changed(&self, _webview: WebView, url: Option<Url>) {
+        eprintln!("DBG pending {:?}", url.as_ref().map(Url::as_str));
         *self.0.pending.borrow_mut() = url.map(String::from);
         self.0.changed();
     }
