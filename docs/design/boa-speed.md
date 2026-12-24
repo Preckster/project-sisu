@@ -71,22 +71,22 @@ What that means for the figures: two builds are compared fairly, because both ha
 | | jemalloc | The C library's |
 | --- | ---: | ---: |
 | Processor time in milliseconds, median (smallest to largest) | 60,082 (56,699 to 64,125) | 67,153 (62,488 to 70,011) |
-| Sum of the sites' peaks of memory | 9.5 GB | 8.8 GB |
+| Sum of the sites' peaks of memory (median of each site) | 9,786 MiB | 9,054 MiB |
 
 So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the single runs) and 7% less memory. In instructions, on nine heavy sites, it is only 1.7% more. The files are `allocator-times.tsv`, `allocator-peaks.tsv` and `allocator-counted.tsv`.
 
-**On Windows the system's heap costs Boa about a quarter of its time.** Measured on 24 December 2026 on one of GitHub's machines with Windows, with a small program that has Boa (the fork at `5676058b`) and nothing of the browser: eleven public packages (React, lodash, d3, Babel, TypeScript and others) are parsed and run, then a loop makes 300,000 small objects. Nine runs in turns; the sum of a run in milliseconds, median (smallest to largest):
+**On Windows the system's heap costs Boa about a quarter of its time.** Measured on 24 December 2026 on one of GitHub's machines with Windows, with a small program that has Boa (the fork at `5676058b`) and nothing of the browser: eleven public packages (React, lodash, d3, Babel, TypeScript and others) are parsed and run, then a loop makes 300,000 small objects. Nine runs in turns; the sum of a run in milliseconds on the clock (not processor time, as in the table above), median (smallest to largest):
 
 | Allocator | All | How many times faster than the system's |
 | --- | ---: | ---: |
-| The system's heap | 3,702 (3,618 to 4,039) | 1 |
-| The system's newer heap (segment heap) | 3,835 (3,681 to 4,083) | 0.97 |
+| The system's heap | 3,703 (3,618 to 4,039) | 1 |
+| The system's newer heap (segment heap) | 3,858 (3,681 to 4,083) | 0.96 |
 | Free lists for each thread, 60 lines of Rust in front of the system's heap | 2,884 (2,742 to 2,955) | **1.28** |
 | mimalloc (C, only to compare) | 2,692 (2,589 to 2,755) | 1.38 |
 
-Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. The file is `allocator-windows.tsv`.
+Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. The times are in `allocator-windows.tsv`. The number and the sizes of the blocks come from one more run of the same program, whose output is not in the repository. The program itself is not there either, so this table cannot be repeated from the repository alone.
 
-**Who asks for the blocks.** Counted on 24 December 2026 in the profiles of a first visit to all 99 sites (the fork with `plain-define`): 210 million blocks, a `realloc` counted as one.
+**Who asks for the blocks.** Counted on 24 December 2026 in the profiles of a first visit to all 99 sites (the fork with `plain-define`): 210 million blocks, a `realloc` counted as one. The profiles and the list made from them are not in the repository.
 
 | Asked for by | Of all blocks | Mean of the sites |
 | --- | ---: | ---: |
@@ -102,7 +102,7 @@ Without the loop both free lists and mimalloc are 1.26 times faster (sum of the 
 
 1. **Ask for fewer blocks**, beginning with `few-arguments`. No unsafe code, nothing changes for the collector or the heap, and it should help on every system.
 2. **Then measure again**, on Windows, what the system's heap still costs.
-3. **Only if that is still 5% or more: free lists for the whole program**, with a second review for memory safety first. They weaken a protection: the system's heap makes it hard to foresee which freed block is given out next, and simple lists give the last one back at once. That makes a fault of the kind "used after it was freed" easier to exploit, in all code of the process and not only in Boa. At the least the links of the lists must not lie in the freed blocks, and the lists need an upper limit of memory.
+3. **Only if free lists would still save 5% or more of the time of the same program: free lists for the whole program**, with a second review for memory safety first. They weaken a protection: the system's heap makes it hard to foresee which freed block is given out next, and simple lists give the last one back at once. That makes a fault of the kind "used after it was freed" easier to exploit, in all code of the process and not only in Boa. At the least the links of the lists must not lie in the freed blocks, and the lists need an upper limit of memory.
 
 Not known yet: the peak of memory with the lists, and what lists only for the collector and the texts bring on Windows. A run that measures both is waiting for a machine.
 
@@ -742,7 +742,7 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
 
 - **"Baseline" and "Steps 1 to 3" are the same two programs as on 23 December**, not built again. They gave 3.4, 3.3 and 2.3 times then, and 3.4, 3.4 and 2.3 now.
 - **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged later that day), the switch of step 3 and `plain-get` (both still in review that day), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
-- **The browser did not have the build "now" when it was measured:** its pinned Boa was `9f980488`, with step 3 switched off and without `lean-calls` and `plain-get`. Since pull request 1228, merged later that day, it is `dd43ee7f`, which has the first two and not `plain-get`. The browser itself was not measured.
+- **The browser did not have the build "now" when it was measured:** its pinned Boa was `9f980488`, with step 3 switched off and without `lean-calls` and `plain-get`. Pull request 1228, merged later that day, moved it to `dd43ee7f`, which has the first two and not `plain-get`. Pull request 1299 moved it on to `233e3995` in the evening of the same day, with `plain-get` and `plain-add`. The browser itself was not measured.
 - **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
 - **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
 - **In instructions, which the load of the machine does not change:** 1,805,451 million for the baseline, 578,735 million after steps 1 to 3 and 364,096 million now, on a first visit to all 99 sites, one counted run each. That is 3.1 and 5.0 times fewer.
@@ -761,7 +761,7 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
 
   The rule was set before: with 8 cores shorter by more than the runs differ, and with 2 cores not longer. The runs without it took 51 to 84 s with 8 cores, so 5% is far inside that, and with 2 cores the first paint is later. It is no better with only scripts from 50,000 bytes on. The run began with 24 sites; position 009 gave no times and is left out. The pages do not have the elements of the real ones, the machine did other work, and two runs without it were not compared with each other. Not tried: only `async` and `defer` scripts. The branch `topic/check-elsewhere` of the fork keeps it (fork pull request 101), but only the half of the engine. The other half, in the browser, is not in the repository. It had a fault when a page is stopped (`window.stop()`, `document.open()`) while a script is checked: the task that ends the check must be cancelled with the load, or it takes a script from an empty list. The mend, with the task on the networking task source, was written and never tested. The files are `check-elsewhere-clock.tsv` and `clock.py`.
 - **`fewer-passes`: 0.4% fewer instructions.** The search for a direct `eval` takes what blocks, loops and arrow functions know already, and private names are looked for only if one was read. Counted on all 99 sites on top of `plain-define`: 0.37% in the sum and 0.47% in the mean. The limit, set before, was a mean of 0.5%. The branch `topic/fewer-passes` of the fork keeps it; its tests and Test262 are clean.
-- **A shorter `realloc` in jemalloc: 1.2% fewer instructions on the 99 sites, dropped.** jemalloc's own takes 530 instructions for a small block, and vectors that grow call it 19 million times; a new block, a copy and a free take about 130. But the published browser does not have jemalloc (section 1), so nobody would have gained by it.
+- **A shorter `realloc` in jemalloc: 1.2% fewer instructions on the 99 sites, dropped.** jemalloc's own takes 530 instructions for a small block, and vectors that grow call it 19 million times; a new block, a copy and a free take about 130. These counts come from profiles that are not in the repository. But the published browser does not have jemalloc (section 1), so nobody would have gained by it.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
