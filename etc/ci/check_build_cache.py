@@ -268,9 +268,7 @@ def self_test(files: dict[str, str]) -> list[str]:
             "build-linux.yml": linux.replace(prune_test, "needs.x" + after)
         },
         "`actions: write` for the first job": {
-            "build-linux.yml": linux.replace(
-                "  changes:\n", "  changes:\n    permissions:\n      actions: write\n", 1
-            )
+            "build-linux.yml": linux.replace("  changes:\n", "  changes:\n    permissions:\n      actions: write\n", 1)
         },
         "a job that deletes stores with no test of the event": {
             "build-linux.yml": linux.replace("github.event_name == 'push' && " + prune_test, prune_test)
@@ -291,16 +289,12 @@ def self_test(files: dict[str, str]) -> list[str]:
         "`write-all` in the release build": {
             "release-build.yml": release.replace("jobs:", "permissions: write-all\n\njobs:", 1)
         },
-        "the cache action": {
-            "build-linux.yml": linux.replace("    steps:\n", f"    steps:\n      - {cache}\n", 1)
-        },
+        "the cache action": {"build-linux.yml": linux.replace("    steps:\n", f"    steps:\n      - {cache}\n", 1)},
         "an action pinned to a tag": {
             "build-windows.yml": re.sub(r"(actions/upload-artifact@)[0-9a-f]{40}", r"\1v7", windows)
         },
         "a cache in the release build": {
-            "release-build.yml": release.replace(
-                checkout.group(0), checkout.group(0) + "\n      - " + cache
-            )
+            "release-build.yml": release.replace(checkout.group(0), checkout.group(0) + "\n      - " + cache)
         },
         "sccache switched on in the release build": {
             "release-build.yml": release.replace("jobs:", "env:\n  RUSTC_WRAPPER: sccache\n\njobs:", 1)
