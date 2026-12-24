@@ -10,8 +10,9 @@
 //! screen reader cannot differ.
 
 use super::model::Item as Kept;
-use super::page::{Mode, Page, Stop};
+use super::page::{Mode, Page, Row, Stop};
 use crate::strings::bookmarks as words;
+use crate::strings::history::shown_address;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -20,8 +21,6 @@ pub enum Kind {
     Heading,
     /// A heading inside a page: a day of the history.
     Subheading,
-    /// A folder's name, drawn in bold where a bookmark's name is a button.
-    Name,
     /// A line of text that is not a control.
     Text,
     /// A line that is said without moving the keyboard.
@@ -57,8 +56,10 @@ pub struct Item {
     pub description: Vec<String>,
     /// The stop of the keyboard that this item is.
     pub stop: Option<Stop>,
-    /// Its place among the rows, counted from one.
+    /// Its place among the rows of its part, counted from one.
     pub place: Option<(usize, usize)>,
+    /// Whether what a button opens is open: a folder, or the menu of a row.
+    pub expanded: Option<bool>,
 }
 
 impl Item {
@@ -74,6 +75,7 @@ impl Item {
             description: Vec::new(),
             stop: None,
             place: None,
+            expanded: None,
         }
     }
 
@@ -83,11 +85,18 @@ impl Item {
     }
 }
 
+/// Whether an item is the page's own line, which is said in the bar under the page. The reason
+/// under a form and that the file cannot be read are lines too, and stand in the page.
+pub fn is_said(kind: Kind, name: &str, line: Option<&str>) -> bool {
+    kind == Kind::Status && line == Some(name)
+}
+
 /// The list for the page as it is now.
 pub fn describe(page: &Page) -> Vec<Item> {
     let mut items = vec![
         Item::new(0, Kind::Document, words::TITLE),
         Item::new(1, Kind::Heading, words::TITLE),
+        Item::new(1, Kind::Text, words::SENTENCE),
     ];
     let mut search = Item::new(1, Kind::Search, words::SEARCH_LABEL).stop(Stop::Search);
     search.value = page.search.clone();
@@ -136,7 +145,36 @@ pub fn describe(page: &Page) -> Vec<Item> {
         items.push(Item::new(1, Kind::Text, sentence));
         return items;
     }
-    items.push(Item::new(1, Kind::List, words::LIST));
+    let searching = !page.search.trim().is_empty();
+    if searching {
+        list(page, words::LIST, &rows, &mut items);
+        return items;
+    }
+    // The pages of a part, those in closed folders too.
+    let on_bar = page
+        .bookmarks
+        .bar()
+        .and_then(|at| page.bookmarks.items.get(at))
+        .map_or(0, Kept::links);
+    let split = rows.iter().take_while(|row| row.bar).count();
+    let (bar, other) = rows.split_at(split);
+    for (name, count, part) in [
+        (words::BAR, on_bar, bar),
+        (words::OTHER, page.bookmarks.count() - on_bar, other),
+    ] {
+        if part.is_empty() {
+            continue;
+        }
+        items.push(Item::new(1, Kind::Subheading, name));
+        items.push(Item::new(1, Kind::Text, count.to_string()));
+        list(page, name, part, &mut items);
+    }
+    items
+}
+
+/// One list of rows.
+fn list(page: &Page, name: &str, rows: &[Row], items: &mut Vec<Item>) {
+    items.push(Item::new(1, Kind::List, name));
     let count = rows.len();
     for (number, row) in rows.iter().enumerate() {
         let Some(kept) = page.bookmarks.get(&row.path) else {
@@ -144,15 +182,9 @@ pub fn describe(page: &Page) -> Vec<Item> {
         };
         let indent = u8::try_from(row.indent).unwrap_or(u8::MAX);
         let name = kept.name().to_owned();
-        let (row_name, about) = match kept {
-            Kept::Link(link) => (
-                format!("{}, {}", link.title, link.url),
-                vec![link.url.clone()],
-            ),
-            Kept::Folder(_) => (
-                format!("{name}, {}", words::folder_description(kept.links())),
-                Vec::new(),
-            ),
+        let row_name = match kept {
+            Kept::Link(link) => format!("{}, {}", link.title, link.url),
+            Kept::Folder(_) => format!("{name}, {}", words::folder_description(kept.links())),
         };
         let mut entry = Item::new(2, Kind::Row, row_name);
         entry.indent = indent;
@@ -161,71 +193,67 @@ pub fn describe(page: &Page) -> Vec<Item> {
             entry.description.push(words::in_folders(&row.in_folders));
         }
         items.push(entry);
-        let inside = |kind, text: &str| {
-            let mut item = Item::new(3, kind, text);
+        let inside = |depth, kind, text: &str| {
+            let mut item = Item::new(depth, kind, text);
             item.indent = indent;
             item
         };
+        let mut open = inside(3, Kind::Button, &name).stop(Stop::Open(row.path.clone()));
         match kept {
             Kept::Link(link) => {
-                let mut open = inside(Kind::Button, &name).stop(Stop::Open(row.path.clone()));
                 open.description.push(link.url.clone());
                 items.push(open);
-                items.push(inside(Kind::Text, &about[0]));
+                items.push(inside(3, Kind::Text, shown_address(&link.url)));
             },
             Kept::Folder(_) => {
-                items.push(inside(Kind::Name, &name));
-                items.push(inside(Kind::Text, &words::folder_description(kept.links())));
+                open.expanded = Some(page.is_open(&row.path));
+                items.push(open);
+                items.push(inside(3, Kind::Text, &words::folder_line(kept.links())));
             },
         }
         if !row.in_folders.is_empty() {
-            items.push(inside(Kind::Text, &words::in_folders(&row.in_folders)));
+            items.push(inside(3, Kind::Text, &words::in_folders(&row.in_folders)));
         }
-        let mut edit =
-            inside(Kind::Button, &words::edit_of(&name)).stop(Stop::Edit(row.path.clone()));
-        edit.label = words::EDIT.to_owned();
-        items.push(edit);
-        let mut delete =
-            inside(Kind::Button, &words::delete_of(&name)).stop(Stop::Delete(row.path.clone()));
-        delete.label = words::DELETE.to_owned();
-        items.push(delete);
+        let shown = page.menu.as_ref() == Some(&row.path);
+        let mut more =
+            inside(3, Kind::Button, &words::more_of(&name)).stop(Stop::More(row.path.clone()));
+        more.expanded = Some(shown);
+        items.push(more);
+        if shown {
+            let mut edit =
+                inside(4, Kind::Button, &words::edit_of(&name)).stop(Stop::Edit(row.path.clone()));
+            edit.label = words::EDIT.to_owned();
+            items.push(edit);
+            let mut delete = inside(4, Kind::Button, &words::delete_of(&name))
+                .stop(Stop::Delete(row.path.clone()));
+            delete.label = words::DELETE.to_owned();
+            items.push(delete);
+        }
         if let Some(editing) = page
             .editing
             .as_ref()
             .filter(|editing| editing.path == row.path)
         {
-            items.push(inside(Kind::Group, &words::edit_of(&name)));
-            let mut field = |depth: u8, name: &str, value: &str, stop: Stop| {
-                let mut item = Item::new(depth, Kind::Field, name).stop(stop);
+            items.push(inside(3, Kind::Group, &words::edit_of(&name)));
+            let mut field = |name: &str, value: &str, stop: Stop| {
+                let mut item = inside(4, Kind::Field, name).stop(stop);
                 item.value = value.to_owned();
-                item.indent = indent;
                 items.push(item);
             };
-            field(4, words::NAME_FIELD, &editing.name, Stop::Name);
+            field(words::NAME_FIELD, &editing.name, Stop::Name);
             if matches!(kept, Kept::Link(_)) {
-                field(4, words::ADDRESS_FIELD, &editing.address, Stop::Address);
+                field(words::ADDRESS_FIELD, &editing.address, Stop::Address);
             }
-            let mut folder = Item::new(
-                4,
-                Kind::Button,
-                words::folder_choice(&page.folder_names(&editing.folder)),
-            )
-            .stop(Stop::Folder);
-            folder.indent = indent;
-            items.push(folder);
+            let choice = words::folder_choice(&page.folder_names(editing));
+            items.push(inside(4, Kind::Button, &choice).stop(Stop::Folder));
             for (label, stop) in [(words::SAVE, Stop::Save), (words::CANCEL, Stop::Cancel)] {
-                let mut button = Item::new(4, Kind::Button, label).stop(stop);
-                button.indent = indent;
-                items.push(button);
+                items.push(inside(4, Kind::Button, label).stop(stop));
             }
             if let Some(error) = &editing.error {
-                let mut line = Item::new(4, Kind::Status, error.clone());
-                line.indent = indent;
-                items.push(line);
+                items.push(inside(4, Kind::Status, error));
             }
         }
     }
-    items
 }
 
 /// Whether the keyboard is on this item.
@@ -250,6 +278,14 @@ mod tests {
         let folder = bookmarks.add_folder(&[], "Reading", 2).unwrap();
         bookmarks.add_link(&folder, "Example Domain", "https://example.org/", 3);
         Page::new(bookmarks, None)
+    }
+
+    /// "Edit" and "Delete" are in the menu of the row's dots.
+    fn choose(page: &mut Page, stop: Stop) {
+        if let Stop::Edit(path) | Stop::Delete(path) = &stop {
+            page.click(Stop::More(path.clone()));
+        }
+        page.click(stop);
     }
 
     fn names(items: &[Item]) -> Vec<String> {
@@ -297,10 +333,68 @@ mod tests {
     #[test]
     fn every_stop_of_the_page_is_one_item_in_the_order_of_tab() {
         let mut page = page();
-        page.click(Stop::Edit(vec![0]));
+        choose(&mut page, Stop::Edit(vec![0]));
         let items = describe(&page);
         let in_items: Vec<Stop> = items.iter().filter_map(|item| item.stop.clone()).collect();
         assert_eq!(in_items, page.stops());
+    }
+
+    #[test]
+    fn each_part_has_its_heading_its_count_and_its_own_list() {
+        let mut page = page();
+        let bar = page.bookmarks.ensure_bar(words::BAR, 4);
+        page.bookmarks
+            .add_link(&bar, "On the bar", "https://a.test/", 5);
+        let items = describe(&page);
+        let from = items
+            .iter()
+            .position(|item| item.kind == Kind::Subheading)
+            .unwrap();
+        let parts: Vec<&str> = items[from..]
+            .iter()
+            .filter(|item| item.depth == 1)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(
+            parts,
+            [words::BAR, "1", words::BAR, words::OTHER, "2", words::OTHER]
+        );
+        // With something typed there is one list and no heading.
+        for c in "a".chars() {
+            page.text(&c.to_string());
+        }
+        let items = describe(&page);
+        assert!(items.iter().all(|item| item.kind != Kind::Subheading));
+        assert_eq!(
+            items.iter().filter(|item| item.kind == Kind::List).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_folder_says_whether_it_is_open_and_the_menu_is_there_only_while_shown() {
+        let mut page = page();
+        let folder = |page: &Page| {
+            describe(page)
+                .into_iter()
+                .find(|item| item.stop == Some(Stop::Open(vec![1])))
+                .unwrap()
+        };
+        assert_eq!(folder(&page).expanded, Some(true));
+        assert!(names(&describe(&page)).contains(&"Folder · 1 bookmark".to_owned()));
+        page.click(Stop::Open(vec![1]));
+        assert_eq!(folder(&page).expanded, Some(false));
+        assert!(!names(&describe(&page)).contains(&"Example Domain".to_owned()));
+        assert!(!names(&describe(&page)).contains(&"Edit: Reading".to_owned()));
+        page.click(Stop::More(vec![1]));
+        let items = describe(&page);
+        let dots = items
+            .iter()
+            .find(|item| item.name == "More for Reading")
+            .unwrap();
+        assert_eq!(dots.expanded, Some(true));
+        assert!(names(&items).contains(&"Edit: Reading".to_owned()));
+        assert!(!names(&items).contains(&"Edit: The Rust Book".to_owned()));
     }
 
     #[test]
@@ -316,8 +410,10 @@ mod tests {
         assert_eq!(rows[2].place, Some((3, 3)));
         assert_eq!(rows[2].indent, 1);
         let buttons = names(&items);
-        assert!(buttons.contains(&"Edit: The Rust Book".to_owned()));
-        assert!(buttons.contains(&"Delete: Reading".to_owned()));
+        assert!(buttons.contains(&"More for The Rust Book".to_owned()));
+        assert!(buttons.contains(&"More for Reading".to_owned()));
+        // The row shows the address as the history does; the button says it whole.
+        assert!(buttons.contains(&"doc.rust-lang.org/book/".to_owned()));
     }
 
     #[test]
@@ -343,7 +439,7 @@ mod tests {
     #[test]
     fn a_deletion_shows_its_line_and_the_undo_button_and_a_search_with_no_match_says_so() {
         let mut page = page();
-        page.click(Stop::Delete(vec![0]));
+        choose(&mut page, Stop::Delete(vec![0]));
         let items = describe(&page);
         assert!(
             items
@@ -359,9 +455,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_pages_own_line_stands_in_the_bar_and_the_reason_under_a_form_scrolls() {
+        let mut page = page();
+        choose(&mut page, Stop::Delete(vec![0]));
+        page.start_edit(&[0]);
+        for _ in 0..40 {
+            page.backspace();
+        }
+        page.press(Key::Enter);
+        let said: Vec<String> = describe(&page)
+            .into_iter()
+            .filter(|item| is_said(item.kind, &item.name, page.line.as_deref()))
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(said, ["Deleted: The Rust Book"]);
+        assert!(names(&describe(&page)).contains(&words::NO_NAME.to_owned()));
+    }
+
+    #[test]
     fn the_edit_form_has_its_fields_its_folder_button_and_its_reason() {
         let mut page = page();
-        page.click(Stop::Edit(vec![0]));
+        choose(&mut page, Stop::Edit(vec![0]));
         for _ in 0..40 {
             page.backspace();
         }
@@ -373,7 +487,7 @@ mod tests {
             .collect();
         assert!(after_row.contains(&"Name".to_owned()));
         assert!(after_row.contains(&"Address".to_owned()));
-        assert!(after_row.contains(&"Folder: None (the top)".to_owned()));
+        assert!(after_row.contains(&"Folder: Other bookmarks".to_owned()));
         assert!(after_row.contains(&words::NO_NAME.to_owned()));
         assert_eq!(
             items.iter().find(|item| item.name == "Name").unwrap().value,

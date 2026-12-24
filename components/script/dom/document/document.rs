@@ -229,6 +229,7 @@ use crate::dom::touchlist::TouchList;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::types::{HTMLCanvasElement, VisibilityStateEntry};
 use crate::dom::uievent::UIEvent;
+use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
 use crate::dom::window::{PerformReflow, Window};
 use crate::dom::windowproxy::WindowProxy;
@@ -676,6 +677,9 @@ pub(crate) struct Document {
     /// - <https://bugzilla.mozilla.org/show_bug.cgi?id=1596992>
     /// - <https://github.com/w3c/csswg-drafts/issues/4518>
     resize_observers: DomRefCell<Vec<Dom<ResizeObserver>>>,
+    /// The screen wake locks that are not released yet, oldest first.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-activelocks>
+    wake_locks: DomRefCell<Vec<Dom<WakeLockSentinel>>>,
     /// The set of all fonts loaded by this document.
     /// <https://drafts.csswg.org/css-font-loading/#font-face-source>
     fonts: MutNullableDom<FontFaceSet>,
@@ -1236,6 +1240,9 @@ impl Document {
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
 
         if activity != DocumentActivity::FullyActive {
+            // A frame of a page that is left is not unloaded, so it learns it only here.
+            self.release_all_wake_locks(cx);
+
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
@@ -3128,6 +3135,7 @@ impl Document {
         // Step 6. Run any unloading document cleanup steps for document that
         // are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
+        self.release_wake_locks_of_destroyed_document();
 
         // Step 7. Remove any tasks whose document is document from any task queue
         // (without running those tasks).
@@ -3648,6 +3656,68 @@ impl Document {
 
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
         &self.id_map
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    pub(crate) fn add_wake_lock(&self, lock: &WakeLockSentinel) {
+        let mut locks = self.wake_locks.borrow_mut();
+        // The constellation counts pages that hold a lock, not locks.
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::AcquireWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        locks.push(Dom::from_ref(lock));
+    }
+
+    /// Releases the oldest wake lock, without telling the page.
+    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+        let mut locks = self.wake_locks.borrow_mut();
+        if locks.is_empty() {
+            return None;
+        }
+        let lock = DomRoot::from_ref(&*locks[0]);
+        locks.remove(0);
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        lock.set_released();
+        Some(lock)
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
+        while let Some(lock) = self.take_wake_lock() {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Like [`Self::release_all_wake_locks`], for a frame that is being destroyed. No script
+    /// may run while its element is taken out of the tree, and the frame runs no task any more,
+    /// so the page around it, which may hold the lock object, fires the events.
+    fn release_wake_locks_of_destroyed_document(&self) {
+        let parent = self
+            .window
+            .undiscarded_window_proxy()
+            .and_then(|proxy| proxy.parent()?.document());
+        while let Some(lock) = self.take_wake_lock() {
+            let Some(parent) = parent.as_ref() else {
+                continue;
+            };
+            let lock = Trusted::new(&*lock);
+            parent
+                .window()
+                .as_global_scope()
+                .task_manager()
+                .dom_manipulation_task_source()
+                .queue(task!(fire_wake_lock_release_event: move |cx| {
+                    lock.root().fire_release_event(cx);
+                }));
+        }
     }
 
     /// <https://drafts.csswg.org/resize-observer/#lifetime>
@@ -4677,6 +4747,7 @@ impl Document {
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
+            wake_locks: Default::default(),
             fonts: Default::default(),
             // TODO: This is intended to workaround the issue where `visibilityState`
             // is always hidden. This should really be hooked with system visibility
@@ -5805,6 +5876,11 @@ impl Document {
 
         // Step 6 Run any page visibility change steps which may be defined in other specifications, with visibility
         // state and document. Any other specs' visibility steps will go here.
+
+        // <https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility>
+        if visibility_state == DocumentVisibilityState::Hidden {
+            self.release_all_wake_locks(cx);
+        }
 
         // <https://www.w3.org/TR/geolocation/#dfn-request-a-position>
         // Position requests made while the document was hidden resume once it becomes visible.

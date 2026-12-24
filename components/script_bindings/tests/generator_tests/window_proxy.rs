@@ -37,10 +37,11 @@ use script_bindings::conversions::{
 };
 use script_bindings::js::{JS_ClearPendingException, JS_GetPendingException};
 use script_bindings::principals::{ServoJSPrincipals, set_realm_principals};
+use script_bindings::reflector::reflect_dom_object;
 use servo_url::{ImmutableOrigin, MutableOrigin};
 
 use crate::DomTypeHolder;
-use crate::dom::types::{TestWorkerGlobalScope, Window, WindowProxy};
+use crate::dom::types::{Location, TestWorkerGlobalScope, Window, WindowProxy};
 use crate::globals::worker;
 use crate::harness::{Page, new_window_in, with_page, with_window_page_in};
 
@@ -574,6 +575,43 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         page.in_the_realm(|cx| {
             let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
             assert_eq!(realm.global().get(), first_global.as_ptr());
+        });
+    });
+}
+
+#[test]
+fn a_locations_realm_is_entered_only_from_a_realm_that_may_reach_its_window() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
+        let first_global = global_of(first);
+        let second_global = global_of(&second);
+        let location: DomRoot<Location> = {
+            let mut realm = AutoRealm::new(page.cx(), second_global);
+            reflect_dom_object::<DomTypeHolder, _, _>(
+                &mut realm,
+                Box::new(Location::for_a_test()),
+                &*second,
+            )
+        };
+        let object = location.reflector().get_jsobject().get();
+
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+            assert_eq!(realm.global().get(), second_global.as_ptr());
+        });
+
+        // Its window goes to another origin: entering its realm would pass the check that this one fails.
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        set_origin(page, &second, &stranger);
+        page.in_the_realm(|cx| {
+            {
+                let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+                assert_eq!(realm.global().get(), first_global.as_ptr());
+            }
+            // SAFETY: the object is rooted by `location`.
+            assert!(unsafe { root_from_object::<Location>(cx, object) }.is_err());
         });
     });
 }

@@ -16,8 +16,8 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 ## How to use it
 
-1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`, which is what the tag will hold if nothing else is merged in between, so a fault is found before anything is public.
-2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (about 50 minutes), download them, and go through every step. Do this before the release is announced anywhere.
+1. **Before the release pull request is merged** (from `dev` into `main`): run the commands that the steps give for "before the tag". They read the tip of `dev`; read the tip of the release branch instead (`origin/release/<version>` for `origin/dev`; only step 16 stays with `dev`), which is what the tag will hold, so a fault is found before anything is public.
+2. **After the tag is cut and the release is published:** wait for the two files and for the run to end (the build takes 25 to 40 minutes, and the whole run can take about 50), download them, and go through every step. Do this before the release is announced anywhere.
 3. **Write down what was found,** in a comment on the release pull request: [the list](#the-list-to-copy) with its ticks, and under each step the lines that its commands printed. Each step is written down as met, or as not met with what it waits for, or, for steps 10 to 13, as not applying because no program in the package has the blocker. None is left out.
 4. **A release passes when every step that applies is met.** This page does not decide what is done with a release that does not pass. Whoever merges the release pull request has the list in front of them, and to publish with a step that is not met is a decision for the owner of the repository, written on that pull request.
 5. **If a step that was thought to be met turns out wrong after the release is published:** a release note is corrected where it stands (`gh release edit <tag> --notes-file <file> --repo preck-dev/project-sisu`). A package cannot be corrected: take its files off the release (`gh release delete-asset <tag> <file> --repo preck-dev/project-sisu`), fix the fault on `dev`, and cut the next version. The tag stays where it is (step 1).
@@ -55,7 +55,8 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 12. Lists: the licence page, the notices and the licence text are there, and no PLACEHOLDER is left
 - [ ] 13. Lists: the lists file is kept, and it is written down that this release holds it
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
-- [ ] 15. `SECURITY.md` is right for this release
+- [ ] 15. The program calls itself by the number of the tag
+- [ ] 16. `SECURITY.md` is right for this release
 ```
 
 ## The licence steps
@@ -176,8 +177,8 @@ That the terms do not limit the rights in the source code is not for the person 
 # Fonts. Must print nothing, or only files that the licence page names.
 unzip -Z1 "$zip" | grep -i -E '\.(ttf|otf|ttc|woff2?|pfb|bdf)$'
 
-# Everything that is not the program, a library (step 9), README.txt, or a file of steps 5, 6 and 9 is a file of the tag.
-unzip -Z1 "$zip" | grep -v -E '^(preck-shell\.exe|LICENSE|README\.txt|SOURCE\.txt|TERMS\.txt|PRIVACY\.txt|licences/.*|[^/]*\.dll)$' | grep -v '/$' | sort > "$dir/in-package.txt"
+# Everything that is not the program, a library (step 9), README.txt, or a file of steps 2, 5, 6 and 9 is a file of the tag.
+unzip -Z1 "$zip" | grep -v -E '^(preck-shell\.exe|LICENSE|README\.txt|SOURCE\.txt|TERMS\.txt|PRIVACY\.txt|LICENCES\.html|licences/.*|[^/]*\.dll)$' | grep -v '/$' | sort > "$dir/in-package.txt"
 { git ls-tree -r --name-only "$tag" resources
   git ls-tree -r --name-only "$tag" components/default-resources/resources \
     | sed 's|^components/default-resources/resources/|resources/named_resources/|'; } | sort > "$dir/in-tree.txt"
@@ -225,9 +226,32 @@ unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)'          
 
 The check itself fails the build, and nothing is attached, if a DLL has no line in the index, if a text that the index names is missing, or if anything of GStreamer is in the zip or imported by the program (`etc/ci/collect-windows-build.ps1`, [checks.md](checks.md#the-windows-download)). A zip made before issue #269 (such as the one of `v0.2.0-rc.1`) has 91 DLLs and a `gstreamer-version:` line in its index, and does not pass this step.
 
+## The version
+
+### 15. The program calls itself by the number of the tag
+
+**Rule.** About, `preck-shell --version` and the report about a broken site show the number of the tag and nothing else (issue #963; 0.3.0 was published saying 0.2.0).
+
+**Shown by.** Before the tag, on the commit that the tag will be cut from, with the tag that it will get:
+
+```sh
+git switch --detach origin/dev      # for a security release: the release branch
+python3 etc/ci/check_release_version.py "$tag" preck/shell/Cargo.toml   # must print: The tag <tag> names the version of the program.
+```
+
+After the build, the line that the release build printed when it asked the program from the unzipped zip:
+
+```sh
+run=$(unzip -p "$zip" SOURCE.txt | sed -n 's/.*run \([0-9][0-9]*\) of the release build.*/\1/p')
+job=$(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "Windows zip of the browser window") | .id')
+gh api "repos/$repo/actions/jobs/$job/logs" | grep -o 'preck-shell.exe --version says: .*'   # must show: preck-shell <the number of the tag>
+```
+
+The release build fails, and attaches nothing, if the tag and the version differ or the program says anything else ([checks.md](checks.md#releases)).
+
 ## The security policy
 
-### 15. `SECURITY.md` is right for this release
+### 16. `SECURITY.md` is right for this release
 
 **Rule.** [`SECURITY.md`](../SECURITY.md) says which version gets security fixes (the newest release, and no older one), its direct link for a private report opens the form of this repository, and it gives the goal of [security-releases.md](security-releases.md#the-goal) as a goal and not as a promise (issue #1087).
 
@@ -310,7 +334,7 @@ As of 11 December 2026.
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1 to 5, 8, 9, 14 and 15 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
+Steps 1 to 5, 8, 9, 14, 15 and 16 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 

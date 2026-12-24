@@ -84,6 +84,9 @@ const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
+const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
+const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
 /// The pages of the check of frames of other sites on several levels (issue #737).
 const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
 const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
@@ -659,6 +662,20 @@ fn handle(
                 ("Content-Security-Policy", "frame-ancestors 'none'"),
             ],
             LEFT_FRAME.as_bytes(),
+        ),
+        "/sandbox-back.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_PAGE.as_bytes(),
+        ),
+        "/sandbox-back-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_FRAME.as_bytes(),
         ),
         "/opaque-top.html" => respond(
             &mut stream,

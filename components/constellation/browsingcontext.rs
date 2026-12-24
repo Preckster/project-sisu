@@ -8,6 +8,7 @@ use log::warn;
 use net_traits::request::UpgradeInsecureNavigations;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_constellation_traits::TargetSnapshotParams;
 
 use crate::pipeline::Pipeline;
 
@@ -68,6 +69,13 @@ pub struct BrowsingContext {
     /// All the pipelines that have been presented or will be presented in
     /// this browsing context.
     pub pipelines: FxHashSet<PipelineId>,
+
+    /// What a load into this browsing context takes from the frame or window that holds it, for
+    /// the loads that the constellation starts itself. For a frame: the flags and the referrer
+    /// policy of its `<iframe>`, as the parent's page last said. For a window that a page opened:
+    /// the flags of its popup sandboxing flag set, which never change.
+    /// <https://html.spec.whatwg.org/multipage/#snapshotting-target-snapshot-params>
+    pub target_snapshot_params: TargetSnapshotParams,
 }
 
 impl BrowsingContext {
@@ -96,6 +104,7 @@ impl BrowsingContext {
             pipeline_id,
             parent_pipeline_id,
             pipelines,
+            target_snapshot_params: TargetSnapshotParams::default(),
         }
     }
 

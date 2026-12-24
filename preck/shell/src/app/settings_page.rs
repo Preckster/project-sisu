@@ -25,6 +25,7 @@ impl App {
         let mut facts = self.loaded.facts();
         facts.contrast_theme =
             self.system.contrast.is_some() && self.variant() == look::Variant::HighContrast;
+        facts.system_less_motion = self.less_motion;
         if self.options.lists.is_none() {
             facts
                 .notices
@@ -393,9 +394,19 @@ impl App {
         self.apply_history_setting();
         self.apply_blocking();
         self.apply_zoom();
+        self.apply_less_motion();
         self.apply_source();
         self.apply_place();
         self.apply_size();
+    }
+
+    /// The setting `accessibility.motion_pages`: whether web pages are told that the person
+    /// wants less motion.
+    fn apply_less_motion(&mut self) {
+        let on = settings_window::asks_less_motion(&self.loaded.profile, &self.context);
+        if let Some(engine) = &self.engine {
+            engine.set_less_motion(on);
+        }
     }
 
     /// The setting `accessibility.zoom`, for web pages: the zoom that a page has when none was
