@@ -4599,7 +4599,9 @@ impl HTMLMediaElementEventHandler {
             match event {
                 PlayerEvent::MetadataUpdated(_) => return element.resume_at_position(cx),
                 PlayerEvent::SeekDone(position) => return element.resume_seek_done(cx, position),
-                PlayerEvent::DurationChanged(_) |
+                PlayerEvent::DurationChanged(duration) => {
+                    return element.resume_duration_changed(cx, duration);
+                },
                 PlayerEvent::EndOfStream |
                 PlayerEvent::PositionChanged(_) |
                 PlayerEvent::StateChanged(_) => return,

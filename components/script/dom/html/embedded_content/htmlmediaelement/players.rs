@@ -503,6 +503,23 @@ impl HTMLMediaElement {
         self.finish_resume(cx);
     }
 
+    /// A new player may learn the length of the file only after it was told where to go. If the
+    /// file got shorter than that, its answer is for another place, and nothing else would end
+    /// the page's seek.
+    pub(super) fn resume_duration_changed(&self, cx: &mut JSContext, duration: Option<Duration>) {
+        let Some(length) = duration.map(|duration| duration.as_secs_f64()) else {
+            return;
+        };
+        let position = self.current_playback_position.get();
+        if !self.player_use.resume_seek_sent.get() || length >= position {
+            return;
+        }
+        // This seeks to the new end, as for any element whose resource got shorter.
+        self.playback_duration_changed(duration);
+        self.playback_seek_done(cx, self.current_seek_position.get());
+        self.finish_resume(cx);
+    }
+
     fn finish_resume(&self, cx: &mut JSContext) {
         self.player_use.state.set(PlayerState::Normal);
         *self.player_use.ranges.borrow_mut() = None;
