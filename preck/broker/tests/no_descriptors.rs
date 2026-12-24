@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
-use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::blob_url_store::{BlobResolver, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
-use net_traits::{BlobResolver, CoreResourceMsg, ResourceThreads};
+use net_traits::{CoreResourceMsg, ResourceThreads};
 use paint_api::PaintMessage;
 use preck_broker::{
     ProcessRecord, admit_font_service, embedder, files, gate, paint, resource, storage,

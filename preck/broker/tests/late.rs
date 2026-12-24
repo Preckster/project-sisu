@@ -520,7 +520,7 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
 /// before the rule looked: the `Cancel` that follows is not counted.
 #[test]
 fn a_fetch_read_before_the_close_and_its_cancel_are_not_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = preck_broker::resource::gate(&record, to_network, |record, message| {
         if matches!(message, CoreResourceMsg::Fetch(..)) {
@@ -528,7 +528,7 @@ fn a_fetch_read_before_the_close_and_its_cancel_are_not_counted() {
         }
         preck_broker::resource::rule(record, message)
     });
-    let id = send_fetch(&gate, fetch_builder(RequestMode::NoCors));
+    let id = send_fetch(&gate, fetch_builder(webview, RequestMode::NoCors));
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
     assert_eq!(cancelled(&port), [id]);
