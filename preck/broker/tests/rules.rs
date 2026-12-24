@@ -431,7 +431,11 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
     // window (its console) and to the network (a `fetch` with `keepalive`).
     let say = |record: &Arc<ProcessRecord>, on: usize, pipeline| match on {
         0 => {
-            let message = (webview, pipeline, ScriptToConstellationMessage::ActivateDocument);
+            let message = (
+                webview,
+                pipeline,
+                ScriptToConstellationMessage::ActivateDocument,
+            );
             assert!(constellation::rule(record, message).is_none());
         },
         1 => {
