@@ -256,7 +256,9 @@ def self_test(files: dict[str, str]) -> list[str]:
     cache = "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
     if not checkout:
         return ["the self-test needs a checkout in the release build"]
-    prune_test = "github.ref == 'refs/heads/dev' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:"
+    prune_test = (
+        "github.ref == 'refs/heads/dev' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:"
+    )
     after = prune_test.partition(" }}")[1] + prune_test.partition(" }}")[2]
     mutations = {
         "`actions: write` for every job of a build": {
