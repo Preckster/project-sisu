@@ -952,7 +952,7 @@ The engine loads an empty page from a server on the loopback address, and the te
 It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
 A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
 200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
-The time for a frame must grow in line with the number of animations (issue #1043): 800 of them, each on its own element, may take at most 20 times as long as 100, when one is sought, when all are, and in rendering updates with filled ones; a ratio does not depend on the speed of the machine.
+The time for a frame must grow in line with the number of animations (issue #1043): 800 of them, each on its own element, may take at most 11 times as long as 100, when one is sought, when all are, and in rendering updates with filled ones; a ratio does not depend on the speed of the machine.
 It needs no display.
 If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
 

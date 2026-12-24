@@ -345,7 +345,7 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
 /// with its square one of up to 64. A ratio does not depend on the speed of the machine.
 const FEW: u32 = 100;
 const MANY: u32 = 800;
-const RATIO: f64 = 20.;
+const RATIO: f64 = 11.;
 
 /// Issue #1043: the work of a frame grows in line with the number of animations. Each animation
 /// is on an element of its own.
