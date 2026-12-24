@@ -1633,7 +1633,7 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// players say so when they are made, so that a media element fires `error` at once, and a page
 /// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
 /// not there (issue #454). Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-broker.md` (section 8).
+/// decoding should live is in `docs/design/process-broker/454-media-process.md`.
 #[cfg(feature = "multiprocess")]
 fn init_media_in_content_process(media: Option<MediaProcessInfo>) {
     if let Some(media) = media {
