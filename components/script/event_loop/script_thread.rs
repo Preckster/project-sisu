@@ -44,8 +44,8 @@ use devtools_traits::{
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
-    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
-    ViewportDetails, WebDriverScriptCommand,
+    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, LoadStatus,
+    MediaSessionActionType, ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
 use euclid::Rect;
@@ -4319,6 +4319,16 @@ impl ScriptThread {
                 refresh_val.as_bytes(),
                 /* from_meta_element */ false,
             );
+        }
+
+        // The activation reports the new address to the embedder, which may still hold
+        // "complete" for the page before. The document is only initialized once enough of the
+        // body has come, so say here already that a load is under way (issue #1112).
+        if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
+            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                webview_id,
+                LoadStatus::Started,
+            ));
         }
 
         self.senders
