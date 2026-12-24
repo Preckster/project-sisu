@@ -90,6 +90,9 @@ pub const NOT_SECURE: &str = "Not secure";
 pub const NO_TITLE: &str = "New tab";
 pub const PAGE: &str = "Page";
 pub const STATUS: &str = "Status";
+/// Stands over the page's corner when the engine draws no more (issue #968).
+pub const DRAWING_STOPPED: &str =
+    "Pages can no longer be drawn. Close the window and start the browser again.";
 /// The name of the line under the toolbar, which is a status of its own: the other is the panel
 /// over the page's corner.
 pub const LINE_REGION: &str = "Message";
