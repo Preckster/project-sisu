@@ -217,7 +217,7 @@ impl DiskCache {
         let entry = entry.read().await;
         let data_to_serialize: Vec<&CachedResource> = entry
             .iter()
-            .filter(|cached_resource| cached_resource.is_done())
+            .filter(|cached_resource| cached_resource.is_complete())
             .collect();
         let Ok(data) = postcard::to_stdvec(&*data_to_serialize) else {
             error!("Could not deserialize value");
