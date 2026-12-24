@@ -20,7 +20,7 @@ Part of [The first process checks what a content process asks for](../process-br
 
 **Who asks.** A page used to send `GetBrowsingContextInfo` about its parent in the parent's name, and the gate put a page of the process in its place: the one with the lowest number in that web view, not the one that asked. With this rule that would be wrong. If that page was just being closed, a frame that is there would be told that nothing is above it. So the engine now says which page asks (`script_window_proxies.rs`), the gate changes nothing, and a message in the name of a page of another process is refused by check 13 like any other.
 
-**A page that is being closed** may still ask about the pages above it, as for the origins: it is answered as if they were gone (`None`, `false`, no scrolling), and that is not counted as a refusal.
+**A page that is being closed** may still ask about the pages above it, as for the origins: it is answered as if they were gone (`None`, `false`, no scrolling), and that is not counted as a refusal. The iframe can be removed between two questions of one load, so the engine must bear `None` from `GetBrowsingContextInfo` right after `IsCurrentlyFullyActive` said `true`: the page then has no parent, and its script thread goes on (`script_thread.rs`). No test covers that moment.
 
 | Piece taken out or changed | Caught by |
 | --- | --- |

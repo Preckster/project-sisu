@@ -4205,14 +4205,17 @@ impl ScriptThread {
                     incomplete.pipeline_id,
                     UpdatePipelineIdReason::Navigation,
                 );
-            } else if parent_is_fully_active == Some(true) {
+            } else if parent_is_fully_active == Some(true) &&
+                let Some(parent) = window_proxy.parent()
+            {
                 // For any cross-origin iframe, the parent proxy has to know the parent's
                 // pipeline during initial document creation, so that it can be queried for
                 // information such as document origin and document ancestor origin location.
-                window_proxy
-                    .parent()
-                    .expect("Must either have a frame element or remote proxy")
-                    .set_pipeline_id(parent_pipeline);
+                //
+                // There is no parent if the iframe was removed, or the tab closed, after the
+                // constellation was asked for the parent's activity above: it then says that
+                // nothing is above this page, which is about to be told to exit.
+                parent.set_pipeline_id(parent_pipeline);
             }
         }
 
