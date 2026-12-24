@@ -51,7 +51,6 @@ const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 /// far the load got (issue #1067).
 const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
     servo_constellation::constellation=debug";
->>>>>>> origin/dev
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
