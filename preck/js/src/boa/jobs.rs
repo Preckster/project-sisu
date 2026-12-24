@@ -34,6 +34,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{self, Poll, Waker};
@@ -49,7 +50,9 @@ use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::realm::Realm;
-use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
+use boa_engine::vm::ActiveRunnable;
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, Script, Source};
+use boa_gc::{Finalize, Trace};
 
 use super::context::{JSContext, in_native_function};
 use super::gc::Heap;
@@ -140,15 +143,19 @@ impl JobExecutor for Jobs {
                 return Ok(());
             };
             match job {
-                Queued::Promise(job) => job.call(context)?,
-                Queued::Generic(job) => job.call(context)?,
+                Queued::Promise(job) => run_promise_job(job, context)?,
+                Queued::Generic(job) => {
+                    job.call(context)?;
+                },
                 // `NoModules` answers at once, so the job ends the first time it is polled.
                 Queued::Import(job) => {
                     let context = RefCell::new(&mut *context);
                     let polled = pin!(job.call(&context))
                         .poll(&mut task::Context::from_waker(Waker::noop()));
                     match polled {
-                        Poll::Ready(result) => result?,
+                        Poll::Ready(result) => {
+                            result?;
+                        },
                         Poll::Pending => {
                             panic!("the job executor of js::jobs runs no job that has to wait")
                         },
@@ -182,6 +189,53 @@ impl ModuleLoader for NoModules {
             .with_message("modules are not supported")
             .into())
     }
+}
+
+/// What the host does around a promise job ([`surround_promise_jobs_with`]).
+#[derive(Clone, Copy)]
+struct PromiseJobScope {
+    enter: fn(&mut JSContext, *mut JSObject),
+    leave: fn(&mut JSContext, *mut JSObject),
+}
+
+/// Has every promise job of the runtime run between `enter` and `leave`, each given the global object of the job's
+/// realm: HostCallJobCallback's "prepare to run script" and "clean up after running script", which a host needs
+/// for its entry and incumbent settings objects. `leave` is called also if the job throws.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn surround_promise_jobs_with(
+    cx: &mut JSContext,
+    enter: fn(&mut JSContext, *mut JSObject),
+    leave: fn(&mut JSContext, *mut JSObject),
+) {
+    runtime_jobs(cx)
+        .promise_scope
+        .set(Some(PromiseJobScope { enter, leave }));
+}
+
+fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
+    let scope = context
+        .get_data::<RuntimeJobs>()
+        .and_then(|jobs| jobs.promise_scope.get());
+    let Some(scope) = scope else {
+        job.call(context)?;
+        return Ok(());
+    };
+    let realm = job
+        .realm()
+        .cloned()
+        .unwrap_or_else(|| context.realm().clone());
+    // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+    let left = context.enter_realm(realm);
+    let global = context.global_object();
+    context.enter_realm(left);
+    let pointer = object_to_raw(&global);
+    in_native_function(context, |cx| (scope.enter)(cx, pointer))?;
+    let result = job.call(context);
+    in_native_function(context, |cx| (scope.leave)(cx, pointer))?;
+    result?;
+    Ok(())
 }
 
 /// Has every `import()` of the runtime reject with the exception that `refuse` leaves pending. `refuse` is called
@@ -276,14 +330,24 @@ pub struct Hooks {
     tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
     /// The files of the classic scripts with muted errors that were compiled on this thread.
     muted: RefCell<HashSet<String>>,
+    /// An empty script that stands for the last muted one: what code belongs to that is made from a string while no
+    /// script is running and the host names no other ([`run_for`]).
+    stand_in: RefCell<Option<ActiveRunnable>>,
+    /// The script that the host names at this moment ([`run_for`]).
+    named: RefCell<Option<ActiveRunnable>>,
+    /// The realm that the context started in. The stand-in belongs to it, so that it keeps no window alive.
+    first_realm: RefCell<Option<Realm>>,
     /// The DOM object that the next realm's global object is the wrapper of, set for the one call of
     /// `Context::create_realm` that `reflect_as_global` makes. Boa's hook has no argument for it.
     #[cfg(target_pointer_width = "64")]
     pub(crate) pending_global: RefCell<Option<super::dom::PendingGlobal>>,
-    /// Whether the realm that is being made for a `Window`'s global is to have a plain object for its `this`, and
-    /// the object once the hook has made it (`MaybeUnreflectedDom::reflect_as_window_global`).
+    /// The window proxy that is to be the `this` of the realm that is being made for a `Window`'s global, until
+    /// the hook has taken it (`MaybeUnreflectedDom::reflect_as_window_global`).
     #[cfg(target_pointer_width = "64")]
-    pub(crate) window_this: RefCell<super::dom::ThisRequest>,
+    pub(crate) window_this: RefCell<Option<JsObject>>,
+    /// The proxy that the next window's realm is to have again (`js::dom::reuse_window_proxy`).
+    #[cfg(target_pointer_width = "64")]
+    pub(crate) reused_window_this: RefCell<Option<JsObject>>,
 }
 
 impl Hooks {
@@ -334,11 +398,11 @@ impl HostHooks for Hooks {
         }
     }
 
-    /// The `this` of the realm of a window's global is a plain object that points at the global object (the object
-    /// that a `WindowProxy` is made from, issue 6 of milestone 4); any other realm's is its global object.
+    /// The `this` of the realm of a window's global is its window proxy (decision D3 of milestone 5); any other
+    /// realm's is its global object.
     #[cfg(target_pointer_width = "64")]
-    fn create_global_this(&self, intrinsics: &Intrinsics) -> Option<JsObject> {
-        super::dom::make_window_this(&mut self.window_this.borrow_mut(), intrinsics)
+    fn create_global_this(&self, _intrinsics: &Intrinsics) -> Option<JsObject> {
+        self.window_this.borrow_mut().take()
     }
 
     fn ensure_can_compile_strings(
@@ -425,30 +489,79 @@ impl HostHooks for Hooks {
 }
 
 impl Hooks {
-    /// From now on the host is not told of a promise that is rejected or handled while a script of `filename` is
-    /// the innermost one running, nor, from then on, while code made from a string is.
-    pub(crate) fn mute(&self, filename: &str) {
+    /// From now on the host is not told of a promise that is rejected or handled while code of the script of
+    /// `filename` is the innermost one running.
+    pub(crate) fn mute(&self, context: &mut Context, filename: &str) {
         self.muted.borrow_mut().insert(filename.to_owned());
+        let source = Source::from_bytes("").with_path(Path::new(filename));
+        let realm = self.first_realm.borrow().clone();
+        let script = Script::parse(source, realm, context).expect("an empty script parses");
+        *self.stand_in.borrow_mut() = Some(ActiveRunnable::Script(script));
+        self.set_fallback(context);
     }
 
-    /// Whether the innermost script that is running has muted errors, or may have.
+    /// Tells the engine whose code a string is that is compiled while no script is running: the script that the host
+    /// names, or else the stand-in for a muted one.
+    fn set_fallback(&self, context: &mut Context) {
+        let named = self.named.borrow().clone();
+        context.set_fallback_script_or_module(named.or_else(|| self.stand_in.borrow().clone()));
+    }
+
+    /// Whether the code that is running has muted errors, or may have.
     ///
-    /// The code of `eval` and `new Function` has the muted errors of the script that made it, which Boa does not
-    /// keep. So once a muted script was compiled on this thread, all such code counts as muted, the page's own
-    /// too: the page is told too little, never too much. The file of a caller further out must not decide, as it
-    /// may be the page's own while the function is a muted script's.
+    /// The innermost call answers, by the script that its code belongs to (`CallFrame::script_or_module`): the
+    /// code of `eval` and `new Function` belongs to the script that made it, also when another script calls it, and
+    /// the engine gives a job the script that added it. A string that the host has compiled, as in
+    /// `setTimeout(eval, 0, text)`, belongs to the script that the host names ([`run_for`]), or else to a muted one.
+    /// Code that still belongs to none may be a muted script's: it counts as muted once one was compiled on this
+    /// thread. The page is then told too little, never too much.
     fn runs_muted(&self, context: &Context) -> bool {
         let muted = self.muted.borrow();
         !muted.is_empty() &&
-            context
-                .stack_trace()
-                .map(|frame| frame.position().path.to_string())
-                // A native function and `JSON.parse` are no script.
-                .find(|name| !name.starts_with("native") && !name.starts_with("json at"))
-                .is_some_and(|name| {
-                    super::script::values::rust::is_no_file(&name) || muted.contains(&name)
+            context.stack_trace().next().is_some_and(|frame| {
+                frame.script_or_module().is_none_or(|maker| {
+                    maker
+                        .path()
+                        .and_then(|path| path.to_str())
+                        .is_some_and(|path| muted.contains(path))
                 })
+            })
     }
+}
+
+/// The script or module that was running when the host was handed a callback ([`initiator`]), to be named while
+/// the host calls it ([`run_for`]). One that is kept on the collector's heap must be traced.
+#[derive(Clone, Default, Finalize, Trace)]
+pub struct Initiator(Option<ActiveRunnable>);
+
+/// The script or module that is running now: none if the host itself is.
+///
+/// Not a name of `mozjs`.
+pub fn initiator(cx: &mut JSContext) -> Initiator {
+    Initiator(cx.state().ctx.get_active_script_or_module())
+}
+
+/// Runs `run`, in which the host calls a callback that `initiator` handed to it. The callback may be `eval` or
+/// `Function` itself, with a text to compile: that code belongs to `initiator`. With no initiator
+/// (`Initiator::default`) it belongs to a muted script, if one was compiled on this thread, also inside an outer
+/// call of this function. The script named before is named again afterwards.
+///
+/// Not a name of `mozjs`.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn run_for<R>(
+    cx: &mut JSContext,
+    initiator: &Initiator,
+    run: impl FnOnce(&mut JSContext) -> R,
+) -> R {
+    let hooks = runtime_jobs(cx).hooks.clone();
+    let before = hooks.named.replace(initiator.0.clone());
+    hooks.set_fallback(&mut cx.state().ctx);
+    let result = run(cx);
+    hooks.named.replace(before);
+    hooks.set_fallback(&mut cx.state().ctx);
+    result
 }
 
 /// Starts keeping the promises that the rejection hook is told about, for [`take_tracked_promises`]
@@ -494,6 +607,8 @@ pub(crate) struct RuntimeJobs {
     refuse_modules: Cell<Option<fn(&mut JSContext)>>,
     /// What decides what `eval` and the function constructors compile ([`check_compiled_strings_with`]).
     string_checks: Cell<Option<StringChecks>>,
+    /// What runs before and after each promise job ([`surround_promise_jobs_with`]).
+    promise_scope: Cell<Option<PromiseJobScope>>,
 }
 
 impl RuntimeJobs {
@@ -510,11 +625,13 @@ impl RuntimeJobs {
             .module_loader(Rc::new(NoModules))
             .build()
             .expect("a context");
+        *hooks.first_realm.borrow_mut() = Some(context.realm().clone());
         context.insert_data(RuntimeJobs {
             jobs,
             hooks,
             refuse_modules: Cell::new(None),
             string_checks: Cell::new(None),
+            promise_scope: Cell::new(None),
         });
         context
     }

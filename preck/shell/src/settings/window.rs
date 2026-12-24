@@ -14,7 +14,7 @@
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
 //! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
-//! search engine, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
 //! shown: it opens the page that `--licences` opens, in the window (issue #179).
@@ -25,9 +25,11 @@ use std::path::{Path, PathBuf};
 use super::fixed::{self, Read};
 use super::keys::{CommandKeys, Keymap, SYSTEM_KEYS};
 use super::page::Facts;
-use super::profile::{Context, Profile};
+use super::profile::{Context, Engine, Profile};
 use super::store::Store;
 use super::tree::Build;
+use crate::address::parse_address;
+use crate::broken::memory::WindowKind;
 use crate::commands::Command;
 use crate::look::Scheme;
 use crate::strings::settings as words;
@@ -47,6 +49,7 @@ pub const SHOWN: &[&str] = &[
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
     // The system's location service is a choice only where this browser has one to ask (rules LS1
@@ -73,13 +76,17 @@ const FIXED_COMMANDS: [Command; 4] = [
     Command::Cancel,
 ];
 
-/// What this copy of the browser is (rule EE10). It has no list of search engines: which engine
-/// is the default is the owner's decision, and the setting waits for it.
+/// What this copy of the browser is (rule EE10). Qwant is the one search engine and the default
+/// (decision 2 of the UX direction): text in the address field that is not an address is searched
+/// for with it (`crate::address::search_address`).
 pub fn context() -> Context {
     Context {
         build: Build::only(SHOWN),
-        engines: Vec::new(),
-        default_engine: None,
+        engines: vec![Engine {
+            id: "qwant".to_owned(),
+            name: crate::address::ENGINE_NAME.to_owned(),
+        }],
+        default_engine: Some("qwant".to_owned()),
         // The two checks are off until a qualified lawyer has answered (own requests, #233).
         release_checks: (false, false),
     }
@@ -204,6 +211,49 @@ impl Loaded {
         }
     }
 
+    /// Keeps the tabs for the next start, because the window has to be started again (issue
+    /// #1032): whatever `startup.open` says, and only for that one start. Answers whether all of
+    /// them will come back, which is what the window may say. Nothing of a private window is
+    /// kept, and nothing where there is no profile or its settings could not be read.
+    pub fn keep_for_restart(&self, tabs: &SavedTabs, window: WindowKind) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.unreadable.is_some() {
+            return false;
+        }
+        let mut kept = tabs.clone();
+        kept.retain(|address| parse_address(address).is_ok());
+        let written = if window == WindowKind::Private || kept.is_empty() {
+            store.clear_tabs_after_restart().map(|()| false)
+        } else {
+            store.write_tabs_after_restart(&kept).map(|()| true)
+        };
+        match written {
+            Ok(written) => written && kept.tabs.len() == tabs.tabs.len(),
+            Err(error) => {
+                eprintln!("preck-shell: the tabs could not be kept for the next start: {error}");
+                false
+            },
+        }
+    }
+
+    /// Whether this start opens the tabs that [`Loaded::keep_for_restart`] kept.
+    pub fn restarts_with_tabs(&self) -> bool {
+        self.unreadable.is_none() &&
+            self.store
+                .as_ref()
+                .is_some_and(Store::has_tabs_after_restart)
+    }
+
+    /// The tabs that [`Loaded::keep_for_restart`] kept, once.
+    pub fn take_tabs_after_restart(&self) -> Option<SavedTabs> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        self.store.as_ref()?.take_tabs_after_restart()
+    }
+
     /// Takes the file of the tabs of last time away, if the profile has one.
     pub fn forget_tabs(&self) {
         if let Some(store) = &self.store &&
@@ -226,7 +276,7 @@ impl Loaded {
             notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
         }
         Facts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::version::version().to_owned(),
             folder: String::new(),
             default_browser: None,
             lists_date: None,
@@ -234,6 +284,7 @@ impl Loaded {
             file_lines: fixed::unread_lines(&self.fixed),
             notices,
             contrast_theme: false,
+            system_less_motion: false,
         }
     }
 }
@@ -268,6 +319,12 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
         .parse()
         .unwrap_or(100.0);
     (percent / 100.0).clamp(1.0, 2.0)
+}
+
+/// Whether web pages are told that the person wants less motion (the setting
+/// `accessibility.motion_pages`).
+pub fn asks_less_motion(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "accessibility.motion_pages") == "on"
 }
 
 /// The zoom of web pages: the setting `accessibility.zoom`, as a factor (rule EY4).
@@ -362,6 +419,76 @@ mod tests {
     use super::*;
     use crate::settings::tree::thing;
 
+    fn profile_in(folder: &std::path::Path) -> Loaded {
+        load(Some(folder), None, &Default::default())
+    }
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a folder")
+    }
+
+    #[test]
+    fn the_tabs_come_back_once_whatever_startup_open_says() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        assert!(!opens_last_tabs(&loaded.profile, &context()));
+        let tabs = SavedTabs::read("https://example.org/\nhttps://example.net/\n");
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        let next = profile_in(folder.path());
+        assert!(next.restarts_with_tabs());
+        assert_eq!(next.take_tabs_after_restart(), Some(tabs));
+        let after = profile_in(folder.path());
+        assert!(!after.restarts_with_tabs());
+        assert_eq!(after.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn nothing_of_a_private_window_is_kept() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        let tabs = SavedTabs::read("https://example.org/\n");
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Private));
+        assert!(!loaded.restarts_with_tabs());
+        assert_eq!(loaded.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn the_tabs_are_not_promised_where_they_do_not_all_come_back() {
+        let tabs = SavedTabs::read("https://example.org/\n");
+        // No profile folder.
+        assert!(
+            !load(None, None, &Default::default()).keep_for_restart(&tabs, WindowKind::Ordinary)
+        );
+        // Settings that cannot be read: nothing is written beside them.
+        let unreadable = folder();
+        std::fs::write(unreadable.path().join("settings.json"), "{").expect("a file");
+        let loaded = profile_in(unreadable.path());
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // The file cannot be written: something else stands in its place.
+        let blocked = folder();
+        std::fs::create_dir(blocked.path().join("tabs-after-restart.txt")).expect("a folder");
+        assert!(!profile_in(blocked.path()).keep_for_restart(&tabs, WindowKind::Ordinary));
+        // No tab with a page: what was kept a moment ago is taken away.
+        let emptied = folder();
+        let loaded = profile_in(emptied.path());
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.keep_for_restart(&SavedTabs::default(), WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // One of them has an address that a start would not open: the rest are kept, and the
+        // window does not say that the tabs come back.
+        let some = SavedTabs::read("https://example.org/\nftp://example.org/\n");
+        assert!(!loaded.keep_for_restart(&some, WindowKind::Ordinary));
+        assert_eq!(loaded.take_tabs_after_restart(), Some(tabs));
+    }
+
+    /// Issue #963: About says what `--version` says.
+    #[test]
+    fn about_is_given_the_version_of_this_build() {
+        let loaded = load(None, None, &BTreeSet::new());
+        assert_eq!(loaded.facts().version, crate::version::version());
+    }
+
     #[test]
     fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {
         use crate::settings::page::{OpenAt, Page, Stop};
@@ -385,6 +512,29 @@ mod tests {
         // The press is taken once; the profile is not touched by it.
         assert!(page.take_pressed().is_empty());
         assert_eq!(page.profile, Profile::new(&context));
+    }
+
+    #[test]
+    fn less_motion_is_shown_in_accessibility_and_pressing_it_turns_it_on() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::Accessibility);
+        let switch = Stop::Thing("accessibility.motion_pages");
+        assert!(
+            page.stops().contains(&switch),
+            "Accessibility does not show the switch"
+        );
+        assert!(!asks_less_motion(&page.profile, &context));
+        page.click(switch);
+        assert!(asks_less_motion(&page.profile, &context));
     }
 
     #[test]

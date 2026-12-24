@@ -121,6 +121,8 @@ pub struct Facts {
     pub notices: Vec<String>,
     /// The window is drawn in the colours of a contrast theme of the system.
     pub contrast_theme: bool,
+    /// The system asks for less motion.
+    pub system_less_motion: bool,
 }
 
 /// A question that holds the keyboard until it is answered (rule EO6).
@@ -233,6 +235,20 @@ impl Page {
     /// the page, so that the form under the row and its list of towns are in view.
     pub fn keyboard_is_on_place(&self) -> bool {
         self.focus == Stop::Thing(place::ID)
+    }
+
+    /// Everything that says where on the page the keyboard is: the stop, and what the arrow keys
+    /// move while the stop stays (the category, the value of a list or of the modes and whether
+    /// the list is open, the button of a list, the town). What is typed is not in it.
+    pub fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.cat,
+            self.on.clone(),
+            self.open,
+            self.inside,
+            self.placing.as_ref().and_then(|field| field.chosen),
+        )
     }
 
     /// Opens the page (rule EL3, EL7).
@@ -368,6 +384,12 @@ impl Page {
         }
         if self.is_greyed(thing.id) {
             lines.push(words::THEME_KAAMOS.to_owned());
+        }
+        if thing.id == "accessibility.motion_pages" &&
+            self.facts.system_less_motion &&
+            self.value(thing.id) == "off"
+        {
+            lines.push(words::MOTION_SYSTEM.to_owned());
         }
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&

@@ -86,6 +86,7 @@ sea-query = { workspace = true }
 sea-query-rusqlite = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
+simplecss = { workspace = true }
 smallvec = { workspace = true }
 tempfile = { workspace = true }
 time = { workspace = true }
@@ -102,9 +103,13 @@ walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 # Rule XP14 of docs/design/proxy.md: the roots that the system holds.
 [target.'cfg(windows)'.dependencies]
 schannel = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustls-native-certs = { workspace = true }
@@ -116,9 +121,16 @@ hyper-util = { workspace = true, features = ["server-graceful"] }
 # This must always be a path dependency, we don't want to add a dependency on a
 # crates.io version of ourselves - we want to enable a feature of ourselves.
 net = { package = "servo-net", path = ".", features = ["devtools", "test-util", "aws-lc-rs"] }
+# The tests of what a content process may write into a channel go through its rule (issue #835).
+preck-broker = { workspace = true }
+servo-constellation-traits = { workspace = true }
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 servo-default-resources = { workspace = true }
 fonts = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests of an unfinished message stop a thread in the middle of its send (issue #645).
+libc = { workspace = true }
 
 [lints]
 workspace = true
@@ -131,3 +143,14 @@ path = "tests/main.rs"
 [[test]]
 name = "proxy_preferences"
 path = "tests/proxy_preferences.rs"
+
+# Its own program for the same reason.
+[[test]]
+name = "proxy_change"
+path = "tests/proxy_change.rs"
+
+# Its own program: it asks for channels between processes, for the whole program, and a fault
+# that it looks for ends the router of the whole program.
+[[test]]
+name = "unreadable_messages"
+path = "tests/unreadable_messages.rs"

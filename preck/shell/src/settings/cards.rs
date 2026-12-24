@@ -45,6 +45,17 @@ pub fn opens(item: &Item) -> bool {
     item.kind == Kind::Button && item.depth == 1 && matches!(item.stop, Some(Stop::Thing(_)))
 }
 
+/// The item that a press anywhere on a row acts on, when nothing in the row took it: the
+/// chevron of a row that opens a page, the switch of a setting, or a mode. A row that holds a
+/// list or a field has none.
+pub fn taps(row: &[Item]) -> Option<&Item> {
+    if stacked(row) {
+        return None;
+    }
+    row.iter()
+        .find(|item| opens(item) || matches!(item.kind, Kind::Switch { .. } | Kind::Mode { .. }))
+}
+
 /// Whether a row begins with a line of text that names its setting. A line that is a stop of the
 /// keyboard (the version) is said by itself.
 pub fn named_by_text(row: &[Item]) -> bool {
@@ -58,6 +69,28 @@ pub fn name_and_rest(line: &str) -> (&str, Option<&str>) {
         Some((name, rest)) => (name, Some(rest)),
         None => (line, None),
     }
+}
+
+/// The places in a row of what stands on one line: the mark "Changed by you", with "Put back"
+/// right after it, and the setting's sentence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PutBackLine {
+    pub sentence: Option<usize>,
+    pub mark: usize,
+}
+
+/// Where the mark of a changed setting stands in its row, and the sentence that it stands
+/// beside: the last line of text under the name before the mark. A command of the keys has a
+/// mark too, but no button of this kind.
+pub fn put_back_line(row: &[Item]) -> Option<PutBackLine> {
+    let button = row
+        .iter()
+        .position(|item| matches!(item.stop, Some(Stop::PutBack(_))))?;
+    let mark = button.checked_sub(1)?;
+    let sentence = row[..mark]
+        .iter()
+        .rposition(|item| item.kind == Kind::Text && item.depth > 1);
+    Some(PutBackLine { sentence, mark })
 }
 
 /// Whether what a row holds stands under one another: a list and its entries, or a field.
@@ -351,6 +384,63 @@ mod tests {
             ("Your place", Some("No place chosen"))
         );
         assert_eq!(name_and_rest("Search engine"), ("Search engine", None));
+    }
+
+    #[test]
+    fn the_mark_stands_beside_the_last_sentence_under_the_name() {
+        let mut button = main(2, Kind::Button);
+        button.stop = Some(Stop::PutBack("x"));
+        let switch = main(1, Kind::Switch { on: true });
+        let text = main(2, Kind::Text);
+        let row = [
+            switch.clone(),
+            text.clone(),
+            main(2, Kind::Status),
+            text.clone(),
+            button.clone(),
+        ];
+        assert_eq!(
+            put_back_line(&row),
+            Some(PutBackLine {
+                sentence: Some(1),
+                mark: 3
+            })
+        );
+        // The name of a row that begins with a line of text is no sentence.
+        let named = [main(1, Kind::Text), text.clone(), button];
+        assert_eq!(
+            put_back_line(&named),
+            Some(PutBackLine {
+                sentence: None,
+                mark: 1
+            })
+        );
+        assert_eq!(put_back_line(&[switch, text]), None);
+    }
+
+    #[test]
+    fn a_press_on_a_row_is_for_its_switch_its_mode_or_its_chevron() {
+        let mode = Kind::Mode {
+            chosen: false,
+            moved: false,
+        };
+        let switch = Kind::Switch { on: true };
+        for row in [
+            vec![main(1, switch), main(2, Kind::Text)],
+            vec![main(1, Kind::Text), main(2, switch)],
+            vec![main(2, mode)],
+        ] {
+            let found = taps(&row).expect("an item");
+            assert!(matches!(
+                found.kind,
+                Kind::Switch { .. } | Kind::Mode { .. }
+            ));
+        }
+        let mut button = main(1, Kind::Button);
+        button.stop = Some(Stop::Thing("clear data"));
+        assert!(taps(std::slice::from_ref(&button)).is_some());
+        assert!(taps(&[main(1, Kind::Choice { open: false })]).is_none());
+        assert!(taps(&[main(1, switch), main(2, Kind::List)]).is_none());
     }
 
     #[test]

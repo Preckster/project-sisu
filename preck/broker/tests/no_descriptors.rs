@@ -16,12 +16,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use embedder_traits::{EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource};
+use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::CoreResourceMsg;
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
 use paint_api::PaintMessage;
-use preck_broker::{ProcessRecord, embedder, gate, paint, resource, storage};
+use preck_broker::{
+    ProcessRecord, admit_font_service, embedder, gate, paint, resource, storage,
+};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
-use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId};
+use servo_base::id::{
+    Index, PainterId, PipelineId, PipelineNamespaceId, TEST_WEBVIEW_ID, WebViewId,
+};
 use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -29,7 +34,7 @@ use storage_traits::client_storage::{
     ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
 use uuid::Uuid;
-use webrender_api::ImageKey;
+use webrender_api::{FontKey, ImageKey};
 
 fn limit() -> libc::rlimit {
     let mut limit = libc::rlimit {
@@ -154,6 +159,7 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
 
     answers_that_need_a_channel_are_refused_and_not_a_panic();
     file_token_gates_that_cannot_be_made_are_refused();
+    a_font_key_without_a_channel_is_refused_and_the_gate_goes_on();
 }
 
 /// A record of a process that holds one page of the site `www.own.example`.
@@ -292,4 +298,46 @@ fn file_token_gates_that_cannot_be_made_are_refused() {
     answer
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("the process is answered"));
+}
+
+/// The font gate asks the service for a key itself, with a channel that it makes for each request
+/// (#1028). Room for the reply of the request and not for that channel: the request is answered
+/// with a key that is no one's, the service hears nothing, and the gate reads on.
+fn a_font_key_without_a_channel_is_refused_and_the_gate_goes_on() {
+    let (record, ..) = page();
+    let painter = PainterId::from(TEST_WEBVIEW_ID);
+    let (service, port) = channel::<SystemFontServiceMessage>().expect("a channel");
+    thread::spawn(move || {
+        while let Ok(message) = port.recv() {
+            if let SystemFontServiceMessage::GetFontKey(painter, reply) = message {
+                let _ = reply.send(FontKey::new(painter.into(), 7));
+            }
+        }
+    });
+    let gated = admit_font_service(&record, &SystemFontServiceProxySender(service)).0;
+    let ask = |reply| {
+        gated
+            .send(SystemFontServiceMessage::GetFontKey(painter, reply))
+            .expect("the gate takes it");
+    };
+    let answered = |answers: &servo_base::generic_channel::GenericReceiver<FontKey>| {
+        answers
+            .try_recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the process is answered"))
+    };
+
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    let before = limit().rlim_cur;
+    // The reply is one descriptor; a channel needs two.
+    let held = leave_room_for(2);
+    ask(reply);
+    wait_until("the key to be refused", || record.refused() == 1);
+    set_soft_limit(before);
+    drop(held);
+    assert_ne!(answered(&answers), FontKey::new(painter.into(), 7));
+
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    ask(reply);
+    assert_eq!(answered(&answers), FontKey::new(painter.into(), 7));
+    assert_eq!(record.refused(), 1);
 }

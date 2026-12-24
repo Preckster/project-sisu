@@ -14,6 +14,7 @@
 - **Changed:** 17 December 2026, [#406](https://github.com/Preckster/project-sisu/issues/406), decided by the orchestrator (the owner can reverse it). The merge is no longer tied to Servo's monthly version bump: see [How often](#how-often). The sections that describe the monthly rhythm as it was written are as they were.
 - **Corrected:** 22 December 2026, [#559](https://github.com/Preckster/project-sisu/issues/559). Steps 1 and 6 of [A later upstream merge](#a-later-upstream-merge): step 1 still chose the version bump, where "How often" had said since #406 that the target is the newest commit that is a day old and whose checks passed; step 6 removes Servo's files from the paths that are ours by name.
 - **Added:** 23 December 2026, [#678](https://github.com/preck-dev/project-sisu/issues/678). [What the merge of 21 December 2026 taught](#what-the-merge-of-21-december-2026-taught). The repository has been at `preck-dev/project-sisu` since 22 December, so the commands to be run and the rule of section 7 name that address. The old one, `Preckster/project-sisu`, forwards; it stays where this record tells what was done or measured.
+- **Added:** 24 December 2026, [#937](https://github.com/preck-dev/project-sisu/issues/937). Step 7 of [A later upstream merge](#a-later-upstream-merge): the calls of content processes are logged before and after each merge of Servo.
 - **Corrected:** 9 December 2026, [#19](https://github.com/Preckster/project-sisu/issues/19). The record had said that workflows cannot run on this fork until the owner enables them. They ran. Cost 5 of section 0, section 6 and the places that depended on them are corrected; the rest is unchanged.
 
 This record describes how Servo's source sits in this repository and how changes from Servo keep arriving. The fork changes Servo's own files from the first day, so the layout is hard to change later.
@@ -204,7 +205,7 @@ Once a month. Servo releases every month: at the end of the month a commit title
 - **One release per merge, in order.** If we fall behind, the releases are merged one after another, never two in one merge. Each merge then matches one set of Servo's release notes and stays small enough to bisect.
 - **Not the release tag.** Tags sit on release branches, which carry backports that are not on `main` (2 commits for `v0.8.0`, 21 for `v0.6.0`).
 - **The first regular merge** is the bump to 0.10.0, expected around 1 January 2027.
-- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request.
+- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request. How we notice a security release of the code that we pin, also one that Servo has not taken, and how fast we mean to release it, is in [security-releases.md](../security-releases.md).
 
 ### How a merge lands
 
@@ -545,7 +546,17 @@ git diff --stat HEAD -- $OURS                # must print nothing
 #    The page census (docs/checks.md, "The page census") fails if Servo's tree of a page has
 #    changed: read each changed line of docs/design/accessibility-page-content/census/expected-tree.txt, then
 #    update the file with CENSUS_UPDATE=1; do not regenerate it unread.
+#    Calls of content processes (issue #937; docs/design/process-lockdown-linux.md, section 2.8):
+#    run the logging mode before and after the merge. etc/ci/lockdown_calls.sh is run as a job by
+#    hand with two parts (docs/checks.md, "Jobs by hand"), once on dev before the merge and once on
+#    the merged branch. Compare the tables, and explain in the pull request each call that is new
+#    after the merge.
 #    uv.lock stays ours, conflict or not: see "Python packages with known faults" below.
+#    Run the test files that Servo adds once (issue #748), those in directories that
+#    tests/wpt/include.ini skips too: a path named on the command line is run all the same, and
+#    Servo has no expectation file for it. Look at each TIMEOUT and CRASH first; what Servo has
+#    not built gets an expectation file with the reason. This lists the files that git added:
+git diff --name-only --diff-filter=A HEAD -- tests/wpt/tests
 git status
 git diff --name-only --diff-filter=U    # must print nothing before the commit
 #    The template of the licence page, etc/about.hbs, is Servo's file with one paragraph of ours:
@@ -634,8 +645,9 @@ cargo metadata --locked --format-version 1 > /dev/null  # the lock file still fi
 | Fork, and what `dev` pins | When a merge of Servo has to move it | How |
 | --- | --- | --- |
 | `Preckster/stylo`, branch `preck-main` (for [#664](https://github.com/preck-dev/project-sisu/issues/664): `-webkit-line-clamp`, which Stylo has for Gecko only) | **Each time that Servo changes the `rev` of Stylo**, which it did seven times between 9 and 18 December | See below |
-| `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again |
+| `Preckster/webrender`, branch `preck-0.70` ([`fonts-skrifa.md`](../design/fonts-skrifa.md)) | When Servo asks for another version of WebRender. A `[patch]` for a version that nobody asks for is ignored with only a warning, and FreeType would be back | A new branch from that release, each topic that is still needed applied again. A security fix of Mozilla's that no release has yet is a topic too: `git cherry-pick -x -s` from the branch `upstream` of `servo/webrender`, which follows Mozilla's source ([#923](https://github.com/preck-dev/project-sisu/issues/923)). Where that version stands on later work and conflicts, take the one of Mozilla's ESR branch (`gfx/wr` in `mozilla-firefox/firefox`), with its author, date and message, and name the commit ([#947](https://github.com/preck-dev/project-sisu/issues/947)) |
 | `Preckster/ipc-channel`, branch `preck-0.23.1` ([0004](0004-windows-transport.md)) | When Servo asks for another version of `ipc-channel` | The same |
+| `Preckster/rust-cssparser`, branch `preck-0.38` (for [#948](https://github.com/preck-dev/project-sisu/issues/948): cssparser 0.38.0 with one correction that no release has yet) | When Servo or Stylo asks for another version of `cssparser`. As with WebRender, the `[patch]` is then ignored with only a warning | **Look first whether the release has Servo's commit `2436e4330d8f`** (the test `bad_url_escape_after_whitespace` in its `src/tests.rs`). If it has, the fork goes: take out the line in `Cargo.toml` and the one in `deny.toml`, and write the licence pages again. If not, a new branch from that release with the topic applied again. The tests in `tests/unit/style/bad_url.rs` stay in both cases and fail when the correction is lost |
 | `Preckster/boa`, branch `preck-0.22` ([0003](0003-boa-and-wasmtime.md)) | Not by Servo's version of anything, but its ICU4X range has to hold what SpiderMonkey asks for (0003, section 1) | A topic in the fork, then the pin |
 
 **Stylo is the one that cannot simply be merged.** Servo puts its changes on top of Mozilla's Stylo again about once a month, by a rebase, so the new `main` does not contain the old one. The revisions that Servo pinned on 9 and on 16 December show it: they part at a commit of 1 November, with 28 commits on one side and 122 on the other. So, before the merge, in the fork:

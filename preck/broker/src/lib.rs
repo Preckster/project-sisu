@@ -30,6 +30,8 @@ mod budget;
 mod gate;
 mod gpu;
 mod ids;
+mod images;
+mod lifeline;
 mod record;
 
 pub mod answers;
@@ -38,11 +40,13 @@ pub mod constellation;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
+pub mod media;
 pub mod orb;
 pub mod paint;
 pub mod profilers;
 pub mod resource;
 pub mod storage;
+pub mod trail;
 pub mod webgl;
 pub mod webxr;
 
@@ -67,15 +71,19 @@ pub use crate::gate::{
 };
 pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
-    MOST_LAYER_MANAGERS, MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS,
-    MOST_WEBGL_PIXELS,
+    MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
 };
+pub use crate::lifeline::{
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
+    watch_reading as watch_lifeline_reading, what_was_read,
+};
+pub use crate::media::admit as admit_media_process;
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, KEEPALIVE_AFTER_CLOSE, MOST_BOTTLES,
     MOST_FILE_TOKENS, MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
     MOST_KEPT_ANSWERS, MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED,
     MOST_REPORTERS, MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord,
-    READ_WINDOW, RELEASED_GRACE, Refusal, UserInput, WRITE_WINDOW,
+    READ_WINDOW, RELEASED_GRACE, Refusal, Shown, UserInput, WRITE_WINDOW,
 };
 pub use crate::webgl::admit as admit_webgl;
 pub use crate::webxr::{

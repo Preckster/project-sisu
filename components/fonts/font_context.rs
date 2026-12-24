@@ -33,7 +33,7 @@ use paint_api::CrossProcessPaintApi;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_arc::Arc as ServoArc;
-use servo_base::id::{PainterId, WebViewId};
+use servo_base::id::{PainterId, PipelineId, WebViewId};
 use servo_config::pref;
 use servo_url::ServoUrl;
 use skrifa::font::Blob;
@@ -208,6 +208,9 @@ pub struct WebFontDocumentContext {
     pub document_url: ServoUrl,
     pub csp_handler: Box<dyn CspViolationHandler>,
     pub network_timing_handler: Box<dyn NetworkTimingHandler>,
+    /// The page that the fonts are for, which ends their loads when it goes. `None` for a
+    /// worker that several pages can share.
+    pub pipeline_id: Option<PipelineId>,
 }
 
 impl Clone for WebFontDocumentContext {
@@ -218,6 +221,7 @@ impl Clone for WebFontDocumentContext {
             document_url: self.document_url.clone(),
             csp_handler: self.csp_handler.clone(),
             network_timing_handler: self.network_timing_handler.clone(),
+            pipeline_id: self.pipeline_id,
         }
     }
 }
@@ -1442,7 +1446,8 @@ impl RemoteWebFontDownloader {
         .credentials_mode(CredentialsMode::CredentialsSameOrigin)
         .service_workers_mode(ServiceWorkersMode::All)
         .policy_container(document_context.policy_container.clone())
-        .client(document_context.request_client.clone());
+        .client(document_context.request_client.clone())
+        .pipeline_id(document_context.pipeline_id);
 
         let core_resource_thread_clone = font_context.resource_threads.lock().clone();
 

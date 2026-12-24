@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::history::clear::{Data, Request};
+use crate::history::model::Deleted;
 use crate::sidebar::Stands;
 use crate::tab::Visited;
 
@@ -25,7 +26,7 @@ impl App {
             place != self.tabs.active_index()
         {
             self.history.open_clearing();
-            self.suggestions = None;
+            self.close_panel_of_field();
             let shown = self.show_tab(place);
             self.refresh_history();
             return Task::batch([shown, self.set_focus(Focus::Page)]);
@@ -37,10 +38,18 @@ impl App {
     }
 
     /// Does what the form asked for besides the history, which the page cleared itself (rule
-    /// CL2): the cookies and site data and the cache through the engine, the list of downloads,
-    /// and the answers given to sites. Nothing is sent (rule CL5).
+    /// CL2): the closed tabs, those that can be opened again and those that the engine keeps,
+    /// the cookies and site data and the cache through the engine, the list of downloads, and the
+    /// answers given to sites. Nothing is sent (rule CL5).
     fn carry_out_clearing(&mut self, request: Request) {
+        // Whatever the range: neither list of closed tabs keeps the time of a visit.
+        if request.has(Data::History) {
+            self.tabs.forget_closed(|_| true);
+        }
         if let Some(engine) = &self.engine {
+            if request.has(Data::History) {
+                engine.forget_closed_tabs();
+            }
             if request.has(Data::Cookies) {
                 engine.clear_cookies_and_site_data();
             }
@@ -53,6 +62,15 @@ impl App {
         }
         if request.has(Data::Answers) {
             self.forget_the_answers();
+        }
+    }
+
+    /// A page or a site was deleted from the history: its closed tabs go, those that can be
+    /// opened again and those that the engine keeps (rule CL2). Open tabs stay.
+    fn forget_closed_tabs_of(&mut self, deleted: &Deleted) {
+        self.tabs.forget_closed(|address| deleted.covers(address));
+        if let Some(engine) = &self.engine {
+            engine.forget_closed_tabs_at(|address| deleted.covers(address));
         }
     }
 
@@ -90,7 +108,7 @@ impl App {
         tab.address = strings::history::ADDRESS.to_string();
         tab.address_edited = false;
         tab.notice = None;
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.refresh_history();
     }
 
@@ -103,7 +121,7 @@ impl App {
             place != self.tabs.active_index()
         {
             self.history.open();
-            self.suggestions = None;
+            self.close_panel_of_field();
             return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
         }
         self.show_history();
@@ -120,6 +138,7 @@ impl App {
     /// Makes the list of what the page shows again, or lets go of it when no tab shows the page.
     pub(super) fn refresh_history(&mut self) {
         self.history.now = history::now();
+        self.history.zone = jiff::tz::TimeZone::system();
         self.history_items = if self.tabs.active().content == Content::History {
             history_describe::describe(&self.history)
         } else {
@@ -171,22 +190,20 @@ impl App {
     /// Shift+Delete on a highlighted row of the address field's suggestions that is a page of the
     /// history takes it out of the list, and the row goes (rule HI7). Answers whether it did.
     pub(super) fn forget_highlighted_suggestion(&mut self) -> bool {
-        let Some((rows, highlighted)) = self.suggestions.as_mut() else {
+        let Some(panel) = self.suggestions.as_mut() else {
             return false;
         };
-        let Some(index) = *highlighted else {
+        let Some(index) = panel.highlighted else {
             return false;
         };
-        let Some(row) = rows.get(index).filter(|row| row.can_forget()) else {
+        let Some(row) = panel.rows.get(index).filter(|row| row.can_forget()) else {
             return false;
         };
         let url = row.url.clone();
-        rows.remove(index);
-        *highlighted = (!rows.is_empty()).then(|| index.min(rows.len() - 1));
-        if rows.is_empty() {
-            self.suggestions = None;
-        }
+        panel.rows.remove(index);
+        panel.highlighted = (!panel.rows.is_empty()).then(|| index.min(panel.rows.len() - 1));
         self.history.forget(&url);
+        self.forget_closed_tabs_of(&Deleted::Page(url));
         self.save_history();
         true
     }
@@ -224,6 +241,26 @@ impl App {
         Task::batch([moved, self.history_changed()])
     }
 
+    /// A press outside the menu of a row closes it.
+    pub(super) fn close_history_menu(&mut self) -> Task<Message> {
+        self.history.close_menu();
+        self.refresh_history();
+        Task::none()
+    }
+
+    /// The menu of a row closes when the keyboard leaves the page another way than by the
+    /// page's own keys and presses: to the address field, or to another tab.
+    pub(super) fn leave_row_menus(&mut self) {
+        if self.bookmarks.menu.is_some() {
+            self.bookmarks.close_menu();
+            self.refresh_bookmarks();
+        }
+        if self.history.menu.is_some() {
+            self.history.close_menu();
+            self.refresh_history();
+        }
+    }
+
     /// What the page changed: the history is written when it changed, a page that was pressed is
     /// opened, and the list shows the stop that has the keyboard.
     fn history_changed(&mut self) -> Task<Message> {
@@ -231,41 +268,32 @@ impl App {
         if let Some(request) = self.history.take_clear() {
             self.carry_out_clearing(request);
         }
+        if let Some(deleted) = self.history.take_deleted() {
+            self.forget_closed_tabs_of(&deleted);
+        }
         if let Some(address) = self.history.take_open() {
             self.tabs.active_mut().address = address;
             let opened = self.submit_address();
             return Task::batch([opened, self.set_focus(Focus::Page)]);
         }
+        if let Some(address) = self.history.take_new_tab() {
+            let opened = match url::Url::parse(&address) {
+                Ok(url) => self.open_tab(Some(url), true),
+                Err(_) => Task::none(),
+            };
+            self.refresh_history();
+            return opened;
+        }
         self.refresh_history();
-        if self.is_narrow() {
-            return self.reveal_history_keyboard();
-        }
-        let items = &self.history_items;
-        let start = items
-            .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List)
-            .unwrap_or(0);
-        let stops: Vec<&HistoryItem> = items[start..]
-            .iter()
-            .filter(|item| item.stop.is_some())
-            .collect();
-        let at = stops
-            .iter()
-            .position(|item| history_describe::has_keyboard(&self.history, item));
-        match at {
-            Some(at) if stops.len() > 1 => operation::snap_to(
-                history_view::MAIN_ID,
-                iced::widget::scrollable::RelativeOffset {
-                    x: 0.0,
-                    y: at as f32 / (stops.len() - 1) as f32,
-                },
-            ),
-            _ => Task::none(),
-        }
+        self.reveal_history_keyboard()
     }
 
     /// The stop of the history page that has the keyboard is brought into view.
     pub(super) fn reveal_history_keyboard(&self) -> Task<Message> {
+        // The bar with "Undo" stands still under the page, so there is nothing to scroll to.
+        if self.history.focus == HistoryStop::Undo {
+            return Task::none();
+        }
         match self
             .history_items
             .iter()
@@ -297,10 +325,120 @@ impl App {
             _ => {
                 if self.history.stops().contains(&stop) {
                     self.history.focus = stop;
+                    self.history.close_menu_if_left();
                 }
                 let moved = self.set_focus(Focus::Page);
                 Task::batch([moved, self.history_changed()])
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli;
+
+    /// The window with its engine, as `preck-shell` with no arguments starts it.
+    fn window() -> App {
+        let Ok(cli::Command::Run(options)) = cli::parse(Vec::<String>::new()) else {
+            panic!("the command line of a window");
+        };
+        let (app, _) = App::boot(options);
+        assert!(app.engine.is_some(), "{:?}", app.problem);
+        app
+    }
+
+    /// Opens a tab on each address, waits until the engine has each page, and closes them, all
+    /// with the window's own calls.
+    fn open_and_close(app: &mut App, addresses: &[&String]) {
+        for address in addresses {
+            let url = Url::parse(address).expect("an address");
+            let _ = app.open_tab(Some(url.clone()), true);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let page = app.engine.as_ref().expect("an engine").page();
+                if page.loaded && page.url.as_deref() == Some(url.as_str()) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{address} was not loaded");
+                let _ = app.update(Message::Wake);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = app.close_tab(app.tabs.active_index());
+        }
+    }
+
+    /// Both lists of closed tabs hold these pages, in the order of closing, and no others.
+    fn assert_closed(app: &App, pages: &[&String]) {
+        let pages: Vec<String> = pages.iter().map(|page| page.to_string()).collect();
+        let engine = app.engine.as_ref().expect("an engine");
+        assert_eq!(
+            engine.closed_tab_pages(),
+            pages,
+            "what the engine remembers"
+        );
+        let mut tabs = app.tabs.clone();
+        let mut again: Vec<String> = std::iter::from_fn(|| tabs.take_closed())
+            .map(|closed| closed.address)
+            .collect();
+        again.reverse();
+        assert_eq!(again, pages, "what can be opened again");
+    }
+
+    // One test, because the engine starts once in a process.
+    #[test]
+    fn what_leaves_the_history_leaves_the_closed_tabs() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = |name: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, name).expect("a page");
+            Url::from_file_path(path).expect("an address").to_string()
+        };
+        let [one, two, kept] = [file("one"), file("two"), file("kept")];
+        // A file has no site. Nothing answers on this port, so the tab shows the engine's page
+        // for the failure, at this address.
+        let site = "http://127.0.0.1:1/".to_owned();
+        let mut app = window();
+        for page in [&one, &two, &kept, &site] {
+            app.history.visit(page, None, history::now());
+        }
+        let open_tabs = app.tabs.len();
+        app.show_history();
+
+        // "Delete" on a row, and Undo, which brings back the history only.
+        open_and_close(&mut app, &[&one, &two, &site]);
+        assert_closed(&app, &[&one, &two, &site]);
+        let _ = app.history_act(HistoryStop::Delete(one.clone()));
+        assert_closed(&app, &[&two, &site]);
+        let _ = app.history_act(HistoryStop::Undo);
+        assert!(app.history.history.get(&one).is_some());
+        assert_closed(&app, &[&two, &site]);
+
+        // Shift+Delete on a row of the address field's suggestions.
+        app.open_panel("two");
+        let panel = app.suggestions.as_mut().expect("the panel");
+        assert_eq!(panel.rows[0].url, two);
+        panel.highlighted = Some(0);
+        assert!(app.forget_highlighted_suggestion());
+        assert_closed(&app, &[&site]);
+
+        // "Delete all from this site".
+        open_and_close(&mut app, &[&kept]);
+        let _ = app.history_act(HistoryStop::More(site.clone()));
+        let _ = app.history_act(HistoryStop::DeleteSite(site.clone()));
+        assert_closed(&app, &[&kept]);
+
+        // Clearing something else leaves them; clearing "History" for the last hour takes all.
+        let clear = |app: &mut App, data| {
+            let _ = app.history_act(HistoryStop::ClearOpen);
+            let _ = app.history_act(HistoryStop::Box(data));
+            let _ = app.history_act(HistoryStop::ClearYes);
+        };
+        clear(&mut app, Data::Downloads);
+        assert_closed(&app, &[&kept]);
+        clear(&mut app, Data::History);
+        assert_closed(&app, &[]);
+        assert_eq!(app.tabs.len(), open_tabs, "open tabs stay open");
     }
 }

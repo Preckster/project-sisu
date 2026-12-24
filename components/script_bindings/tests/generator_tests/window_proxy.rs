@@ -4,36 +4,44 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `WindowProxy` of a window (issue 6 of `docs/design/boa-swap/milestone-4.md`).
+//! The `WindowProxy` of a window (issue 6 of `docs/design/boa-swap/milestone-4.md`, and decision D3 of
+//! `milestone-5.md`).
 //!
-//! On Boa the `WindowProxy` is, for now, a plain object that the window's realm was made with as its `this` (`Window`'s
-//! global is made with `create_global_object`, which asks for it when the global is a window's), pointed at the
-//! window's global object, and made the page world's wrapper of the `WindowProxy` DOM object by `script`'s
-//! `WindowProxy::new`. What `WindowProxy::new` does with the stand-in, in the order that it does it, is
-//! [`make_window_proxy`]; `script` itself does not build as a whole on Boa before issue 14 of the milestone, so the
-//! test set's `WindowProxy` (a `#[dom_struct]` with the traits that `DomTypes` asks of it, written by the generator
-//! here and by hand in `windowproxy.rs`) takes the real one's place.
+//! On Boa it is a `Proxy` that the window's realm was made with as its `this` (`Window`'s global is made with
+//! `create_global_object`, which asks for it when the global is a window's), forwarding to the window's global
+//! object, and made the page world's wrapper of the `WindowProxy` DOM object by `script`'s `WindowProxy::new`.
+//! What `WindowProxy::new` does with the stand-in is [`make_window_proxy`]; `script` itself is not in this test
+//! build, so the test set's `WindowProxy` takes the real one's place.
 //!
-//! - **A window has its own.** The proxy is the `this` of the window's realm, points at the window's global object,
-//!   and a second window has another, which points at the second window.
+//! - **`this`, `globalThis` and every value that would be the global object are the proxy.**
+//! - **A window of another origin is refused every operation** with a `SecurityError` (in this build a string).
 //! - **Navigation replaces the `Window`**, and the proxy keeps its identity.
 //! - **A realm that is not a window's has none**: the global of a worker is its own `this`, as Boa has it.
-//!
-//! Nothing here is a trap: the object has none, and no script runs before milestone 5.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
 use js::context::JSContext;
+use js::conversions::{ConversionResult, FromJSValConvertible};
 use js::dom::{
     DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper, new_window_proxy_object,
-    set_window_proxy_target, window_proxy_object, window_proxy_target,
+    reuse_window_proxy, set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
 use js::jsapi::JSObject;
+use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
+use script_bindings::callback::{ExceptionHandling, get_callable_property_of, in_callback_realm};
+use script_bindings::conversions::{
+    native_from_object, native_from_object_static, root_from_handlevalue, root_from_object,
+};
+use script_bindings::js::{JS_ClearPendingException, JS_GetPendingException};
+use script_bindings::principals::{ServoJSPrincipals, set_realm_principals};
+use script_bindings::reflector::reflect_dom_object;
+use servo_url::{ImmutableOrigin, MutableOrigin};
 
-use crate::dom::types::{TestWorkerGlobalScope, Window, WindowProxy};
+use crate::DomTypeHolder;
+use crate::dom::types::{Location, TestWorkerGlobalScope, Window, WindowProxy};
 use crate::globals::worker;
 use crate::harness::{Page, new_window_in, with_page, with_window_page_in};
 
@@ -84,29 +92,27 @@ fn panic_message(f: impl FnOnce()) -> String {
 fn a_windows_proxy_is_the_this_of_its_realm_and_points_at_the_window() {
     with_window_page_in(|page, window, _| {
         let global = global_of(window);
-        // Before a `WindowProxy` is made, the realm's `this` is an object of its own that already points at the
-        // window; it is not the global object, which is what Boa gives a realm that the host asks nothing of.
         let this = page.eval_object("this");
-        assert_ne!(this, global.as_ptr(), "the realm's this is not its global");
-        page.check("return this !== globalThis && typeof this === 'object';");
-        // `globalThis` is still the window's global object, with its prototype and its own `globalThis`: Boa
-        // defines it from `this`, and the realm defines it again.
-        page.check(
-            "return Object.getPrototypeOf(globalThis) === Window.prototype
-                 && Object.getOwnPropertyDescriptor(globalThis, 'globalThis').value === globalThis;",
-        );
-        assert_eq!(
-            page.eval_object("globalThis"),
+        assert_ne!(
+            this,
             global.as_ptr(),
-            "globalThis is the window's global object"
+            "script does not hold the global object"
         );
+        assert_eq!(page.eval_object("globalThis"), this);
+        assert_eq!(
+            page.eval_object("window"),
+            this,
+            "a `Window` that glue returns is the proxy"
+        );
+        assert_eq!(page.eval_object("(function () { return this; })()"), this);
+        assert_eq!(page.eval_object("Function('return this')()"), this);
+        page.check("return window === globalThis && this !== undefined;");
 
         let proxy = make_window_proxy(page.cx(), window);
         let js_proxy = proxy.reflector().get_jsobject();
 
         // The proxy is that object, and it is the page world's wrapper of the browsing context.
         assert_eq!(js_proxy.get(), this);
-        assert_ne!(js_proxy.get(), global.as_ptr());
         assert_eq!(
             existing_wrapper(&*proxy, PAGE_WORLD).map(NonNull::as_ptr),
             Some(this)
@@ -115,6 +121,372 @@ fn a_windows_proxy_is_the_this_of_its_realm_and_points_at_the_window() {
         assert_eq!(target_of(&proxy), global.as_ptr());
         // And nothing else that the window made is the proxy: the window's own wrapper is its global object.
         assert_eq!(window.reflector().get_jsobject().get(), global.as_ptr());
+    });
+}
+
+#[test]
+fn what_script_does_to_the_proxy_is_done_to_the_global_object() {
+    with_window_page_in(|page, _, _| {
+        page.check(
+            "window.x = 1; if (x !== 1 || globalThis.x !== 1) return false;
+             globalThis.y = 2; if (y !== 2 || !('y' in window)) return false;
+             return Object.keys(window).includes('x') && delete window.x && typeof x === 'undefined';",
+        );
+        page.check(
+            "if (Object.getPrototypeOf(window) !== Window.prototype || !(window instanceof Window)) return false;
+             Object.setPrototypeOf(window, Window.prototype);
+             if (Reflect.setPrototypeOf(window, {})) return false;
+             if (Reflect.preventExtensions(window) || !Object.isExtensible(window)) return false;
+             return window.window === window;",
+        );
+        // Every property is reported as configurable (a known difference), and one cannot be made otherwise.
+        page.check(
+            "const found = Object.getOwnPropertyDescriptor(window, 'window');
+             if (found.configurable !== true || found.get === undefined) return false;
+             if (Reflect.defineProperty(window, 'z', { value: 1, configurable: false })) return false;
+             if (!Reflect.defineProperty(window, 'z', { value: 3 }) || window.z !== 3) return false;
+             return Object.getOwnPropertyDescriptor(window, 'nothing') === undefined;",
+        );
+        // What script puts on `Object.prototype` is not read as a part of a descriptor by the traps.
+        // (`defineProperty` itself reads inherited fields of what it is given, so that one has no prototype.)
+        page.check(
+            "Object.prototype.get = () => 0; Object.prototype.configurable = false;
+             try {
+                 window.q = 4;
+                 Object.defineProperty(window, 'r', { __proto__: null, value: 5 });
+                 return window.q === 4 && window.r === 5 &&
+                     Object.getOwnPropertyDescriptor(window, 'q').value === 4;
+             } finally { delete Object.prototype.get; delete Object.prototype.configurable; }",
+        );
+        // Accessors are called with the proxy, and the glue finds the `Window` in it.
+        page.check(
+            "Object.defineProperty(window, 'me', { get() { return this; }, configurable: true });
+             if (window.me !== window) return false;
+             window.name = 'n'; return window.name === 'n' && name === 'n';",
+        );
+    });
+}
+
+/// Gives the realm of `window` the principals of `origin`, as `Window::new` of `script` does.
+fn set_origin(page: &mut Page, window: &Window, origin: &MutableOrigin) {
+    let principals = ServoJSPrincipals::new::<DomTypeHolder>(origin);
+    let mut realm = AutoRealm::new(page.cx(), global_of(window));
+    set_realm_principals(&mut realm, &principals);
+}
+
+/// Every operation on `other`, the window proxy of another window, and what gives it.
+const OPERATIONS: &[&str] = &[
+    "other.variable",
+    "other.variable = 2",
+    "other.document",
+    "other.answer()",
+    "other.window",
+    "other.name",
+    "other.ANSWER",
+    "other[0]",
+    "other[Symbol.toStringTag]",
+    "'variable' in other",
+    "delete other.variable",
+    "Object.getOwnPropertyDescriptor(other, 'variable')",
+    "Object.defineProperty(other, 'planted', { value: 1 })",
+    "Object.keys(other)",
+    "Object.getOwnPropertyNames(other)",
+    "for (const key in other) {}",
+    "Object.getPrototypeOf(other)",
+    "Object.setPrototypeOf(other, null)",
+    "other instanceof Window",
+    "Object.isExtensible(other)",
+    "Object.preventExtensions(other)",
+    "Reflect.get(other, 'variable')",
+    "Object.assign({}, other)",
+    "Object.create(other).variable",
+    // The members of this realm, called on the other window.
+    "Object.getOwnPropertyDescriptor(window, 'window').get.call(other)",
+    "Object.getOwnPropertyDescriptor(window, 'document').get.call(other)",
+    // A member that `Window` inherits.
+    "window.dispatch.call(other, 'planted')",
+    // A `[LegacyLenientThis]` member ignores a wrong `this`, but not a window that may not be reached.
+    "Object.getOwnPropertyDescriptor(TestAttributeExtras.prototype, 'lax').get.call(other)",
+    "Object.getOwnPropertyDescriptor(TestAttributeExtras.prototype, 'lax').set.call(other, 'planted')",
+];
+
+/// Makes a second window of `origin`, with a variable and a function, and makes its proxy the variable `other` of
+/// the page.
+fn other_window(page: &mut Page, origin: &MutableOrigin) -> DomRoot<Window> {
+    let other = new_window_in(page.cx(), origin);
+    set_origin(page, &other, origin);
+    let global = global_of(&other);
+    rooted!(&in(page.cx()) let rooted_global = global.as_ptr());
+    let proxy = {
+        let mut theirs = Page::in_global(page.cx(), rooted_global.handle());
+        theirs.check("globalThis.variable = 1; globalThis.answer = () => 42; window.name = 'theirs'; return true;");
+        theirs.eval_object("this")
+    };
+    page.define_object("other", proxy);
+    other
+}
+
+#[test]
+fn a_window_of_another_origin_is_refused_every_operation() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let _other = other_window(page, &stranger);
+        for operation in OPERATIONS {
+            page.check(&format!(
+                "try {{ {operation}; }} catch (error) {{ return error === 'SecurityError'; }} return false;"
+            ));
+        }
+        // Nor on the empty `WindowProxy` of a frame of another script thread that points at it.
+        rooted!(&in(page.cx()) let target = global_of(&_other).as_ptr());
+        rooted!(&in(page.cx()) let remote = new_window_proxy_object(target.handle()));
+        page.define_object("remote", remote.get());
+        page.check(
+            "try { Object.getOwnPropertyDescriptor(window, 'document').get.call(remote); }
+             catch (error) { return error === 'SecurityError'; } return false;",
+        );
+        // The proxy itself can be held and compared.
+        page.check("return other === other && other !== window && typeof other === 'object';");
+    });
+}
+
+#[test]
+fn a_window_of_the_same_origin_is_reached() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let other = other_window(page, origin);
+        page.check(
+            "return other.variable === 1 && other.answer() === 42 && other.name === 'theirs' &&
+                 other.window === other && 'variable' in other;",
+        );
+        page.check(
+            "other.variable = 2; return other.variable === 2 && typeof variable === 'undefined';",
+        );
+        page.check(
+            "return Object.getOwnPropertyDescriptor(window, 'window').get.call(other) === other;",
+        );
+        // A realm without principals is reached by no other.
+        {
+            let mut realm = AutoRealm::new(page.cx(), global_of(&other));
+            let fresh = MutableOrigin::new(ImmutableOrigin::new_opaque());
+            set_realm_principals(&mut realm, &ServoJSPrincipals::new::<DomTypeHolder>(&fresh));
+        }
+        page.check("try { other.variable; } catch (error) { return error === 'SecurityError'; } return false;");
+    });
+}
+
+/// An accessor of the global object that script reaches by a name alone gets the proxy, never the global object
+/// (our fork's topic `global-accessor-this`).
+#[test]
+fn an_accessor_read_by_a_name_alone_gets_the_window() {
+    with_window_page_in(|page, _, _| {
+        page.check(
+            "Object.defineProperty(window, 'me', {
+                 get() { return this; }, set(value) { value.seen = this; }, configurable: true });
+             const box = {};
+             me = box;
+             return me === window && typeof me === 'object' && (() => me)() === window &&
+                 eval('me') === window && box.seen === window;",
+        );
+    });
+}
+
+/// What `call_setup` and `customElements.define` do with an object that script gave is to enter its realm and read
+/// it there. For a window of another origin that must not enter the window's realm, which would pass the check.
+#[test]
+fn entering_the_realm_of_a_window_of_another_origin_reads_nothing_of_it() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        for (their_origin, refused) in [(&stranger, true), (origin, false)] {
+            let _other = other_window(page, their_origin);
+            let proxy = page.eval_object("other");
+            rooted!(&in(page.cx()) let proxy = proxy);
+            page.in_the_realm(|cx| {
+                // SAFETY: the proxy is rooted above.
+                let found = unsafe {
+                    in_callback_realm(
+                        cx,
+                        proxy.get(),
+                        ExceptionHandling::Rethrow,
+                        |_| unreachable!(),
+                        |cx| get_callable_property_of(cx, proxy.get(), c"answer").is_ok(),
+                    )
+                };
+                assert_eq!(found, !refused);
+                rooted!(&in(cx) let mut exception = UndefinedValue());
+                assert_eq!(JS_GetPendingException(cx, exception.handle_mut()), refused);
+                JS_ClearPendingException(cx);
+            });
+        }
+    });
+}
+
+/// An argument of an interface type is converted by `root_from_handlevalue` or `DomRoot<T>::from_jsval`, and
+/// glue has `root_from_object` and `native_from_object` besides. None follows the proxy of a window that the
+/// current realm may not reach, and none leaves an exception pending: the caller throws its `TypeError`.
+#[test]
+fn a_conversion_does_not_follow_the_proxy_of_a_window_of_another_origin() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        for (their_origin, refused) in [(&stranger, true), (origin, false)] {
+            let other = other_window(page, their_origin);
+            let proxy = page.eval_object("other");
+            rooted!(&in(page.cx()) let value = ObjectValue(proxy));
+            page.in_the_realm(|cx| {
+                rooted!(&in(cx) let mut exception = UndefinedValue());
+                let mut nothing_pending = |cx: &mut JSContext| {
+                    assert!(!JS_GetPendingException(cx, exception.handle_mut()));
+                };
+                let found = root_from_handlevalue::<Window>(cx, value.handle());
+                assert_eq!(found.is_err(), refused);
+                if let Ok(found) = found {
+                    assert!(std::ptr::eq(&*found, &*other));
+                }
+                nothing_pending(cx);
+                let converted = DomRoot::<Window>::from_jsval(cx, value.handle(), ());
+                assert_eq!(
+                    matches!(converted, Ok(ConversionResult::Failure(_))),
+                    refused
+                );
+                assert_eq!(
+                    matches!(converted, Ok(ConversionResult::Success(_))),
+                    !refused
+                );
+                nothing_pending(cx);
+                // SAFETY: the proxy is rooted above.
+                unsafe {
+                    assert_eq!(root_from_object::<Window>(cx, proxy).is_err(), refused);
+                    assert_eq!(native_from_object::<Window>(cx, proxy).is_err(), refused);
+                    // It has no context to ask with, and follows no window proxy.
+                    assert!(native_from_object_static::<Window>(proxy).is_err());
+                }
+                nothing_pending(cx);
+            });
+        }
+    });
+}
+
+/// A known difference (`js::dom`'s window proxy, issue #912): in a realm that was left, a DOM attribute that is
+/// read by a name alone reaches the window that the proxy points at now, not the old one. This test is pinned to
+/// that answer and changes when the fork gives a DOM member the global object again.
+#[test]
+fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reaches_the_next_window() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let proxy = make_window_proxy(page.cx(), first);
+        page.check("return window === this;");
+
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let second = new_window_in(page.cx(), &stranger);
+        set_origin(page, &second, &stranger);
+        rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
+        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+
+        page.check(
+            "try { window; } catch (error) { return error === 'SecurityError'; } return false;",
+        );
+    });
+}
+
+#[test]
+fn a_window_that_has_no_principals_is_reached_from_its_own_realm_only() {
+    with_window_page_in(|page, _, origin| {
+        let other = new_window_in(page.cx(), origin);
+        let global = global_of(&other);
+        let proxy = this_in(page, global);
+        page.define_object("other", proxy);
+        // The page has no principals either, so no `DOMException` is made for it: it is a `TypeError`.
+        page.check(
+            "try { other.window; } catch (error) { return error instanceof TypeError; } return false;",
+        );
+        page.check("window.mine = 1; return window.mine === 1;");
+    });
+}
+
+#[test]
+fn the_next_window_of_a_browsing_context_has_the_same_proxy_for_its_this() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let proxy = make_window_proxy(page.cx(), first);
+        let object = proxy.reflector().get_jsobject().get();
+        page.check("globalThis.which = 'first'; return true;");
+
+        reuse_window_proxy(page.cx(), proxy.reflector().get_jsobject());
+        let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
+        let second_global = global_of(&second);
+        // Until the browsing context is told, the proxy forwards to the window that it did.
+        assert_eq!(target_of(&proxy), global_of(first).as_ptr());
+        assert_eq!(this_in(page, second_global), object);
+
+        rooted!(&in(page.cx()) let new_target = second_global.as_ptr());
+        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+        {
+            rooted!(&in(page.cx()) let rooted_global = second_global.as_ptr());
+            let mut theirs = Page::in_global(page.cx(), rooted_global.handle());
+            theirs.check(
+                "globalThis.which = 'second';
+                 return this === window && window === globalThis && window.which === 'second';",
+            );
+        }
+        // Script of the first window holds the same object, and reaches the second window with it.
+        page.check("return this.which === 'second' && which === 'first';");
+
+        // Only the next realm gets it: the one after has a proxy of its own.
+        let third = new_window_in(page.cx(), origin);
+        assert_ne!(this_in(page, global_of(&third)), object);
+    });
+}
+
+#[test]
+fn a_window_of_another_origin_after_a_navigation_has_its_proxy_to_itself() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let proxy = make_window_proxy(page.cx(), first);
+
+        reuse_window_proxy(page.cx(), proxy.reflector().get_jsobject());
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        let second = new_window_in(page.cx(), &stranger);
+        set_origin(page, &second, &stranger);
+        let second_global = global_of(&second);
+        rooted!(&in(page.cx()) let new_target = second_global.as_ptr());
+        set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
+        {
+            rooted!(&in(page.cx()) let rooted_global = second_global.as_ptr());
+            let mut theirs = Page::in_global(page.cx(), rooted_global.handle());
+            // Nothing of the first window's realm is in the way, or comes through.
+            theirs.check(
+                "window.x = 1; window.x = 2; this.y = 3;
+                 Object.defineProperty(window, 'z', { value: 4 });
+                 return x === 2 && y === 3 && z === 4 && delete window.x &&
+                     Object.getOwnPropertyDescriptor(window, 'y').value === 3 &&
+                     Object.getPrototypeOf(Object.getOwnPropertyDescriptor(window, 'y')) === Object.prototype &&
+                     Object.getPrototypeOf(Object.keys(window)) === Array.prototype;",
+            );
+        }
+        // And the first window's script is refused.
+        page.check(
+            "try { this.y; } catch (error) { return error === 'SecurityError'; } return false;",
+        );
+    });
+}
+
+#[test]
+fn only_a_window_proxy_is_reused() {
+    with_window_page_in(|page, _, origin| {
+        let plain = page.eval_object("({})");
+        rooted!(&in(page.cx()) let rooted_plain = plain);
+        reuse_window_proxy(page.cx(), rooted_plain.handle());
+        let second = new_window_in(page.cx(), origin);
+        assert_ne!(this_in(page, global_of(&second)), plain);
+        // Nor is the empty `WindowProxy` of a frame of another script thread, which has no traps.
+        rooted!(&in(page.cx()) let target = global_of(&second).as_ptr());
+        rooted!(&in(page.cx()) let remote = new_window_proxy_object(target.handle()));
+        reuse_window_proxy(page.cx(), remote.handle());
+        let third = new_window_in(page.cx(), origin);
+        assert_ne!(this_in(page, global_of(&third)), remote.get());
     });
 }
 
@@ -170,7 +542,9 @@ fn navigation_replaces_the_window_that_the_proxy_points_at_and_the_proxy_stays()
 #[test]
 fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
     with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
         let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
         let first_global = global_of(first);
         let second_global = global_of(&second);
         rooted!(&in(page.cx()) let target = second_global.as_ptr());
@@ -178,10 +552,11 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         assert_eq!(window_proxy_target(proxy.handle()), second_global.as_ptr());
 
         // Its realm is that of the window it points at, not the one that is current or was when it was made.
-        {
-            let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
+        // (It is entered only from a realm that may reach that window: here, from the first window's.)
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
             assert_eq!(realm.global().get(), second_global.as_ptr());
-        }
+        });
 
         // Script of another window finds nothing on it, not even what every object inherits.
         rooted!(&in(page.cx()) let first_object = first_global.as_ptr());
@@ -197,8 +572,47 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         // The browsing context navigates to a page of this thread: the same object points at it.
         rooted!(&in(page.cx()) let next = first_global.as_ptr());
         set_window_proxy_target(proxy.handle(), next.handle());
-        let realm = AutoRealm::new(page.cx(), NonNull::new(proxy.get()).unwrap());
-        assert_eq!(realm.global().get(), first_global.as_ptr());
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
+            assert_eq!(realm.global().get(), first_global.as_ptr());
+        });
+    });
+}
+
+#[test]
+fn a_locations_realm_is_entered_only_from_a_realm_that_may_reach_its_window() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
+        let first_global = global_of(first);
+        let second_global = global_of(&second);
+        let location: DomRoot<Location> = {
+            let mut realm = AutoRealm::new(page.cx(), second_global);
+            reflect_dom_object::<DomTypeHolder, _, _>(
+                &mut realm,
+                Box::new(Location::for_a_test()),
+                &*second,
+            )
+        };
+        let object = location.reflector().get_jsobject().get();
+
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+            assert_eq!(realm.global().get(), second_global.as_ptr());
+        });
+
+        // Its window goes to another origin: entering its realm would pass the check that this one fails.
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        set_origin(page, &second, &stranger);
+        page.in_the_realm(|cx| {
+            {
+                let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+                assert_eq!(realm.global().get(), first_global.as_ptr());
+            }
+            // SAFETY: the object is rooted by `location`.
+            assert!(unsafe { root_from_object::<Location>(cx, object) }.is_err());
+        });
     });
 }
 
@@ -245,7 +659,7 @@ fn the_global_of_a_realm_that_is_not_a_window_is_its_own_this() {
             "{message}"
         );
 
-        let origin = servo_url::MutableOrigin::new(servo_url::ImmutableOrigin::new_opaque());
+        let origin = MutableOrigin::new(ImmutableOrigin::new_opaque());
         let worker = worker::Wrap(
             page.cx(),
             &origin,

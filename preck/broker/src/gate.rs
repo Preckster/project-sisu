@@ -23,6 +23,7 @@
 use std::sync::Arc;
 use std::thread;
 
+use net_traits::blob_url_store::BlobUrlTransferGuard;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 
@@ -138,6 +139,7 @@ where
         || {},
         Some(turned_away),
         None,
+        None,
     )
     .expect("the content process's own gate")
 }
@@ -170,6 +172,37 @@ where
         || {},
         None,
         Some(Box::new(late)),
+        None,
+    )
+    .expect("the content process's own gate")
+}
+
+/// The claim on a `blob` URL that a message carries, if it carries one.
+pub(crate) type ClaimOf<T> = fn(&T) -> Option<BlobUrlTransferGuard>;
+
+/// [`gate_late`], for a channel whose messages can carry a claim on a `blob` URL.
+pub(crate) fn gate_late_with_claims<T, R>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+    claim_of: ClaimOf<T>,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        || {},
+        None,
+        Some(Box::new(late)),
+        Some(claim_of),
     )
     .expect("the content process's own gate")
 }
@@ -199,6 +232,7 @@ where
         passed,
         Some(turned_away),
         Some(Box::new(late)),
+        None,
     )
     .expect("the content process's own gate")
 }
@@ -223,7 +257,7 @@ where
     N: Fn() + Send + 'static,
 {
     // For the gates that a process is admitted with, before it has sent anything.
-    gate_direct_inner(record, channel, target, rule, finish, passed, None, None)
+    gate_direct_inner(record, channel, target, rule, finish, passed, None, None, None)
         .expect("the content process's own gate")
 }
 
@@ -243,7 +277,7 @@ where
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
 {
-    gate_direct_inner(record, channel, target, rule, finish, || {}, None, late)
+    gate_direct_inner(record, channel, target, rule, finish, || {}, None, late, None)
 }
 
 // Each is a part of the gate that only some gates have.
@@ -257,6 +291,7 @@ pub(crate) fn gate_direct_inner<T, R, F, N>(
     passed: N,
     turned_away: Option<TurnedAway<T>>,
     late: Option<Late<T>>,
+    claim_of: Option<ClaimOf<T>>,
 ) -> Result<GenericSender<T>, String>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
@@ -322,9 +357,15 @@ where
                 let Some(message) = rule(&record, message) else {
                     continue;
                 };
+                // The message is written again to be passed on. A claim on a blob URL in it is
+                // then the next one's: dropped here, this copy would revoke its token.
+                let claim = claim_of.and_then(|claim_of| claim_of(&message));
                 if target.send(message).is_err() {
                     // What the message was for has gone: the first process is shutting down.
                     break;
+                }
+                if let Some(claim) = claim {
+                    claim.commit();
                 }
                 record.note_passed(channel);
                 passed();
@@ -342,12 +383,100 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use ipc_channel::ipc::IpcReceiver;
+    use net_traits::blob_url_store::{
+        BlobResolver, TransferableUrlWithBlobClaim, UrlWithBlobClaim,
+    };
+    use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
+    use net_traits::{CoreResourceMsg, ResourceThreads};
     use serde::{Deserialize, Serialize};
     use servo_base::generic_channel::{GenericSender, channel};
     use servo_config::opts::{self, Opts};
+    use servo_url::ServoUrl;
+    use uuid::Uuid;
 
-    use super::gate_late;
+    use super::{gate_late, gate_late_with_claims};
     use crate::record::ProcessRecord;
+
+    /// Gates work with several processes. The options are set once for the whole test program,
+    /// whichever test comes first.
+    fn several_processes() {
+        static SET: std::sync::Once = std::sync::Once::new();
+        SET.call_once(|| {
+            opts::initialize_options(Opts {
+                multiprocess: true,
+                ..Default::default()
+            });
+        });
+    }
+
+    /// A message with a claim on a blob URL is written again to be passed on: the claim is the
+    /// receiver's, and the gate's copy of it revokes nothing (#788).
+    #[test]
+    fn a_claim_on_a_blob_url_that_is_passed_on_is_not_revoked_by_the_gate() {
+        several_processes();
+        let record = ProcessRecord::quiet("claim");
+        let blob = Uuid::new_v4();
+        let address =
+            ServoUrl::parse(&format!("blob:https://own.example/{blob}")).expect("an address");
+        let (revoke_sender, revoked) = channel::<CoreResourceMsg>().expect("a channel");
+        let (refresh_sender, refreshed) = channel::<CoreResourceMsg>().expect("a channel");
+        let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
+        let network = std::thread::spawn(move || {
+            let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
+                requests.recv()
+            else {
+                panic!("a request for a token");
+            };
+            reply
+                .send(GetTokenForFileReply {
+                    token: Some(Uuid::new_v4()),
+                    revoke_sender,
+                    refresh_sender,
+                })
+                .expect("the answer");
+            let Ok(CoreResourceMsg::RefreshTokenForFile(request)) = refreshed.recv() else {
+                panic!("a refresh");
+            };
+            let sent = Uuid::new_v4();
+            request.new_token_sender.send(sent).expect("the answer");
+            sent
+        });
+        let guard = BlobResolver {
+            origin: address.origin(),
+            resource_threads: &ResourceThreads::new(to_the_file_manager),
+        }
+        .acquire_blob_token_for(&address)
+        .expect("a token");
+        let claim = UrlWithBlobClaim::new(address, Some(guard)).into_transfer();
+        let sent = network.join().expect("the network");
+
+        let (target, port) = channel::<TransferableUrlWithBlobClaim>().expect("a channel");
+        let gate = gate_late_with_claims(
+            &record,
+            "test",
+            target,
+            |_, message| Some(message),
+            |_, _| true,
+            |message| Some(message.transfer_guard()),
+        );
+        let guard = claim.transfer_guard();
+        gate.send(claim).expect("the gate takes it");
+        guard.commit();
+
+        let passed_on = port
+            .try_recv_timeout(Duration::from_secs(10))
+            .ok()
+            .expect("passed on");
+        let revoked_token = |wait| match revoked.try_recv_timeout(wait).ok() {
+            Some(CoreResourceMsg::RevokeTokenForFile(request)) => Some(request.token),
+            _ => None,
+        };
+        // The first token, which the claim was made from, is revoked by its owner.
+        assert_ne!(revoked_token(Duration::from_secs(10)), Some(sent));
+        assert_eq!(revoked_token(Duration::from_millis(400)), None);
+        drop(passed_on.into_url());
+        assert_eq!(revoked_token(Duration::from_secs(10)), Some(sent));
+    }
 
     #[derive(Deserialize, Serialize)]
     enum Ask {
@@ -360,10 +489,7 @@ mod tests {
     /// process has ended, not for another reason (#780).
     #[test]
     fn a_message_turned_away_for_another_reason_is_counted_after_the_close() {
-        opts::initialize_options(Opts {
-            multiprocess: true,
-            ..Default::default()
-        });
+        several_processes();
         let record = ProcessRecord::quiet("turned away");
         let (target, port) = channel::<Ask>().expect("a channel");
         let gate = gate_late(

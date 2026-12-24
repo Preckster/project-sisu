@@ -55,7 +55,8 @@ impl App {
         }
         self.site.close_panel();
         self.downloads_open = false;
-        self.suggestions = None;
+        self.close_panel_of_field();
+        self.tab_menu = None;
         self.menu.on = Some(self.tabs.active().id);
         let here = self
             .open_menu_data()
@@ -82,6 +83,7 @@ impl App {
     pub(super) fn menu_gives_way(&mut self, command: Command) {
         if !crate::menu::stays_open(command) {
             self.leave_menu();
+            self.leave_tab_menu();
         }
     }
 

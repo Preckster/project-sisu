@@ -7,6 +7,7 @@
 //! Where the keyboard is in the window, and what a key does there (`docs/design/ux/commands.md`).
 
 use super::*;
+use crate::group_row::Hit;
 
 impl App {
     /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
@@ -17,17 +18,34 @@ impl App {
         // Where the keyboard was before it went into the question comes back when the question
         // closes (rule PK7).
         if matches!(focus, Focus::Question(_)) && !matches!(self.focus, Focus::Question(_)) {
+            // The menu of a tab closes for the question: what comes back is where the keyboard
+            // was before the menu.
+            self.leave_tab_menu();
             self.question_from = self.access_state().focus;
         }
         self.focus = focus;
+        // The menu of a tab is closed when the keyboard goes anywhere else.
+        if !matches!(focus, Focus::TabMenu(_)) {
+            self.tab_menu = None;
+        }
+        // A tab or a label that has the keyboard is brought into sight.
+        let scrolled = match focus {
+            Focus::Tab(index) => self.reveal_in_row(Hit::Tab(index)),
+            Focus::Group(id) => self.reveal_in_row(Hit::Label(id)),
+            _ => Task::none(),
+        };
         // The suggestions close when the keyboard leaves the address field (rule G3).
         if focus != Focus::Address {
-            self.suggestions = None;
+            self.close_panel_of_field();
+        }
+        if focus != Focus::Page {
+            self.leave_row_menus();
         }
         let moved = self
             .report_focus_task(focus)
             .or_else(|| self.side_focus_task(focus))
             .unwrap_or_else(|| focus_task(focus));
+        let moved = scrolled.chain(moved);
         if self.watched() {
             moved.chain(self.survey())
         } else {
@@ -55,6 +73,10 @@ impl App {
     pub(super) fn key(&mut self, shortcut: Shortcut) -> Task<Message> {
         // The keys of the open menu.
         if let Some(task) = self.menu_key(shortcut) {
+            return task;
+        }
+        // The keys that open the menu of a tab, and those of the open one.
+        if let Some(task) = self.tab_menu_key(shortcut) {
             return task;
         }
         // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
@@ -136,7 +158,18 @@ impl App {
                 return task;
             }
         }
-        // The suggestions under the address field: Down and Up move the highlight, and Escape
+        // Down with the panel closed and text that was not sent opens it again (section 7.1).
+        if self.suggestions.is_none() &&
+            (shortcut.ctrl, shortcut.alt, shortcut.shift, shortcut.key) ==
+                (false, false, false, Key::Down) &&
+            self.tabs.active().address_edited &&
+            self.access_state().focus == Focus::Address
+        {
+            let typed = self.tabs.active().address.clone();
+            self.open_panel(&typed);
+            return Task::none();
+        }
+        // The panel under the address field: Down and Up move the highlight, and Escape
         // closes them (section 7.1 of the address field's specification). Shift+Delete takes a
         // page of the history out of the list (rule HI7).
         if self.suggestions.is_some() && self.access_state().focus == Focus::Address {
@@ -147,7 +180,7 @@ impl App {
                     return Task::none();
                 },
                 (false, false, false, Key::Escape) => {
-                    self.suggestions = None;
+                    self.close_panel_of_field();
                     return Task::none();
                 },
                 _ => {},
@@ -167,6 +200,7 @@ impl App {
             // keyboard. On a button it presses the button, and elsewhere it does nothing.
             Some(Command::GoToAddress) => match self.access_state().focus {
                 Focus::Tab(index) => self.show_tab(index),
+                Focus::Group(id) => self.toggle_group(id),
                 Focus::Button(command) => self.press(command),
                 Focus::Window(button) => self.window_button(button),
                 Focus::Stop(index) => self.activate(index),
@@ -296,6 +330,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
             operation::select_all(find::FIELD_ID),
         ]),
         Focus::Tab(_) |
+        Focus::Group(_) |
         Focus::Window(_) |
         Focus::Button(_) |
         Focus::Site |
@@ -310,6 +345,7 @@ pub(super) fn focus_task(focus: Focus) -> Task<Message> {
         Focus::Download(_) |
         Focus::MenuButton |
         Focus::Menu(_) |
+        Focus::TabMenu(_) |
         Focus::Side(_) |
         Focus::Question(_) |
         Focus::Page => widget::operate(widget::operation::focusable::unfocus::<Message>()),

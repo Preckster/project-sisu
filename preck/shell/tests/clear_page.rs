@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use url::Url;
@@ -186,6 +189,7 @@ fn a_site_no_longer_sees_its_cookie_or_its_storage_after_clearing_and_the_cache_
     }
     let base = format!("http://127.0.0.1:{port}");
     // The engine starts on the first page of the test, as the window starts on its address.
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
@@ -256,4 +260,21 @@ fn a_site_no_longer_sees_its_cookie_or_its_storage_after_clearing_and_the_cache_
     run.engine.clear_cache();
     assert_eq!(run.load("/cached"), "data=2", "asked for again");
     assert_eq!(data_asked.load(Ordering::SeqCst), 2);
+
+    // Not about clearing, and last because nothing is drawn after it (issue #968): the window
+    // hears that the engine's drawing has ended, which is what its message stands on.
+    assert!(!run.engine.drawing_stopped());
+    // The panic that is wanted prints no backtrace: reading a test build's symbols can take
+    // longer than the time that is allowed here.
+    std::panic::set_hook(Box::new(|info| eprintln!("{info}")));
+    run.engine.break_drawing_for_testing();
+    let started = Instant::now();
+    while !run.engine.drawing_stopped() {
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the window was not told that drawing has ended"
+        );
+        run.engine.spin();
+        thread::sleep(Duration::from_millis(5));
+    }
 }

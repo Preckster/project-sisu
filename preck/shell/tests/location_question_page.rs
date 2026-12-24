@@ -31,6 +31,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::permission::location::Place;
@@ -248,6 +251,7 @@ fn the_question_names_the_place_or_says_there_is_none_and_the_page_is_told_what_
     let third = format!("http://localhost:{port}/ask");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

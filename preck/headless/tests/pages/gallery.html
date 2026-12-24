@@ -24,6 +24,12 @@
   var load = query.get("load");
   var fetched = 0;
   var failed = 0;
+  // When each fetch ended, in milliseconds from the start, for the report below (issue #1067).
+  var started = performance.now();
+  var ended = [];
+  function end(index, error) {
+    ended[index] = Math.round(performance.now() - started) + (error ? " " + error : "");
+  }
   function show() {
     // Only every hundredth arrival is shown: with 10,000 images on the page, a new line of text
     // for each one costs more than the loading.
@@ -37,20 +43,40 @@
       window.parent.postMessage(document.getElementById("out").textContent, "*");
     }
   }
-  function arrived() { fetched++; show(); }
-  function lost() { failed++; show(); }
-  for (var index = 0; index < total; index++) {
+  function arrived(index) { end(index); fetched++; show(); }
+  function lost(index, error) { end(index, error || "failed"); failed++; show(); }
+  for (let index = 0; index < total; index++) {
     if (load === "images") {
       var image = new Image();
-      image.onload = function () { (this.naturalWidth > 0 ? arrived : lost)(); };
-      image.onerror = lost;
+      image.onload = function () { (this.naturalWidth > 0 ? arrived : lost)(index); };
+      image.onerror = function () { lost(index); };
       image.src = "/cross-site/pixel.png?delay=" + delay + "&n=" + index;
       document.body.appendChild(image);
     } else {
       fetch("/data.json?delay=" + delay + "&n=" + index, { keepalive: load === "keepalive" })
         .then(function (response) { return response.json(); })
-        .then(arrived)
-        .catch(lost);
+        .then(function () { arrived(index); })
+        .catch(function (error) { lost(index, error); });
     }
   }
+  // Shortly before the smoke test gives up (10 s): say which fetches are still missing, and when
+  // each of the others ended. A page that has all of them by now says nothing more.
+  setTimeout(function () {
+    if (fetched == total) {
+      return;
+    }
+    var missing = [];
+    var times = [];
+    for (var index = 0; index < total; index++) {
+      if (ended[index] === undefined) {
+        missing.push(index);
+      } else {
+        times.push(index + ":" + ended[index]);
+      }
+    }
+    var report = document.createElement("p");
+    report.textContent =
+      "Still missing after 8 s: [" + missing.join(", ") + "]. Ended (fetch:ms): " + times.join(", ");
+    document.body.appendChild(report);
+  }, 8000);
 </script>

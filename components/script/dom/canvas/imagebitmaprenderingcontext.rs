@@ -7,7 +7,7 @@ use std::cell::Cell;
 use dom_struct::dom_struct;
 use euclid::default::Size2D;
 use js::context::JSContext;
-use paint_api::SerializableImageData;
+use paint_api::{CrossProcessPaintApi, SerializableImageData};
 use pixels::Snapshot;
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
@@ -22,9 +22,23 @@ use crate::dom::bindings::codegen::UnionTypes::HTMLCanvasElementOrOffscreenCanva
 use crate::dom::bindings::error::{Error, Fallible};
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::htmlcanvaselement::HTMLCanvasElement;
 use crate::dom::imagebitmap::ImageBitmap;
 use crate::dom::node::node::NodeTraits;
+
+/// The image of a context in painting. It is deleted when this is dropped: with the context, which
+/// is collected together with its canvas, and at the latest when the script thread ends.
+#[derive(MallocSizeOf)]
+struct PaintedImage {
+    key: ImageKey,
+    /// Kept here, because the canvas and its window may be gone already when this is dropped.
+    paint_api: CrossProcessPaintApi,
+}
+
+impl Drop for PaintedImage {
+    fn drop(&mut self) {
+        self.paint_api.delete_image(self.key);
+    }
+}
 
 /// <https://html.spec.whatwg.org/multipage/#imagebitmaprenderingcontext>
 #[dom_struct]
@@ -38,11 +52,9 @@ pub(crate) struct ImageBitmapRenderingContext {
     #[no_trace]
     bitmap: DomRefCell<Option<Snapshot>>,
     origin_clean: Cell<bool>,
+    /// `None` for an `OffscreenCanvas`, which has no image in painting.
     #[no_trace]
-    image_key: Cell<Option<ImageKey>>,
-    /// Whether the image has been added to WebRender (first render uses add_image,
-    /// subsequent renders use update_image).
-    image_added: Cell<bool>,
+    image: DomRefCell<Option<PaintedImage>>,
 }
 
 impl ImageBitmapRenderingContext {
@@ -54,8 +66,7 @@ impl ImageBitmapRenderingContext {
             canvas,
             bitmap: DomRefCell::new(None),
             origin_clean: Cell::new(true),
-            image_key: Cell::new(None),
-            image_added: Cell::new(false),
+            image: DomRefCell::new(None),
         }
     }
 
@@ -73,19 +84,48 @@ impl ImageBitmapRenderingContext {
         )
     }
 
+    /// The image is added at once, as one transparent pixel, and only changed from then on.
     pub(crate) fn set_image_key(&self, image_key: ImageKey) {
-        self.image_key.set(Some(image_key));
+        // Here we get the paint API from the canvas element's window.
+        let HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(ref canvas) = self.canvas else {
+            return;
+        };
+        let image = PaintedImage {
+            key: image_key,
+            paint_api: canvas.owner_document().window().paint_api().clone(),
+        };
+        Self::send_image(&image, Self::nothing(), None);
+        *self.image.borrow_mut() = Some(image);
     }
 
+    /// What painting is given when there is nothing to show: an image has to have pixels.
+    fn nothing() -> Snapshot {
+        Snapshot::cleared(Size2D::new(1, 1))
+    }
+
+    /// Returns whether a new frame is needed to show the image.
     pub(crate) fn update_rendering(&self, epoch: Epoch) -> bool {
-        let Some(image_key) = self.image_key.get() else {
+        let image = self.image.borrow();
+        let Some(image) = image.as_ref() else {
             return false;
         };
 
-        let Some(snapshot) = self.bitmap.borrow().as_ref().cloned() else {
-            return false;
-        };
+        // Without a bitmap (the blank bitmap mode), and with one that has no pixels, the canvas
+        // shows nothing. The image is not deleted yet: its key could not be used again.
+        let snapshot = self
+            .bitmap
+            .borrow()
+            .as_ref()
+            .filter(|bitmap| !bitmap.size().is_empty())
+            .cloned()
+            .unwrap_or_else(Self::nothing);
+        Self::send_image(image, snapshot, Some(epoch));
+        true
+    }
 
+    /// Changes the image in painting, for the rendering update `epoch`, or adds it if that is
+    /// `None`.
+    fn send_image(image: &PaintedImage, snapshot: Snapshot, epoch: Option<Epoch>) {
         let size = snapshot.size();
         let format = match snapshot.format() {
             pixels::SnapshotPixelFormat::RGBA => ImageFormat::RGBA8,
@@ -101,19 +141,12 @@ impl ImageBitmapRenderingContext {
         };
         let data = SerializableImageData::Raw(shared.shared_memory());
 
-        // Here we get the paint API from the canvas element's window.
-        if let HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(ref canvas) = self.canvas {
-            let canvas: &HTMLCanvasElement = canvas;
-            let doc = canvas.owner_document();
-            let paint_api = doc.window().paint_api();
-            if self.image_added.get() {
-                paint_api.update_image(image_key, descriptor, data, Some(epoch));
-            } else {
-                paint_api.add_image(image_key, descriptor, data, false);
-                self.image_added.set(true);
-            }
+        let PaintedImage { key, paint_api } = image;
+        if epoch.is_some() {
+            paint_api.update_image(*key, descriptor, data, epoch);
+        } else {
+            paint_api.add_image(*key, descriptor, data, false);
         }
-        false
     }
 
     /// <https://html.spec.whatwg.org/multipage/#set-an-imagebitmaprenderingcontext's-output-bitmap>

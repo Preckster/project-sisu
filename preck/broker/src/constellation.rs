@@ -17,11 +17,12 @@
 //!    process** (or that the process made a number for, for an iframe of a page that it holds),
 //!    the pipelines that a message gives as the sender's own are the sender's, and the addresses
 //!    and origins that it names are of sites that it holds.
-//! 2. [`check_named`], on the constellation's thread, with what only the constellation knows (the
+//! 2. [`rule_named`], on the constellation's thread, with what only the constellation knows (the
 //!    pages of other processes): **a pipeline or browsing context that a message names must be in
 //!    the browsing context group of the web view that it is sent for**, which is as far as a page
 //!    can reach another by the web platform's own rules (a parent, a child, an opener, a window
-//!    that it opened); an iframe is one that a page of the sender's process embeds; and only a
+//!    that it opened); a page whose origin is asked is one of the sender's process, or is above
+//!    one of them; an iframe is one that a page of the sender's process embeds; and only a
 //!    top-level page closes its web view.
 //!
 //! `check` and `named` have no wildcard arm: a new kind of message in
@@ -34,7 +35,7 @@ use servo_constellation_traits::{
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::record::ProcessRecord;
+use crate::record::{ProcessRecord, Shown};
 use crate::{Refused, canvas};
 
 /// The channel's name in the log.
@@ -207,6 +208,65 @@ fn iframe(
     load_data(record, message, &load.load_data)
 }
 
+/// **Check 44, what the tab shows now**, for the messages that change what a tab shows, open a
+/// window for it or show something with it: whether the tab shows the page that one is sent for,
+/// and how much is needed for it to go on. `None` for every other message.
+///
+/// * `LoadUrl` of a page at the top: the window is asked about it, and shows an address that it
+///   cannot open, before the constellation finds that the page is not shown and drops the load. A
+///   frame's load goes into the frame, wherever that is, and the window lets it be.
+/// * `CreateAuxiliaryWebView`: the window is asked to open one for the tab.
+/// * `TraverseHistory` moves the tab. **A page that was just left may**: `history.back()` twice in a
+///   row sends the second before the page can hear that the first took it away.
+/// * `MediaSessionEvent`: what plays in the tab. **A page that was just left may**: its media are
+///   paused when it is left, and the window would show them playing for good.
+/// * `ForwardKeyboardScroll` and `FocusRemoteBrowsingContext` scroll another page and move the
+///   focus into it. That page may be the one that took the sender's place, so the **sender** is
+///   asked about: the constellation hands both on without looking at it.
+fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown, Shown)> {
+    use ScriptToConstellationMessage as M;
+    let (webview, pipeline, content) = message;
+    match content {
+        M::LoadUrl(..) if record.was_made_as_frame(*pipeline) == Some(false) => {
+            Some((record.shown_page(*pipeline, *webview), Shown::Now))
+        },
+        M::CreateAuxiliaryWebView(request) => Some((
+            record.shown_page(request.opener_pipeline_id, request.opener_webview_id),
+            Shown::Now,
+        )),
+        M::TraverseHistory(request) => Some((record.shown_in(request.webview_id), Shown::Lately)),
+        M::MediaSessionEvent(named, _) => {
+            Some((record.shown_page(*named, *webview), Shown::Lately))
+        },
+        M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
+            Some((record.shown_page(*pipeline, *webview), Shown::Now))
+        },
+        _ => None,
+    }
+}
+
+/// Whether `message`, which [`check`] let by, comes too late to be passed on (check 44): it is
+/// dropped, answered and not counted.
+fn too_late(record: &ProcessRecord, message: &Message) -> bool {
+    shown_and_needed(record, message).is_some_and(|(shown, needed)| shown < needed)
+}
+
+/// Whether the process that `record` stands for may send `message`: checks 13 to 16
+/// ([`check_what_it_names`]) and check 44 ([`shown_and_needed`]).
+pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
+    check_what_it_names(record, message)?;
+    if let Some((Shown::No, _)) = shown_and_needed(record, message) {
+        return Err(Refused::new(
+            variant_name(&message.2),
+            format!(
+                "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
+                message.1, message.0
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -218,7 +278,7 @@ fn iframe(
 ///   network's answer to its navigation named (F10).
 ///
 /// What the message names of another page is [`named`], and the constellation's to check.
-pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
+fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     use ScriptToConstellationMessage as M;
     let (webview, pipeline, content) = message;
     let (webview, pipeline) = (*webview, *pipeline);
@@ -283,6 +343,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::ActivateDocument |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -311,6 +372,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::IsCurrentlyFullyActive(..) |
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
+        M::SetFrameTargetSnapshotParams(..) |
         M::IFrameSizes(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext => Ok(()),
@@ -321,6 +383,24 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         },
         M::MediaSessionEvent(named, _) => own_pipeline(record, "MediaSessionEvent", *named),
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
+        // Check 41: a visible part is a rectangle. Which frames the sender may say it of is
+        // the constellation's to check ([`named`]).
+        M::IFrameVisibleParts(parts) => {
+            let is_rectangle = parts.iter().filter_map(|part| part.visible_part).all(|rect| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .iter()
+                    .all(|value| value.is_finite()) &&
+                    rect.size.width >= 0. &&
+                    rect.size.height >= 0.
+            });
+            if is_rectangle {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "IFrameVisibleParts",
+                "it gave a visible part that is not a rectangle".to_owned(),
+            ))
+        },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
@@ -414,6 +494,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
 pub enum Named {
     /// A pipeline, in the browsing context group of the web view that the message is for.
     Pipeline(PipelineId),
+    /// A pipeline whose origin is asked: a page of the sender's process, or one above such a page
+    /// (a parent, the parent of that one, and so on).
+    OwnOrAncestor(PipelineId),
     /// A browsing context, in that group.
     BrowsingContext(BrowsingContextId),
     /// An iframe's browsing context, whose parent page is in the sender's process.
@@ -437,14 +520,21 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::GetChildBrowsingContextId(context, ..) => vec![Named::BrowsingContext(*context)],
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
-        M::GetDocumentOrigin(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::GetDocumentOriginDetails(pipeline, _) |
         M::ForwardKeyboardScroll(pipeline, _) => vec![Named::Pipeline(*pipeline)],
-        M::RemoveIFrame(context, _) => vec![Named::IFrameOfProcess(*context)],
+        M::GetDocumentOrigin(pipeline, _) | M::GetDocumentOriginDetails(pipeline, _) => {
+            vec![Named::OwnOrAncestor(*pipeline)]
+        },
+        M::RemoveIFrame(context, _) | M::SetFrameTargetSnapshotParams(context, _) => {
+            vec![Named::IFrameOfProcess(*context)]
+        },
         M::IFrameSizes(sizes) => sizes
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
+            .collect(),
+        M::IFrameVisibleParts(parts) => parts
+            .iter()
+            .map(|part| Named::IFrameOfProcess(part.browsing_context_id))
             .collect(),
         M::ScriptLoadedURLInIFrame(load) => {
             let mut named = vec![Named::IFrameOfProcess(load.info.browsing_context_id)];
@@ -496,6 +586,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -521,6 +612,13 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
 pub trait Pages {
     /// Whether `pipeline` is in the browsing context group of `source`.
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool>;
+    /// Whether `pipeline` is a page of the process of `source`, or is above a page of that
+    /// process: the page that holds its frame, the page that holds that one's, and so on.
+    fn pipeline_in_process_or_above(
+        &self,
+        source: PipelineId,
+        pipeline: PipelineId,
+    ) -> Option<bool>;
     /// Whether browsing context `context` is in the browsing context group of `source`.
     fn browsing_context_in_group(
         &self,
@@ -534,6 +632,9 @@ pub trait Pages {
     /// Whether the constellation knows the page `pipeline` (it has not closed it, and it has put
     /// it somewhere). A message that names other pages is sent by a page that it knows.
     fn knows_page(&self, pipeline: PipelineId) -> bool;
+    /// Whether `pipeline` is a page that is being closed: its browsing context is gone, and with
+    /// it what is above the page, but its process has not said yet that the page has exited.
+    fn is_being_closed(&self, pipeline: PipelineId) -> bool;
 }
 
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
@@ -561,6 +662,12 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
                     "the page {pipeline:?}, which is not in the browsing context group of {source:?}"
                 ),
             ),
+            Named::OwnOrAncestor(pipeline) => (
+                pages.pipeline_in_process_or_above(*source, pipeline),
+                format!(
+                    "the page {pipeline:?} to learn its origin, which is neither a page of the process of {source:?} nor above one"
+                ),
+            ),
             Named::BrowsingContext(context) => (
                 pages.browsing_context_in_group(*source, context),
                 format!(
@@ -586,6 +693,71 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
         }
     }
     Ok(())
+}
+
+/// Check a message with [`check_named`] and give it back, or refuse it, record the refusal and
+/// answer it. `record` is that of the process that sent it.
+///
+/// A page that a process has just made an iframe for asks before the constellation has heard of
+/// the iframe (its first message comes before the one that introduces it, on the same channel). It
+/// is judged as a page of the process that the constellation does know, in the web view that the
+/// message is for, which the gate has checked is one of the process's: it may name what that page
+/// may, and no more. If the web view that it names is none that the process holds, any web view
+/// that it holds will do; a process that holds no page is refused.
+///
+/// A page that is being closed may still ask for the origin of the page above it: it was loading
+/// when its frame was removed or its tab was closed. Nothing is above it any more, so it is told
+/// `None`, as for a page that is gone, and that is no refusal: the process did nothing wrong.
+pub fn rule_named(
+    record: &ProcessRecord,
+    pages: &impl Pages,
+    mut message: Message,
+) -> Option<Message> {
+    use ScriptToConstellationMessage as M;
+    let sender = message.1;
+    let known = pages.knows_page(sender);
+    let judged_as = if known {
+        vec![sender]
+    } else {
+        match record.a_pipeline_of(message.0) {
+            Some(held) => vec![held],
+            None => record.a_pipeline_of_each_webview(),
+        }
+    };
+    let mut verdict = check_named(pages, &message);
+    if !known {
+        verdict = judged_as
+            .iter()
+            .map(|page| {
+                message.1 = *page;
+                check_named(pages, &message)
+            })
+            .find(Result::is_ok)
+            .unwrap_or(verdict);
+        message.1 = sender;
+    }
+    let asks_origin = matches!(
+        message.2,
+        M::GetDocumentOrigin(..) | M::GetDocumentOriginDetails(..)
+    );
+    // An iframe that the constellation has not heard of is not itself being closed, so it is told
+    // what it may be told.
+    if asks_origin &&
+        (known || verdict.is_err()) &&
+        !judged_as.is_empty() &&
+        judged_as.iter().all(|page| pages.is_being_closed(*page))
+    {
+        answer_refusal(message.2);
+        return None;
+    }
+    match verdict {
+        Ok(()) => Some(message),
+        Err(refused) => {
+            record.refuse(CHANNEL, refused.message, refused.reason);
+            answer_refusal(message.2);
+            None
+        },
+    }
 }
 
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
@@ -710,6 +882,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
+        M::DiscardLeftPage |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -731,7 +904,9 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::IsCurrentlyFullyActive(..) |
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
+        M::SetFrameTargetSnapshotParams(..) |
         M::IFrameSizes(_) |
+        M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
         M::PostMessage { .. } => false,
@@ -757,11 +932,34 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     None
 }
 
+/// Say in the body of a load who wrote it, so that the process that later makes the request with
+/// it is not blamed for it (issue #835).
+fn stamp_bodies(
+    record: &std::sync::Arc<ProcessRecord>,
+    message: &mut ScriptToConstellationMessage,
+) {
+    use ScriptToConstellationMessage as M;
+    match message {
+        M::LoadUrl(load, ..) => record.stamp_body(None, load),
+        // A load for an iframe of the sender's page, which the constellation may have sent it.
+        M::ScriptLoadedURLInIFrame(load) => {
+            record.stamp_body(Some(load.info.browsing_context_id), &mut load.load_data)
+        },
+        M::ScriptNewIFrame(load) => record.stamp_body(None, &mut load.load_data),
+        M::CreateAuxiliaryWebView(request) => record.stamp_body(None, &mut request.load_data),
+        _ => {},
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
     about_a_page_of_another_process(record, &mut message);
     match check(record, &message) {
+        Ok(()) if too_late(record, &message) => {
+            answer_refusal(message.2);
+            None
+        },
         Ok(()) => {
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
@@ -771,7 +969,8 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             }
             // The answer to a request for a canvas passes through the first process once more,
             // so that the canvas is the process's and its sender is the process's gate (check 33).
-            let (webview, pipeline, content) = message;
+            let (webview, pipeline, mut content) = message;
+            stamp_bodies(record, &mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(

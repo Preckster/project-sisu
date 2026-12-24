@@ -25,6 +25,7 @@ impl App {
             title: self.title(),
             tabs,
             active_tab: self.tabs.active_index(),
+            groups: self.group_facts(),
             can_go_back: tab.page.can_go_back ||
                 matches!(
                     tab.content,
@@ -44,12 +45,15 @@ impl App {
             star: self.star_state(),
             find: self.find.bar.facts(),
             zoom: self.zoom_indicator(),
-            suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
-                access::SuggestionList {
-                    rows: rows.iter().map(Suggested::name).collect(),
-                    highlighted: *highlighted,
-                }
-            }),
+            suggestions: self
+                .suggestions
+                .as_ref()
+                .map(|panel| access::SuggestionList {
+                    enter: panel.enter_line().spoken(),
+                    announced: self.announced.text().to_owned(),
+                    rows: panel.rows.iter().map(|row| row.name()).collect(),
+                    highlighted: panel.highlighted,
+                }),
             question: if self.shows_a_site() {
                 self.permissions.question()
             } else {
@@ -72,6 +76,7 @@ impl App {
             downloads: self.downloads_bar(),
             downloads_page: self.downloads_screen(),
             menu: self.open_menu_data(),
+            tab_menu: self.tab_menu_data(),
             menu_dot: self
                 .menu
                 .update
@@ -115,10 +120,12 @@ impl App {
         self.access.surveyed = Some(self.surveyable_state());
         let mut wanted = surveyed_parts(
             self.tabs.len(),
+            self.group_facts().into_iter().map(|group| group.id),
             self.site_panel().as_ref(),
             self.settings_items.len(),
         );
         wanted.extend(menu_view::wanted(&self.surveyable_state()));
+        wanted.extend(crate::tab_menu_view::wanted(&self.surveyable_state()));
         wanted.extend(self.sidebar().into_iter().flat_map(|side| {
             side.entries()
                 .into_iter()
@@ -138,17 +145,28 @@ impl App {
             &self.surveyable_state(),
             self.history_items.len(),
         ));
-        // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on. The same for the history page, which is the only one of the two that is
-        // shown when it has items.
-        let list_at = self
+        // The pages of bookmarks and of history scroll as one, all but the bar under them.
+        // Only one of the two is shown when it has items.
+        let bookmarks_scrolls = self
             .bookmarks_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
-        let history_list_at = self
+            .enumerate()
+            .filter(|(_, item)| {
+                let line = self.bookmarks.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
+                    item.stop != Some(crate::bookmarks::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
+        let history_scrolls = self
             .history_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+            .enumerate()
+            .filter(|(_, item)| {
+                let line = self.history.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
+                    item.stop != Some(crate::history::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
         widget::operate(Survey {
             wanted,
             found: Surveyed {
@@ -161,8 +179,8 @@ impl App {
                 .enumerate()
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
-                .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
-                .chain(history_list_at.map_or(0..0, |at| at..self.history_items.len()))
+                .chain(bookmarks_scrolls)
+                .chain(history_scrolls)
                 .collect(),
             scroll: 0.0,
             tab_scroll: 0.0,
@@ -387,6 +405,12 @@ impl App {
             eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu");
             return self.menu_press(stop);
         }
+        if request.action == AccessAction::Click &&
+            let Some(stop) = access::tab_menu_stop_of(request.target_node)
+        {
+            eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu of a tab");
+            return self.tab_menu_press(stop);
+        }
         match request.action {
             AccessAction::Click if request.target_node == access::SYSTEM_MENU => {
                 self.chrome_message(ChromeMessage::Menu)
@@ -398,6 +422,11 @@ impl App {
             AccessAction::Click if request.target_node == access::STAR => {
                 eprintln!("preck-shell: an assistive tool pressed the star");
                 self.bookmark_this_page()
+            },
+            AccessAction::Click if request.target_node == access::ENTER_LINE => {
+                eprintln!("preck-shell: an assistive tool pressed the Enter line");
+                let opened = self.submit_address();
+                Task::batch([opened, self.set_focus(Focus::Page)])
             },
             AccessAction::Click if access::suggestion_of(request.target_node).is_some() => {
                 match access::suggestion_of(request.target_node) {
@@ -594,6 +623,25 @@ impl App {
                 }
                 eprintln!("preck-shell: an assistive tool pressed button {index} of the page");
                 self.notice_press(index)
+            },
+            // A label folds or opens its group (rule GR13).
+            AccessAction::Click | AccessAction::Expand | AccessAction::Collapse
+                if access::group_of(request.target_node).is_some() =>
+            {
+                let Some(id) = access::group_of(request.target_node) else {
+                    return Task::none();
+                };
+                // A request that the group be as it is already does nothing.
+                match self.tabs.group(id) {
+                    Some(group)
+                        if request.action == AccessAction::Click ||
+                            (request.action == AccessAction::Expand) == group.folded =>
+                    {
+                        eprintln!("preck-shell: an assistive tool pressed a group of tabs");
+                        self.toggle_group(id)
+                    },
+                    _ => Task::none(),
+                }
             },
             AccessAction::Click
                 if matches!(

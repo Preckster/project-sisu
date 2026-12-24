@@ -25,6 +25,8 @@ use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
+use crate::tab::group::GroupId;
+use crate::tab_menu::Stop as TabMenuStop;
 use crate::title_bar::WindowButton;
 
 /// A place of the question that a site's request brings up (rules PK3 and PK4 of
@@ -45,6 +47,9 @@ pub enum QuestionStop {
 pub enum Focus {
     /// The tab with this number.
     Tab(usize),
+    /// The label of a group of tabs, before the group's tabs in the order of Tab (rule GR8 of
+    /// `docs/design/ux/tab-groups.md`).
+    Group(GroupId),
     /// One of the window's three buttons, while it draws its own title bar: after the button
     /// that opens a tab, which stands before them in the row.
     Window(WindowButton),
@@ -104,6 +109,10 @@ pub enum Focus {
     /// The open menu: one of its controls, or none, when it was opened with the pointer. While
     /// it is open Tab goes round its controls and nothing else (rule MN11).
     Menu(Option<MenuStop>),
+    /// The open menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`): one of its entries,
+    /// or none, when it was opened with the pointer. While it is open Tab goes round its entries
+    /// and nothing else.
+    TabMenu(Option<TabMenuStop>),
     /// An entry of the sidebar of the four pages (`sidebar.rs`): before the page it stands
     /// beside in the order of Tab.
     Side(Entry),
@@ -115,6 +124,13 @@ impl Focus {
     /// window's own pages, or else the page itself. A button that cannot be pressed is left out,
     /// as browsers leave out a disabled button.
     pub fn order(state: &State) -> Vec<Focus> {
+        if let Some(menu) = &state.tab_menu {
+            return menu
+                .stops()
+                .into_iter()
+                .map(|stop| Focus::TabMenu(Some(stop)))
+                .collect();
+        }
         if let Some(menu) = &state.menu {
             return menu
                 .stops()
@@ -133,7 +149,16 @@ impl Focus {
             return (0..screen.stops().len()).map(Focus::Download).collect();
         }
         (0..state.tabs.len())
-            .map(Focus::Tab)
+            .flat_map(|index| {
+                let label = state
+                    .groups
+                    .iter()
+                    .find(|group| group.first == index)
+                    .map(|group| Focus::Group(group.id));
+                // A folded tab is out of the way (rule GR9).
+                let tab = (!state.is_folded_away(index)).then_some(Focus::Tab(index));
+                label.into_iter().chain(tab)
+            })
             .chain([Focus::Button(Command::NewTab)])
             .chain(
                 state
@@ -180,6 +205,21 @@ impl Focus {
             .collect()
     }
 
+    /// Where the keyboard goes when a tab has just been shown, if it was in the row of tabs: to
+    /// the tab that is shown (`active`), also from the label of a group, which would otherwise be
+    /// scrolled back to and could push that tab out of sight (rule TB2). `None` if it was not in
+    /// the row.
+    pub fn after_showing(self, active: usize) -> Option<Focus> {
+        matches!(self, Focus::Tab(_) | Focus::Group(_)).then_some(Focus::Tab(active))
+    }
+
+    /// Where the keyboard is when the group `id` has been folded or opened: `self` is where it was
+    /// before, `now` where showing another tab has taken it. The group's own label keeps it, so
+    /// that the same key opens the group again (rule GR8).
+    pub fn after_folding(self, id: GroupId, now: Focus) -> Focus {
+        if self == Focus::Group(id) { self } else { now }
+    }
+
     /// The control that really has the keyboard when this one was meant: this one if it can take
     /// it, or else the nearest that can (a button that has just been disabled, a tab that has
     /// just been closed, a stop of a page that has been left).
@@ -200,12 +240,17 @@ impl Focus {
         {
             return self;
         }
+        if let Focus::TabMenu(None) = self &&
+            state.tab_menu.is_some()
+        {
+            return self;
+        }
         let order = Focus::order(state);
         if order.contains(&self) {
             return self;
         }
         match self {
-            Focus::Tab(_) => order
+            Focus::Tab(_) | Focus::Group(_) => order
                 .iter()
                 .rev()
                 .find(|focus| matches!(focus, Focus::Tab(_)))
@@ -232,6 +277,14 @@ impl Focus {
             // button, which is where it can go next.
             Focus::Blocked => Focus::Site,
             Focus::MenuButton => Focus::MenuButton,
+            // The menu of a tab has gone: the keyboard is on the shown tab. Or what had it in
+            // the menu is no longer offered.
+            Focus::TabMenu(_) => state
+                .tab_menu
+                .as_ref()
+                .map_or(Focus::Tab(state.active_tab), |menu| {
+                    Focus::TabMenu(menu.first())
+                }),
             // The menu has gone: the keyboard is on its button. Or what had it in the menu can no
             // longer be used.
             Focus::Menu(_) => state
@@ -371,6 +424,36 @@ impl Focus {
     }
 }
 
+/// Something that may change whether the ring of the keyboard is drawn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cause {
+    /// A key the window acted on. `travels` is one whose whole work is to move the keyboard (Tab,
+    /// Shift+Tab, F6, an arrow among choices); `moved` says that the keyboard is now elsewhere,
+    /// whatever the key was (a shortcut, Escape, Enter).
+    Key { travels: bool, moved: bool },
+    /// A mouse button or a finger went down.
+    Pointer,
+    /// An assistive tool asked for the keyboard to be put on a control: the person is to see
+    /// where it went.
+    AssistiveTool,
+    /// A page of the web began or finished loading, with the keyboard here.
+    Loaded(Focus),
+}
+
+/// Whether the keyboard was the last to move the keyboard's place, after `cause`; the ring is
+/// drawn only then. `before` is what it was. A text field shows that it is in use either way
+/// (`paint.rs`, `field_ring`).
+pub fn led_by_keyboard(before: bool, cause: Cause) -> bool {
+    match cause {
+        Cause::Key { travels, moved } => before || travels || moved,
+        Cause::Pointer => false,
+        Cause::AssistiveTool => true,
+        // The ring round a page that has just arrived goes; one on a control stays, so that a
+        // page that reloads by itself takes nothing from a person at the toolbar.
+        Cause::Loaded(focus) => before && focus.is_interface(),
+    }
+}
+
 /// Where the keyboard goes when a command is run, if the command moves it. `state.focus` is where
 /// it is now.
 pub fn after(command: Command, state: &State) -> Option<Focus> {
@@ -391,6 +474,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             Focus::Page | Focus::Stop(_) if state.notification.is_some() => Focus::Notification,
             // With a line shown, F6 goes toolbar, line, page (rule NK6).
             Focus::Tab(_) |
+            Focus::Group(_) |
             Focus::Button(_) |
             Focus::Site |
             Focus::Address |
@@ -402,6 +486,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
             },
             // From the interface to the page it goes through the find bar, if one is open.
             Focus::Tab(_) |
+            Focus::Group(_) |
             Focus::Button(_) |
             Focus::Site |
             Focus::Address |
@@ -454,6 +539,7 @@ pub fn after(command: Command, state: &State) -> Option<Focus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::GroupFact;
     use crate::commands::{Key, Shortcut};
     use crate::download_page::Bar;
     use crate::panel::{Facts, Panel, View};
@@ -1265,5 +1351,109 @@ mod tests {
         let entry = Focus::Side(Entry::History);
         assert_eq!(entry.settled(&with_sidebar()), entry);
         assert_eq!(entry.settled(&state()), Focus::Page);
+    }
+
+    /// A click, as the window notes it.
+    const CLICK: Cause = Cause::Pointer;
+
+    /// A key that moved the keyboard, or one whose work is to move it.
+    fn moving_key(travels: bool) -> Cause {
+        Cause::Key {
+            travels,
+            moved: !travels,
+        }
+    }
+
+    #[test]
+    fn a_press_of_the_pointer_takes_the_ring_and_a_key_that_moves_brings_it() {
+        // By mouse: none, whatever it was before.
+        assert!(!led_by_keyboard(true, CLICK));
+        // By keyboard: there, whether the key travels (Tab) or moved it (a shortcut).
+        for travels in [true, false] {
+            assert!(led_by_keyboard(false, moving_key(travels)));
+        }
+    }
+
+    #[test]
+    fn a_key_that_moves_nothing_changes_nothing() {
+        let typed = Cause::Key {
+            travels: false,
+            moved: false,
+        };
+        assert!(!led_by_keyboard(false, typed));
+        assert!(led_by_keyboard(true, typed));
+    }
+
+    #[test]
+    fn a_page_that_has_loaded_has_no_ring_and_a_button_keeps_its_own() {
+        assert!(!led_by_keyboard(true, Cause::Loaded(Focus::Page)));
+        assert!(!led_by_keyboard(true, Cause::Loaded(Focus::Stop(0))));
+        assert!(led_by_keyboard(
+            true,
+            Cause::Loaded(Focus::Button(Command::Reload))
+        ));
+        assert!(!led_by_keyboard(
+            false,
+            Cause::Loaded(Focus::Button(Command::Reload))
+        ));
+    }
+
+    #[test]
+    fn an_assistive_tool_that_moves_the_keyboard_is_shown_where_to() {
+        assert!(led_by_keyboard(false, Cause::AssistiveTool));
+    }
+
+    /// Three tabs, the last two in a group.
+    fn grouped(folded: bool) -> State {
+        State {
+            tabs: vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
+            groups: vec![GroupFact {
+                id: 7,
+                name: "Research".to_owned(),
+                folded,
+                first: 1,
+                count: 2,
+            }],
+            ..state()
+        }
+    }
+
+    #[test]
+    fn a_label_is_before_its_tabs_and_tab_does_not_stop_on_a_folded_one() {
+        let row = |folded| -> Vec<Focus> {
+            Focus::order(&grouped(folded))
+                .into_iter()
+                .take_while(|focus| *focus != Focus::Button(Command::NewTab))
+                .collect()
+        };
+        assert_eq!(
+            row(false),
+            [Focus::Tab(0), Focus::Group(7), Focus::Tab(1), Focus::Tab(2)]
+        );
+        assert_eq!(row(true), [Focus::Tab(0), Focus::Group(7)]);
+        // A folded tab that had the keyboard gives it up, and a label that is gone too.
+        assert_eq!(Focus::Tab(2).settled(&grouped(true)), Focus::Tab(0));
+        assert_eq!(Focus::Group(7).settled(&grouped(true)), Focus::Group(7));
+        assert!(matches!(
+            Focus::Group(8).settled(&grouped(false)),
+            Focus::Tab(_)
+        ));
+    }
+
+    #[test]
+    fn showing_a_tab_takes_the_keyboard_in_the_row_to_that_tab() {
+        assert_eq!(Focus::Tab(0).after_showing(2), Some(Focus::Tab(2)));
+        assert_eq!(Focus::Group(7).after_showing(2), Some(Focus::Tab(2)));
+        assert_eq!(Focus::Address.after_showing(2), None);
+        assert_eq!(Focus::Page.after_showing(2), None);
+    }
+
+    #[test]
+    fn only_the_label_that_folded_its_group_keeps_the_keyboard() {
+        let now = Focus::Tab(0);
+        assert_eq!(Focus::Group(7).after_folding(7, now), Focus::Group(7));
+        assert_eq!(Focus::Group(8).after_folding(7, now), now);
+        assert_eq!(Focus::Tab(1).after_folding(7, now), now);
+        assert_eq!(Focus::Address.after_folding(7, Focus::Page), Focus::Page);
     }
 }

@@ -23,6 +23,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use preck_shell::find::Answer;
@@ -187,6 +190,7 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     thread::spawn(move || serve(listener));
     let address = format!("http://127.0.0.1:{port}/guide");
 
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
@@ -198,6 +202,14 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     // The window's engine tells pages what is on the screen (issue #656): a preference that
     // `Engine::new` switches on, checked here because the engine starts once in a process.
     assert_eq!(read(&engine, "typeof IntersectionObserver"), "function");
+    // The same for `Element.animate` and `getAnimations` (issue #663).
+    assert_eq!(
+        read(
+            &engine,
+            "typeof document.body.animate + typeof document.getAnimations"
+        ),
+        "functionfunction"
+    );
 
     // 1. Ctrl+F: the bar opens. Typing finds the first of three matches, and it is selected.
     let mut bar = Bar::default();

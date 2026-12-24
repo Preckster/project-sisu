@@ -1,0 +1,82 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011 and #1012). The Boa
+build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
+
+    python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
+
+Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
+A page is left as soon as DONE is logged.
+"""
+
+import functools
+import http.server
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+# The page, the tag of its lines and how many of them say PASS.
+PAGES = [("index.html", "W625", 81), ("named.html", "W632", 34), ("prototypes.html", "W1011", 18)]
+TIMEOUT = 240
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def serve() -> str:
+    """Serves this folder on a free port of 127.0.0.1 until the program ends, and gives its address."""
+    handler = functools.partial(Quiet, directory=str(Path(__file__).parent))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/"
+
+
+def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
+    program = subprocess.Popen(
+        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    timer = threading.Timer(TIMEOUT, program.kill)
+    timer.start()
+    log = []
+    done = False
+    for line in program.stdout:
+        log.append(line)
+        if tag in line:
+            print(line, end="")
+        if f"{tag} DONE" in line:
+            done = True
+            break
+    timer.cancel()
+    program.kill()
+    program.wait()
+
+    lines = [line for line in log if tag in line]
+    passes = sum(f"{tag} PASS" in line for line in lines)
+    failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
+    if done and not failed and passes == expected:
+        return True
+    # A panic's message is above a backtrace that is longer than the end of the log that is printed.
+    panic = next((at for at, line in enumerate(log) if "panicked" in line or "ERROR" in line), None)
+    if panic is not None:
+        print("".join(log[panic : panic + 5]))
+    print("".join(log[-60:]))
+    print(f"window-proxy, {tag}: done={done} failed={failed} passes={passes}, expected {expected}")
+    return False
+
+
+def main() -> int:
+    here, other = serve(), serve()
+    pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
+    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in pages]
+    return 0 if results and all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

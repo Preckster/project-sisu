@@ -5,7 +5,9 @@
 #![cfg(test)]
 #![expect(dead_code)]
 
+mod cache_wait;
 mod certificates;
+mod connections;
 mod cookie;
 mod cookie_http_state;
 mod data_loader;
@@ -36,7 +38,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use devtools_traits::DevtoolsControlMsg;
 use embedder_traits::{AuthenticationResponse, EmbedderMsg, EmbedderProxy, GenericEmbedderProxy};
 use net::async_runtime::spawn_blocking_task;
-use net::connector::{CACertificates, create_http_client, create_tls_config};
+use net::connector::{CACertificates, Road, verifier_for};
 use net::door::ProxyConfig;
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::cors_cache::CorsCache;
@@ -133,19 +135,36 @@ fn create_http_state(
         cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: net::http_cache::HttpCache::new(assignment),
-        client: create_http_client(
-            create_tls_config(
-                net::connector::CACertificates::Default,
-                false, /* ignore_certificate_errors */
-                override_manager.clone(),
-                &ProxyConfig::direct(),
-            ),
-            Arc::new(ProxyConfig::direct()),
-        ),
-        proxy: Arc::new(ProxyConfig::direct()),
+        road: RwLock::new(Arc::new(road(
+            ProxyConfig::direct(),
+            CACertificates::Default,
+            override_manager.clone(),
+        ))),
+        verifier_for,
         override_manager,
         embedder_proxy: fc.unwrap_or_else(|| create_generic_embedder_proxy()),
     }
+}
+
+fn road(
+    config: ProxyConfig,
+    ca_certificates: CACertificates<'static>,
+    override_manager: net::connector::CertificateErrorOverrideManager,
+) -> Road {
+    let verifier = verifier_for(&config);
+    Road::new(
+        Arc::new(config),
+        verifier,
+        ca_certificates,
+        false, /* ignore_certificate_errors */
+        override_manager,
+    )
+}
+
+/// Give a state that nobody else holds yet another proxy configuration.
+fn set_proxy(state: &mut HttpState, config: ProxyConfig, ca_certificates: CACertificates<'static>) {
+    let road = road(config, ca_certificates, state.override_manager.clone());
+    state.road = RwLock::new(Arc::new(road));
 }
 
 fn new_fetch_context(

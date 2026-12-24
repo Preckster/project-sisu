@@ -4,9 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! How a WebSocket of a content process ends (issue #532): at a `Cancel`, before and after the
-//! server has answered, and at an action that cannot be read. And how a request ends whose
-//! server has sent its headers and holds the body back.
+//! How a WebSocket ends at a `Cancel`, before and after the server has answered. And how a
+//! request ends whose server has sent its headers and holds the body back.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

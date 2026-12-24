@@ -9,14 +9,20 @@
 #[macro_use]
 mod tracing;
 
+#[cfg(any(feature = "multiprocess", test))]
+mod ancestors;
 mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
 mod constellation_webview;
 mod embedder;
 mod event_loop;
+mod left_page;
 mod logging;
+#[cfg(feature = "multiprocess")]
+mod media_processes;
 mod pipeline;
+mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
 #[cfg(feature = "multiprocess")]
@@ -25,6 +31,7 @@ mod screenshot_readiness_request;
 mod serviceworker;
 mod session_history;
 mod sharedworker;
+mod tab_pages;
 mod webdriver_cookies;
 
 pub use crate::constellation::{Constellation, InitialConstellationState};
@@ -33,5 +40,8 @@ pub use crate::event_loop::EventLoop;
 #[cfg(feature = "multiprocess")]
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
+#[cfg(feature = "multiprocess")]
+pub use crate::media_processes::{MediaProcessContent, MediaProcessInfo, MediaProcessSetup};
+pub use crate::private_session::{NewPrivateSessionThreads, PrivateSession, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
 pub use crate::sandboxing::UnprivilegedContent;

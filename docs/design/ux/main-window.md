@@ -182,7 +182,7 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Button that opens a tab | 28; icon 16 |
 | Window buttons | 32; icons 12 to 15; 8 before them and 6 after |
 | Gap between tabs / inside a group | 4 / 2 |
-| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
+| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side, no wider than a tab; a folded label is 30 high, has the pale colour behind it and no band. In high contrast an edge takes the place of the colour ([tab groups](tab-groups.md), GR12) |
 
 ### Toolbar and address field (#545)
 
@@ -293,7 +293,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [DL7](downloads.md#2-what-we-do-and-why) | The page has the rows and buttons of the panel | Also a search field, "Open folder", and groups "In progress" and by day | #549 |
 | [BK5](bookmarks.md#2-what-we-do-and-why) | A row has two buttons, "Edit" and "Delete" | A button with three dots that opens a menu with both | #549 |
 | [BK10](bookmarks.md#2-what-we-do-and-why) | No bookmarks bar | Still none in the window. The bookmarks page has two parts, "Bookmarks bar" and "Other bookmarks" | #549 |
-| [HI4](history.md#2-what-we-do-and-why) | One list; "3 hours ago"; buttons "Delete" and "Delete all from this site" | Days as headings, the time before each row, a cross for "Delete", a menu with "Open in a new tab" and "Delete all from this site". The times need the system's time zone, which the window does not read yet | #549 |
+| [HI4](history.md#2-what-we-do-and-why) | One list; "3 hours ago"; buttons "Delete" and "Delete all from this site" | Days as headings, the time before each row, a cross for "Delete", a menu with "Open in a new tab" and "Delete all from this site". The times are those of the system's time zone | #549 |
 | [EL2](settings.md#32-the-rules) | At the left the seven categories | A sidebar with "Library" (Bookmarks, History, Downloads, with counts) over "Settings", shared by the four pages, with icons; "About" shows the version. "Put all settings back", which is not drawn, stands at the end of General | #548 |
 | [EF11](settings.md#61-the-rules) | A button under the search field, "Show the settings that can send something from this computer" | Beside the field, "Only settings that can send something". Its name is the words on it; the long sentence becomes its description | #548 |
 | [EP1](settings.md#52-privacy-and-protection) | Two choices; tick boxes in the window of today | Circles of one choice, in one card; other settings as rows in cards | #548 |
@@ -327,6 +327,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
+**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages, the panels and cards that hang over the page, the line under the toolbar and the find bar keep their 6 and the ring's 4 from the edges. Under the line or the find bar there is 6 and then the page. In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
+
 **Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
 
 ### Words
@@ -349,6 +351,9 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | The modes: "You stay signed in to sites when you close the browser. A page without encryption opens, marked “Not secure”." and "Cookies and site data are deleted every time you close the browser. A page without encryption opens only after you agree." | `uf_1` to `uf_3` and `pf_1` to `pf_3` of [the first-run screen](../first-run.md#12-every-word-of-the-screen) | What a mode does to embedded sites' cookies is in the comparison, and in Settings in the setting below | #553 |
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
+| "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
+| "Pages you keep. Stored on this computer." | no sentence | | #549 |
+| "Bookmarks bar", "Other bookmarks" | no parts; the folder button said "None (the top)" for the top level | The top level is "Other bookmarks" | #549 |
 
 ## 8. What the pictures do not draw
 

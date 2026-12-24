@@ -96,6 +96,7 @@ fn world() -> World {
         webview,
         &url("http://www.own.example/frame.html"),
         true,
+        true,
     );
     record.hold_pipeline(
         second_page,
@@ -395,11 +396,14 @@ fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
 
 /// What the rule says of `message`: `Ok`, or the reason that it was refused.
 fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
-    embedder::check(record, message).map_err(|refused| {
-        let name: &'static str = message.into();
-        assert_eq!(refused.message, name, "the refusal names the message");
-        refused.reason
-    })
+    match embedder::check(record, message) {
+        Ok(_) => Ok(()),
+        Err(refused) => {
+            let name: &'static str = message.into();
+            assert_eq!(refused.message, name, "the refusal names the message");
+            Err(refused.reason)
+        },
+    }
 }
 
 fn click() -> UserInput {
@@ -1272,6 +1276,7 @@ fn record_of(webview: WebViewId, pages: &[(PipelineId, bool)]) -> Arc<ProcessRec
             webview,
             &url("http://www.own.example/page.html"),
             *is_frame,
+            true,
         );
     }
     record
@@ -1348,6 +1353,7 @@ fn check_26_a_late_load_status_of_a_page_that_lost_the_tab_is_dropped_and_not_co
             frame_there,
             other,
             &url("http://www.own.example/frame.html"),
+            true,
             true,
         );
         two.activate_top_level(page, Epoch(1));
@@ -1590,6 +1596,7 @@ fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_pr
         frame_b,
         b,
         &url("http://www.own.example/frame-b.html"),
+        true,
         true,
     );
     record.activate_top_level(page_a, Epoch(1));

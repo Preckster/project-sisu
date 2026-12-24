@@ -40,11 +40,11 @@ use servo_base::generic_channel::{
 };
 use servo_base::id::{
     PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, PipelineNamespaceRequest,
-    TEST_WEBVIEW_ID, WebViewId,
+    WebViewId,
 };
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use servo_canvas_traits::webgl::{
-    GLContextAttributes, WebGLChan, WebGLMsg, WebGLPipeline, WebGLVersion, WebXRCommand,
+    GLContextAttributes, WebGLChan, WebGLMsg, WebGLPipeline, WebGLVersion,
 };
 use servo_config::opts::{self, Opts};
 use servo_constellation_traits::ScriptToConstellationMessage as M;
@@ -117,7 +117,7 @@ where
 
 #[test]
 fn a_late_fetch_is_dropped_and_not_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let threads = admit_resource_threads(&record, &ResourceThreads::new(to_network));
     record.close();
@@ -126,7 +126,7 @@ fn a_late_fetch_is_dropped_and_not_counted() {
         let (callback, answers) =
             GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
         let builder = RequestBuilder::new(
-            Some(TEST_WEBVIEW_ID),
+            Some(webview),
             UrlWithBlobClaim::for_url(address.clone()).expect("not a blob address"),
             Referrer::NoReferrer,
         )
@@ -374,45 +374,42 @@ fn a_late_client_storage_message_for_another_origin_is_counted() {
 
 #[test]
 fn a_late_webgl_question_is_dropped_and_not_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (gl, port) = channel::<WebGLMsg>().expect("a channel");
     let gate = admit_webgl(&record, &WebGLPipeline(WebGLChan(gl))).0.0;
     record.close();
 
-    let ask = || {
+    let ask = |painter: PainterId| {
         let (reply, answer) = channel().expect("a channel");
-        gate.send(WebGLMsg::WebXRCommand(WebXRCommand::CreateLayerManager(
+        gate.send(WebGLMsg::CreateContext(
+            painter,
+            WebGLVersion::WebGL1,
+            Size2D::new(1, 1),
+            GLContextAttributes {
+                alpha: true,
+                depth: true,
+                stencil: false,
+                antialias: false,
+                premultiplied_alpha: true,
+                preserve_drawing_buffer: false,
+            },
             reply,
-        )))
+        ))
         .expect("the gate takes it");
         answer
     };
-    let honest = ask();
+    let honest = ask(PainterId::from(webview));
     assert!(dropped(&honest));
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
     // A context for the window of a painter of which the process holds no page.
-    let (reply, _answer) = channel().expect("a channel");
-    gate.send(WebGLMsg::CreateContext(
-        PainterId::from(IdNamespace(8)),
-        WebGLVersion::WebGL1,
-        Size2D::new(1, 1),
-        GLContextAttributes {
-            alpha: true,
-            depth: true,
-            stencil: false,
-            antialias: false,
-            premultiplied_alpha: true,
-            preserve_drawing_buffer: false,
-        },
-        reply,
-    ))
-    .expect("the gate takes it");
+    let _refused = ask(PainterId::from(IdNamespace(8)));
     only_the_last_was_counted(&record, &port);
 }
 
-fn fetch_builder(mode: RequestMode) -> RequestBuilder {
+/// A request of the process's own page, for the page's own web view (check 42).
+fn fetch_builder(webview: WebViewId, mode: RequestMode) -> RequestBuilder {
     RequestBuilder::new(
-        Some(TEST_WEBVIEW_ID),
+        Some(webview),
         UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
         Referrer::NoReferrer,
     )
@@ -432,8 +429,8 @@ fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) ->
     id
 }
 
-fn send_redirect(gate: &GenericSender<CoreResourceMsg>) -> RequestId {
-    let builder = fetch_builder(RequestMode::Navigate)
+fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> RequestId {
+    let builder = fetch_builder(webview, RequestMode::Navigate)
         .pipeline_id(Some(page(1)))
         .redirect_mode(RedirectMode::Manual);
     let id = builder.id;
@@ -469,14 +466,14 @@ fn cancelled(port: &GenericReceiver<CoreResourceMsg>) -> Vec<RequestId> {
 /// A document that ends cancels its loads: the fetch and its cancellation are both read late.
 #[test]
 fn the_cancel_of_a_late_fetch_is_not_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     record.hold_answer(page(1), &own(), Some(&other()));
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
     record.close();
 
-    let fetched = send_fetch(&gate, fetch_builder(RequestMode::NoCors));
-    let redirected = send_redirect(&gate);
+    let fetched = send_fetch(&gate, fetch_builder(webview, RequestMode::NoCors));
+    let redirected = send_redirect(&gate, webview);
     for id in [fetched, redirected] {
         gate.send(CoreResourceMsg::Cancel(vec![id]))
             .expect("the gate takes it");
@@ -488,12 +485,12 @@ fn the_cancel_of_a_late_fetch_is_not_counted() {
 /// A fetch that the process had no right to is not noted, late or not.
 #[test]
 fn the_cancel_of_a_late_fetch_that_was_refused_is_counted() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
     record.close();
 
-    let mut builder = fetch_builder(RequestMode::NoCors);
+    let mut builder = fetch_builder(webview, RequestMode::NoCors);
     builder.origin = net_traits::request::Origin::Origin(other().origin());
     let id = send_fetch(&gate, builder);
     gate.send(CoreResourceMsg::Cancel(vec![id]))
@@ -504,10 +501,10 @@ fn the_cancel_of_a_late_fetch_that_was_refused_is_counted() {
 
 #[test]
 fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
-    let (record, _) = process();
+    let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
-    let id = send_fetch(&gate, fetch_builder(RequestMode::NoCors));
+    let id = send_fetch(&gate, fetch_builder(webview, RequestMode::NoCors));
     let _held = port
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("passed on"));
@@ -561,7 +558,7 @@ fn a_late_namespace_request_is_not_counted() {
 /// the late messages is for a closed record only.
 #[test]
 fn a_message_over_the_bound_of_a_process_that_is_there_is_counted() {
-    let _ = process();
+    let (_, webview) = process();
     let record = ProcessRecord::quiet_with_answer_bounds(
         "there",
         AnswerBounds {
@@ -570,6 +567,7 @@ fn a_message_over_the_bound_of_a_process_that_is_there_is_counted() {
             ..AnswerBounds::default()
         },
     );
+    record.hold_pipeline(page(1), webview, &own());
     record.hold_url(&own());
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let threads = admit_resource_threads(&record, &ResourceThreads::new(to_network));
@@ -578,7 +576,7 @@ fn a_message_over_the_bound_of_a_process_that_is_there_is_counted() {
         let (callback, answer) =
             GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
         let builder = RequestBuilder::new(
-            Some(TEST_WEBVIEW_ID),
+            Some(webview),
             UrlWithBlobClaim::for_url(own()).expect("not a blob address"),
             Referrer::NoReferrer,
         )

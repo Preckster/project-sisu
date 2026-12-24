@@ -61,7 +61,7 @@ The commands are for Debian and Ubuntu. On another distribution, only step 1 dif
 5. Clone the repository. `--filter=blob:none` downloads the full history but leaves the contents of old files on the server until they are needed.
 
    ```sh
-   git clone --filter=blob:none https://github.com/Preckster/project-sisu.git
+   git clone --filter=blob:none https://github.com/preck-dev/project-sisu.git
    cd project-sisu
    ```
 
@@ -165,7 +165,7 @@ The last row was measured on the whole disk, before step 1 and after step 8. It 
 
 ## Windows
 
-**If you only want to try the programs, you do not need to build them.** Every merge into `dev` leaves a Windows test build for download, unsigned, for 30 days: see [Download a Windows build](shell.md#download-a-windows-build). The rest of this section is for building them yourself.
+**If you only want to try the programs, you do not need to build them.** Every merge into `dev` leaves a Windows test build for download, unsigned, for 7 days: see [Download a Windows build](shell.md#download-a-windows-build). The rest of this section is for building them yourself.
 
 **This repository is built on Windows in the automated checks, and has not been built by hand.** Every pull request builds and tests it on GitHub's hosted `windows-2022` runner (Windows Server 2022), and the job passes ([checks.md](checks.md#windows-build-and-test)). The steps below are Servo's, read from the Servo Book[4] and from the tree; nobody has followed them on a freshly installed Windows 10 or 11. What the automated job did differently is under [What the automated build shows](#what-the-automated-build-shows).
 
@@ -240,6 +240,17 @@ The `Dependencies` check runs the second command on every pull request ([checks.
 
 **A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
 
+## Running pages in content processes
+
+The window, `preck-shell`, runs its pages in its own process unless it is started with `--multiprocess`:
+
+```sh
+./mach build -p preck-shell
+target/debug/preck-shell --multiprocess
+```
+
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are **not locked down**, and nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
+
 ## Building with GStreamer
 
 **A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.
@@ -277,7 +288,7 @@ The program is `target/debug/servoshell`, as in step 7. `./mach build --release 
 
 **What it does not do yet.** It builds (issue 14 of milestone 4), shows pages without script (issue 15) and runs classic scripts ([#614](https://github.com/Preckster/project-sisu/issues/614), the first issue of milestone 5); do not expect more.
 
-- **Classic scripts only.** The build-check page of step 8 and a page of inline and external scripts (`docs/design/boa-swap/pictures/build-check-scripts.html`) load on the Boa build, in one process and in a content process under `--multiprocess --sandbox`, and render the same PNG, byte for byte, as a page that shows the expected text without a script (`docs/design/boa-swap/pictures/check-page.sh` renders and checks them; the Linux job runs it, and the Windows job since issue #633, without the check of the ban on new machine code). A timer that is set by a callback after its script has finished gets the default fetch options, not that script's. A content security policy and Trusted Types decide what `eval` and the function constructors compile, as on SpiderMonkey (`build-check-eval.html`, `build-check-trusted-eval.html`; [#630](https://github.com/Preckster/project-sisu/issues/630)).
+- **Classic scripts only.** The build-check page of step 8 and a page of inline and external scripts (`docs/design/boa-swap/pictures/build-check-scripts.html`) load on the Boa build, in one process and in a content process under `--multiprocess --sandbox`, and render the same PNG, byte for byte, as a page that shows the expected text without a script (`docs/design/boa-swap/pictures/check-page.sh` renders and checks them; the Linux job runs it, and the Windows job since issue #633, without the check of the ban on new machine code). A timer that is set by a callback after its script has finished gets the default fetch options, not that script's. The page is told nothing of rejections in code that a script with muted errors made from a string (`build-check-muted.html`, [#767](https://github.com/preck-dev/project-sisu/issues/767)); it also hears none from a function that is `eval` itself with a text bound to it and that the browser calls, except as a timer. A content security policy and Trusted Types decide what `eval` and the function constructors compile, as on SpiderMonkey (`build-check-eval.html`, `build-check-trusted-eval.html`; [#630](https://github.com/Preckster/project-sisu/issues/630)).
 - **Much of script is still a stub,** marked with the milestone of the plan that ports it. A stub that script can reach throws a `NotSupportedError` that names the milestone, and the page goes on ([#631](https://github.com/Preckster/project-sisu/issues/631)): module scripts and `import()` (6c), structured clones, so `postMessage()`, `history.pushState()` and storing a value in IndexedDB (6d), and `new Worker()`, `new SharedWorker()`, `serviceWorker.register()` and `CSS.paintWorklet`, which start no thread (7). `docs/design/boa-swap/pictures/build-check-stubs.html` tries each. A page has no `SharedArrayBuffer` and no `Atomics`, as in the SpiderMonkey build, until workers are ported. The callbacks of a `FinalizationRegistry` run, each registry's in a task of its page after a collection ([#705](https://github.com/preck-dev/project-sisu/issues/705)); in the SpiderMonkey build they never do, which the language allows. Any other stub panics with its file and line (`js::boa_stub!`). `python3 docs/design/boa-swap/measure/stub_count.py --scripting` counts both kinds: 14 when this was written, none of them for milestone 5, 7 for modules and import maps (6c), 3 for interrupting script and for workers (7), 2 for structured cloning (6d), 1 for what a window of another origin may reach (6e), and 1 for an array buffer over memory that the engine does not own, which WebGPU uses (6a).
 - **No debugger.** The developer tools lose the debugger panel, evaluating in the console, the parameter names of a function in a console preview and the stack of `console.trace()`; they keep the inspector, the style sheets, the console's messages and the timeline (decision D7 of the milestone's document).
 - **No memory figure for the engine.** `about:memory` reports the Rust side of the DOM and not Boa's heap.

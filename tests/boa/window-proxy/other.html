@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The frame of another origin than index.html. That page may neither read nor run anything here. -->
+<meta charset="utf-8">
+<script>
+var theirs = 1;
+// What this page's listener objects throw is that page's error: an object of its realm must not arrive here.
+addEventListener("error", () => console.log("W625 FAIL frame was told of an error of the other origin"));
+function theirFunction() { return 2; }
+function handleEvent() { console.log("W625 FAIL frame handleEvent was called for the other origin"); }
+function acceptNode() { console.log("W625 FAIL frame acceptNode was called for the other origin"); return 1; }
+function connectedCallback() {}
+function refused(name, f) {
+  try { f(); console.log("W625 FAIL frame " + name + " was not refused"); }
+  catch (e) { console.log("W625 " + (e.name === "SecurityError" ? "PASS" : "FAIL") + " frame " + name + " (" + e.name + ")"); }
+}
+if (!document.URL.endsWith("?again")) {
+  refused("parent variable", () => parent.variable);
+  refused("parent write", () => { parent.variable = 1; });
+  refused("parent.document", () => parent.document);
+  refused("parent function", () => parent.aFunction());
+  refused("parent global", () => parent.window);
+  refused("top", () => top.x);
+  refused("parent.location", () => parent.location.href);
+}
+</script>

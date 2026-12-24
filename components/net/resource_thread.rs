@@ -18,10 +18,10 @@ use hyper_serde::Serde;
 use log::{debug, trace};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
-use net_traits::filemanager_thread::FileTokenCheck;
+use net_traits::filemanager_thread::{FileManagerThreadMsg, FileTokenCheck};
 use net_traits::pub_domains::public_suffix_list_size_of;
 use net_traits::request::{
-    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId,
+    BackpressureMode, Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode,
     RequestPurpose,
 };
 use net_traits::response::{Response, ResponseInit};
@@ -39,7 +39,7 @@ use profile_traits::mem::{
 };
 use profile_traits::path;
 use profile_traits::time::ProfilerChan;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
@@ -47,13 +47,14 @@ use servo_base::generic_channel::{
     self, CallbackSetter, GenericReceiver, GenericReceiverSet, GenericSelectionResult,
     GenericSender,
 };
+use servo_base::id::PipelineId;
+use servo_config::prefs::{self, PrefValue, PreferencesObserver};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::{Mutex as TokioMutex, watch};
+use uuid::Uuid;
 
 use crate::async_runtime::{init_async_runtime, spawn_task};
-use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, create_http_client, create_tls_config,
-};
+use crate::connector::{CACertificates, CertificateErrorOverrideManager, Road, verifier_for};
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
 use crate::door::ProxyConfig;
@@ -69,7 +70,7 @@ use crate::fetch::methods::{
 use crate::filemanager_thread::FileManager;
 use crate::hsts::{self, HstsList};
 use crate::http_cache::{HttpCache, HttpCacheAssignment};
-use crate::http_loader::{HttpState, http_redirect_fetch};
+use crate::http_loader::{HttpState, change_proxy, http_redirect_fetch};
 use crate::protocols::ProtocolRegistry;
 use crate::request_interceptor::RequestInterceptor;
 use crate::websocket_loader::create_handshake_request;
@@ -87,7 +88,45 @@ fn load_root_cert_store_from_file(file_path: String) -> io::Result<Vec<Certifica
     Ok(certs)
 }
 
-/// Returns a tuple of (public, private) senders to the new threads.
+/// What it takes to start the network thread of a later private session (PV4). A session's
+/// thread is never used again after the session: what still holds its sender cannot reach the
+/// next one.
+#[derive(Clone)]
+pub struct PrivateResourceThreadFactory {
+    devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
+    time_profiler_chan: ProfilerChan,
+    mem_profiler_chan: MemProfilerChan,
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    protocols: Arc<ProtocolRegistry>,
+    follower: FollowProxyPreferences,
+    spawned: u64,
+}
+
+impl PrivateResourceThreadFactory {
+    /// Start a network thread for private pages only, with nothing stored.
+    pub fn spawn(&mut self) -> ResourceThreads {
+        ResourceThreads::new(self.spawn_core())
+    }
+
+    fn spawn_core(&mut self) -> CoreResourceThread {
+        self.spawned += 1;
+        let (setup_chan, setup_port) = generic_channel::channel().unwrap();
+        spawn_resource_manager(
+            self.clone(),
+            true,
+            setup_port,
+            PathBuf::new(),
+            PathBuf::new(),
+            format!("network-cache-reporter-private-{}", self.spawned),
+        );
+        setup_chan
+    }
+}
+
+/// Returns the (public, private) senders to the new threads, the factory for the threads of later
+/// private sessions, and the async runtime.
 #[expect(clippy::too_many_arguments)]
 pub fn new_resource_threads(
     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
@@ -99,7 +138,12 @@ pub fn new_resource_threads(
     certificate_path: Option<String>,
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
-) -> (ResourceThreads, ResourceThreads, Box<dyn AsyncRuntime>) {
+) -> (
+    ResourceThreads,
+    ResourceThreads,
+    PrivateResourceThreadFactory,
+    Box<dyn AsyncRuntime>,
+) {
     // Initialize the async runtime, and get a handle to it for use in clean shutdown.
     let async_runtime = init_async_runtime();
 
@@ -111,20 +155,24 @@ pub fn new_resource_threads(
         })
         .unwrap_or_default();
 
-    let (public_core, private_core) = new_core_resource_thread(
+    let follower = FollowProxyPreferences::new(ca_certificates.clone(), ignore_certificate_errors);
+    let mut factory = PrivateResourceThreadFactory {
         devtools_sender,
         time_profiler_chan,
         mem_profiler_chan,
         embedder_proxy,
-        storage_directory,
-        cache_directory,
         ca_certificates,
         ignore_certificate_errors,
         protocols,
-    );
+        follower,
+        spawned: 0,
+    };
+    let (public_core, private_core) =
+        new_public_and_private(&mut factory, storage_directory, cache_directory);
     (
         ResourceThreads::new(public_core),
         ResourceThreads::new(private_core),
+        factory,
         async_runtime,
     )
 }
@@ -142,8 +190,62 @@ pub fn new_core_resource_thread(
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
 ) -> (CoreResourceThread, CoreResourceThread) {
+    let follower = FollowProxyPreferences::new(ca_certificates.clone(), ignore_certificate_errors);
+    let mut factory = PrivateResourceThreadFactory {
+        devtools_sender,
+        time_profiler_chan,
+        mem_profiler_chan,
+        embedder_proxy,
+        ca_certificates,
+        ignore_certificate_errors,
+        protocols,
+        follower,
+        spawned: 0,
+    };
+    new_public_and_private(&mut factory, storage_directory, cache_directory)
+}
+
+/// A thread for ordinary pages, and one for the first private session. Each kind of page has a
+/// thread of its own, so that the one of a private session can end with it.
+fn new_public_and_private(
+    factory: &mut PrivateResourceThreadFactory,
+    storage_directory: PathBuf,
+    cache_directory: PathBuf,
+) -> (CoreResourceThread, CoreResourceThread) {
+    // Once for all threads, before the first state is made: an observer is never removed.
+    prefs::add_observer(Box::new(factory.follower.clone()));
     let (public_setup_chan, public_setup_port) = generic_channel::channel().unwrap();
-    let (private_setup_chan, private_setup_port) = generic_channel::channel().unwrap();
+    spawn_resource_manager(
+        factory.clone(),
+        false,
+        public_setup_port,
+        storage_directory,
+        cache_directory,
+        String::from("network-cache-reporter"),
+    );
+    (public_setup_chan, factory.spawn_core())
+}
+
+/// Start a thread that serves the pages of one kind.
+fn spawn_resource_manager(
+    factory: PrivateResourceThreadFactory,
+    is_private: bool,
+    setup_port: GenericReceiver<CoreResourceMsg>,
+    storage_directory: PathBuf,
+    cache_directory: PathBuf,
+    reporter_name: String,
+) {
+    let PrivateResourceThreadFactory {
+        devtools_sender,
+        time_profiler_chan,
+        mem_profiler_chan,
+        embedder_proxy,
+        ca_certificates,
+        ignore_certificate_errors,
+        protocols,
+        follower,
+        spawned: _,
+    } = factory;
     let (report_chan, report_port) = generic_channel::channel().unwrap();
     let (revoke_sender, revoke_receiver) = generic_channel::channel().unwrap();
     let (refresh_sender, refresh_receiver) = generic_channel::channel().unwrap();
@@ -159,25 +261,28 @@ pub fn new_core_resource_thread(
                 devtools_sender,
                 time_profiler_chan,
                 embedder_proxy.clone(),
-                ca_certificates.clone(),
+                ca_certificates,
                 ignore_certificate_errors,
-                blob_token_communicator,
+                blob_token_communicator.clone(),
             );
 
             let mut channel_manager = ResourceChannelManager {
                 resource_manager,
                 storage_directory,
-                ca_certificates,
-                ignore_certificate_errors,
                 cancellation_listeners: Default::default(),
+                ending_with_page: Default::default(),
+                gone_pages: Default::default(),
                 backpressure_channels: Default::default(),
+                blob_token_communicator,
+                follower,
+                is_private,
+                private_session_over: false,
             };
 
             mem_profiler_chan.run_with_memory_reporting(
                 || {
                     channel_manager.start(
-                        public_setup_port,
-                        private_setup_port,
+                        setup_port,
                         report_port,
                         revoke_receiver,
                         refresh_receiver,
@@ -186,32 +291,138 @@ pub fn new_core_resource_thread(
                         cache_directory,
                     )
                 },
-                String::from("network-cache-reporter"),
+                reporter_name,
                 report_chan,
                 CoreResourceMsg::CollectMemoryReport,
             );
         })
         .expect("Thread spawning failed");
-    (public_setup_chan, private_setup_chan)
 }
 
 struct ResourceChannelManager {
     resource_manager: CoreResourceManager,
     storage_directory: PathBuf,
-    ca_certificates: CACertificates<'static>,
-    ignore_certificate_errors: bool,
     cancellation_listeners: FxHashMap<RequestId, Weak<CancellationListener>>,
+    blob_token_communicator: Arc<Mutex<BlobTokenCommunicator>>,
+    follower: FollowProxyPreferences,
+    /// Whether this thread serves the pages of a private session, not the ordinary ones.
+    is_private: bool,
+    /// Set when the private session of this thread has ended: what a page of it still asks is
+    /// cancelled before it starts, and nothing more is kept for it.
+    private_session_over: bool,
+    /// The requests of each page that nothing but this thread ends with the page: navigations,
+    /// what the parser reads ahead and web fonts (#743). Without that, a server that stays
+    /// silent keeps their connections for as long as the browser runs.
+    ending_with_page: FxHashMap<PipelineId, Vec<Weak<CancellationListener>>>,
+    /// The pages that are gone. One may still ask for something of the above, such as the next
+    /// source of a web font whose first one has just been cancelled.
+    gone_pages: FxHashSet<PipelineId>,
     backpressure_channels: FxHashMap<RequestId, watch::Sender<u64>>,
 }
 
-/// This returns a tuple HttpState and a private HttpState.
-fn create_http_states(
-    storage_directory: PathBuf,
-    cache_directory: PathBuf,
+/// After the end of its session the thread of private pages keeps nothing more. A message that
+/// would store something is dropped, or only answered if its sender waits; `None` then. Reads go
+/// on to the new, empty state.
+fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
+    match msg {
+        CoreResourceMsg::SetCookieForUrl(_, _, _, sender) => {
+            if let Some(sender) = sender {
+                let _ = sender.send(());
+            }
+            None
+        },
+        CoreResourceMsg::SetCookiesForUrl(..) |
+        CoreResourceMsg::SetCookieForUrlAsync(..) |
+        CoreResourceMsg::NewCookieListener(..) |
+        CoreResourceMsg::SetHistoryState(..) |
+        CoreResourceMsg::NetworkMediator(..) |
+        CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::PromoteMemory(..) | FileManagerThreadMsg::SelectFiles(..),
+        ) => None,
+        // The request is cancelled before it starts, but its preload would still be noted.
+        CoreResourceMsg::Fetch(mut request_builder, channels) => {
+            request_builder.preload_id = None;
+            Some(CoreResourceMsg::Fetch(request_builder, channels))
+        },
+        msg => Some(msg),
+    }
+}
+
+/// Makes the states of all network threads, and takes a change of the proxy preferences over into
+/// each of them while the browser runs (XP10). It is called on the thread that sets the
+/// preferences, so the old connections are closed when that returns.
+#[derive(Clone)]
+struct FollowProxyPreferences {
+    /// Every state that is still in use. Locked while one is made, so that no change is missed.
+    states: Arc<Mutex<Vec<Weak<HttpState>>>>,
     ca_certificates: CACertificates<'static>,
     ignore_certificate_errors: bool,
+}
+
+impl FollowProxyPreferences {
+    fn new(ca_certificates: CACertificates<'static>, ignore_certificate_errors: bool) -> Self {
+        Self {
+            states: Default::default(),
+            ca_certificates,
+            ignore_certificate_errors,
+        }
+    }
+
+    /// Make a state that connects under the configuration of this moment, and follow it.
+    fn add(
+        &self,
+        state: impl FnOnce(RwLock<Arc<Road>>, CertificateErrorOverrideManager) -> HttpState,
+    ) -> Arc<HttpState> {
+        let mut states = self.states.lock();
+        let proxy = Arc::new(ProxyConfig::from_preferences());
+        let override_manager = CertificateErrorOverrideManager::new();
+        let road = Road::new(
+            proxy.clone(),
+            verifier_for(&proxy),
+            self.ca_certificates.clone(),
+            self.ignore_certificate_errors,
+            override_manager.clone(),
+        );
+        let state = Arc::new(state(RwLock::new(Arc::new(road)), override_manager));
+        states.retain(|state| state.strong_count() > 0);
+        states.push(Arc::downgrade(&state));
+        state
+    }
+
+    fn follow(&self) {
+        let states = self.states.lock();
+        // A state of an ended session is in use as long as one of its requests is under way.
+        let states: Vec<_> = states.iter().filter_map(Weak::upgrade).collect();
+        if states.is_empty() {
+            return;
+        }
+        change_proxy(
+            &states.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            ProxyConfig::from_preferences,
+            self.ca_certificates.clone(),
+            self.ignore_certificate_errors,
+        );
+    }
+}
+
+impl PreferencesObserver for FollowProxyPreferences {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        if changes
+            .iter()
+            .any(|(name, _)| name.starts_with("network_proxy_"))
+        {
+            self.follow();
+        }
+    }
+}
+
+/// The state of ordinary pages, read from the profile.
+fn create_public_http_state(
+    storage_directory: PathBuf,
+    cache_directory: PathBuf,
+    follower: &FollowProxyPreferences,
     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
-) -> (Arc<HttpState>, Arc<HttpState>) {
+) -> Arc<HttpState> {
     let auth_cache =
         servo_base::read_json_from_file(&storage_directory, "auth_cache.json").unwrap_or_default();
     let hsts_list =
@@ -219,61 +430,44 @@ fn create_http_states(
     let cookie_jar = servo_base::read_json_from_file(&storage_directory, "cookie_jar.json")
         .unwrap_or_else(|_| CookieStorage::new(150));
 
-    // Read once, for both: a change needs a restart.
-    let proxy = Arc::new(ProxyConfig::from_preferences());
-    let override_manager = CertificateErrorOverrideManager::new();
-    let http_state = HttpState {
+    follower.add(|road, override_manager| HttpState {
         hsts_list: RwLock::new(hsts_list),
         cookie_jar: RwLock::new(cookie_jar),
         auth_cache: RwLock::new(auth_cache),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public(cache_directory)),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates.clone(),
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy: proxy.clone(),
+        road,
+        verifier_for,
         override_manager,
-        embedder_proxy: embedder_proxy.clone(),
-    };
+        embedder_proxy,
+    })
+}
 
-    let override_manager = CertificateErrorOverrideManager::new();
-    let private_http_state = HttpState {
+/// The state of private pages, with nothing in it: no cookie, file, connection or TLS session.
+fn create_private_http_state(
+    follower: &FollowProxyPreferences,
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+) -> Arc<HttpState> {
+    follower.add(|road, override_manager| HttpState {
         hsts_list: RwLock::new(HstsList::default()),
         cookie_jar: RwLock::new(CookieStorage::new(150)),
         auth_cache: RwLock::new(AuthCache::default()),
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates,
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy,
+        road,
+        verifier_for,
         override_manager,
         embedder_proxy,
-    };
-
-    (Arc::new(http_state), Arc::new(private_http_state))
+    })
 }
 
 impl ResourceChannelManager {
     #[expect(clippy::too_many_arguments)]
     fn start(
         &mut self,
-        public_receiver: GenericReceiver<CoreResourceMsg>,
-        private_receiver: GenericReceiver<CoreResourceMsg>,
+        receiver: GenericReceiver<CoreResourceMsg>,
         memory_reporter: GenericReceiver<CoreResourceMsg>,
         revoke_receiver: GenericReceiver<CoreResourceMsg>,
         refresh_receiver: GenericReceiver<CoreResourceMsg>,
@@ -281,17 +475,19 @@ impl ResourceChannelManager {
         embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
         cache_directory: PathBuf,
     ) {
-        let (public_http_state, private_http_state) = create_http_states(
-            self.storage_directory.clone(),
-            cache_directory,
-            self.ca_certificates.clone(),
-            self.ignore_certificate_errors,
-            embedder_proxy,
-        );
+        let mut http_state = if self.is_private {
+            self.new_private_http_state(&embedder_proxy)
+        } else {
+            create_public_http_state(
+                self.storage_directory.clone(),
+                cache_directory,
+                &self.follower,
+                embedder_proxy.clone(),
+            )
+        };
 
         let mut rx_set = GenericReceiverSet::new();
-        let private_id = rx_set.add(private_receiver);
-        let public_id = rx_set.add(public_receiver);
+        let pages_id = rx_set.add(receiver);
         let reporter_id = rx_set.add(memory_reporter);
         let revoker_id = rx_set.add(revoke_receiver);
         let refresh_id = rx_set.add(refresh_receiver);
@@ -329,40 +525,62 @@ impl ResourceChannelManager {
                                 continue;
                             };
 
-                            // The blob is in one of the two stores.
-                            let refreshed = [false, true]
+                            // The blob is in one of the two stores, or in none: it went with
+                            // its private session. The one who asks is then given a token
+                            // that no store knows, so that only its own fetch fails.
+                            let token = [false, true]
                                 .into_iter()
-                                .map(|is_private| {
-                                    self.resource_manager
+                                .find_map(|is_private| {
+                                    match self
+                                        .resource_manager
                                         .filemanager(is_private)
                                         .get_token_for_file(&refresh_request.blob_id, true)
+                                    {
+                                        FileTokenCheck::Required(token) => Some(token),
+                                        _ => None,
+                                    }
                                 })
-                                .find(|token| matches!(token, FileTokenCheck::Required(_)));
-                            let Some(FileTokenCheck::Required(refreshed_token)) = refreshed else {
-                                unreachable!();
-                            };
-                            let _ = refresh_request.new_token_sender.send(refreshed_token);
+                                .unwrap_or_else(Uuid::new_v4);
+                            let _ = refresh_request.new_token_sender.send(token);
                         } else if id == reporter_id {
                             if let CoreResourceMsg::CollectMemoryReport(report_chan) = msg {
-                                self.process_report(
-                                    report_chan,
-                                    &public_http_state,
-                                    &private_http_state,
-                                );
+                                self.process_report(report_chan, &http_state);
                                 continue;
                             } else {
                                 log::error!("memory reporter should only send CollectMemoryReport");
                             }
                         } else {
-                            let group = if id == private_id {
-                                &private_http_state
-                            } else {
-                                assert_eq!(id, public_id);
-                                &public_http_state
-                            };
-                            let is_private = id == private_id;
-                            if !self.process_msg(msg, group, is_private, Arc::clone(&protocols)) {
-                                return;
+                            assert_eq!(id, pages_id);
+                            match msg {
+                                CoreResourceMsg::EndPrivateSession if self.is_private => {
+                                    self.end_private_session();
+                                    // A request that is still under way keeps the old state until
+                                    // it notices that it was cancelled. Nothing else reaches it.
+                                    http_state = self.new_private_http_state(&embedder_proxy);
+                                },
+                                // Leaving drops the state and the receivers: a late message
+                                // fails to be sent, and nobody waits for an answer to it.
+                                CoreResourceMsg::RetirePrivateSession if self.is_private => {
+                                    break 'outer;
+                                },
+                                msg => {
+                                    let msg = if self.private_session_over {
+                                        refuse_to_keep(msg)
+                                    } else {
+                                        Some(msg)
+                                    };
+                                    let Some(msg) = msg else {
+                                        continue;
+                                    };
+                                    if !self.process_msg(
+                                        msg,
+                                        &http_state,
+                                        self.is_private,
+                                        Arc::clone(&protocols),
+                                    ) {
+                                        return;
+                                    }
+                                },
                             }
                         }
                     },
@@ -372,40 +590,65 @@ impl ResourceChannelManager {
         log::info!("Resource thread terminated");
     }
 
-    fn process_report(
-        &mut self,
-        msg: ReportsChan,
-        public_http_state: &Arc<HttpState>,
-        private_http_state: &Arc<HttpState>,
-    ) {
-        let (_, preload_bytes) = self
+    fn new_private_http_state(
+        &self,
+        embedder_proxy: &GenericEmbedderProxy<NetToEmbedderMsg>,
+    ) -> Arc<HttpState> {
+        create_private_http_state(&self.follower, embedder_proxy.clone())
+    }
+
+    fn process_report(&mut self, msg: ReportsChan, http_state: &Arc<HttpState>) {
+        let preload_bytes = self
             .resource_manager
             .preloaded_resources
             .lock()
             .unwrap()
-            .total();
+            .total()
+            .1;
+        let is_private = self.is_private;
         perform_memory_report(|ops| {
-            let mut reports = public_http_state.memory_reports("public", ops);
-            reports.extend(private_http_state.memory_reports("private", ops));
-            reports.extend(vec![
-                Report {
-                    path: path!["preloaded-resources"],
-                    kind: ReportKind::ExplicitJemallocHeapSize,
-                    size: preload_bytes,
-                },
-                Report {
-                    path: path!["hsts-preload-list"],
-                    kind: ReportKind::ExplicitJemallocHeapSize,
-                    size: hsts::hsts_preload_size_of(ops),
-                },
-                Report {
-                    path: path!["public-suffix-list"],
-                    kind: ReportKind::ExplicitJemallocHeapSize,
-                    size: public_suffix_list_size_of(ops),
-                },
-            ]);
+            let kind = if is_private { "private" } else { "public" };
+            let mut reports = http_state.memory_reports(kind, ops);
+            reports.push(Report {
+                path: path!["preloaded-resources"],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: preload_bytes,
+            });
+            // These are one for the whole process.
+            if !is_private {
+                reports.extend(vec![
+                    Report {
+                        path: path!["hsts-preload-list"],
+                        kind: ReportKind::ExplicitJemallocHeapSize,
+                        size: hsts::hsts_preload_size_of(ops),
+                    },
+                    Report {
+                        path: path!["public-suffix-list"],
+                        kind: ReportKind::ExplicitJemallocHeapSize,
+                        size: public_suffix_list_size_of(ops),
+                    },
+                ]);
+            }
             msg.send(ProcessReports::new(reports));
         })
+    }
+
+    /// PV4: cancel every request of private pages, and forget their blobs, preloads and service
+    /// worker managers. The caller drops the rest with the state.
+    fn end_private_session(&mut self) {
+        self.private_session_over = true;
+        for (_, listener) in self.cancellation_listeners.drain() {
+            if let Some(listener) = listener.upgrade() {
+                listener.end_session();
+            }
+        }
+        let manager = &mut self.resource_manager;
+        manager.private_filemanager = FileManager::new(
+            manager.embedder_proxy.clone(),
+            self.blob_token_communicator.clone(),
+        );
+        manager.preloaded_resources = Default::default();
+        manager.sw_managers.clear();
     }
 
     fn cancellation_listener(&self, request_id: RequestId) -> Option<Arc<CancellationListener>> {
@@ -426,10 +669,50 @@ impl ResourceChannelManager {
         self.cancellation_listeners
             .retain(|_, listener| listener.strong_count() > 0);
 
-        let cancellation_listener = Arc::new(Default::default());
+        let cancellation_listener: Arc<CancellationListener> = Default::default();
+        if self.private_session_over {
+            cancellation_listener.end_session();
+        }
         self.cancellation_listeners
             .insert(request_id, Arc::downgrade(&cancellation_listener));
         cancellation_listener
+    }
+
+    /// Cancel the request of `listener` when the page of `pipeline_id` is gone, or at once if it
+    /// already is. A download stays ([`CancellationListener::cancel_for_page`]).
+    fn end_with_page(
+        &mut self,
+        pipeline_id: Option<PipelineId>,
+        listener: &Arc<CancellationListener>,
+    ) {
+        let Some(pipeline_id) = pipeline_id else {
+            return;
+        };
+        if self.gone_pages.contains(&pipeline_id) {
+            listener.cancel_for_page();
+            return;
+        }
+        let listeners = self.ending_with_page.entry(pipeline_id).or_default();
+        listeners.retain(|listener| listener.strong_count() > 0);
+        listeners.push(Arc::downgrade(listener));
+    }
+
+    fn page_is_gone(&mut self, pipeline_id: PipelineId) {
+        self.gone_pages.insert(pipeline_id);
+        let listeners = self.ending_with_page.remove(&pipeline_id);
+        for listener in listeners.iter().flatten().filter_map(Weak::upgrade) {
+            listener.cancel_for_page();
+        }
+    }
+
+    /// The listener of a fetch whose answer goes to a page. A page's own `fetch`, its scripts,
+    /// images and so on are cancelled by the page. Navigations and web fonts are not.
+    fn listener_of_fetch(&mut self, request: &RequestBuilder) -> Arc<CancellationListener> {
+        let listener = self.get_or_create_cancellation_listener(request.id);
+        if request.mode == RequestMode::Navigate || request.destination == Destination::Font {
+            self.end_with_page(request.pipeline_id, &listener);
+        }
+        listener
     }
 
     fn backpressure_sender(&self, request_id: RequestId) -> Option<&watch::Sender<u64>> {
@@ -460,8 +743,7 @@ impl ResourceChannelManager {
         match msg {
             CoreResourceMsg::Fetch(request_builder, channels) => match channels {
                 FetchChannels::ResponseMsg(sender) => {
-                    let cancellation_listener =
-                        self.get_or_create_cancellation_listener(request_builder.id);
+                    let cancellation_listener = self.listener_of_fetch(&request_builder);
                     let backpressure_listener = match request_builder.backpressure_mode {
                         BackpressureMode::Disabled => None,
                         BackpressureMode::Controlled { initial_bytes } => Some(
@@ -505,13 +787,16 @@ impl ResourceChannelManager {
                     // The page has not asked for this yet; tell the embedder (the blocker
                     // does not count a stop of it, the page's own request comes later).
                     let request_builder = request_builder.purpose(RequestPurpose::ReadingAhead);
+                    let cancellation_listener =
+                        self.get_or_create_cancellation_listener(request_builder.id);
+                    self.end_with_page(request_builder.pipeline_id, &cancellation_listener);
                     self.resource_manager.fetch(
                         request_builder,
                         None,
                         DiscardFetch,
                         http_state,
                         is_private,
-                        Arc::new(Default::default()),
+                        cancellation_listener,
                         None,
                         protocols,
                     )
@@ -522,7 +807,7 @@ impl ResourceChannelManager {
                     .into_iter()
                     .filter_map(|request_id| self.cancellation_listener(request_id))
                 {
-                    cancellation_listener.cancel();
+                    cancellation_listener.cancel_for_page();
                 }
             },
             CoreResourceMsg::SetResponseBackpressure(request_id, num_bytes) => {
@@ -532,10 +817,15 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id) => {
                 self.resource_manager
+                    .in_flight_keep_alive_records
+                    .lock()
+                    .page_gone(pipeline_id);
+                self.resource_manager
                     .preloaded_resources
                     .lock()
                     .unwrap()
                     .forget_page(pipeline_id);
+                self.page_is_gone(pipeline_id);
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
                 http_state
@@ -566,8 +856,7 @@ impl ResourceChannelManager {
                 return true;
             },
             CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
-                let cancellation_listener =
-                    self.get_or_create_cancellation_listener(request_builder.id);
+                let cancellation_listener = self.listener_of_fetch(&request_builder);
                 let backpressure_listener = match request_builder.backpressure_mode {
                     BackpressureMode::Disabled => None,
                     BackpressureMode::Controlled { initial_bytes } => {
@@ -751,17 +1040,18 @@ impl ResourceChannelManager {
                     .resource_manager
                     .in_flight_keep_alive_records
                     .lock()
-                    .get(&pipeline_id)
-                    .map(|records| {
-                        records
-                            .iter()
-                            .map(|record| record.keep_alive_body_length)
-                            .sum()
-                    })
-                    .unwrap_or_default();
+                    .of_page(pipeline_id)
+                    .map(|record| record.keep_alive_body_length)
+                    .sum();
                 sender.send_or_ignore(total);
             },
             CoreResourceMsg::Exit(sender) => {
+                // A private session leaves nothing in the profile.
+                if is_private {
+                    self.resource_manager.exit();
+                    let _ = sender.send(());
+                    return false;
+                }
                 let auth_cache = http_state.auth_cache.read();
                 servo_base::write_json_to_file(
                     &*auth_cache,
@@ -786,6 +1076,8 @@ impl ResourceChannelManager {
                 })
             },
             // Ignore these messages as they are only sent on very specific channels.
+            CoreResourceMsg::EndPrivateSession |
+            CoreResourceMsg::RetirePrivateSession |
             CoreResourceMsg::CollectMemoryReport(_) |
             CoreResourceMsg::RevokeTokenForFile(..) |
             CoreResourceMsg::RefreshTokenForFile(..) => {},

@@ -96,6 +96,7 @@ pub use servo_base::id::{CursorId, WebViewId};
 pub use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption, Opts, OutputOptions};
 pub use servo_config::prefs::{PrefValue, Preferences, UserAgentPlatform};
 pub use servo_config::{opts, pref, prefs};
+pub use servo_constellation::PrivateSession;
 pub use servo_geometry::{
     DeviceIndependentIntRect, DeviceIndependentPixel, convert_rect_to_css_pixel,
 };
@@ -116,12 +117,12 @@ pub use crate::gamepad_delegate::{
 pub use crate::geolocation_delegate::{
     DefaultGeolocationDelegate, GeolocationDelegate, PositionRequest, PositionWatch, unless_proxied,
 };
-pub use crate::network_manager::{CacheEntry, DownloadFetch, NetworkManager};
+pub use crate::network_manager::{CacheEntry, DownloadFetch, FetchedDownload, NetworkManager};
 #[cfg(feature = "multiprocess")]
 pub use crate::servo::{ContentProcessParameters, run_content_process};
 pub use crate::servo::{Servo, ServoBuilder};
 pub use crate::servo_delegate::{ServoDelegate, ServoError};
-pub use crate::site_data_manager::{SiteData, SiteDataManager, StorageType};
+pub use crate::site_data_manager::{PageKind, SiteData, SiteDataManager, StorageType};
 pub use crate::user_content_manager::UserContentManager;
 pub use crate::webview::{Cursor, WebView, WebViewBuilder};
 pub use crate::webview_delegate::{

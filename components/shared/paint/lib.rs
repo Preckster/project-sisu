@@ -35,18 +35,35 @@ use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, SendError,
+    self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, RouterGroup,
+    SendError,
 };
 pub use webrender_api::ExternalImageSource;
 use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
     ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceKey, FontInstanceOptions,
-    FontKey, ImageData, ImageDescriptor, ImageKey, NativeFontHandle,
+    FontKey, ImageData, ImageDescriptor, ImageFormat, ImageKey, NativeFontHandle,
     PipelineId as WebRenderPipelineId,
 };
 
 use crate::viewport_description::ViewportDescription;
+
+/// The number in a key that answers a request for a font or instance key which nothing will
+/// ever be drawn with: the window is gone, or the request is refused. WebRender counts a
+/// painter's keys up from 0, so this is the number of no other key (#1031). A font or instance
+/// that is added under it is left out, by the paint gate and by painting.
+pub const UNUSED_KEY_NUMBER: u32 = u32::MAX;
+
+/// The font key of that kind for `painter_id`.
+pub fn unused_font_key(painter_id: PainterId) -> FontKey {
+    FontKey::new(painter_id.into(), UNUSED_KEY_NUMBER)
+}
+
+/// The font instance key of that kind for `painter_id`.
+pub fn unused_font_instance_key(painter_id: PainterId) -> FontInstanceKey {
+    FontInstanceKey::new(painter_id.into(), UNUSED_KEY_NUMBER)
+}
 
 /// Sends messages to `Paint`.
 #[derive(Clone)]
@@ -244,27 +261,33 @@ impl CrossProcessPaintApi {
     /// content process: `rule` sees each message first, on the router thread of the first
     /// process, and returns it if it may go on to `Paint`. A rule that returns `None` has dealt
     /// with the message itself (`docs/design/process-broker.md`).
+    ///
+    /// `group` is the process's own on the router (issue #645).
     pub fn new_checked(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
+        group: RouterGroup,
         mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
     ) -> Self {
-        let callback = GenericCallback::new(move |message: Result<PaintMessage, SendError>| {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    warn!("Script to Paint message error: {error}");
+        let callback = GenericCallback::new_in_group(
+            group,
+            move |message: Result<PaintMessage, SendError>| {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        warn!("Script to Paint message error: {error}");
+                        return;
+                    },
+                };
+                let Some(message) = rule(message) else {
                     return;
-                },
-            };
-            let Some(message) = rule(message) else {
-                return;
-            };
-            if let Err(error) = sender.send(Ok(message)) {
-                warn!("Failed to send response ({error:?}).");
-            }
-            waker.wake();
-        })
+                };
+                if let Err(error) = sender.send(Ok(message)) {
+                    warn!("Failed to send response ({error:?}).");
+                }
+                waker.wake();
+            },
+        )
         .expect("Failed to create callback");
         CrossProcessPaintApi(callback)
     }
@@ -649,6 +672,8 @@ pub struct WebRenderExternalImageHandlers {
     /// This is shared with the WebGL, WebGPU, and hardware-accelerated media threads and
     /// all other instances of [`WebRenderExternalImageHandlers`] -- one per WebRender instance.
     id_manager: WebRenderExternalImageIdManager,
+    /// The images that WebRender has locked and not unlocked yet, one entry for each lock.
+    locked_images: Vec<(ExternalImageId, WebRenderImageHandlerType)>,
 }
 
 impl WebRenderExternalImageHandlers {
@@ -658,6 +683,7 @@ impl WebRenderExternalImageHandlers {
             media_handler: Default::default(),
             webgpu_handler: Default::default(),
             id_manager,
+            locked_images: Default::default(),
         }
     }
 
@@ -683,63 +709,101 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
     /// image content.
     /// The WR client should not change the image content until the
     /// unlock() call.
+    ///
+    /// An image that nobody has made, or that is gone, is [`ExternalImageSource::Invalid`]:
+    /// WebRender draws the frame without it.
     fn lock(
         &mut self,
         key: ExternalImageId,
         _channel_index: u8,
         _is_composited: bool,
     ) -> ExternalImage<'_> {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
-        match handler_type {
-            WebRenderImageHandlerType::WebGl => {
-                let (source, size) = self.webgl_handler.as_mut().unwrap().lock(key.0);
-                let texture_id = match source {
-                    ExternalImageSource::NativeTexture(b) => b,
-                    _ => panic!("Wrong type"),
-                };
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source: ExternalImageSource::NativeTexture(texture_id),
-                }
-            },
-            WebRenderImageHandlerType::Media => {
-                let (source, size) = self.media_handler.as_mut().unwrap().lock(key.0);
-                let texture_id = match source {
-                    ExternalImageSource::NativeTexture(b) => b,
-                    _ => panic!("Wrong type"),
-                };
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source: ExternalImageSource::NativeTexture(texture_id),
-                }
-            },
-            WebRenderImageHandlerType::WebGpu => {
-                let (source, size) = self.webgpu_handler.as_mut().unwrap().lock(key.0);
-                ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
-                    source,
-                }
-            },
+        let handler_type = self.id_manager.get(&key);
+        let handler = match handler_type {
+            Some(WebRenderImageHandlerType::WebGl) => self.webgl_handler.as_mut(),
+            Some(WebRenderImageHandlerType::Media) => self.media_handler.as_mut(),
+            Some(WebRenderImageHandlerType::WebGpu) => self.webgpu_handler.as_mut(),
+            None => None,
+        };
+        let (Some(handler_type), Some(handler)) = (handler_type, handler) else {
+            warn!("Leaving out an external image that is not known: {key:?}");
+            return ExternalImage {
+                uv: TexelRect::new(0.0, 0.0, 0.0, 0.0),
+                source: ExternalImageSource::Invalid,
+            };
+        };
+        self.locked_images.push((key, handler_type));
+        let (source, size) = handler.lock(key.0);
+        ExternalImage {
+            uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
+            source,
         }
     }
 
     /// Unlock the external image. The WR should not read the image
     /// content after this call.
+    ///
+    /// This goes by what was locked and not by the images that there are now: one may have been
+    /// removed since, and its handler still has to let go of it.
     fn unlock(&mut self, key: ExternalImageId, _channel_index: u8) {
-        let handler_type = self
-            .id_manager()
-            .get(&key)
-            .expect("Tried to get unknown external image");
-        match handler_type {
-            WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut().unwrap().unlock(key.0),
-            WebRenderImageHandlerType::Media => self.media_handler.as_mut().unwrap().unlock(key.0),
-            WebRenderImageHandlerType::WebGpu => {
-                self.webgpu_handler.as_mut().unwrap().unlock(key.0)
-            },
+        let Some(index) = self
+            .locked_images
+            .iter()
+            .position(|(locked, _)| *locked == key)
+        else {
+            return;
         };
+        let (_, handler_type) = self.locked_images.swap_remove(index);
+        let handler = match handler_type {
+            WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut(),
+            WebRenderImageHandlerType::Media => self.media_handler.as_mut(),
+            WebRenderImageHandlerType::WebGpu => self.webgpu_handler.as_mut(),
+        };
+        if let Some(handler) = handler {
+            handler.unlock(key.0);
+        }
+    }
+}
+
+/// Whether an image that `descriptor` describes lies within `length` bytes of pixels, in a format
+/// that the engine makes images in. If not, the error says why.
+///
+/// WebRender takes the descriptor's word for all of this, so it is compared before WebRender is
+/// given an image of a process that is not trusted.
+pub fn check_image_descriptor(
+    descriptor: &ImageDescriptor,
+    length: usize,
+) -> Result<(), &'static str> {
+    let bytes_per_pixel = match descriptor.format {
+        ImageFormat::R8 | ImageFormat::BGRA8 | ImageFormat::RGBA8 => {
+            i64::from(descriptor.format.bytes_per_pixel())
+        },
+        ImageFormat::R16 |
+        ImageFormat::RG8 |
+        ImageFormat::RG16 |
+        ImageFormat::RGBAF32 |
+        ImageFormat::RGBAI32 => return Err("its format is not one of the engine's"),
+    };
+    let width = i64::from(descriptor.size.width);
+    let height = i64::from(descriptor.size.height);
+    if width <= 0 || height <= 0 {
+        return Err("it has no pixels");
+    }
+    if descriptor.offset < 0 {
+        return Err("it begins before its data");
+    }
+    let row = width * bytes_per_pixel;
+    let stride = descriptor.stride.map_or(row, i64::from);
+    if stride < row {
+        return Err("its rows overlap");
+    }
+    // The last row needs no more than its pixels. WebRender counts these bytes in an `i32`.
+    let end = (height - 1)
+        .checked_mul(stride)
+        .and_then(|rows| rows.checked_add(row + i64::from(descriptor.offset)));
+    match end {
+        Some(end) if end <= i64::from(i32::MAX) && end as usize <= length => Ok(()),
+        _ => Err("it is larger than its data"),
     }
 }
 
@@ -935,7 +999,8 @@ impl PinchZoomInfos {
 
 #[cfg(test)]
 mod tests {
-    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+    use webrender_api::units::DeviceIntSize;
+    use webrender_api::{IdNamespace, ImageDescriptorFlags};
 
     use super::*;
 
@@ -975,5 +1040,136 @@ mod tests {
         let mut bundle = ImageBundle::new(vec![image(1, &[1, 2]), image(2, &[3]), image(3, &[4])]);
         bundle.images[1].2 = usize::MAX;
         assert_eq!(contents(&bundle), [(1, 2, vec![1, 2])]);
+    }
+
+    /// 4 by 3 pixels of 4 bytes, one after the other.
+    fn small() -> ImageDescriptor {
+        ImageDescriptor::new(4, 3, ImageFormat::BGRA8, ImageDescriptorFlags::empty())
+    }
+
+    #[test]
+    fn a_descriptor_whose_data_holds_the_image_is_accepted() {
+        assert_eq!(check_image_descriptor(&small(), 48), Ok(()));
+        assert_eq!(check_image_descriptor(&small(), 1000), Ok(()));
+        for (format, length) in [(ImageFormat::R8, 12), (ImageFormat::RGBA8, 48)] {
+            let descriptor = ImageDescriptor { format, ..small() };
+            assert_eq!(check_image_descriptor(&descriptor, length), Ok(()));
+        }
+        // The last row needs no more than its pixels.
+        let descriptor = ImageDescriptor {
+            stride: Some(20),
+            offset: 8,
+            ..small()
+        };
+        assert_eq!(check_image_descriptor(&descriptor, 8 + 2 * 20 + 16), Ok(()));
+    }
+
+    #[test]
+    fn a_descriptor_whose_data_does_not_hold_the_image_is_refused() {
+        const LARGER: &str = "it is larger than its data";
+        let refused = |descriptor: ImageDescriptor, length: usize| {
+            check_image_descriptor(&descriptor, length).expect_err("refused")
+        };
+        assert_eq!(refused(small(), 47), LARGER);
+
+        let offset = |offset| ImageDescriptor { offset, ..small() };
+        assert_eq!(refused(offset(1), 48), LARGER);
+        assert_eq!(refused(offset(i32::MAX), 48), LARGER);
+        assert_eq!(refused(offset(-1), 48), "it begins before its data");
+
+        let stride = |stride| ImageDescriptor {
+            stride: Some(stride),
+            ..small()
+        };
+        assert_eq!(refused(stride(17), 49), LARGER);
+        assert_eq!(refused(stride(i32::MAX), 48), LARGER);
+        for short in [15, 0, -16, i32::MIN] {
+            assert_eq!(refused(stride(short), 48), "its rows overlap");
+        }
+
+        let size = |width, height| ImageDescriptor {
+            size: DeviceIntSize::new(width, height),
+            ..small()
+        };
+        for (width, height) in [(0, 3), (4, 0), (-4, 3), (4, -3), (-4, -3)] {
+            assert_eq!(refused(size(width, height), 48), "it has no pixels");
+        }
+        // 2^32 bytes, which are 0 in 32 bits.
+        assert_eq!(refused(size(1 << 15, 1 << 15), 48), LARGER);
+        // More than an `i64` holds.
+        assert_eq!(refused(size(i32::MAX, i32::MAX), 48), LARGER);
+        // 2^31 bytes: one more than WebRender can count, however long the data is.
+        assert_eq!(refused(size(1 << 15, 1 << 14), usize::MAX), LARGER);
+
+        for format in [
+            ImageFormat::R16,
+            ImageFormat::RG8,
+            ImageFormat::RG16,
+            ImageFormat::RGBAF32,
+            ImageFormat::RGBAI32,
+        ] {
+            assert_eq!(
+                refused(ImageDescriptor { format, ..small() }, 1 << 20),
+                "its format is not one of the engine's"
+            );
+        }
+    }
+
+    /// Has a texture for each image, and writes down what it is asked.
+    struct Textures(Arc<Mutex<Vec<(&'static str, u64)>>>);
+
+    impl WebRenderExternalImageApi for Textures {
+        fn lock(&mut self, id: u64) -> (ExternalImageSource<'_>, UntypedSize2D<i32>) {
+            self.0.lock().unwrap().push(("lock", id));
+            (
+                ExternalImageSource::NativeTexture(7),
+                UntypedSize2D::new(4, 3),
+            )
+        }
+
+        fn unlock(&mut self, id: u64) {
+            self.0.lock().unwrap().push(("unlock", id));
+        }
+    }
+
+    #[test]
+    fn an_external_image_that_is_not_known_is_left_out() {
+        let mut id_manager = WebRenderExternalImageIdManager::default();
+        let mut handlers = WebRenderExternalImageHandlers::new(id_manager.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        handlers.set_handler(
+            Box::new(Textures(asked.clone())),
+            WebRenderImageHandlerType::Media,
+        );
+        let is_left_out = |handlers: &mut WebRenderExternalImageHandlers, id| {
+            let left_out = matches!(
+                handlers.lock(id, 0, false).source,
+                ExternalImageSource::Invalid
+            );
+            handlers.unlock(id, 0);
+            left_out
+        };
+
+        assert!(is_left_out(&mut handlers, ExternalImageId(1000)));
+        // A kind of image that nothing in this window answers for.
+        let without_handler = id_manager.next_id(WebRenderImageHandlerType::WebGl);
+        assert!(is_left_out(&mut handlers, without_handler));
+
+        let known = id_manager.next_id(WebRenderImageHandlerType::Media);
+        let image = handlers.lock(known, 0, false);
+        assert!(matches!(
+            image.source,
+            ExternalImageSource::NativeTexture(7)
+        ));
+        assert_eq!(image.uv, TexelRect::new(0.0, 3.0, 4.0, 0.0));
+
+        // It is removed while it is locked: its handler is still told of the end of the lock.
+        id_manager.remove(&known);
+        handlers.unlock(known, 0);
+        assert!(is_left_out(&mut handlers, known), "it is gone");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [("lock", known.0), ("unlock", known.0)]
+        );
     }
 }

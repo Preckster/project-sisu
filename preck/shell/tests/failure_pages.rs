@@ -35,6 +35,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::broken::failure::{self, Facts, Kind};
 use preck_shell::broken::memory::Memory;
@@ -261,6 +264,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     }
 
     let plain = format!("http://127.0.0.1:{port}/");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

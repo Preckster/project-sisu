@@ -27,7 +27,7 @@ use net_traits::request::{BodyChunkRequest, BodySource, Referrer, RequestBody, R
 use net_traits::{CoreResourceMsg, FetchChannels};
 use preck_broker::{Answers, ProcessRecord, resource};
 use servo_base::generic_channel::proxy_ipc_sender;
-use servo_base::id::TEST_WEBVIEW_ID;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -123,6 +123,7 @@ fn redirected_body(
 ) -> (RequestBody, ipc_channel::ipc::IpcReceiver<BodyChunkRequest>) {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
     record.hold_url(&own);
+    record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (stream, process_side) =
         ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
     let builder = RequestBuilder::new(

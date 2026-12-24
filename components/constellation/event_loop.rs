@@ -18,10 +18,14 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+#[cfg(feature = "multiprocess")]
+use preck_broker::trail::Step;
+#[cfg(feature = "multiprocess")]
+use script_traits::DocumentActivity;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -31,6 +35,8 @@ use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
 #[cfg(feature = "multiprocess")]
+use crate::media_processes::MediaProcessInfo;
+#[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
@@ -38,6 +44,8 @@ pub struct EventLoop {
     script_chan: GenericSender<ScriptThreadMessage>,
     id: ScriptEventLoopId,
     is_private: bool,
+    /// The number of the private session that this event loop was started in.
+    private_session: u64,
     /// When running in another process, this is an `IpcSender` to the BackgroundHangMonitor
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
@@ -274,6 +282,8 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let event_loop = Self::spawn_in_thread(constellation, initial_script_state, is_private);
 
+        let mut event_loop = event_loop;
+        event_loop.private_session = constellation.private_session;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -302,6 +312,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: None,
             #[cfg(feature = "multiprocess")]
             process_record: None,
@@ -347,6 +358,18 @@ impl EventLoop {
                 opts: opts::get().for_content_process(),
                 prefs,
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+                // Only a process that a gate watches can be given a media process (check 19).
+                media: constellation
+                    .media_process
+                    .as_ref()
+                    .zip(process_record.as_ref())
+                    .map(|(setup, record)| MediaProcessInfo {
+                        requests: preck_broker::admit_media_process(
+                            record,
+                            constellation.media_ipc_sender.clone(),
+                        ),
+                        types: setup.types.clone(),
+                    }),
             }),
         )?;
         // The process may speak for its own system memory reporter, by the number that the system
@@ -356,12 +379,13 @@ impl EventLoop {
             record.set_process_id(process.pid());
         }
 
-        let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation.process_manager.add(
-            crossbeam_receiver,
+            lifeline_receiver,
             process,
             ProcessOwner::ScriptEventLoop(id),
-            process_record.clone(),
+            process_record
+                .clone()
+                .expect("a content process has a record"),
         );
 
         Ok(Self::for_process(
@@ -399,6 +423,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: Some(background_hang_monitor_sender),
             process_record,
             queued_script_sender,
@@ -422,7 +447,8 @@ impl EventLoop {
 
     /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
     /// `webview_id`: its process may speak for it to the constellation
-    /// and to painting from now on (docs/design/process-broker.md, F4). This must happen before
+    /// and to painting from now on (docs/design/process-broker.md, F4), and `is_in_its_tab` says
+    /// whether the page belongs to what its web view shows (check 42). This must happen before
     /// the pipeline is sent to the process.
     pub(crate) fn hold_pipeline(
         &self,
@@ -430,13 +456,14 @@ impl EventLoop {
         webview_id: WebViewId,
         url: &ServoUrl,
         is_frame: bool,
+        is_in_its_tab: bool,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline_as(pipeline, webview_id, url, is_frame);
+            record.hold_pipeline_as(pipeline, webview_id, url, is_frame, is_in_its_tab);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url, is_frame);
+        let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
     }
 
     /// The constellation put `pipeline` into another event loop: if this process made the number
@@ -495,6 +522,28 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The web view of `pipeline`, a page of this event loop, shows it: it is the web view's page
+    /// or a frame in it. The requests of its process may be for that web view
+    /// (docs/design/process-broker.md, check 42).
+    pub(crate) fn enter_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.enter_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
+    /// The web view of `pipeline` no longer shows it: it stays in the session history, or was closed.
+    pub(crate) fn leave_tab(&self, pipeline: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.leave_tab(pipeline);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = pipeline;
+    }
+
     /// A page of this event loop's process in `opener` opens a window, `opened`, whose first page,
     /// `first`, the constellation puts into the same process: the page may ask for the session
     /// storage of `opener` to be copied into `opened`, once, while `first` is still its page and
@@ -543,15 +592,21 @@ impl EventLoop {
     pub(crate) fn name_page(&self, pipeline: PipelineId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.name_page(pipeline, &load_data.url);
-            if let servo_constellation_traits::LoadOrigin::Script(initiator) =
-                &load_data.load_origin
-            {
-                record.name_initiator(pipeline, initiator.immutable());
-            }
+            record.name_navigation(pipeline, load_data);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
+    /// its pages (docs/design/process-broker/835-unreadable-messages.md).
+    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.carry_body(context, load_data);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (context, load_data);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
@@ -608,6 +663,16 @@ impl EventLoop {
         self.is_private
     }
 
+    /// Whether this event loop's pages are private and their session is over, `current` being
+    /// the number of the session now.
+    pub(crate) fn is_of_ended_session(&self, current: u64) -> bool {
+        self.is_private && self.private_session != current
+    }
+
+    pub(crate) fn private_session(&self) -> u64 {
+        self.private_session
+    }
+
     /// Whether this event loop runs in a content process of its own, so that it can be lost
     /// without the first process being lost with it.
     pub(crate) fn is_in_own_process(&self) -> bool {
@@ -623,10 +688,33 @@ impl EventLoop {
     /// too: the process never gets a message that came after one that was dropped.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
         #[cfg(feature = "multiprocess")]
+        self.note_what_lets_a_page_act(&msg);
+        #[cfg(feature = "multiprocess")]
         if let Some(queued) = &self.queued_script_sender {
             return queued.send(msg);
         }
         self.script_chan.send(msg)
+    }
+
+    /// A test of the whole engine sees from this what the process's record said of a page at the
+    /// moment that the page could begin to act on it (`preck_broker::trail`).
+    #[cfg(feature = "multiprocess")]
+    fn note_what_lets_a_page_act(&self, msg: &ScriptThreadMessage) {
+        let Some(record) = &self.process_record else {
+            return;
+        };
+        match msg {
+            ScriptThreadMessage::SpawnPipeline(info) => {
+                record.note_step(info.new_pipeline_id, Step::SentToProcess);
+            },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
+                record.note_step(*pipeline, Step::Woken);
+            },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, _) => {
+                record.note_step(*pipeline, Step::ToldNotActive);
+            },
+            _ => {},
+        }
     }
 
     /// If this is [`EventLoop`] is in another process, send a message to its `BackgroundHangMonitor`,
@@ -663,6 +751,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub prefs: Box<Preferences>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
+    /// With it, the process plays media in a media process of its own (issue #460).
+    pub media: Option<MediaProcessInfo>,
 }
 
 /// What the constellation sends to a content process must never make its own thread wait (F31, the

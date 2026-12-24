@@ -33,7 +33,9 @@ use crate::expect::Expectation;
 #[cfg(target_os = "linux")]
 use crate::load::collect_text_when;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
-use crate::server::Server;
+#[cfg(target_os = "linux")]
+use crate::server::Hit;
+use crate::server::{Server, THIRD_SITE};
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
@@ -43,8 +45,15 @@ use crate::shell::{
 use crate::webdriver::Client;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it.
-const PAGE_PATIENCE: Duration = Duration::from_secs(10);
+/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
+/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
+/// in seven turns of 1.5 seconds.
+const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+
+/// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
+/// far the load got (issue #1067).
+const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
+    servo_constellation::constellation=debug";
 
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
@@ -57,6 +66,11 @@ pub struct SmokeOptions {
     /// Leave out the isolation check.
     pub skip_isolation: bool,
 }
+
+/// The pages of the smoke test that hold text, which have to be drawn the same under the token
+/// that is proposed for Windows.
+#[cfg(windows)]
+const TEXT_PAGES: [&str; 5] = ["fonts", "hello", "layout", "text", "variable-font"];
 
 /// The outcome of one check.
 #[derive(Debug)]
@@ -82,8 +96,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     }
     let server = Server::start(&options.pages_dir)?;
     let mut results = Vec::new();
+    // Each check is run as the argument of `report`, so the time since the line before is its own.
+    let mut since = Instant::now();
     let mut report = |result: CheckResult| {
-        print_result(&result);
+        println!("{}", result_line(&result, lap(&mut since, Instant::now())));
+        print_problems(&result);
         results.push(result);
     };
 
@@ -94,8 +111,19 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    report(check_frame_of_another_site_hears_unasked(
+        &server,
+        &options.load,
+    ));
     report(check_page_left_while_frames_load(&server, &options.load));
+    report(check_scripts_of_frames_left_while_loading(
+        &server,
+        &options.load,
+    ));
+    report(check_frame_larger_than_kept(&server, &options.load));
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
+    report(check_sandbox_after_back(&server, &options.load));
+    report(check_ancestors_on_several_levels(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -104,6 +132,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     ] {
         report(check_back_over_a_frame(&server, first, mid, &options.load));
     }
+    report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -145,6 +174,14 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
+        #[cfg(target_os = "linux")]
+        if !options.load.shell.sandbox {
+            report(check_video_of_another_site_seeks(&server, &options.load));
+            report(check_cached_video_of_another_site_seeks(
+                &server,
+                &options.load,
+            ));
+        }
         report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(target_os = "linux")]
@@ -154,6 +191,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     #[cfg(windows)]
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
+        if options.load.shell.multiprocess {
+            for page in TEXT_PAGES {
+                report(check_text_under_the_first_shape(&server, page, options));
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if options.load.shell.sandbox && options.load.shell.multiprocess {
@@ -893,6 +935,113 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
     result
 }
 
+/// A video of another site, without `crossorigin`, seeks (issue #940): the part from the middle
+/// of the file that the media element asks for reaches its process, because the first process saw
+/// the start of the file sniff as video. Not under `--sandbox`, where a content process has no
+/// media library, and only on Linux, where the engine is built with one.
+#[cfg(target_os = "linux")]
+fn check_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html",
+        3_000,
+    );
+    // Without a request for a part from the middle the check has tried nothing.
+    if !asked_for_a_part_from_the_middle(server, 3_000, crate::server::CROSS_SITE_VIDEO_PATH) {
+        result
+            .problems
+            .push("the server was not asked for a part from the middle of the video".to_owned());
+    }
+    result
+}
+
+/// The same for a video that the HTTP cache keeps, sought after the whole file has arrived: the
+/// cache cuts the part out of what it stored, and says which part it is.
+#[cfg(target_os = "linux")]
+fn check_cached_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a cached video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html?kept",
+        3_100,
+    );
+    let path = crate::server::CROSS_SITE_CACHED_VIDEO_PATH;
+    if !server
+        .hits()
+        .iter()
+        .any(|hit| hit.run == 3_100 && hit.path == path)
+    {
+        result
+            .problems
+            .push("the server was not asked for the video".to_owned());
+    }
+    // A request that reaches the server for a part says that the cache did not answer it.
+    if asked_for_a_part_from_the_middle(server, 3_100, path) {
+        result
+            .problems
+            .push("the server, not the cache, was asked for the part".to_owned());
+    }
+    result
+}
+
+/// Load the page of the video and see that it played on after the seek.
+#[cfg(target_os = "linux")]
+fn play_and_seek(
+    server: &Server,
+    options: &LoadOptions,
+    result: &mut CheckResult,
+    path: &str,
+    number: usize,
+) {
+    let url = server.url(path);
+    server.set_run(number);
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            if !page.text.contains("video: played on after the seek") {
+                result.problems.push(format!(
+                    "the video did not play on after the seek: the page says {:?}",
+                    page.text.trim()
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn asked_for_a_part_from_the_middle(server: &Server, number: usize, path: &str) -> bool {
+    server.hits().iter().any(|hit| {
+        hit.run == number && hit.path == path && hit.part_from.is_some_and(|start| start > 0)
+    })
+}
+
 /// A page with an iframe of its own site and one of another, each sent a message and sending one
 /// back, that changes its title and its history. A content process says all of this to the
 /// constellation and to painting about pages that the constellation put in it, or that it made for
@@ -1005,6 +1154,48 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame of another site hears that it came into view although nothing asks the browser for
+/// anything meanwhile (issue #711): being told so is reason enough for it to update its
+/// rendering. Only the server is watched, as every question to the browser over WebDriver updates
+/// the rendering of all frames.
+fn check_frame_of_another_site_hears_unasked(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame of another site hears that it came into view, unasked".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/unasked-frame.html");
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            let deadline = Instant::now() + PAGE_PATIENCE;
+            loop {
+                let heard = server
+                    .hits()
+                    .iter()
+                    .any(|hit| hit.path == "/unasked-frame-in-view");
+                if heard || Instant::now() >= deadline {
+                    break heard;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(true) => {},
+        Ok(false) => result
+            .problems
+            .push("the frame never said that its text was in view".to_owned()),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    result
+}
+
 /// A page that is left while its frames load does not crash, and the frames that arrive then are
 /// still frames of that page (issue #659): after Back, a frame of the page's origin and one of
 /// another site see the page as their parent, and `frame-ancestors 'none'` still refuses a frame.
@@ -1053,6 +1244,85 @@ fn check_page_left_while_frames_load(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// A frame whose response arrives while its page is away runs its scripts once the page is shown
+/// again, each once, those of its parser in order, and none while the page is away (issue #736).
+/// Nothing is kept of a response that the frame may not show.
+fn check_scripts_of_frames_left_while_loading(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let ran = "ran inline1 blocking inline2 defer module module-src, async 1, while away 0";
+    check_left_page(
+        server,
+        options,
+        "frames: the scripts of a frame that loads while its page is away run after Back",
+        "/left-scripts.html",
+        &format!(
+            "left page: held-cross {ran}; held-same {ran}; split-cross {ran}; \
+             split-held-same {ran}; refused asked 1."
+        ),
+    )
+}
+
+/// A frame that receives more than is kept of a response while its page is away: its fetch is
+/// cancelled, the whole page is loaded again after Back, and the frame is asked for a second time
+/// (issue #736).
+fn check_frame_larger_than_kept(server: &Server, options: &LoadOptions) -> CheckResult {
+    check_left_page(
+        server,
+        options,
+        "frames: a page is loaded again when a frame got more than is kept while it was away",
+        "/left-big.html",
+        "left big page: loaded again; big-cross ran inline1 blocking inline2 defer module \
+         module-src, async 1, request 2, cut off true.",
+    )
+}
+
+/// Opens a page that leaves itself and comes back, and waits for the text that it then shows.
+fn check_left_page(
+    server: &Server,
+    options: &LoadOptions,
+    name: &str,
+    path: &str,
+    wanted: &str,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: name.to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url(path);
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait. Twice the usual time: the page takes some
+            // seconds by itself, and one frame's response is large.
+            let deadline = Instant::now() + 2 * PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    result
+}
+
 /// Back over a frame whose first page has to be loaded again, in a new process where no other page
 /// keeps the old one: `contentWindow` and `contentDocument` are those of the frame that is shown,
 /// before, during and after that load (issue #740), and the `<iframe>` gets one `load` event for
@@ -1065,7 +1335,7 @@ fn check_back_over_a_frame(
     mid: &str,
     options: &LoadOptions,
 ) -> CheckResult {
-    let mut result = CheckResult {
+    let result = CheckResult {
         name: format!("frames: Back over a frame, first page {first}, later pages {mid}"),
         problems: Vec::new(),
     };
@@ -1077,16 +1347,43 @@ fn check_back_over_a_frame(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
          document {0}; load events 1 1 1 1; kept answer 1, document {0}, load events 0, loaded \
          again 0 times; new address going back during the load, answer 7, document {}, load \
-         events 1, Back answer 6, document {}; going forward during the load, answer 10, document \
-         {}, load events 1, Back answer 7, document {}; over a shown page during the load, load \
-         events 1; removed during the load, load events 0.",
+         events 1, Back answer 6, document {}, then answer 5, document {}; going forward during \
+         the load, answer 10, document {}, load events 1, Back answer 7, document {}, then answer \
+         6, document {}; over a shown page during the load, load events 1; removed during the \
+         load, load events 0.",
         document(first, "1"),
         document(mid, "3"),
         document(mid, "7"),
         document(mid, "6"),
+        document(mid, "5"),
         document(mid, "10"),
         document(mid, "7"),
+        document(mid, "6"),
     );
+    check_page_with_one_step_of_history(result, &url, &wanted, options)
+}
+
+/// New addresses for two frames while history loads both again: no page that is shown is closed,
+/// and Back leads to the pages that were shown (issue #892).
+fn check_new_addresses_over_two_frames(server: &Server, options: &LoadOptions) -> CheckResult {
+    let result = CheckResult {
+        name: "frames: new addresses while history loads two frames again".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/back-two-frames.html");
+    let wanted = "two frames: during the load, c and b2; then c and d; Back c and b2; Back a3 \
+                  and b2.";
+    check_page_with_one_step_of_history(result, &url, wanted, options)
+}
+
+/// Waits for the page at `url` to say what it saw, with one step of history kept, and compares
+/// it with `wanted`.
+fn check_page_with_one_step_of_history(
+    mut result: CheckResult,
+    url: &str,
+    wanted: &str,
+    options: &LoadOptions,
+) -> CheckResult {
     let mut options = options.clone();
     // One step of history is kept, so that going back two steps loads the page again.
     options
@@ -1095,9 +1392,9 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses. On Windows each load
-            // from `localhost`, the other site, takes some seconds more.
-            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
+            // The longest of the pages takes about 30 seconds by its own delays and pauses.
+            // On Windows each load from `localhost`, the other site, takes some seconds more.
+            let page = collect_page_when(&mut run, url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
             run.finish();
@@ -1105,10 +1402,149 @@ fn check_back_over_a_frame(
         })
     });
     match page {
-        Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) if page.text.contains(wanted) => {},
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A page that is loaded again from the history, or reloaded, has the limits that the frame or
+/// window that holds it has then, not none (issue #925).
+fn check_sandbox_after_back(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "sandbox: Back and reload keep the limits of a frame and of its window".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut options = options.clone();
+    // One step of history is kept, so that going back two steps loads the page again.
+    options
+        .shell
+        .preferences
+        .push("session_history_max_length=1".to_owned());
+    let sandboxed = "null under own";
+    let free = "own under own";
+    let mut cases = vec![
+        ("no-scripts", "first nothing; back nothing".to_owned()),
+        ("scripts", format!("first {sandboxed}; back {sandboxed}")),
+        // The attribute is changed after the last load, before Back.
+        ("added", format!("first {free}; back {sandboxed}")),
+        (
+            "removed",
+            format!("first {sandboxed}; back {free}; parent reads yes"),
+        ),
+        (
+            "referrer",
+            "first own under null; back own under null".to_owned(),
+        ),
+        (
+            "referrer-added",
+            format!("first {free}; back own under null"),
+        ),
+        ("reload", format!("first {free}; reloaded {sandboxed}")),
+        (
+            "popup",
+            "first null under none; back null under none".to_owned(),
+        ),
+        (
+            "popup-escape",
+            "first own under none; back own under none".to_owned(),
+        ),
+    ];
+    // A frame of another site does not see its own `<iframe>`, so only its parent's page knows
+    // the flags. In content processes such a frame cannot reload itself yet (issue #843).
+    if !options.shell.multiprocess {
+        cases.push((
+            "reload-other",
+            "first other under own; reloaded null under own".to_owned(),
+        ));
+    }
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(&options)?;
+        for (case, wanted) in &cases {
+            let url = server.url(&format!("/sandbox-back.html?case={case}"));
+            let wanted = format!("sandbox back, {case}: {wanted}.");
+            match collect_page_when(&mut run, &url, 4 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            }) {
+                Ok(page) if page.text.contains(&wanted) => {},
+                Ok(page) => result
+                    .problems
+                    .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+                Err(error) => result
+                    .problems
+                    .push(format!("could not load the page of {case}: {error}")),
+            }
+        }
+        run.finish();
+        Ok::<_, Error>(())
+    });
+    if let Err(error) = outcome {
+        result
+            .problems
+            .push(format!("could not start the browser: {error}"));
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// Frames of other sites inside each other: the last one names every page above it, a page of a
+/// third site as well as one of the site at the top, and the first process refuses no question for
+/// that (issue #737, check 17 of `docs/design/process-broker.md`). Then the page is left, comes
+/// back with Back, and the frames that it makes then see the same.
+fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame names the pages above it on several levels, also after Back"
+            .to_owned(),
+        problems: Vec::new(),
+    };
+    let port = server.port();
+    let url = server.url(&format!(
+        "/levels-top.html?third=localhost,{THIRD_SITE}/levels.html\
+         &top=localhost,127.0.0.1/levels.html"
+    ));
+    let seen = format!("http://localhost:{port} http://127.0.0.1:{port}");
+    let wanted = format!(
+        "levels: again third: {seen}; again top: {seen}; first third: {seen}; first top: {seen}."
+    );
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            // The session goes to another page and back by itself. A reading can fail while it
+            // does, so only the time ends the wait.
+            let deadline = Instant::now() + 6 * PAGE_PATIENCE;
+            loop {
+                let text = run.client.page_text();
+                if text.as_ref().is_ok_and(|text| text.contains(&wanted)) ||
+                    Instant::now() >= deadline
+                {
+                    break (text, run.log_tail());
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok((Ok(text), _)) if text.contains(&wanted) => {},
+        Ok((text, log)) => result.problems.push(format!(
+            "expected {wanted:?}, got {:?}; the log ends:\n{log}",
+            text.map(|text| text.trim().to_owned())
+        )),
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
@@ -1156,14 +1592,20 @@ fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -
     result
 }
 
-fn print_result(result: &CheckResult) {
-    if result.passed() {
-        println!("ok    {}", result.name);
-    } else {
-        println!("FAIL  {}", result.name);
-        for problem in &result.problems {
-            println!("        {problem}");
-        }
+/// The time since `since`, which becomes `now`: the next time is counted from here.
+fn lap(since: &mut Instant, now: Instant) -> Duration {
+    now.duration_since(std::mem::replace(since, now))
+}
+
+/// The line of a check, with the time that it took.
+fn result_line(result: &CheckResult, took: Duration) -> String {
+    let mark = if result.passed() { "ok  " } else { "FAIL" };
+    format!("{mark}  {} ({:.1} s)", result.name, took.as_secs_f32())
+}
+
+fn print_problems(result: &CheckResult) {
+    for problem in &result.problems {
+        println!("        {problem}");
     }
 }
 
@@ -1278,8 +1720,25 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
             return result;
         },
     };
+    let mut options = options.clone();
+    options
+        .shell
+        .environment
+        .push(("RUST_LOG".to_owned(), UNREACHABLE_LOG.to_owned()));
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
     // The listener is closed again: the port is free, so the connection is refused.
-    match load_page(&format!("http://127.0.0.1:{port}/"), options) {
+    let page = collect_page(&mut run, &format!("http://127.0.0.1:{port}/"));
+    let log = run.log_tail();
+    run.finish();
+    match page {
         Ok(page) => result.problems.push(format!(
             "loading an address nothing listens on gave a page (title {:?}, text {:?}) instead of an error",
             page.title, page.text
@@ -1288,6 +1747,11 @@ fn check_unreachable(options: &LoadOptions) -> CheckResult {
         Err(error) => result
             .problems
             .push(format!("expected \"could not be loaded\", got: {error}")),
+    }
+    if !result.problems.is_empty() {
+        result
+            .problems
+            .push(format!("servoshell's output ends with:\n{log}"));
     }
     result
 }
@@ -1383,6 +1847,7 @@ fn check_first_process_raises_its_descriptor_limit(
             return result;
         },
     };
+    let earlier = server.hits().len();
     let page = collect_page_when(
         &mut run,
         &server.url("/gallery.html"),
@@ -1408,6 +1873,11 @@ fn check_first_process_raises_its_descriptor_limit(
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
+    }
+    if !result.problems.is_empty() {
+        result
+            .problems
+            .push(gallery_requests(&server.hits()[earlier..]));
     }
     match first {
         Some(Ok((Some(soft), Some(hard)))) => {
@@ -1585,6 +2055,37 @@ fn check_all_arrive(
             .push(format!("could not load the page: {error}")),
     }
     result
+}
+
+/// What the server saw of the 400 fetches of `gallery.html`: which of them never reached it, and
+/// which it got and did not answer. With what the page says, that tells on which side of the
+/// server a missing fetch was lost (issue #1067).
+#[cfg(target_os = "linux")]
+fn gallery_requests(hits: &[Hit]) -> String {
+    let fetches: Vec<(usize, bool)> = hits
+        .iter()
+        .filter(|hit| hit.path == "/data.json")
+        .filter_map(|hit| {
+            let number = hit
+                .query
+                .split('&')
+                .find_map(|part| part.strip_prefix("n="))?;
+            Some((number.parse().ok()?, hit.answered))
+        })
+        .collect();
+    let never_asked: Vec<usize> = (0..400)
+        .filter(|number| !fetches.iter().any(|(asked, _)| asked == number))
+        .collect();
+    let not_answered: Vec<usize> = fetches
+        .iter()
+        .filter(|(_, answered)| !answered)
+        .map(|(number, _)| *number)
+        .collect();
+    format!(
+        "the server got {} of the 400 fetches; never got: {never_asked:?}; got and did not \
+         answer: {not_answered:?}",
+        400 - never_asked.len()
+    )
 }
 
 /// How long the content processes are given to end after the engine has been killed. Step 9 of
@@ -1785,6 +2286,109 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
+/// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
+/// the first shape of the lockdown that is proposed, in which the content process can open no
+/// file and load no library (issue #943). The page's rules must hold in both runs, so that two
+/// empty pictures do not pass, and each content process of the second run must be at untrusted
+/// integrity, so that two runs without the shape do not pass either.
+#[cfg(windows)]
+fn check_text_under_the_first_shape(
+    server: &Server,
+    name: &str,
+    options: &SmokeOptions,
+) -> CheckResult {
+    use crate::shell::{
+        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+    };
+
+    let mut result = CheckResult {
+        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        problems: Vec::new(),
+    };
+    let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
+        .map_err(Error::from)
+        .and_then(|source| Expectation::parse(&source))
+    {
+        Ok(expectation) => expectation,
+        Err(error) => {
+            result.problems.push(format!("{name}.expect: {error}"));
+            return result;
+        },
+    };
+    let url = server.url(&format!("/{name}.html"));
+    let load = |shape: Option<&str>| -> Result<_> {
+        let mut load = options.load.clone();
+        if let Some(shape) = shape {
+            load.shell
+                .environment
+                .push((WINDOWS_PIECES_VARIABLE.to_owned(), shape.to_owned()));
+        }
+        let mut run = Run::start(&load)?;
+        let read = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        })
+        .and_then(|page| {
+            let mut levels = Vec::new();
+            for pid in run.content_processes()? {
+                levels.push(integrity_level(pid)?);
+            }
+            Ok((page, levels))
+        });
+        run.finish();
+        read
+    };
+    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
+        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+            if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
+                result.problems.push(format!(
+                    "the content processes of the second run are not under the first shape: \
+                     integrity levels {levels:x?}"
+                ));
+            }
+            (turned_on, first_shape)
+        },
+        (turned_on, first_shape) => {
+            for (which, run) in [
+                ("with the pieces that are turned on", turned_on),
+                ("under the first shape", first_shape),
+            ] {
+                if let Err(error) = run {
+                    result
+                        .problems
+                        .push(format!("could not load the page {which}: {error}"));
+                }
+            }
+            return result;
+        },
+    };
+    if let Some(out_dir) = &options.out_dir {
+        let _ = fs::write(
+            out_dir.join(format!("{name}-first-shape.png")),
+            &first_shape.screenshot_png,
+        );
+    }
+    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+        result
+            .problems
+            .push(format!("under the first shape: {problem}"));
+    }
+    if first_shape.text != turned_on.text {
+        result.problems.push(format!(
+            "the text differs: {:?} under the first shape, {:?} without it",
+            shortened(&first_shape.text),
+            shortened(&turned_on.text)
+        ));
+    }
+    if first_shape.screenshot_png != turned_on.screenshot_png {
+        result
+            .problems
+            .push("the picture differs from the one without the shape".to_owned());
+    }
+    result
+}
+
 /// `name=value` lines of the probe page's text.
 fn parse_state(text: &str) -> BTreeMap<String, String> {
     text.lines()
@@ -1896,6 +2500,44 @@ fn visit_twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_says_how_long_its_own_check_took() {
+        let start = Instant::now();
+        let mut since = start;
+        let first = lap(&mut since, start + Duration::from_millis(1500));
+        let second = lap(&mut since, start + Duration::from_millis(1750));
+        let mut result = CheckResult {
+            name: "a.html".to_owned(),
+            problems: Vec::new(),
+        };
+        assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
+        result.problems.push("broken".to_owned());
+        assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_fetch_of_the_gallery_is_named() {
+        let hit = |path: &str, number: usize, answered| Hit {
+            run: 0,
+            path: path.to_owned(),
+            query: format!("delay=1500&n={number}"),
+            answered,
+            conditional: false,
+            part_from: None,
+        };
+        let mut hits: Vec<Hit> = (0..400)
+            .filter(|number| *number != 17)
+            .map(|number| hit("/data.json", number, number != 230))
+            .collect();
+        // Another address with a number does not count.
+        hits.push(hit("/other.json", 17, true));
+        assert_eq!(
+            gallery_requests(&hits),
+            "the server got 399 of the 400 fetches; never got: [17]; got and did not answer: [230]"
+        );
+    }
 
     #[test]
     fn parses_probe_state() {

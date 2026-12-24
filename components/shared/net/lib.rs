@@ -4,6 +4,7 @@
 
 #![deny(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::fmt::{self, Debug, Display};
 use std::sync::{LazyLock, OnceLock};
@@ -631,12 +632,15 @@ impl ResourceThreads {
         ResourceThreads { core_thread }
     }
 
+    // A private session's thread leaves when the session is over, maybe while it is asked. Then
+    // no answer comes: each call here that waits for one returns, with nothing.
+
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
             .core_thread
             .send(CoreResourceMsg::GetCacheEntries(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cache(&self) {
@@ -656,7 +660,7 @@ impl ResourceThreads {
     pub fn cookies(&self) -> Vec<SiteDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ListCookies(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
@@ -683,7 +687,7 @@ impl ResourceThreads {
             .send(CoreResourceMsg::GetCookiesForUrl(url, sender, source));
         receiver
             .recv()
-            .unwrap()
+            .unwrap_or_default()
             .into_iter()
             .map(|cookie| cookie.into_inner())
             .collect()
@@ -829,8 +833,16 @@ pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used, and start the time limit of its `keepalive` requests. The page's navigations,
+    /// what its parser read ahead and its web fonts that still run are cancelled (#743). Only the
+    /// constellation sends this.
     ForgetPreloadsOfPage(PipelineId),
+    /// The last private page is closed: cancel every request of private pages and drop all
+    /// that is kept for them. Only the constellation sends this.
+    EndPrivateSession,
+    /// No page of an ended private session is left: its thread may end. Only the constellation
+    /// sends this.
+    RetirePrivateSession,
     /// Set the minimum number of bytes to be sent before response reading is suspended.
     /// This has no effect outside HTTP or if backpressure was never requested to begin with.
     /// See [`crate::request::BackpressureMode`] for more details.
@@ -1057,9 +1069,7 @@ impl FetchThread {
             };
             // Looked at on every round: a stream of other answers must not put it off.
             let expired = self.turns.expire(Instant::now());
-            if !self.start_all(expired) {
-                break;
-            }
+            self.start_all(expired);
             match received {
                 Err(RecvTimeoutError::Timeout) => {},
                 Ok(ToFetchThreadMessage::StartFetch(
@@ -1077,33 +1087,27 @@ impl FetchThread {
                         core_resource_thread,
                     }));
                     let now = self.turns.arrive(id, fetch, ahead, Instant::now());
-                    if let Some(fetch) = now &&
-                        !self.start(fetch)
-                    {
-                        break;
+                    if let Some(fetch) = now {
+                        self.start_all(vec![fetch]);
                     }
                 },
                 // A thread that stands still goes ahead, as a navigation does.
                 Ok(ToFetchThreadMessage::WaitForTurn(id, go)) => {
                     let blocked = Waiting::Blocked(id, go);
                     let now = self.turns.arrive(id, blocked, true, Instant::now());
-                    if let Some(blocked) = now &&
-                        !self.start(blocked)
-                    {
-                        break;
+                    if let Some(blocked) = now {
+                        self.start_all(vec![blocked]);
                     }
                 },
                 Ok(ToFetchThreadMessage::EndTurn(id)) => {
-                    if !self.end_turns(&[id]) {
-                        break;
-                    }
+                    self.end_turns(&[id]);
                 },
                 Ok(ToFetchThreadMessage::FetchResponse(fetch_response_msg)) => {
                     let request_id = fetch_response_msg.request_id();
                     let fetch_finished =
                         matches!(fetch_response_msg, FetchResponseMsg::ProcessResponseEOF(..));
-                    if fetch_finished && !self.end_turns(&[request_id]) {
-                        break;
+                    if fetch_finished {
+                        self.end_turns(&[request_id]);
                     }
                     self.turns.answered(request_id);
                     if matches!(fetch_response_msg, FetchResponseMsg::Accepted(..)) {
@@ -1159,25 +1163,23 @@ impl FetchThread {
                     // At this point the networking task might be shut down completely, so just ignore errors
                     // during this time.
                     let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
-                    if !self.end_turns(&request_ids) {
-                        break;
-                    }
+                    self.end_turns(&request_ids);
                 },
                 Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     }
 
-    /// Send a request to the network, or let the thread that waits send its own. `false` if the
-    /// network is gone.
-    fn start(&mut self, waiting: Waiting) -> bool {
+    /// Send a request to the network, or let the thread that waits send its own. The request
+    /// that no network thread took is given back: it has been answered and is over.
+    fn start(&mut self, waiting: Waiting) -> Option<RequestId> {
         let fetch = match waiting {
             Waiting::Fetch(fetch) => *fetch,
             Waiting::Blocked(id, go) => {
                 // Its answers do not pass through here: it holds the turn until it says so.
                 self.turns.answered(id);
                 let _ = go.send(());
-                return true;
+                return None;
             },
         };
         let WaitingFetch {
@@ -1203,10 +1205,10 @@ impl FetchThread {
         };
 
         if core_resource_thread.send(message).is_err() {
-            // In this case the connection with the resource threads has been broken, so just
-            // assume that we are shutting down as any further messaging is likely to be
-            // unreliable.
-            return false;
+            // The network thread of this request has ended: that of a private session ends
+            // while the browser runs. Only this request fails.
+            Self::fail(request_builder_id, callback);
+            return Some(request_builder_id);
         }
 
         let preexisting_fetch = self.active_fetches.insert(request_builder_id, callback);
@@ -1214,23 +1216,38 @@ impl FetchThread {
         // In case we were already processing a deferred fetch, we should not
         // process the second call. This should be handled by [`DeferredFetchRecord::process`]
         assert!(preexisting_fetch.is_none());
-        true
+        None
     }
 
     /// The requests `ended` are over: start those that now have a turn.
-    fn end_turns(&mut self, ended: &[RequestId]) -> bool {
+    fn end_turns(&mut self, ended: &[RequestId]) {
         let next = self.turns.end(ended, Instant::now());
-        self.start_all(next)
+        self.start_all(next);
     }
 
-    /// Start those whose turn it now is. `false` if the network is gone.
-    fn start_all(&mut self, fetches: Vec<Waiting>) -> bool {
-        for fetch in fetches {
-            if !self.start(fetch) {
-                return false;
+    /// Start those whose turn it now is. One that no network thread takes gives its turn to
+    /// the next.
+    fn start_all(&mut self, waiting: Vec<Waiting>) {
+        let mut waiting = VecDeque::from(waiting);
+        while let Some(next) = waiting.pop_front() {
+            if let Some(failed) = self.start(next) {
+                waiting.extend(self.turns.end(&[failed], Instant::now()));
             }
         }
-        true
+    }
+
+    /// Answer a request that no network thread took.
+    fn fail(request_id: RequestId, mut callback: BoxedFetchCallback) {
+        let error = NetworkError::ConnectionFailure;
+        callback(FetchResponseMsg::ProcessResponse(
+            request_id,
+            Err(error.clone()),
+        ));
+        callback(FetchResponseMsg::ProcessResponseEOF(
+            request_id,
+            Err(error),
+            ResourceFetchTiming::new(ResourceTimingType::Error),
+        ));
     }
 
     fn fetch_async(

@@ -14,7 +14,7 @@
 //! design note), and the tests name the function that the arm is in.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -77,6 +77,8 @@ fn origin(url: &ServoUrl) -> ImmutableOrigin {
 fn holding_one_site() -> Arc<ProcessRecord> {
     let record = ProcessRecord::quiet("test");
     record.hold_url(&own());
+    // The page that the requests of the tests are for, in the tab that they name.
+    record.hold_pipeline(pipeline(900), TEST_WEBVIEW_ID, &own());
     record
 }
 
@@ -206,6 +208,7 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
         url("http://b.example/new"),
     );
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     record.hold_answer(page, &from, Some(&to));
     let builder = RequestBuilder::new(
         Some(TEST_WEBVIEW_ID),
@@ -342,6 +345,29 @@ fn check_12_an_answer_that_was_kept_for_another_process_is_neither_named_nor_rep
         );
     }
 
+    // Nor does a prefetch, which goes to the network through a channel of its own: the number is
+    // the first process's there too, and the names are translated.
+    for id in [&one, &first_kept] {
+        let CoreResourceMsg::Fetch(builder, _) =
+            preloading(&own(), Some(id), &[&one, &first_kept, &two])
+        else {
+            unreachable!("a fetch")
+        };
+        let prefetch = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let named_before = names_passed_on(&second, &[&one, &first_kept, &two]);
+        let (kept, names) = passed_on(&second, prefetch);
+        let kept = kept.expect("the answer is kept");
+        assert!(![&one, &first_kept].contains(&&kept));
+        assert!(!names.contains(&first_kept));
+        assert_eq!(names.len(), named_before.len());
+        assert!(names.iter().all(|name| named_before.contains(name)));
+        assert_eq!(names_passed_on(&second, &[id]), [kept]);
+        assert_eq!(
+            names_passed_on(&first, &[&one]),
+            std::slice::from_ref(&first_kept)
+        );
+    }
+
     // A number that the process uses again is a new one for the network, and means that one now.
     let again = kept_as(&first, &one);
     assert_ne!(again, first_kept);
@@ -392,8 +418,15 @@ fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
     else {
         unreachable!("a fetch")
     };
-    let navigation = CoreResourceMsg::Fetch(builder.mode(RequestMode::Navigate), channels);
+    // It is for the process's own page in its own tab, so check 42 lets it through to check 8.
+    let builder = builder
+        .mode(RequestMode::Navigate)
+        .redirect_mode(RedirectMode::Manual)
+        .pipeline_id(Some(pipeline(900)));
+    let navigation = CoreResourceMsg::Fetch(builder, channels);
     assert!(resource::rule(&record, navigation).is_none());
+    let reason = &record.refusals()[0].reason;
+    assert!(reason.contains("did not put in it"), "{reason}");
     assert_eq!(record.kept_answers(), 0);
 
     let id = PreloadId::default();
@@ -424,6 +457,7 @@ fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
     let record = holding_one_site();
     let to = url("http://www.own.example/next.html");
     let page = pipeline(1);
+    record.hold_pipeline(page, TEST_WEBVIEW_ID, &own());
     let redirect = |keep: &PreloadId| {
         let mut builder = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
@@ -1542,6 +1576,232 @@ fn check_24_the_token_that_the_first_process_gave_is_the_processs_and_its_sender
     assert!(!record.holds_token(blob, refreshed_token));
 }
 
+/// The claim on a blob address of a process that was given the gates `revoke_sender` and
+/// `refresh_sender` with `token`, as `BlobResolver` makes it.
+fn claim_through(
+    address: &ServoUrl,
+    token: Uuid,
+    revoke_sender: GenericSender<CoreResourceMsg>,
+    refresh_sender: GenericSender<CoreResourceMsg>,
+) -> UrlWithBlobClaim {
+    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
+    thread::spawn(move || {
+        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
+            requests.recv()
+        {
+            let _ = reply.send(GetTokenForFileReply {
+                token: Some(token),
+                revoke_sender,
+                refresh_sender,
+            });
+        }
+    });
+    let resource_threads = ResourceThreads::new(to_the_file_manager);
+    let guard = BlobResolver {
+        origin: origin(&own()),
+        resource_threads: &resource_threads,
+    }
+    .acquire_blob_token_for(address)
+    .expect("a token for a blob address");
+    UrlWithBlobClaim::new(address.clone(), Some(guard))
+}
+
+/// Ask for a token of `blob` for the process of `record`, as the engine does, and answer as the
+/// file manager would: what the process is given.
+fn give_a_token(
+    record: &Arc<ProcessRecord>,
+    blob: Uuid,
+    token: Uuid,
+    revoke_sender: GenericSender<CoreResourceMsg>,
+    refresh_sender: GenericSender<CoreResourceMsg>,
+) -> GetTokenForFileReply {
+    let (reply, answer) = channel::<GetTokenForFileReply>().expect("a channel");
+    let message =
+        CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply));
+    let Some(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
+        _,
+        to_the_file_manager,
+    ))) = resource::rule(record, message)
+    else {
+        panic!("a request for a token is passed on");
+    };
+    to_the_file_manager
+        .send(GetTokenForFileReply {
+            token: Some(token),
+            revoke_sender,
+            refresh_sender,
+        })
+        .expect("the first process takes the answer");
+    answer
+        .try_recv_timeout(PATIENCE)
+        .ok()
+        .expect("the answer arrives")
+}
+
+/// The network's side of one refresh: answer it with `token`.
+fn answer_refresh(network: &mpsc::Receiver<CoreResourceMsg>, token: Uuid) {
+    match network.recv_timeout(PATIENCE) {
+        Ok(CoreResourceMsg::RefreshTokenForFile(request)) => request
+            .new_token_sender
+            .send(token)
+            .expect("the first process takes the answer"),
+        other => panic!("a refresh was expected, not {other:?}"),
+    }
+}
+
+/// Check 24, `hand_over_claim` in `src/files.rs`: the claim on a blob address that a page sends to
+/// a shared worker becomes the worker manager's. The manager renews it after the page's process
+/// has gone; the page keeps nothing of it; a claim that the page was not given is not handed over.
+#[test]
+fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
+    let (page, manager) = (holding_one_site(), holding_one_site());
+    let blob = Uuid::new_v4();
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
+    let (network_revoke, revoked) = watched::<CoreResourceMsg>();
+    let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
+
+    // The page is given its gates and a token, as it is in the engine.
+    let first = Uuid::new_v4();
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
+    let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
+
+    // The page sends it to a shared worker: a token of its own for the way.
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, sent);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(page.holds_token(blob, sent));
+
+    assert!(files::hand_over_claim(&page, &manager, &transfer));
+    assert!(
+        !page.holds_token(blob, sent),
+        "the page keeps nothing of it"
+    );
+    assert!(manager.holds_token(blob, sent));
+    assert!(!manager.holds_token(blob, first), "no other");
+    refused_as(
+        resource::check(&manager, &refresh(Uuid::new_v4()).0),
+        "RefreshTokenForFile",
+    );
+
+    // The page's process goes. The manager renews the claim through gates of its own.
+    page.close();
+    let claim = transfer.into_url();
+    let renewed = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, renewed);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(manager.holds_token(blob, renewed));
+    assert_eq!(transfer.with_claim(|claim| claim.token), Some(renewed));
+    assert_eq!(manager.refused(), 0, "{:?}", manager.refusals());
+
+    // And it revokes it through them.
+    drop(transfer.into_url());
+    loop {
+        match revoked.recv_timeout(PATIENCE) {
+            Ok(CoreResourceMsg::RevokeTokenForFile(request)) if request.token == renewed => break,
+            Ok(_) => {},
+            Err(error) => panic!("the manager's revocation did not arrive: {error}"),
+        }
+    }
+
+    // A claim with a token that the page was not given is not handed over, although the page
+    // was given gates and another token of the same file.
+    let another = holding_one_site();
+    let (its_own, not_given) = (Uuid::new_v4(), Uuid::new_v4());
+    let (network_revoke, _network_revokes) = watched::<CoreResourceMsg>();
+    let (network_refresh, _network_refreshes) = watched::<CoreResourceMsg>();
+    give_a_token(&another, blob, its_own, network_revoke, network_refresh);
+    let (revoke_sender, _revokes) = channel::<CoreResourceMsg>().expect("a channel");
+    let (refresh_sender, refreshes) = watched::<CoreResourceMsg>();
+    let claim = claim_through(&address, first, revoke_sender, refresh_sender);
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshes, not_given);
+    let transfer = transfer.join().expect("the transfer");
+    assert!(!files::hand_over_claim(&another, &manager, &transfer));
+    assert!(!manager.holds_token(blob, not_given));
+    assert!(another.holds_token(blob, its_own));
+    assert_eq!(another.refused(), 1);
+}
+
+/// Check 24, `hand_over_claim` and `pass_token_message` in `src/files.rs` (issue #1099): a page's
+/// process revokes a token while the first process hands it to a shared worker's manager, each on
+/// a thread of its own. The token is taken once: either the revocation is passed on and nothing is
+/// handed over, or the manager is given the token and the revocation is refused. Never both, which
+/// would leave the manager with a token that the network has revoked.
+#[test]
+fn check_24_a_token_that_is_revoked_while_it_is_handed_over_goes_one_way_only() {
+    // Not more than `MOST_FILE_TOKENS`: every round gives the same token again, so the record's
+    // list of the order in which tokens were given grows by one each round, and past twice that
+    // number every further gift would go through the whole list.
+    const ROUNDS: usize = 60_000;
+    let (page, manager) = (holding_one_site(), holding_one_site());
+    let blob = Uuid::new_v4();
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
+    let (network_revoke, _revoked) = watched::<CoreResourceMsg>();
+    let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
+    let first = Uuid::new_v4();
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
+    let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, sent);
+    let transfer = transfer.join().expect("the transfer");
+
+    // The two threads start each round together. They spin, to start within a few instructions
+    // of each other, and yield now and then for a machine with few processors.
+    let (started, finished) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let wait_for = |counter: &AtomicUsize, round: usize| {
+        let mut spins = 0u32;
+        while counter.load(Ordering::Acquire) < round {
+            spins += 1;
+            if spins.is_multiple_of(1024) {
+                thread::yield_now();
+            }
+            std::hint::spin_loop();
+        }
+    };
+    let revoked = AtomicBool::new(false);
+    let (mut both, mut neither) = (0, 0);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=ROUNDS {
+                wait_for(&started, round);
+                // A different moment in each round.
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                let passed_on = resource::rule(&page, revoke(blob, sent)).is_some();
+                revoked.store(passed_on, Ordering::Relaxed);
+                finished.store(round, Ordering::Release);
+            }
+        });
+        for round in 1..=ROUNDS {
+            page.grant_token(blob, sent);
+            manager.take_token(blob, sent);
+            started.store(round, Ordering::Release);
+            let handed_over = files::hand_over_claim(&page, &manager, &transfer);
+            wait_for(&finished, round);
+            match (handed_over, revoked.load(Ordering::Relaxed)) {
+                (true, true) => both += 1,
+                (false, false) => neither += 1,
+                _ => {},
+            }
+        }
+    });
+    assert_eq!(
+        (both, neither),
+        (0, 0),
+        "rounds in which the token went both ways, and no way"
+    );
+}
+
 /// Check 24, `interpose_replies` in `src/resource.rs`: the same two messages on the process's main
 /// channel to the network are held to the same rule: a revocation of a token that the process was
 /// given is passed on and the token forgotten, a refresh of a blob that it holds a token of is
@@ -1606,7 +1866,8 @@ fn check_24_the_oldest_token_is_forgotten_first() {
     for _ in 0..3 * preck_broker::MOST_FILE_TOKENS {
         let token = Uuid::new_v4();
         record.grant_token(other_blob, token);
-        record.drop_token(other_blob, token);
+        assert!(record.take_token(other_blob, token));
+        assert!(!record.take_token(other_blob, token), "it has gone");
     }
     assert!(!record.holds_a_token_of(other_blob));
     assert!(record.holds_token(blob, last));

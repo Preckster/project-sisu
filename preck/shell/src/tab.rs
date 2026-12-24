@@ -104,6 +104,12 @@ pub struct Tab {
     pub return_to: Content,
     /// What the history was last told of this tab's page (rule HI1).
     pub recorded: Recorded,
+    /// When it was last in front: a larger number is later, and 0 is never (rule G7 of the
+    /// address field).
+    pub used: u64,
+    /// The address of a page that is not loaded until the person goes to the tab: one that was
+    /// open when the window asked to be started again (issue #1032).
+    pub unloaded: Option<String>,
 }
 
 /// What the history was told of a tab's page: the number of loads then, its address and title.
@@ -165,6 +171,14 @@ impl Tab {
         self.notice.is_some() && self.notice == self.refusal
     }
 
+    /// The page of the web that the tab is on, or will load when the person goes to it (issue
+    /// #1032): what another tab may offer to switch to (rule G8).
+    pub fn open_address(&self) -> Option<String> {
+        self.unloaded
+            .clone()
+            .or_else(|| self.page.url.clone().filter(|url| url != "about:blank"))
+    }
+
     /// The address that the tab is opened again at, if it is one that can be (rule TB8): a page
     /// of the web, or the page of settings. The new tab page and the welcome page have nothing
     /// to open again, and the report page lives and dies with the page it was made on (rule
@@ -172,6 +186,9 @@ impl Tab {
     pub fn closed_address(&self) -> Option<String> {
         match self.content {
             Content::Web => {
+                if let Some(address) = &self.unloaded {
+                    return Some(address.clone());
+                }
                 let address = self
                     .page
                     .url
@@ -202,6 +219,8 @@ impl Tab {
             },
             Content::Web => match self.page.title.as_deref() {
                 Some(title) if !title.is_empty() => title.to_string(),
+                // A page that has not been loaded has no title yet: its address says which.
+                _ if self.unloaded.is_some() => self.address.clone(),
                 _ => empty.to_string(),
             },
         }
@@ -345,6 +364,8 @@ pub struct Tabs {
     /// The tabs that were closed, the last one last. They live in memory and are not written
     /// anywhere (rule TB8).
     closed: Vec<Closed>,
+    /// How many times another tab was put in front.
+    switches: u64,
     /// The groups of the tabs (`group.rs`).
     groups: Vec<Group>,
     /// The number that the next group is given.
@@ -358,6 +379,7 @@ impl Default for Tabs {
             active: 0,
             next_id: 1,
             closed: Vec::new(),
+            switches: 0,
             groups: Vec::new(),
             next_group: 1,
         }
@@ -422,6 +444,10 @@ impl Tabs {
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.list.len() {
             return false;
+        }
+        self.switches += 1;
+        if let Some(left) = self.list.get_mut(self.active) {
+            left.used = self.switches;
         }
         self.active = index;
         self.open_shown_group();
@@ -498,6 +524,12 @@ impl Tabs {
     /// The tab that was closed last, no longer kept (rule TB8).
     pub fn take_closed(&mut self) -> Option<Closed> {
         self.closed.pop()
+    }
+
+    /// Forgets the closed tabs whose address is `gone`: their pages were taken out of the history
+    /// (rule CL2 of `docs/design/ux/history.md`), and they are not opened again.
+    pub fn forget_closed(&mut self, gone: impl Fn(&str) -> bool) {
+        self.closed.retain(|closed| !gone(&closed.address));
     }
 
     /// How many closed tabs can be opened again.
@@ -853,6 +885,64 @@ mod tests {
             tabs.take_closed().map(|closed| closed.address),
             Some("about:settings".to_string())
         );
+    }
+
+    #[test]
+    fn closed_tabs_are_forgotten_by_their_address_and_open_tabs_stay() {
+        let mut tabs = Tabs::default();
+        for address in [
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+        ] {
+            tabs.open(Tab {
+                content: Content::Web,
+                address: address.to_owned(),
+                ..Tab::default()
+            });
+        }
+        // The first tab of the window stays; the next three are closed.
+        for _ in 0..3 {
+            tabs.close(1).expect("closed");
+        }
+        tabs.forget_closed(|address| address == "https://b.test/");
+        assert_eq!(tabs.closed_count(), 2);
+        assert_eq!(tabs.len(), 2);
+        let left: Vec<String> = std::iter::from_fn(|| tabs.take_closed())
+            .map(|closed| closed.address)
+            .collect();
+        assert_eq!(left, ["https://c.test/", "https://a.test/"]);
+    }
+
+    #[test]
+    fn a_tab_that_is_not_loaded_keeps_and_shows_its_address() {
+        // The field leaves out a user name and a password (rule D3); what is loaded, offered
+        // and kept is the whole address.
+        let mut tab = Tab {
+            content: Content::Web,
+            address: "https://example.org/a".to_owned(),
+            unloaded: Some("https://ana:secret@example.org/a".to_owned()),
+            ..Tab::default()
+        };
+        // The engine's page stands on its blank page until the person goes to the tab.
+        tab.adopt(PageState {
+            url: Some("about:blank".to_owned()),
+            loaded: true,
+            loads: 1,
+            ..PageState::default()
+        });
+        assert_eq!(tab.content, Content::Web);
+        assert_eq!(tab.label("New tab"), "https://example.org/a");
+        assert_eq!(
+            tab.open_address().as_deref(),
+            Some("https://ana:secret@example.org/a")
+        );
+        assert_eq!(
+            tab.closed_address().as_deref(),
+            Some("https://ana:secret@example.org/a")
+        );
+        assert_eq!(tab.take_visited(), None);
     }
 
     #[test]

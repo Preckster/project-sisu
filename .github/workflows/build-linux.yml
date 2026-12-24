@@ -13,8 +13,11 @@
 name: Linux build and test
 
 on:
+  # A draft runs only the quick part (docs/checks.md, "Drafts"): `ready_for_review` runs the whole on the same
+  # head, and so does adding the label `full-checks` (`labeled`).
   pull_request:
     branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, dev]
 
@@ -40,6 +43,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      short: ${{ steps.decide.outputs.short }}
+      parts: ${{ steps.decide.outputs.parts }}
       reason: ${{ steps.decide.outputs.reason }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
@@ -56,39 +61,34 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SYSTEM: linux
         run: python3 etc/ci/builds_needed.py decide
 
   # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
   # test step names the part that runs it in its `if:`. A new test step goes in the place its
   # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
-  # Four parts restore the same build cache. None of them saves it: after a push to dev each hands
-  # on what it added, and the job `linux-cache` below puts that together and saves the one cache.
-  # The Boa part has a store of its own instead, which a push to dev uploads as an artifact
-  # (docs/checks.md, "The build cache").
+  # Three parts restore the same build cache (the Linux Boa and build parts only when a pull request
+  # finds no store). None of them saves it: after a push to dev the unit, engines and pages parts hand
+  # on what they added, and the job `linux-cache` below puts that together and saves the one cache.
+  # The Boa part and the build part each have a store of their own instead, which a push to dev
+  # uploads as an artifact (docs/checks.md, "The build cache").
   parts:
     name: Linux part ${{ matrix.title }}
     needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' }}
+    if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.parts != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
+    # To read a part's own store, an artifact of an earlier run. Nothing here can write.
     permissions:
       actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: build
-            title: (build, smoke tests, window)
-          - group: unit
-            title: (unit tests)
-          - group: engines
-            title: (engine tests)
-          - group: pages
-            title: (page tests)
-          - group: boa
-            title: (servoshell on Boa)
+        # The list is in etc/ci/builds_needed.py, which leaves parts out for a draft.
+        include: ${{ fromJSON(needs.changes.outputs.parts) }}
     env:
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
@@ -186,29 +186,30 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            # The Boa part on a push uploads what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
+            # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
+            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
-      # The Boa part's own store (issue #592): the folder of sccache as the last push to dev left it,
-      # from an artifact that only a push run of this workflow on dev is asked for, never a pull
-      # request's (etc/ci/build_store.py). Without one the part goes on.
-      - name: Fetch the Boa part's store (etc/ci/build_store.py)
+      # The own store of the Boa part and of the build part (issue #592): the folder of sccache as the
+      # last push to dev left it, from an artifact that only a push run of this workflow on dev is asked
+      # for, never a pull request's (etc/ci/build_store.py). Without one the part goes on.
+      - name: Fetch the part's own store (etc/ci/build_store.py)
         id: store
-        if: ${{ matrix.group == 'boa' }}
+        if: ${{ matrix.group == 'boa' || matrix.group == 'build' }}
         continue-on-error: true
         # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
         timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/build_store.py fetch linux-boa
+        run: python3 etc/ci/build_store.py fetch linux-${{ matrix.group }}
 
       # Only a push to dev writes the cache (the job `linux-cache`), so that a pull request cannot
-      # put anything into the cache that dev and its pull requests read. The Boa part reads it only
-      # in a pull request that found no store: on dev its store holds what the part itself compiled.
+      # put anything into the cache that dev and its pull requests read. A part with a store of its own
+      # reads it only in a pull request that found no store: on dev its store holds what the part
+      # itself compiled.
       - name: Restore the build cache
-        if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        if: ${{ matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
@@ -274,6 +275,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
+      # Named access on window and document (issue #1012) on SpiderMonkey; the Boa part runs the same page.
+      - name: Named access on window and document (tests/boa/window-proxy/run.py)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html
+
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
@@ -293,6 +299,8 @@ jobs:
           bash "$check" same "$RUNNER_TEMP/handlers.png" "$RUNNER_TEMP/handlers-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-order.png" "$RUNNER_TEMP/handler-order-expected.png"
           bash "$check" same "$RUNNER_TEMP/handler-onerror.png" "$RUNNER_TEMP/handler-onerror-expected.png"
+          # Not build-check-muted.html (issue 767): SpiderMonkey tells the page of the muted script's rejections too
+          # when a timer or a job calls eval, so only the Boa part renders that page.
           # A content security policy and Trusted Types on eval and Function (issue 630).
           bash "$check" same "$RUNNER_TEMP/eval.png" "$RUNNER_TEMP/eval-expected.png"
           bash "$check" same "$RUNNER_TEMP/trusted-eval.png" "$RUNNER_TEMP/trusted-eval-expected.png"
@@ -315,6 +323,19 @@ jobs:
       - name: GStreamer fetches nothing by itself (check_media_network.py)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: python3 etc/ci/check_media_network.py target/debug/servoshell
+
+      # Issue #587, docs/design/proxy.md, XT1 to XT4: the program runs under `strace` with a fake
+      # proxy, and nothing may connect anywhere else or ask a resolver. A control run without a proxy
+      # shows that each thing the page does would be seen. It takes about 4 minutes and writes nothing
+      # to the build cache.
+      - name: Nothing leaves past a proxy (check_proxy_leaks.py, strace)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/check_proxy_leaks.py --self-test
+          python3 etc/ci/check_proxy_leaks.py target/debug/servoshell
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
@@ -377,7 +398,10 @@ jobs:
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
       # one is closed (Ctrl+W) and opened again in its place (Ctrl+Shift+T), and one is moved
       # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
-      # "the tabs from last time" on, and must find all three, in the order they were left. The
+      # "the tabs from last time" on, and must find all three, in the order they were left; that
+      # run ends the engine's drawing, and the window must say that the tabs will open again
+      # (issue #1032). A third start must have the three tabs beside a new tab, none
+      # loaded until it is gone to. The
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
@@ -386,6 +410,7 @@ jobs:
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -399,6 +424,18 @@ jobs:
           profile="$RUNNER_TEMP/preck-downloads-profile"
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
+
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
+          shell --check
+          profile="$RUNNER_TEMP/preck-split-profile"
+          shell --check-tabs --profile "$profile"
+          shell --check-tabs-again --profile "$profile"
+          shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
@@ -436,7 +473,8 @@ jobs:
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
       # the folder, must not need the network either.
-      # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
+      # The page test of the tabs (issue #344) is run three times, the second and third as the
+      # starts after it,
       # with its pages as files: three tabs opened, switched, closed, opened again and restored
       # must not need the network either.
       # The page of downloads (issue #348) is opened by its address, `about:downloads`, in the same
@@ -453,7 +491,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           mkdir -p "$RUNNER_TEMP/preck-history-profile"
           printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
-          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again tabs-restarted downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -465,6 +503,7 @@ jobs:
               history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              tabs-restarted) args="--check-tabs-restarted --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
@@ -476,6 +515,42 @@ jobs:
               exit 1
             fi
           done
+
+      # Typing in the address field sends nothing (issue #551, test T1 of
+      # docs/design/ux/address-field.md). The window opens two pages of its own in tabs, keeps a
+      # bookmark, and types eight texts one character at a time, among them names that would be
+      # looked up and a number that would be connected to in advance. The kernel is asked, and no
+      # internet socket and no socket of a service that looks names up may appear. Two controls,
+      # which show that the trace would have seen them: the same run that then presses Enter on an
+      # address of a server on the loopback address, and one that presses Enter on a name that
+      # does not exist, which must show the name lookup. About 2 minutes.
+      - name: Typing in the address field sends nothing (preck-shell --check-typing, strace)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          typing() {
+            local run="$1"
+            shift
+            trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
+            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
+            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+          }
+          lookup='htons\(53\)|systemd/resolve|avahi-daemon'
+          typing quiet
+          if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
+            echo "::error::typing in the address field used the network"
+            exit 1
+          fi
+          python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          sleep 2
+          typing enter --check-typing-enter 127.0.0.1:8732/one.html
+          grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
+          typing lookup --check-typing-enter tripwire.invalid/
+          grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
 
       # The same question for a notification (issue #333): a page of a small server on the loopback
       # address, allowed to show notifications by the profile's file, shows one; the program waits
@@ -599,6 +674,11 @@ jobs:
           NEXTEST_RETRIES: 2
           LANG: en-US
         run: ./mach test-unit --nextest-profile ci
+
+      # A retry keeps a run green, so the tests that needed one are named (issue #879).
+      - name: Name the tests that passed only on a retry (etc/ci/flaky_tests.py)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: python3 etc/ci/flaky_tests.py target/nextest/ci/junit.xml
 
       # One step for each `cargo test` command, in alphabetical order of the command (the
       # arguments after `--locked`), so that a new one lands in a place of its own and does not
@@ -727,6 +807,15 @@ jobs:
           trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1' EXIT
           PRECK_MEDIA_TESTS_NEED_BOTH=1 cargo test --locked -p preck-process --test media_lockdown --test linux_lockdown
 
+      # Issue #935: the mode that logs what an allow list would refuse is not in a release build.
+      # Without sccache, so that nothing of a release build goes into the build cache.
+      - name: A release build has no lockdown log (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        env:
+          RUSTFLAGS: -D warnings
+          RUSTC_WRAPPER: ""
+        run: cargo test --locked -p preck-process --release --test lockdown_log
+
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
@@ -752,6 +841,19 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
 
+      # The page test of what script animations cost (issue #663, docs/checks.md): a page where
+      # nothing moves asks for no rendering updates, and elements that are made, animated and
+      # removed are let go. It needs no display. The engine is built by the step that built the
+      # window above.
+      - name: Script animations on a page where nothing moves (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
+        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
+        timeout-minutes: 60
+        run: cargo test --locked -p preck-shell --test animating_page
+
       # The page test of the requests that are easy to miss (issue #787, docs/checks.md): beacons,
       # reports, notification pictures, `keepalive` requests and requests of workers, some after
       # their tab has been closed.
@@ -759,9 +861,7 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
-        # A step of a page test has a limit of its own, so that a page that hangs does not hold the
-        # runner for the job's whole limit. This first one also compiles the tests, so it has longer.
-        timeout-minutes: 60
+        timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_no_tab
 
       # The page test of the content blocker (issue #248, docs/checks.md): a page with a
@@ -774,6 +874,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # A check box at the lower edge of a scrolling area leaves no tick below the edge (issue
+      # #500). The box is drawn by the software renderer into memory; no display and no engine.
+      - name: The tick of a check box stays in its scrolling area (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_box
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
       # run for a picture prints its steps from the start on. It needs no display, and the
@@ -831,6 +940,16 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
+
+      # The page test of the setting that asks websites for less motion (issue #852,
+      # docs/checks.md): what a page and its frames are told, with the setting on and off and
+      # changed while they are open. It needs no display.
+      - name: What pages are told of less motion (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test less_motion_page
 
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
@@ -936,6 +1055,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
 
+      # Issue #934: every page test of the window once more, with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 30
+        run: cargo test --locked -p preck-shell --tests --no-fail-fast
+
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
       # tests/unit/script/glue.rs make a real Window for about:blank in a script thread of their own,
@@ -1018,7 +1147,7 @@ jobs:
           bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
           bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
-          for page in scripts handlers handler-order handler-onerror eval trusted-eval; do
+          for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
             bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do
@@ -1039,6 +1168,12 @@ jobs:
           bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+
+      # The window proxy, the wall between origins (issue #625): pages of two origins and a navigation, in the program
+      # that the step above built. It takes a few seconds.
+      - name: The pages of two origins on the Boa build (tests/boa/window-proxy)
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
       - name: Hand the Boa build's pictures to the last job
         if: ${{ !cancelled() && matrix.group == 'boa' }}
@@ -1067,22 +1202,22 @@ jobs:
           du -sh target || true
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
 
-      # Only a push to dev uploads the Boa part's store (issue #592). sccache has stopped by now
+      # Only a push to dev uploads a part's own store (issue #592). sccache has stopped by now
       # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
-      - name: Pack the Boa part's store
+      - name: Pack the part's own store
         id: pack
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && (matrix.group == 'boa' || matrix.group == 'build') }}
         continue-on-error: true
         run: |
           tar -C "$SCCACHE_DIR" -cf "$RUNNER_TEMP/store.tar" .
           ls -l "$RUNNER_TEMP/store.tar"
 
-      - name: Upload the Boa part's store
+      - name: Upload the part's own store
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.pack.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sccache-store-linux-boa
+          name: sccache-store-linux-${{ matrix.group }}
           path: ${{ runner.temp }}/store.tar
           retention-days: 14
           compression-level: 0
@@ -1098,7 +1233,7 @@ jobs:
       # sccache's own limit was). The step and the one after it do not fail the run: the cache only
       # makes it quicker.
       - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -1117,7 +1252,7 @@ jobs:
           ls -l "$out"
 
       - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1225,12 +1360,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
 
+      # What each part added to the cache is in the cache now (docs/checks.md, "What is stored").
+      - name: Delete what the parts handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/build_store.py handed-on linux
+
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all five parts passed and the two builds render the same picture, or when the first
   # job said that the builds are not needed. It runs (and fails) also when a job before it has failed or
   # was cancelled, so that the check is never left waiting and a skipped part never passes for it.
   linux:
-    name: Linux build and test
+    # A draft's short run reports under another name, so it never counts for the required check.
+    name: ${{ needs.changes.outputs.short == 'true' && 'Linux build and test (draft)' || 'Linux build and test' }}
     needs: [changes, parts]
     # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
     # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
@@ -1244,26 +1387,28 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           BUILD: ${{ needs.changes.outputs.build }}
           REASON: ${{ needs.changes.outputs.reason }}
+          WANTED: ${{ needs.changes.outputs.parts }}
           PARTS: ${{ needs.parts.result }}
         run: |
           echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
           test "$CHANGES" = success
-          if [ "$BUILD" = false ] && [ "$PARTS" = skipped ]; then
+          if [ "$PARTS" = skipped ] && { [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; }; then
             echo "::notice title=Nothing was built::$REASON"
             echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
           else
             test "$PARTS" = success
           fi
 
-      # The steps below run only when the builds were needed and every part passed.
+      # The steps below run only when the builds were needed and every part passed, and not in a draft's short
+      # run, which makes no Boa build.
       - name: Check out the code
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Fetch the build-check pictures of the two builds
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: build-check-*
@@ -1271,7 +1416,7 @@ jobs:
           path: ${{ runner.temp }}/build-check
 
       - name: The Boa build renders the build-check page as the SpiderMonkey build does (check-page.sh)
-        if: ${{ needs.changes.outputs.build != 'false' }}
+        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
         run: |
           set -euo pipefail
           check=docs/design/boa-swap/pictures/check-page.sh

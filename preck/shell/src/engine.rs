@@ -18,9 +18,10 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
@@ -32,13 +33,14 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
+    PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
+use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
@@ -49,6 +51,7 @@ use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Rou
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
+use crate::switch::WindowKind;
 
 mod clear;
 mod find;
@@ -367,13 +370,32 @@ struct Delegate(Rc<Shared>, Option<Hook>);
 
 /// The requests that no open tab is there for: a page whose tab has been closed can still have a
 /// beacon, a report or a request of a shared worker on the way. The blocker is asked about them
-/// too (issue #787). There is no page on screen for which a stop would be counted.
-struct NoTab(Option<Hook>);
+/// too (issue #787). There is no page on screen for which a stop would be counted. The page of
+/// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
+/// not know it.
+struct NoTab(
+    Option<Hook>,
+    Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Set when the engine says that it draws no more.
+    Rc<Cell<bool>>,
+);
 
 impl ServoDelegate for NoTab {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.2.set(true);
+        }
+    }
+
     fn load_web_resource(&self, load: WebResourceLoad) {
         if let Some(hook) = &self.0 {
-            hook.intercept(load, None);
+            let tab = load.request().webview_id.and_then(|id| {
+                self.1
+                    .borrow_mut()
+                    .page_of(&id, Instant::now())
+                    .map(str::to_owned)
+            });
+            hook.intercept(load, tab.as_deref());
         }
     }
 }
@@ -403,13 +425,17 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
         PixelFormat::BGRA8 => {
             let mut pixels = image.unmultiply_data();
             pixels
-                .chunks_exact_mut(4)
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
                 .for_each(|pixel| pixel.swap(0, 2));
             pixels
         },
         PixelFormat::RGB8 => image
             .data()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
         PixelFormat::K8 => image
@@ -419,7 +445,9 @@ fn site_icon(image: &Image) -> Option<SiteIcon> {
             .collect(),
         PixelFormat::KA8 => image
             .data()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
             .collect(),
     };
@@ -739,8 +767,10 @@ fn head_of(head: &servo::DownloadHead) -> Head {
 
 /// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
 /// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
-fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
-    move |wait| match events.recv_timeout(wait) {
+fn source_of(
+    mut next: impl FnMut(Duration) -> Result<DownloadEvent, RecvTimeoutError> + Send + 'static,
+) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match next(wait) {
         Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
             status,
             length: head.length,
@@ -760,7 +790,7 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
-    events: Receiver<DownloadEvent>,
+    download: Download,
 }
 
 impl Offered {
@@ -768,13 +798,18 @@ impl Offered {
         Offered {
             head: head_of(&download.head),
             view,
-            events: download.events,
+            download,
         }
     }
 
     /// The source to read the bytes from.
     pub fn into_source(self) -> Source {
-        Box::new(source_of(self.events))
+        let download = self.download;
+        Box::new(source_of(move |wait| {
+            // The whole `Download` is held: dropping it stops the transfer.
+            let download = &download;
+            download.events.recv_timeout(wait)
+        }))
     }
 }
 
@@ -846,6 +881,10 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The pages of the tabs that have been closed, for the blocker.
+    closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Whether the engine draws no more: the window says that it has to be started again.
+    drawing_stopped: Rc<Cell<bool>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -861,6 +900,33 @@ pub struct Engine {
     wake: location::Wake,
 }
 
+/// The program that runs the pages, if they are to run in content processes. Unset: they run in
+/// this process.
+static CONTENT_PROCESSES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Has the engine run pages in content processes (`--multiprocess`), each of them `program`
+/// started again, or with `None` the program that is running now. The program must call
+/// [`crate::content_process::run_if_asked`] first in its `main`; the tests name `preck-shell`.
+/// Call it before the engine is started: afterwards it changes nothing.
+pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
+    let _ = CONTENT_PROCESSES.set(program);
+}
+
+/// The engine's options.
+fn options() -> Opts {
+    let Some(program) = CONTENT_PROCESSES.get() else {
+        return Opts::default();
+    };
+    Opts {
+        multiprocess: true,
+        content_process_program: program.clone(),
+        // The default ends the whole program when the process of a page is lost. Without it the
+        // tab shows the page for a crashed tab, and the other tabs go on.
+        hard_fail: false,
+        ..Opts::default()
+    }
+}
+
 impl Engine {
     /// Starts the engine with one page, at `size` physical pixels, showing `url`.
     ///
@@ -872,20 +938,23 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None)
+        Engine::with_blocker(wake, size, scale, url, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it.
+    /// opens at its start is not a way round it. `less_motion` is what
+    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
+    /// start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        less_motion: bool,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -902,10 +971,17 @@ impl Engine {
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
         let servo = ServoBuilder::default()
+            .opts(options())
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
-        servo.set_delegate(Rc::new(NoTab(blocker.clone())));
+        let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
+        let drawing_stopped: Rc<Cell<bool>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(
+            blocker.clone(),
+            closed.clone(),
+            drawing_stopped.clone(),
+        )));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -916,6 +992,9 @@ impl Engine {
             "dom_async_clipboard_enabled",
             // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
             "dom_intersection_observer_enabled",
+            // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
+            // without them (issue #663). `preck-headless` switches it on too.
+            "dom_web_animations_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -926,6 +1005,8 @@ impl Engine {
             servo,
             context,
             blocker,
+            closed,
+            drawing_stopped,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -934,12 +1015,21 @@ impl Engine {
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
         };
+        engine.set_less_motion(less_motion);
         limit::step("making the first page");
         let first = engine.make_view(url);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
         Ok(engine)
+    }
+
+    /// Whether pages are told that the person wants less motion (the setting
+    /// `accessibility.motion_pages`): `prefers-reduced-motion` then answers `reduce` in every
+    /// page and frame, also in the pages that are open. Off, they are told nothing.
+    pub fn set_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
@@ -1006,7 +1096,17 @@ impl Engine {
         }
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
-        drop(self.views.remove(index));
+        let view = self.views.remove(index);
+        // What it sent may still be on the way. There are no private windows yet.
+        if let Some(url) = view.webview.url() {
+            self.closed.borrow_mut().remember(
+                view.webview.id(),
+                url.to_string(),
+                WindowKind::Ordinary,
+                Instant::now(),
+            );
+        }
+        drop(view);
         if index < self.active {
             self.active -= 1;
         }
@@ -1144,13 +1244,18 @@ impl Engine {
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
-        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+        let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
+            // The window has no private pages yet (issue #554).
+            private_session: None,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
         })?;
-        Ok(Box::new(source_of(events)))
+        Ok(Box::new(source_of(move |wait| {
+            let file = &file;
+            file.events.recv_timeout(wait)
+        })))
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue
@@ -1188,14 +1293,40 @@ impl Engine {
         self.follow_location();
     }
 
+    /// Whether the engine draws no more, so that the browser has to be started again
+    /// (issue #968).
+    pub fn drawing_stopped(&self) -> bool {
+        self.drawing_stopped.get()
+    }
+
+    /// Ends the thread that draws the shown page, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_for_testing(&self) {
+        self.servo
+            .break_drawing_thread_for_testing(&self.view().webview);
+    }
+
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
         self.view().page()
     }
 
+    /// Whether the page in front asks for rendering updates, as for an animation that moves.
+    pub fn animating(&self) -> bool {
+        self.view().webview.animating()
+    }
+
     /// Whether the page has loaded some content that is still being fetched or run.
     pub fn is_loading(&self) -> bool {
         self.view().is_loading()
+    }
+
+    /// What each page was asked to load, for the page with this number.
+    pub fn requested_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.requested.borrow().clone())
+            .unwrap_or_default()
     }
 
     /// Every address the window has asked the engine to load, in order, the first one included.
@@ -1261,23 +1392,32 @@ impl Engine {
             .document
             .set(self.view().shared.document.get() + 1);
         *self.view().shared.failure.borrow_mut() = None;
+        self.leave_crash();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
+            self.leave_crash();
             let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
+            self.leave_crash();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
+        self.leave_crash();
         self.view().webview.reload();
+    }
+
+    /// The window asks for a page again: the tab that is shown is no longer one that crashed.
+    fn leave_crash(&self) {
+        *self.view().shared.crashed.borrow_mut() = None;
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.

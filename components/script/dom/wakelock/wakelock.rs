@@ -9,7 +9,6 @@ use embedder_traits::{EmbedderMsg, PermissionAnswer};
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_constellation_traits::ScriptToConstellationMessage;
 
 use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
@@ -118,11 +117,23 @@ impl RoutedPromiseListener<crate::DomTypeHolder, PermissionAnswer> for WakeLock 
             // Step 7b-7c. Acquire the lock and resolve with a WakeLockSentinel.
             PermissionAnswer::Allow => {
                 let global = self.global();
-                global.as_window().send_to_constellation(
-                    ScriptToConstellationMessage::AcquireWakeLock(self.type_.get().convert()),
-                );
+                // The page may have been hidden or left while the question was open.
+                let document = global.as_window().Document();
+                if !document.is_fully_active() ||
+                    document.VisibilityState() == DocumentVisibilityState::Hidden
+                {
+                    promise.reject_error(
+                        cx,
+                        Error::NotAllowed(Some(
+                            "Failed to execute 'request' on 'WakeLock': The requesting page is not visible."
+                                .to_string(),
+                        )),
+                    );
+                    return;
+                }
 
                 let sentinel = WakeLockSentinel::new(cx, &global, self.type_.get());
+                document.add_wake_lock(&sentinel);
                 promise.resolve_native(cx, &sentinel);
             },
         }

@@ -7,6 +7,9 @@
 //! Every stop of the keyboard on the pages that use the search field and the rings of the
 //! settings page draws exactly one ring (issue #724). The pages are built as the window builds
 //! them, in every look, and the rings that are lit are counted as they are styled.
+//!
+//! The rings here are those after a key (`Paint::new` draws them). What is left of them after a
+//! press of the pointer (issue #730) is counted in `focus_ring_tests.rs`.
 
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::widget::operation::Operation;
@@ -217,6 +220,64 @@ fn every_stop_of_what_opens_on_settings_draws_one_ring() {
     );
 }
 
+/// Every setting of this build given by hand a value that is not its usual one, as a person can
+/// write it in `settings.json`.
+fn all_changed(context: &Context) -> Profile {
+    let mut profile = Profile::new(context);
+    for thing in tree::shown_things().filter(|thing| thing.is_setting() && !thing.no_usual) {
+        let usual = profile.usual(context, thing);
+        let other = context
+            .values_of(thing)
+            .into_iter()
+            .map(|(stored, _)| stored)
+            .find(|stored| !thing.free && Some(stored) != usual.as_ref())
+            .unwrap_or_else(|| "by hand".to_owned());
+        profile.own.insert(thing.id.to_owned(), other);
+    }
+    profile
+}
+
+/// The changed settings of every category, in a build with everything and in this browser's own
+/// (issue #1024): each stop draws its ring, "Put back" among them, and there is no button
+/// without its stop. A setting that the build does not show has neither.
+#[test]
+fn every_stop_beside_a_changed_setting_draws_one_ring() {
+    for context in [Context::model(), crate::settings::window::context()] {
+        let profile = all_changed(&context);
+        let mut seen = Vec::new();
+        for cat in Cat::ALL {
+            let mut p = Page::open(
+                context.clone(),
+                Keymap::model(),
+                profile.clone(),
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            p.cat = cat;
+            round(&mut p, &mut seen);
+            let buttons: Vec<Stop> = describe(&p)
+                .iter()
+                .filter_map(|item| item.stop)
+                .filter(|stop| matches!(stop, Stop::PutBack(_)))
+                .collect();
+            let stops: Vec<Stop> = p
+                .stops()
+                .into_iter()
+                .filter(|stop| matches!(stop, Stop::PutBack(_)))
+                .collect();
+            assert_eq!(buttons, stops, "{cat:?}");
+        }
+        for thing in tree::shown_things().filter(|thing| thing.is_setting() && !thing.no_usual) {
+            assert_eq!(
+                seen.contains(&Stop::PutBack(thing.id)),
+                profile.shown(&context, thing),
+                "{}",
+                thing.id
+            );
+        }
+    }
+}
+
 #[test]
 fn every_entry_of_the_sidebar_draws_one_ring() {
     for current in [Current::Settings, Current::Bookmarks] {
@@ -247,6 +308,15 @@ fn every_entry_of_the_sidebar_draws_one_ring() {
     }
 }
 
+/// The window round the history page: wide, at scale 1.
+fn around() -> history_view::Around<()> {
+    history_view::Around {
+        narrow: false,
+        scale: 1.0,
+        close: (),
+    }
+}
+
 #[test]
 fn every_stop_of_history_draws_one_ring() {
     let mut history = history_page::Page::new(History::default(), None);
@@ -255,12 +325,35 @@ fn every_stop_of_history_draws_one_ring() {
     filled.visit("https://example.org/", Some("Example"), 1_800_000_000 - 60);
     let mut form = filled.clone();
     form.click(history_page::Stop::ClearOpen);
-    for mut page in [history, filled, form] {
+    let mut menu = filled.clone();
+    let dots = menu
+        .stops()
+        .into_iter()
+        .find(|stop| matches!(stop, history_page::Stop::More(_)))
+        .expect("a row");
+    menu.click(dots);
+    assert!(matches!(menu.focus, history_page::Stop::NewTab(_)));
+    // A deletion, then the form opened and left: the line is gone, and "Undo" with it.
+    let mut left = filled.clone();
+    left.click(history_page::Stop::Delete(
+        "https://example.org/".to_owned(),
+    ));
+    left.click(history_page::Stop::ClearOpen);
+    left.click(history_page::Stop::ClearCancel);
+    for mut page in [history, filled, form, menu, left] {
         for _ in 0..page.stops().len() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
                 let count = lit(|| {
-                    drop(history_view::page(paint, &page, &items, |_| (), true, None));
+                    drop(history_view::page(
+                        paint,
+                        &page,
+                        &items,
+                        |_| (),
+                        true,
+                        None,
+                        around(),
+                    ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);
             }
@@ -309,6 +402,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
         |_| (),
         true,
         None,
+        around(),
     ));
     assert_eq!(lines, [look::TARGET], "history");
 
@@ -326,6 +420,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
             |_| (),
             true,
             None,
+            around(),
         ));
         assert_eq!(lines, [look::TARGET], "bookmarks, {stop:?}");
     }
@@ -371,14 +466,18 @@ fn every_stop_of_bookmarks_draws_one_ring() {
     import.click(bookmarks_page::Stop::Import);
     let mut export = filled.clone();
     export.click(bookmarks_page::Stop::Export);
-    let mut edit = filled.clone();
-    let row = edit
-        .stops()
-        .into_iter()
-        .find(|stop| matches!(stop, bookmarks_page::Stop::Edit(_)))
-        .expect("a row");
-    edit.click(row);
-    for mut page in [empty, filled, import, export, edit] {
+    let mut menu = filled.clone();
+    menu.click(bookmarks_page::Stop::More(vec![0]));
+    let mut edit = menu.clone();
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
+    let mut closed = filled.clone();
+    closed.click(bookmarks_page::Stop::Open(vec![1]));
+    // A deletion, then "Import": the line is gone, and "Undo" with it.
+    let mut deleted = filled.clone();
+    deleted.click(bookmarks_page::Stop::More(vec![0]));
+    deleted.click(bookmarks_page::Stop::Delete(vec![0]));
+    deleted.click(bookmarks_page::Stop::Import);
+    for mut page in [empty, filled, import, export, menu, edit, closed, deleted] {
         for _ in 0..page.stops().len() {
             let items = crate::bookmarks::describe::describe(&page);
             for paint in looks() {
@@ -390,6 +489,7 @@ fn every_stop_of_bookmarks_draws_one_ring() {
                         |_| (),
                         true,
                         None,
+                        around(),
                     ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);

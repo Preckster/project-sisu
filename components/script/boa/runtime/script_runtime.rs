@@ -33,7 +33,7 @@
 //! | `JS_SetGlobalJitCompilerOption`, `JS_SetOffthreadIonCompilationEnabled`, `SetProcessBuildIdOp`, `DisableJitBackend` | **None**: Boa has no JIT and no machine code. |
 //! | `JS_SetGCParameter`: `js_mem_max` (`JSGC_MAX_BYTES`) | **None**: Boa's heap has no limit. |
 //! | `JS_SetGCParameter`: incremental, per zone, compacting, the slice budget | **None**: Boa's collector is not incremental, has no zones, and does not move objects. |
-//! | `JS_SetGCParameter`: the heap-growth parameters (`js_mem_gc_high_frequency_*`, `js_mem_gc_low_frequency_heap_growth`), the empty chunks, the malloc and urgent thresholds | **None**: Boa has one growth rule (a collection that leaves more than 70% of the threshold sets the next threshold to the live bytes over 70 and times 100) and a threshold of 1 MiB to start with, which `boa_gc::control` can change and no preference of Servo's names. |
+//! | `JS_SetGCParameter`: the heap-growth parameters (`js_mem_gc_high_frequency_*`, `js_mem_gc_low_frequency_heap_growth`), the empty chunks, the malloc and urgent thresholds | **None**: Boa has one growth rule (a collection that the allocator started sets the next threshold to three times the live bytes, at most 64 MiB above them and at least 16 MiB) and a threshold of 16 MiB to start with, which `boa_gc::control` can change and no preference of Servo's names. |
 //! | the native stack quota that `js::rust::Runtime::new` of `mozjs` sets (6 MiB) | The value stack and the depth of calls: `js::rust::limits::apply`. |
 //!
 //! What the runtime lacks on Boa that SpiderMonkey's has, as the memory reporter shows it: see [`get_reports`].
@@ -57,6 +57,7 @@ use servo_config::pref;
 
 use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
+use crate::boa::runtime::job_queue::surround_promise_jobs;
 use crate::boa::scripting::refuse_import;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
 use crate::dom::bindings::conversions::root_from_object;
@@ -123,6 +124,8 @@ impl Runtime {
         // `SetPromiseRejectionTrackerCallback`: the hook keeps the promises it is told about, and the checkpoint
         // reads them (issue 8, `boa/promise`).
         start_rejection_tracker(cx);
+        // The entry and incumbent settings objects of a promise job.
+        surround_promise_jobs(cx);
         // Modules are milestone 6c's: `import()` rejects.
         js::jobs::refuse_modules_with(cx, refuse_import);
         // `JS_SetSecurityCallbacks`: what `eval` and `Function` may compile.

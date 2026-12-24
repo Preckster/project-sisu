@@ -16,9 +16,10 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io::IoSlice;
-use std::net::IpAddr;
+use std::net::{IpAddr, Shutdown};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
@@ -35,12 +36,18 @@ use hyper_util::client::legacy::connect::{
 use hyper_util::rt::TokioIo;
 use ipnet::IpNet;
 use log::warn;
+use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
+use rustc_hash::FxHashMap;
 use servo_config::{pref, prefs};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tower::Service;
 use url::{Host, Url};
 
+use crate::connections::{ConnectionLimits, Counted, site_of};
 use crate::connector::ConnectionError;
 use crate::hosts::replace_host;
 
@@ -59,6 +66,8 @@ pub enum Refusal {
     TlsToProxy,
     /// A password in the address of the preference, where none is allowed (XP9).
     PasswordInPreference,
+    /// The configuration changed while the request was under way (XP10).
+    Changed,
     /// A `.onion` name that only the system's resolver could be asked for (XP8).
     Onion,
     /// A `file:` address that names another computer, while the connection is not direct (XP16).
@@ -87,6 +96,11 @@ impl fmt::Display for Refusal {
             },
             Self::PasswordInPreference => {
                 "the proxy setting holds a password, which is not allowed there"
+            },
+            // Something may have been sent, so this one has its own sentence.
+            Self::Changed => {
+                return formatter
+                    .write_str("The connection was closed, because the proxy setting changed.");
             },
             Self::Onion => {
                 "an .onion name is never looked up by this computer, and only a proxy can reach it"
@@ -148,7 +162,7 @@ pub enum Route {
 }
 
 /// A destination that the person wrote down as not using the proxy (XP7).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum Exception {
     /// A host name, which covers the names under it.
     Name(String),
@@ -289,7 +303,7 @@ fn basic_authorization(credentials: Credentials) -> HeaderValue {
 }
 
 /// The proxy configuration (section 2 of the design). The first process holds it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyConfig {
     /// For `http:` and `ws:`.
     plain: Route,
@@ -472,30 +486,264 @@ fn parse_exceptions(list: &str) -> Vec<Exception> {
         .collect()
 }
 
+/// Every connection that was opened under one configuration, so that all of them can be closed
+/// when the configuration changes (XP10). A closed gate opens nothing again.
+#[derive(Clone, Default)]
+pub(crate) struct Gate(Arc<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    closed: CancellationToken,
+    next: AtomicU64,
+    /// A second handle on the socket of each open connection, to shut it down with.
+    sockets: Mutex<FxHashMap<u64, std::net::TcpStream>>,
+}
+
+impl Gate {
+    /// Shut down every connection, and give up every attempt to open one. When this returns,
+    /// nothing more can be written to any of them, whenever their tasks are next run. What was
+    /// written before and is still waiting in the system is thrown away when the connection's
+    /// [`Guarded`] is dropped, which closing the gate wakes its task to do. Until then the
+    /// system may go on sending it.
+    pub(crate) fn close(&self) {
+        let mut sockets = self.0.sockets.lock();
+        // Before the sockets, so that the end of a stream is never taken for the end of an answer.
+        self.0.closed.cancel();
+        for (_, socket) in sockets.drain() {
+            // It fails on a connection that the other end has already reset.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.closed.is_cancelled()
+    }
+
+    /// `connecting`, given up when the gate is closed.
+    fn until_closed<T: Send + 'static>(&self, connecting: Connecting<T>) -> Connecting<T> {
+        let closed = self.0.closed.clone();
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => {
+                    Err(ConnectionError::ProxyError(Box::new(Refusal::Changed)))
+                },
+                result = connecting => result,
+            }
+        })
+    }
+
+    /// Take note of a new connection. It fails, and the connection is dropped, when the gate has
+    /// been closed in the meantime.
+    fn guard(&self, stream: TcpStream) -> std::io::Result<Guarded> {
+        let handle = second_handle(&stream)?;
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+        let mut sockets = self.0.sockets.lock();
+        if self.is_closed() {
+            return Err(std::io::Error::other(Refusal::Changed));
+        }
+        sockets.insert(id, handle);
+        Ok(Guarded {
+            stream,
+            gate: self.clone(),
+            id,
+            read_closed: Box::pin(self.0.closed.clone().cancelled_owned()),
+            write_closed: Box::pin(self.0.closed.clone().cancelled_owned()),
+        })
+    }
+}
+
+fn second_handle(stream: &TcpStream) -> std::io::Result<std::net::TcpStream> {
+    #[cfg(unix)]
+    let handle = std::os::fd::AsFd::as_fd(stream).try_clone_to_owned()?;
+    #[cfg(windows)]
+    let handle = std::os::windows::io::AsSocket::as_socket(stream).try_clone_to_owned()?;
+    Ok(std::net::TcpStream::from(handle))
+}
+
+/// A TCP connection that ends when its [`Gate`] is closed: reading and writing then fail.
+pub struct Guarded {
+    stream: TcpStream,
+    gate: Gate,
+    id: u64,
+    /// Ready when the gate is closed. One for each direction, since each wakes its own task.
+    read_closed: Pin<Box<WaitForCancellationFutureOwned>>,
+    write_closed: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        self.gate.0.sockets.lock().remove(&self.id);
+        // A shutdown leaves what was already written to be sent. With no time to linger, closing
+        // the socket throws it away and resets the connection (XP10).
+        if self.gate.is_closed() {
+            // It fails on a connection that is gone, which has nothing left to send.
+            let _ = self.stream.set_zero_linger();
+        }
+    }
+}
+
+/// Run one operation on the socket, unless `gate` is closed before or during it. Waiting for
+/// `closed` wakes the task when the gate is closed, which the socket alone may not do.
+fn unless_closed<T>(
+    gate: &Gate,
+    closed: &mut Pin<Box<WaitForCancellationFutureOwned>>,
+    stream: &mut TcpStream,
+    cx: &mut Context<'_>,
+    operation: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<std::io::Result<T>>,
+) -> Poll<std::io::Result<T>> {
+    let failed = || {
+        Poll::Ready(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            Refusal::Changed,
+        )))
+    };
+    if closed.as_mut().poll(cx).is_ready() {
+        return failed();
+    }
+    let result = operation(Pin::new(stream), cx);
+    // The shutdown may be what ended the operation.
+    if result.is_ready() && gate.is_closed() {
+        return failed();
+    }
+    result
+}
+
+impl Connection for Guarded {
+    fn connected(&self) -> Connected {
+        self.stream.connected()
+    }
+}
+
+impl AsyncRead for Guarded {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.read_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_read(cx, buf),
+        )
+    }
+}
+
+impl AsyncWrite for Guarded {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_write(cx, buf),
+        )
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_flush(cx),
+        )
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_shutdown(cx),
+        )
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        unless_closed(
+            &this.gate,
+            &mut this.write_closed,
+            &mut this.stream,
+            cx,
+            |stream, cx| stream.poll_write_vectored(cx, bufs),
+        )
+    }
+}
+
 /// Opens a TCP connection to the host and port of the URI, looking the name up with the system.
+/// Every socket of the browser is made here, and takes its place among the open ones here.
 #[derive(Clone)]
 struct DirectConnector {
     inner: HyperHttpConnector,
+    limits: Arc<ConnectionLimits>,
+    /// The site that the next connection counts under, when it is not that of the address: the
+    /// destination, for a connection to a proxy.
+    site: Option<Arc<str>>,
+    /// Told when the next connection has its place, so that what limits its time can start then.
+    admitted: Option<Arc<Notify>>,
+    gate: Gate,
 }
 
 impl DirectConnector {
-    fn new() -> Self {
+    fn new(gate: Gate, limits: Arc<ConnectionLimits>) -> Self {
         let mut inner = HyperHttpConnector::new();
         inner.enforce_http(false);
         inner.set_happy_eyeballs_timeout(None);
         inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-        Self { inner }
+        Self {
+            inner,
+            limits,
+            site: None,
+            admitted: None,
+            gate,
+        }
+    }
+
+    fn for_destination(&self, dest: &Destination) -> Self {
+        Self {
+            site: Some(site_of(dest.host().unwrap_or_default())),
+            ..self.clone()
+        }
     }
 }
+
+/// A TCP connection that the door opened, counted until it is dropped.
+pub(crate) type Socket = TokioIo<Counted<Guarded>>;
 
 type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
 impl Service<Destination> for DirectConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = Socket;
     type Error = ConnectionError;
-    type Future = Connecting<TokioIo<TcpStream>>;
+    type Future = Connecting<Socket>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
+        let site = self
+            .site
+            .clone()
+            .unwrap_or_else(|| site_of(dest.host().unwrap_or_default()));
+        let limits = self.limits.clone();
+
         // Perform host replacement when making the actual TCP connection.
         let mut new_dest = dest.clone();
         let mut parts = dest.into_parts();
@@ -518,11 +766,24 @@ impl Service<Destination> for DirectConnector {
             }
         }
 
-        Box::pin(
-            self.inner
+        let gate = self.gate.clone();
+        let admitted = self.admitted.clone();
+        let mut inner = self.inner.clone();
+        Box::pin(async move {
+            // The connect timeout starts after the wait.
+            let place = limits.place(site).await;
+            if let Some(admitted) = admitted {
+                admitted.notify_one();
+            }
+            let stream = inner
                 .call(new_dest)
-                .map_err(|error| ConnectionError::HttpError(Box::new(error))),
-        )
+                .await
+                .map_err(|error| ConnectionError::HttpError(Box::new(error)))?;
+            let stream = gate
+                .guard(stream.into_inner())
+                .map_err(|error| ConnectionError::ProxyError(Box::new(error)))?;
+            Ok(TokioIo::new(Counted::new(stream, place)))
+        })
     }
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -532,7 +793,7 @@ impl Service<Destination> for DirectConnector {
 
 /// A connection that the door opened for the HTTP connector.
 pub struct DoorStream {
-    stream: TokioIo<TcpStream>,
+    stream: Socket,
     /// Whether the other end is a proxy that requests are sent to, rather than the destination or
     /// a tunnel to it. hyper then writes the whole address in the request line.
     to_forwarding_proxy: bool,
@@ -540,7 +801,13 @@ pub struct DoorStream {
 
 impl Connection for DoorStream {
     fn connected(&self) -> Connected {
-        self.stream.connected().proxy(self.to_forwarding_proxy)
+        // hyper asks this once, when the connection is set up (TLS included).
+        let handle = self.stream.inner().handle();
+        handle.established();
+        self.stream
+            .connected()
+            .proxy(self.to_forwarding_proxy)
+            .extra(handle)
     }
 }
 
@@ -598,9 +865,17 @@ pub struct Door {
 }
 
 impl Door {
-    pub(crate) fn new(config: Arc<ProxyConfig>) -> Self {
+    pub(crate) fn new(config: Arc<ProxyConfig>, gate: Gate) -> Self {
+        Self::with_limits(config, gate, ConnectionLimits::of_the_process())
+    }
+
+    pub(crate) fn with_limits(
+        config: Arc<ProxyConfig>,
+        gate: Gate,
+        limits: Arc<ConnectionLimits>,
+    ) -> Self {
         Self {
-            direct: DirectConnector::new(),
+            direct: DirectConnector::new(gate, limits),
             config,
         }
     }
@@ -608,21 +883,30 @@ impl Door {
     /// A connection that carries bytes to the destination and back: direct, or a tunnel through
     /// the proxy. `dest` has the scheme `http` or `https`, which stands for `ws` and `wss` as
     /// well. For an HTTP proxy it writes out its port unless it is 443.
-    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<TokioIo<TcpStream>> {
+    pub(crate) fn tunnel(&mut self, dest: Destination) -> Connecting<Socket> {
+        let connecting = self.open_tunnel(dest);
+        self.direct.gate.until_closed(connecting)
+    }
+
+    fn open_tunnel(&mut self, dest: Destination) -> Connecting<Socket> {
+        let mut direct = self.direct.for_destination(&dest);
+        let admitted = Arc::new(Notify::new());
+        direct.admitted = Some(admitted.clone());
         let secure = dest.scheme_str() == Some("https");
         match self.config.route(secure, dest.host().unwrap_or_default()) {
-            Route::Direct => self.direct.call(dest),
+            Route::Direct => direct.call(dest),
             // Either kind of proxy is given the name and looks it up (XP5).
             Route::Proxy(ProxyAddress {
                 uri,
                 protocol: Protocol::Http { authorization },
             }) => {
-                let mut tunnel = Tunnel::new(uri.clone(), self.direct.clone());
+                let mut tunnel = Tunnel::new(uri.clone(), direct);
                 if let Some(authorization) = authorization {
                     tunnel = tunnel.with_auth(authorization.clone());
                 }
                 within(
                     self.config.handshake_limit,
+                    admitted,
                     tunnel
                         .call(dest)
                         .map_err(|error| ConnectionError::ProxyError(Box::new(error))),
@@ -632,12 +916,13 @@ impl Door {
                 uri,
                 protocol: Protocol::Socks5 { credentials },
             }) => {
-                let mut socks = SocksV5::new(uri.clone(), self.direct.clone());
+                let mut socks = SocksV5::new(uri.clone(), direct);
                 if let Some(credentials) = credentials {
                     socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
                 }
                 within(
                     self.config.handshake_limit,
+                    admitted,
                     socks.call(with_port(dest)).map_err(|error| {
                         // hyper-util does not export the type of its error, only the words.
                         ConnectionError::ProxyError(
@@ -658,15 +943,22 @@ impl Door {
 }
 
 /// `tunnel`, which fails when the proxy has not opened it within `limit`. A proxy that accepts the
-/// connection and then says nothing would leave the request waiting for ever.
+/// connection and then says nothing would leave the request waiting for ever. The time counts from
+/// when `admitted` says that the connection has its place: the wait for one is not the proxy's.
 fn within<T: Send + 'static>(
     limit: Duration,
+    admitted: Arc<Notify>,
     tunnel: impl Future<Output = Result<T, ConnectionError>> + Send + 'static,
 ) -> Connecting<T> {
     Box::pin(async move {
-        tokio::time::timeout(limit, tunnel)
-            .await
-            .unwrap_or_else(|_| Err(ConnectionError::ProxyError(Box::new(Refusal::NoAnswer))))
+        let too_long = async move {
+            admitted.notified().await;
+            tokio::time::sleep(limit).await;
+        };
+        tokio::select! {
+            result = tunnel => result,
+            () = too_long => Err(ConnectionError::ProxyError(Box::new(Refusal::NoAnswer))),
+        }
     })
 }
 
@@ -698,9 +990,10 @@ impl Service<Destination> for Door {
             Some(proxy) => {
                 let connecting = self
                     .direct
+                    .for_destination(&dest)
                     .call(proxy.uri.clone())
                     .map_err(|error| ConnectionError::ProxyError(Box::new(error)));
-                (Box::pin(connecting) as Connecting<_>, true)
+                (self.direct.gate.until_closed(Box::pin(connecting)), true)
             },
             None => (self.tunnel(dest), false),
         };
@@ -708,5 +1001,170 @@ impl Service<Destination> for Door {
             stream,
             to_forwarding_proxy,
         }))
+    }
+}
+
+/// Each way a closed gate stops something, on its own. In a whole request the shutdown of the
+/// sockets gets there first, at least on Linux.
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::io::Read as _;
+    use std::net::TcpListener;
+
+    use tokio::net::TcpSocket;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// A connection to a server that never says anything, and the server's side of it.
+    async fn connection() -> (TcpStream, std::net::TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        (stream, listener.accept().unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_takes_no_new_connection() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        gate.close();
+        assert!(gate.guard(stream).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_gives_up_what_is_being_opened() {
+        let gate = Gate::default();
+        let connecting = gate.until_closed::<()>(Box::pin(std::future::pending()));
+        gate.close();
+        let result = tokio::time::timeout(WAIT, connecting).await.unwrap();
+        assert!(matches!(result, Err(ConnectionError::ProxyError(_))));
+    }
+
+    /// Only the gate is closed here, and the socket is left open: waiting for the gate has to
+    /// wake the reader by itself.
+    #[tokio::test]
+    async fn test_closing_a_gate_wakes_a_waiting_reader() {
+        let gate = Gate::default();
+        let (stream, _server) = connection().await;
+        let mut guarded = gate.guard(stream).unwrap();
+        let reader = tokio::spawn(async move {
+            let mut bytes = [0; 1];
+            let mut buffer = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| Pin::new(&mut guarded).poll_read(cx, &mut buffer)).await
+        });
+        // Let the reader get to waiting.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.0.closed.cancel();
+        let result = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_throws_away_what_was_not_sent() {
+        let gate = Gate::default();
+        // A large send buffer and a small receive buffer, so that what is written waits on the
+        // sending side. With the buffers as the system sets them, Windows takes so little that
+        // all of it can be at the server already.
+        let listening = TcpSocket::new_v4().unwrap();
+        listening.set_recv_buffer_size(16 * 1024).unwrap();
+        listening.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listening.listen(1).unwrap();
+        let connecting = TcpSocket::new_v4().unwrap();
+        connecting.set_send_buffer_size(4 * 1024 * 1024).unwrap();
+        let stream = connecting
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut server = listener.accept().await.unwrap().0.into_std().unwrap();
+        server.set_nonblocking(false).unwrap();
+        let mut guarded = gate.guard(stream).unwrap();
+        // Fill the connection, to a server that does not read, until it takes no more.
+        let bytes = [0; 64 * 1024];
+        let mut written = 0;
+        while let Ok(result) = tokio::time::timeout(
+            Duration::from_millis(500),
+            poll_fn(|cx| Pin::new(&mut guarded).poll_write(cx, &bytes)),
+        )
+        .await
+        {
+            written += result.unwrap();
+        }
+        gate.close();
+        drop(guarded);
+
+        server.set_read_timeout(Some(WAIT)).unwrap();
+        let mut buffer = [0; 64 * 1024];
+        let mut received = 0;
+        // The end is a reset, or the end of the stream when everything was sent after all.
+        loop {
+            match server.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => received += length,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+                    break;
+                },
+            }
+        }
+        assert!(received < written, "{received} of {written} bytes arrived");
+    }
+
+    #[tokio::test]
+    async fn test_an_operation_that_the_close_ended_fails() {
+        let gate = Gate::default();
+        let (mut stream, _server) = connection().await;
+        let mut closed = Box::pin(gate.0.closed.clone().cancelled_owned());
+        // The gate is closed while the socket is at work, which then reports the end.
+        let result = poll_fn(|cx| {
+            unless_closed(&gate, &mut closed, &mut stream, cx, |_, _| {
+                gate.close();
+                Poll::Ready(Ok(()))
+            })
+        })
+        .await;
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_closed_gate_gives_back_the_places_and_empties_the_queue() {
+        // A proxy that takes the connection and never answers.
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("socks5://{}", proxy.local_addr().unwrap());
+        let config = ProxyConfig::new("manual", &address, "", |_| None)
+            .with_handshake_limit(Duration::from_secs(600));
+        let gate = Gate::default();
+        let limits = ConnectionLimits::new(1, 1);
+        let mut door = Door::with_limits(Arc::new(config), gate.clone(), limits.clone());
+        let tunnels = ["http://one.invalid:80/", "http://two.invalid:80/"]
+            .map(|site| tokio::spawn(door.tunnel(site.parse().unwrap())));
+        let until = async |held: (usize, usize)| {
+            tokio::time::timeout(WAIT, async {
+                while (limits.open(), limits.waiting()) != held {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        until((1, 1)).await;
+        gate.close();
+        for tunnel in tunnels {
+            let result = tokio::time::timeout(WAIT, tunnel).await.unwrap().unwrap();
+            let Err(ConnectionError::ProxyError(error)) = result else {
+                panic!("the tunnel did not end with the refusal of a proxy");
+            };
+            assert_eq!(error.downcast_ref::<Refusal>(), Some(&Refusal::Changed));
+        }
+        until((0, 0)).await;
     }
 }

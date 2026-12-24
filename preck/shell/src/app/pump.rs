@@ -84,6 +84,7 @@ impl App {
         }
         let tab = self.tabs.active_mut();
         let url_before = tab.page.url.clone();
+        let loads_before = tab.page.loads;
         tab.adopt(page);
         // A page that finished loading is a visit (rule HI1).
         let visited: Vec<_> = tab.take_visited().into_iter().collect();
@@ -115,6 +116,7 @@ impl App {
                 .and_then(Script::tabs_seen)
                 .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
                 .or_else(|| self.script.as_ref().and_then(Script::place_seen))
+                .or_else(|| self.script.as_ref().and_then(Script::typing_seen))
                 .map(|seen| format!(" ({seen})"))
                 .unwrap_or_default();
             return self.perform(Action::Finish(Err(format!(
@@ -137,12 +139,20 @@ impl App {
         if before == Load::Loading && self.load == Load::Loaded {
             self.loaded_at = Some(Instant::now());
         }
+        // A page that is arriving, or has arrived, has no ring round it.
+        if (before != Load::Loading && self.load == Load::Loading) ||
+            self.tabs.active().page.loads > loads_before
+        {
+            self.note(Cause::Loaded(self.focus));
+        }
         let moved = self.focus_new_notice();
         let focus = self.access_state().focus;
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
+        let panel = self.status_text();
         let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let place_facts = self.options.check_place.then(|| self.place_facts());
+        let typing_facts = self.options.check_typing.then(|| self.typing_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
@@ -152,13 +162,18 @@ impl App {
         if let Some(facts) = place_facts {
             script.see_place(facts);
         }
+        if let Some(facts) = typing_facts {
+            script.see_typing(facts, &tab_facts, self.tabs.active_index());
+        }
         script.see_report(report);
+        script.see_panel(panel);
         script.see_tabs(
             tab_facts,
             self.tabs.active_index(),
             self.remembered.addresses(),
         );
         script.see_notification(self.notifications.shown().is_some());
+        script.see_rings(self.paint.rings());
         script.see_field(&self.tabs.active().address, self.access.caret);
         let action = script.poll(&self.tabs.active().page, self.frames, self.redraws, focus);
         // Said before the action is done, which may be what hangs.
@@ -181,14 +196,24 @@ impl App {
             Action::Back => self.run(Command::Back),
             Action::Forward => self.run(Command::Forward),
             Action::Reload => self.run(Command::Reload),
+            Action::TypeInField(typed) => self.type_address(typed),
+            Action::PressEnter => self.run(Command::GoToAddress),
+            // The thread that sleeps wakes the window, which then looks at the script again.
+            Action::Pause => {
+                Task::perform(address::after(Duration::from_secs(5)), |()| Message::Wake)
+            },
             Action::FocusAddress => {
                 self.demo_panel = true;
                 self.run(Command::FocusAddress)
             },
-            Action::Key(shortcut) => self.key(shortcut),
+            // As a person's key arrives, so that the ring follows it.
+            Action::Key(shortcut) => self.handle(Message::Key(shortcut)),
+            Action::Pointer => self.handle(Message::PointerDown),
             Action::OpenSettingsAtPlace => self.open_settings(OpenAt::Place),
             Action::TypeText(typed) => self.settings_text(&typed),
-            Action::SettingsDown => self.settings_input(SettingsInput::Key(SettingsKey::Down)),
+            Action::SettingsDown => self.handle(Message::SettingsInput(SettingsInput::Key(
+                SettingsKey::Down,
+            ))),
             // A text for the report's description, put in as an assistive tool does it: the
             // request names the node of the stop that holds the field (`SetValue`).
             Action::ReportDescribe(value) => match self.report_stop_index(ReportStop::Describe) {
@@ -227,6 +252,17 @@ impl App {
             },
             Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
             Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
+            Action::EndDrawing => {
+                if let Some(engine) = &self.engine {
+                    engine.break_drawing_for_testing();
+                }
+                // Nothing of the engine draws after this, so the window is woken to look again.
+                Task::batch([1, 3, 10].map(|seconds| {
+                    Task::perform(address::after(Duration::from_secs(seconds)), |()| {
+                        Message::Wake
+                    })
+                }))
+            },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()

@@ -10,27 +10,30 @@
 //! each with its icon and its words, and after the last the button that opens a new tab. The tab
 //! that is shown is raised and has its button that closes it; the others have theirs when the
 //! pointer or the keyboard is on them. When the tabs do not fit, the tabs scroll and the button
-//! stays at the end of the row. The sums (how wide a
-//! tab is, which is under the pointer) are in `tab_row.rs`; which tab is shown, which has the
-//! keyboard and what a press does are the window's (`app.rs`). Iced's buttons cannot take the
+//! stays at the end of the row. The sums are in
+//! `tab_row.rs` (how wide a tab is) and in `group_row.rs` (where each thing is and which is under
+//! the pointer); which tab is shown, which has the keyboard and what a press does are the
+//! window's (`app.rs`). Iced's buttons cannot take the
 //! keyboard (`docs/shell.md`), so the window keeps it itself and these functions only draw the
 //! ring round the control that has it.
 
 use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::advanced::widget;
 use iced::widget::{
-    Space, button, center, column, container, image, mouse_area, row, scrollable, stack, text,
+    Space, button, center, column, container, image, mouse_area, pin, row, scrollable, stack, text,
     tooltip,
 };
 use iced::{Element, Fill, Length, Point};
 
 use crate::commands::Command;
+use crate::group_row::{Entry, Strip};
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::paint::Paint;
 use crate::site_icon::SiteIcon;
-use crate::tab_row::{Row, has_close, line_before};
-use crate::{ellipsis, fonts, look};
+use crate::tab::group::GroupId;
+use crate::tab_row::{has_close, line_before};
+use crate::{ellipsis, fonts, group_view, look};
 
 /// The part of the row that scrolls.
 const SCROLL_ID: &str = "tabs";
@@ -56,7 +59,7 @@ pub struct Handlers<M> {
     pub moved: fn(Point) -> M,
     /// The left button was pressed on a tab (not on its button).
     pub pressed: M,
-    /// The left button was let go over the tabs. It reaches the window in the order of the
+    /// The left button was let go over the row. It reaches the window in the order of the
     /// press, which the release that is heard anywhere does not (rule TB7).
     pub released: M,
     /// The middle button was let go over the tabs.
@@ -73,6 +76,9 @@ pub struct Handlers<M> {
     /// here: the row behind would take it for a press on the title bar. A menu of a tab can be
     /// opened from this.
     pub context: M,
+    /// The right button was pressed on the tabs themselves: on a tab, its menu opens. The
+    /// window knows where the pointer is.
+    pub tab_context: M,
 }
 
 /// What stands on a tab beside its words.
@@ -98,6 +104,13 @@ pub struct Tabs<'a> {
     pub marks: &'a [Mark],
     /// The tab that the pointer is on.
     pub pointed: Option<usize>,
+    /// The labels of the groups.
+    pub groups: &'a [group_view::Label],
+    /// The label that has the keyboard, if one has.
+    pub label_keyboard: Option<GroupId>,
+    /// Whether a title that is cut shows its tooltip: not while the menu of a tab is open, as the
+    /// tooltip would lie over its entries.
+    pub hints: bool,
 }
 
 /// A ring round a control, drawn when it has the keyboard. The room for it is there all the
@@ -111,6 +124,9 @@ fn ring<'a, M: 'a>(
         .padding(look::RING_WIDTH)
         .style(paint.ring(focused))
 }
+
+/// How the button that closes a tab is drawn: not the same on the shown tab as on the others.
+type CrossStyle = Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>;
 
 /// The icon at the left of a tab: the site's own, or the page's.
 fn mark<'a, M: 'a>(mark: &Mark, scale: f32) -> Element<'a, M> {
@@ -130,7 +146,7 @@ fn mark<'a, M: 'a>(mark: &Mark, scale: f32) -> Element<'a, M> {
 }
 
 /// How wide some words of a tab are drawn.
-fn width_of(words: &str, font: iced::Font) -> f32 {
+pub(crate) fn width_of(words: &str, font: iced::Font) -> f32 {
     type Paragraph = <iced::Renderer as core_text::Renderer>::Paragraph;
     Paragraph::with_text(core_text::Text {
         content: words,
@@ -153,6 +169,7 @@ fn tab<'a, M: Clone + 'a>(
     tabs: &Tabs<'_>,
     index: usize,
     width: f32,
+    line: bool,
     close: &fn(usize) -> M,
 ) -> Element<'a, M> {
     let shown = index == tabs.shown;
@@ -193,7 +210,7 @@ fn tab<'a, M: Clone + 'a>(
     }
     if closes {
         let cross = Picture::new(Icon::CloseTab, look::ICON_CLOSE, tabs.scale);
-        let style: Box<dyn Fn(&iced::Theme, button::Status) -> button::Style> = if shown {
+        let style: CrossStyle = if shown {
             Box::new(paint.tool_button(look::SMALL_RADIUS))
         } else {
             Box::new(paint.band_button(Role::Background))
@@ -236,7 +253,7 @@ fn tab<'a, M: Clone + 'a>(
     .clip(true)
     .style(paint.tab(shown, pointed));
     // A title that is cut is whole in the tooltip.
-    let face: Element<'a, M> = if is_cut {
+    let face: Element<'a, M> = if is_cut && tabs.hints {
         tooltip(
             face,
             container(text(label.clone()).size(look::SMALL_TEXT))
@@ -249,7 +266,7 @@ fn tab<'a, M: Clone + 'a>(
         face.into()
     };
     let cell = ring(paint, face, keyboard);
-    if !line_before(index, tabs.shown, tabs.pointed) {
+    if !line {
         return cell.into();
     }
     // The line is laid over the space between this tab and the one before it.
@@ -263,21 +280,72 @@ fn tab<'a, M: Clone + 'a>(
     stack![cell, line].into()
 }
 
-/// The row of tabs, and at its end the button that opens one. `geometry` is how wide each tab is
-/// (`tab_row.rs`), from the room the window gives the tabs.
+/// What stands in the row, each thing where `strip` says: the bands behind, the labels and the
+/// tabs on them.
+fn list<'a, M: Clone + 'a>(
+    paint: Paint,
+    tabs: &Tabs<'_>,
+    strip: &Strip,
+    close: &fn(usize) -> M,
+) -> Element<'a, M> {
+    let height = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+    let label_of = |group| tabs.groups.iter().find(|label| label.group == group);
+    let mut layers: Vec<Element<'a, M>> = vec![
+        Space::new()
+            .width(strip.content_width())
+            .height(height)
+            .into(),
+    ];
+    for band in &strip.bands {
+        if let Some(label) = label_of(band.group) {
+            let width = band.right - band.left;
+            layers.push(
+                pin(group_view::band(paint, label.colour, width))
+                    .x(band.left)
+                    .y(look::RING_WIDTH - look::GROUP_PAD)
+                    .into(),
+            );
+        }
+    }
+    // The tab in no group that stands right before, which a thin line can part from the next.
+    let mut before = None;
+    for placed in &strip.items {
+        let cell: Element<'a, M> = match placed.entry {
+            Entry::Label { group, .. } => {
+                before = None;
+                let Some(label) = label_of(group) else {
+                    continue;
+                };
+                group_view::label(paint, label, tabs.label_keyboard == Some(group))
+            },
+            Entry::Tab { index, group } => {
+                let flat = group.is_none().then_some(index);
+                let line = flat.is_some() && line_before(before, index, tabs.shown, tabs.pointed);
+                before = flat;
+                tab(paint, tabs, index, placed.width, line, close)
+            },
+        };
+        layers.push(
+            pin(container(cell).width(placed.width + 2.0 * look::RING_WIDTH))
+                .x(placed.x - look::RING_WIDTH)
+                .into(),
+        );
+    }
+    stack(layers).into()
+}
+
+/// The row of tabs, and at its end the button that opens one. `strip` is where everything in the
+/// row is (`group_row.rs`), from the room the window gives the tabs.
 pub fn tab_row<'a, M: Clone + 'a>(
     paint: Paint,
     tabs: &Tabs<'_>,
-    geometry: &Row,
+    strip: &Strip,
     handlers: &Handlers<M>,
 ) -> Element<'a, M> {
-    let width = geometry.tab_width();
-    let list =
-        row((0..tabs.labels.len()).map(|index| tab(paint, tabs, index, width, &handlers.close)))
-            .spacing(0);
+    let list = list(paint, tabs, strip, &handlers.close);
     let moved = handlers.moved;
     let scrolled = handlers.scrolled;
-    let strip = scrollable(list)
+    let scrolling = scrollable(list)
         .id(scroll_id())
         .direction(scrollable::Direction::Horizontal(
             // No bar is drawn: the wheel and the keyboard move the row, and the tab that has the
@@ -289,13 +357,13 @@ pub fn tab_row<'a, M: Clone + 'a>(
         ))
         .on_scroll(move |viewport| scrolled(viewport.absolute_offset().x))
         .width(Fill);
-    let strip = mouse_area(strip)
+    let scrolling = mouse_area(scrolling)
         .on_move(moved)
         .on_exit(handlers.left.clone())
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone())
-        .on_right_press(handlers.context.clone());
+        .on_right_press(handlers.tab_context.clone());
     let open = ring(
         paint,
         container(tooltip(
@@ -321,8 +389,53 @@ pub fn tab_row<'a, M: Clone + 'a>(
     );
     let open = mouse_area(open).on_right_press(handlers.context.clone());
     // The button follows the last tab until the tabs fill the row (rule TB1).
-    row![container(strip).width(geometry.seen_width()), open]
+    row![container(scrolling).width(strip.seen_width()), open]
         .width(Length::Fill)
         .align_y(iced::Center)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::{Tree, tree};
+
+    use super::*;
+    use crate::look::{Colours, Scheme, System, Variant};
+
+    /// What kind of widget the one tab of a row is, with this title.
+    fn kind(title: &str, hints: bool) -> tree::Tag {
+        let paint = Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let labels = [title.to_owned()];
+        let marks = [Mark {
+            icon: Icon::NewTab,
+            site: None,
+            camera: false,
+        }];
+        let tabs = Tabs {
+            labels: &labels,
+            shown: 0,
+            keyboard: None,
+            button_keyboard: false,
+            scale: 1.0,
+            marks: &marks,
+            pointed: Some(0),
+            groups: &[],
+            label_keyboard: None,
+            hints,
+        };
+        let close: fn(usize) = |_| ();
+        let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &close);
+        Tree::new(&element).tag
+    }
+
+    #[test]
+    fn a_cut_title_has_no_tooltip_over_an_open_menu() {
+        let long = "A title that is far too long for a narrow tab ".repeat(4);
+        assert_ne!(kind(&long, true), kind("a", true), "a tooltip");
+        assert_eq!(kind(&long, false), kind("a", false), "none");
+    }
 }
