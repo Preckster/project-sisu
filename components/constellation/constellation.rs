@@ -2968,7 +2968,7 @@ where
     fn service_worker_resource_threads(
         resource_threads: &ResourceThreads,
         origin: &ImmutableOrigin,
-    ) -> (ResourceThreads, Option<Arc<preck_broker::ProcessRecord>>) {
+    ) -> (ResourceThreads, Option<SharedWorkerRecord>) {
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {
             let admitted = preck_broker::admit_worker(
