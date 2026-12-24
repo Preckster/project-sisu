@@ -247,6 +247,10 @@ impl App {
         let shown = show.map_or_else(Task::none, |index| self.show_tab(index));
         let folded = self.tabs.group(id).is_some_and(|group| group.folded);
         self.tabs_said = Some(strings::group_folded(&name, folded));
+        let kept = before.after_folding(id, self.focus);
+        if kept != self.focus {
+            return shown.chain(self.set_focus(kept));
+        }
         shown.chain(self.reveal_in_row(Hit::Label(id)))
     }
 
