@@ -403,7 +403,9 @@ fn a_font_key_without_a_channel_is_refused_and_the_gate_goes_on() {
     let answered = |answers: &servo_base::generic_channel::GenericReceiver<FontKey>| {
         answers
             .try_recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| panic!("the process is answered"))
+            .unwrap_or_else(|error| {
+                panic!("the process is answered: {error:?}, {:?}", record.refusals())
+            })
     };
 
     let (reply, answers) = channel::<FontKey>().expect("a channel");
