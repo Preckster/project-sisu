@@ -1361,6 +1361,7 @@ impl WebGLImpl {
                     return;
                 };
                 let mut pixels = vec![0; len];
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_PACK_BUFFER);
                 unsafe {
                     // We don't want any alignment padding on pixel rows.
                     gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
@@ -1375,18 +1376,27 @@ impl WebGLImpl {
                         glow::PixelPackData::Slice(Some(&mut pixels)),
                     )
                 };
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_PACK_BUFFER, bound);
                 sender.send_or_warn((GenericSharedMemory::from_vec(pixels), alpha_mode));
             },
-            WebGLCommand::ReadPixelsPP(rect, format, pixel_type, offset) => unsafe {
-                gl.read_pixels(
-                    rect.origin.x,
-                    rect.origin.y,
-                    rect.size.width,
-                    rect.size.height,
-                    format,
-                    pixel_type,
-                    glow::PixelPackData::BufferOffset(offset as u32),
-                );
+            WebGLCommand::ReadPixelsPP(rect, format, pixel_type, offset) => {
+                let Some(offset) =
+                    Self::offset_for_read_pixels(gl, rect.size, format, pixel_type, offset)
+                else {
+                    warn!("ReadPixelsPP: no buffer is bound that holds the pixels at {offset}");
+                    return;
+                };
+                unsafe {
+                    gl.read_pixels(
+                        rect.origin.x,
+                        rect.origin.y,
+                        rect.size.width,
+                        rect.size.height,
+                        format,
+                        pixel_type,
+                        glow::PixelPackData::BufferOffset(offset),
+                    );
+                }
             },
             WebGLCommand::RenderbufferStorage(target, format, width, height) => unsafe {
                 gl.renderbuffer_storage(target, format, width, height)
@@ -1545,8 +1555,12 @@ impl WebGLImpl {
             WebGLCommand::DeleteTexture(id) => unsafe { gl.delete_texture(id.glow()) },
             WebGLCommand::DeleteProgram(id) => unsafe { gl.delete_program(id.glow()) },
             WebGLCommand::DeleteShader(id) => unsafe { gl.delete_shader(id.glow()) },
-            WebGLCommand::BindBuffer(target, id) => unsafe {
-                gl.bind_buffer(target, id.map(WebGLBufferId::glow))
+            WebGLCommand::BindBuffer(target, id) => {
+                if !webgl::is_webgl_buffer_target(target) {
+                    warn!("BindBuffer: WebGL has no target {target:#x}");
+                    return;
+                }
+                unsafe { gl.bind_buffer(target, id.map(WebGLBufferId::glow)) }
             },
             WebGLCommand::BindFramebuffer(target, request) => {
                 Self::bind_framebuffer(gl, target, request, ctx, device, state)
@@ -1811,6 +1825,7 @@ impl WebGLImpl {
                     return;
                 };
 
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
                     Self::reset_unpack_layout(gl);
@@ -1827,6 +1842,7 @@ impl WebGLImpl {
                         PixelUnpackData::Slice(Some(&pixels)),
                     );
                 }
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
             WebGLCommand::TexImage2D {
                 target,
@@ -1867,6 +1883,7 @@ impl WebGLImpl {
                     return;
                 };
 
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
                     Self::reset_unpack_layout(gl);
@@ -1882,6 +1899,7 @@ impl WebGLImpl {
                         PixelUnpackData::Slice(Some(&pixels)),
                     );
                 }
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
             WebGLCommand::TexImage2DPBO {
                 target,
@@ -1892,20 +1910,33 @@ impl WebGLImpl {
                 effective_data_type,
                 unpacking_alignment,
                 offset,
-            } => unsafe {
-                gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
-
-                gl.tex_image_2d(
-                    target,
-                    level as i32,
-                    internal_format.as_gl_constant() as i32,
-                    size.width as i32,
-                    size.height as i32,
-                    0,
-                    format.as_gl_constant(),
+            } => {
+                let Some(offset) = Self::offset_for_tex_image(
+                    gl,
+                    format,
                     effective_data_type,
-                    PixelUnpackData::BufferOffset(offset as u32),
-                );
+                    size,
+                    unpacking_alignment,
+                    offset,
+                ) else {
+                    warn!("TexImage2DPBO: no buffer is bound that holds the texels at {offset}");
+                    return;
+                };
+                unsafe {
+                    gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+                    Self::reset_unpack_layout(gl);
+                    gl.tex_image_2d(
+                        target,
+                        level as i32,
+                        internal_format.as_gl_constant() as i32,
+                        size.width as i32,
+                        size.height as i32,
+                        0,
+                        format.as_gl_constant(),
+                        effective_data_type,
+                        PixelUnpackData::BufferOffset(offset),
+                    );
+                }
             },
             WebGLCommand::TexSubImage2D {
                 target,
@@ -1947,6 +1978,7 @@ impl WebGLImpl {
                     return;
                 };
 
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
                 unsafe {
                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
                     Self::reset_unpack_layout(gl);
@@ -1962,6 +1994,7 @@ impl WebGLImpl {
                         glow::PixelUnpackData::Slice(Some(&pixels)),
                     );
                 }
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
             WebGLCommand::CompressedTexImage2D {
                 target,
@@ -1969,17 +2002,21 @@ impl WebGLImpl {
                 internal_format,
                 size,
                 ref data,
-            } => unsafe {
-                gl.compressed_tex_image_2d(
-                    target,
-                    level as i32,
-                    internal_format as i32,
-                    size.width as i32,
-                    size.height as i32,
-                    0,
-                    data.len() as i32,
-                    data,
-                )
+            } => {
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
+                unsafe {
+                    gl.compressed_tex_image_2d(
+                        target,
+                        level as i32,
+                        internal_format as i32,
+                        size.width as i32,
+                        size.height as i32,
+                        0,
+                        data.len() as i32,
+                        data,
+                    )
+                };
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
             WebGLCommand::CompressedTexSubImage2D {
                 target,
@@ -1990,6 +2027,7 @@ impl WebGLImpl {
                 format,
                 ref data,
             } => {
+                let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
                 unsafe {
                     gl.compressed_tex_sub_image_2d(
                         target,
@@ -2002,45 +2040,20 @@ impl WebGLImpl {
                         glow::CompressedPixelUnpackData::Slice(data),
                     )
                 };
+                Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
-            WebGLCommand::TexStorage2D(target, levels, internal_format, width, height) => unsafe {
-                gl.tex_storage_2d(
-                    target,
-                    levels as i32,
-                    internal_format.as_gl_constant(),
-                    width as i32,
-                    height as i32,
-                );
-                // Zero-initialize the texture for security
-                Self::zero_initialize_texture(
-                    gl,
-                    target,
-                    internal_format,
-                    width,
-                    height,
-                    1,
-                    levels,
-                );
+            WebGLCommand::TexStorage2D(target, levels, internal_format, width, height) => {
+                Self::tex_storage(gl, 2, target, levels, internal_format, (width, height, 1))
             },
-            WebGLCommand::TexStorage3D(target, levels, internal_format, width, height, depth) => unsafe {
-                gl.tex_storage_3d(
-                    target,
-                    levels as i32,
-                    internal_format.as_gl_constant(),
-                    width as i32,
-                    height as i32,
-                    depth as i32,
-                );
-                // Zero-initialize the texture for security
-                Self::zero_initialize_texture(
+            WebGLCommand::TexStorage3D(target, levels, internal_format, width, height, depth) => {
+                Self::tex_storage(
                     gl,
+                    3,
                     target,
-                    internal_format,
-                    width,
-                    height,
-                    depth,
                     levels,
-                );
+                    internal_format,
+                    (width, height, depth),
+                )
             },
             WebGLCommand::DrawingBufferWidth(ref sender) => {
                 let size = device
@@ -2311,11 +2324,10 @@ impl WebGLImpl {
                 type_,
                 offset,
             } => {
-                if !Self::element_array_buffer_is_bound(gl) || !Self::a_draw_reads_only_buffers(gl)
+                if !Self::indices_are_in_the_bound_buffer(gl, count, type_, offset) ||
+                    !Self::a_draw_reads_only_buffers(gl)
                 {
-                    debug!(
-                        "DrawElements: no element buffer, no program, or an array with no buffer"
-                    );
+                    debug!("DrawElements: no such indices, no program, or an array with no buffer");
                     return;
                 }
                 unsafe { gl.draw_elements(mode, count, type_, offset as _) }
@@ -2327,10 +2339,11 @@ impl WebGLImpl {
                 offset,
                 primcount,
             } => {
-                if !Self::element_array_buffer_is_bound(gl) || !Self::a_draw_reads_only_buffers(gl)
+                if !Self::indices_are_in_the_bound_buffer(gl, count, type_, offset) ||
+                    !Self::a_draw_reads_only_buffers(gl)
                 {
                     debug!(
-                        "DrawElementsInstanced: no element buffer, no program, or an array with no buffer"
+                        "DrawElementsInstanced: no such indices, no program, or an array with no buffer"
                     );
                     return;
                 }
@@ -2340,271 +2353,83 @@ impl WebGLImpl {
                 gl.vertex_attrib_divisor(index, divisor)
             },
             WebGLCommand::GetUniformBool(program_id, loc, ref sender) => {
-                let mut value = [0];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value[0] != 0);
+                let [value] = Self::uniform_i32(gl, program_id, loc);
+                sender.send_or_warn(value != 0);
             },
             WebGLCommand::GetUniformBool2(program_id, loc, ref sender) => {
-                let mut value = [0; 2];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                let value = [value[0] != 0, value[1] != 0];
-                sender.send_or_warn(value);
+                let values = Self::uniform_i32(gl, program_id, loc);
+                sender.send_or_warn(values.map(|value| value != 0));
             },
             WebGLCommand::GetUniformBool3(program_id, loc, ref sender) => {
-                let mut value = [0; 3];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                let value = [value[0] != 0, value[1] != 0, value[2] != 0];
-                sender.send_or_warn(value);
+                let values = Self::uniform_i32(gl, program_id, loc);
+                sender.send_or_warn(values.map(|value| value != 0));
             },
             WebGLCommand::GetUniformBool4(program_id, loc, ref sender) => {
-                let mut value = [0; 4];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                let value = [value[0] != 0, value[1] != 0, value[2] != 0, value[3] != 0];
-                sender.send_or_warn(value);
+                let values = Self::uniform_i32(gl, program_id, loc);
+                sender.send_or_warn(values.map(|value| value != 0));
             },
             WebGLCommand::GetUniformInt(program_id, loc, ref sender) => {
-                let mut value = [0];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value[0]);
+                let [value] = Self::uniform_i32(gl, program_id, loc);
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformInt2(program_id, loc, ref sender) => {
-                let mut value = [0; 2];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_i32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformInt3(program_id, loc, ref sender) => {
-                let mut value = [0; 3];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_i32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformInt4(program_id, loc, ref sender) => {
-                let mut value = [0; 4];
-                unsafe {
-                    gl.get_uniform_i32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_i32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformUint(program_id, loc, ref sender) => {
-                let mut value = [0];
-                unsafe {
-                    gl.get_uniform_u32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value[0]);
+                let [value] = Self::uniform_u32(gl, program_id, loc);
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformUint2(program_id, loc, ref sender) => {
-                let mut value = [0; 2];
-                unsafe {
-                    gl.get_uniform_u32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_u32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformUint3(program_id, loc, ref sender) => {
-                let mut value = [0; 3];
-                unsafe {
-                    gl.get_uniform_u32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_u32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformUint4(program_id, loc, ref sender) => {
-                let mut value = [0; 4];
-                unsafe {
-                    gl.get_uniform_u32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_u32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat(program_id, loc, ref sender) => {
-                let mut value = [0.];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value[0]);
+                let [value] = Self::uniform_f32(gl, program_id, loc);
+                sender.send_or_warn(value);
             },
             WebGLCommand::GetUniformFloat2(program_id, loc, ref sender) => {
-                let mut value = [0.; 2];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat3(program_id, loc, ref sender) => {
-                let mut value = [0.; 3];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat4(program_id, loc, ref sender) => {
-                let mut value = [0.; 4];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat9(program_id, loc, ref sender) => {
-                let mut value = [0.; 9];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat16(program_id, loc, ref sender) => {
-                let mut value = [0.; 16];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value);
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat2x3(program_id, loc, ref sender) => {
-                let mut value = [0.; 2 * 3];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat2x4(program_id, loc, ref sender) => {
-                let mut value = [0.; 2 * 4];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat3x2(program_id, loc, ref sender) => {
-                let mut value = [0.; 3 * 2];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat3x4(program_id, loc, ref sender) => {
-                let mut value = [0.; 3 * 4];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat4x2(program_id, loc, ref sender) => {
-                let mut value = [0.; 4 * 2];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformFloat4x3(program_id, loc, ref sender) => {
-                let mut value = [0.; 4 * 3];
-                unsafe {
-                    gl.get_uniform_f32(
-                        program_id.glow(),
-                        &NativeUniformLocation(loc as u32),
-                        &mut value,
-                    );
-                }
-                sender.send_or_warn(value)
+                sender.send_or_warn(Self::uniform_f32(gl, program_id, loc));
             },
             WebGLCommand::GetUniformBlockIndex(program_id, ref name, ref sender) => {
                 let name = to_name_in_compiled_shader(name);
@@ -2706,11 +2531,23 @@ impl WebGLImpl {
                 unsafe { gl.sampler_parameter_f32(sampler_id.glow(), pname, value) };
             },
             WebGLCommand::GetSamplerParameterInt(sampler_id, pname, ref sender) => {
-                let value = unsafe { gl.get_sampler_parameter_i32(sampler_id.glow(), pname) };
+                // `glow` has room for one value.
+                let value = if webgl::is_webgl_sampler_parameter(pname) {
+                    unsafe { gl.get_sampler_parameter_i32(sampler_id.glow(), pname) }
+                } else {
+                    warn!("GetSamplerParameterInt: WebGL has no parameter {pname:#x}");
+                    0
+                };
                 sender.send_or_warn(value);
             },
             WebGLCommand::GetSamplerParameterFloat(sampler_id, pname, ref sender) => {
-                let value = unsafe { gl.get_sampler_parameter_f32(sampler_id.glow(), pname) };
+                // `glow` has room for one value.
+                let value = if webgl::is_webgl_sampler_parameter(pname) {
+                    unsafe { gl.get_sampler_parameter_f32(sampler_id.glow(), pname) }
+                } else {
+                    warn!("GetSamplerParameterFloat: WebGL has no parameter {pname:#x}");
+                    0.
+                };
                 sender.send_or_warn(value);
             },
             WebGLCommand::BindBufferBase(target, index, id) => {
@@ -2737,14 +2574,26 @@ impl WebGLImpl {
                     gl.bind_buffer_range(target, index, id, offset as i32, size as i32);
                 }
             },
-            WebGLCommand::ClearBufferfv(buffer, draw_buffer, ref value) => unsafe {
-                gl.clear_buffer_f32_slice(buffer, draw_buffer as u32, value)
+            WebGLCommand::ClearBufferfv(buffer, draw_buffer, ref value) => {
+                if !webgl::clear_buffer_has_its_values(buffer, value.len()) {
+                    warn!("ClearBufferfv: {} values for {buffer:#x}", value.len());
+                    return;
+                }
+                unsafe { gl.clear_buffer_f32_slice(buffer, draw_buffer as u32, value) }
             },
-            WebGLCommand::ClearBufferiv(buffer, draw_buffer, ref value) => unsafe {
-                gl.clear_buffer_i32_slice(buffer, draw_buffer as u32, value)
+            WebGLCommand::ClearBufferiv(buffer, draw_buffer, ref value) => {
+                if !webgl::clear_buffer_has_its_values(buffer, value.len()) {
+                    warn!("ClearBufferiv: {} values for {buffer:#x}", value.len());
+                    return;
+                }
+                unsafe { gl.clear_buffer_i32_slice(buffer, draw_buffer as u32, value) }
             },
-            WebGLCommand::ClearBufferuiv(buffer, draw_buffer, ref value) => unsafe {
-                gl.clear_buffer_u32_slice(buffer, draw_buffer as u32, value)
+            WebGLCommand::ClearBufferuiv(buffer, draw_buffer, ref value) => {
+                if !webgl::clear_buffer_has_its_values(buffer, value.len()) {
+                    warn!("ClearBufferuiv: {} values for {buffer:#x}", value.len());
+                    return;
+                }
+                unsafe { gl.clear_buffer_u32_slice(buffer, draw_buffer as u32, value) }
             },
             WebGLCommand::ClearBufferfi(buffer, draw_buffer, depth, stencil) => unsafe {
                 gl.clear_buffer_depth_stencil(buffer, draw_buffer as u32, depth, stencil)
@@ -2815,13 +2664,140 @@ impl WebGLImpl {
         }
     }
 
-    /// Whether a buffer is bound to ELEMENT_ARRAY_BUFFER (of the vertex array that is bound). A
-    /// draw of elements without one reads the indices from the address that its offset names, in
-    /// the compatibility contexts that WebGL 1 gets on desktop GL: the first process's memory at
-    /// an address that the process chooses (check 34). WebGL requires a buffer (`INVALID_OPERATION`
-    /// at the script), so a page that is not taken over never draws without one.
-    fn element_array_buffer_is_bound(gl: &Gl) -> bool {
-        unsafe { gl.get_parameter_i32(gl::ELEMENT_ARRAY_BUFFER_BINDING) != 0 }
+    /// `offset`, if a buffer is bound to `target` and `len` bytes from there lie inside of it.
+    /// With no buffer bound GL takes an offset for an address, and reads or writes the first
+    /// process's memory at a place that the process chooses. GL is asked which buffer is bound
+    /// and how long it is, not the process. `None` for the offset or the length is one that
+    /// cannot be.
+    fn offset_in_bound_buffer(
+        gl: &Gl,
+        target: u32,
+        offset: Option<u64>,
+        len: Option<u64>,
+    ) -> Option<u32> {
+        let binding = match target {
+            gl::ELEMENT_ARRAY_BUFFER => gl::ELEMENT_ARRAY_BUFFER_BINDING,
+            gl::PIXEL_PACK_BUFFER => gl::PIXEL_PACK_BUFFER_BINDING,
+            gl::PIXEL_UNPACK_BUFFER => gl::PIXEL_UNPACK_BUFFER_BINDING,
+            _ => return None,
+        };
+        // The size of no buffer is a GL error, so the binding is looked at first.
+        if unsafe { gl.get_parameter_i32(binding) } == 0 {
+            return None;
+        }
+        let held = unsafe { gl.get_buffer_parameter_i32(target, gl::BUFFER_SIZE) };
+        let (offset, held) = (offset?, u64::try_from(held).ok()?);
+        if offset.checked_add(len?)? > held {
+            return None;
+        }
+        u32::try_from(offset).ok()
+    }
+
+    /// `offset`, if a `ReadPixels` of `size` pixels into the buffer that is bound to
+    /// PIXEL_PACK_BUFFER writes inside of it from there. The pack state counts, as the page set
+    /// it.
+    fn offset_for_read_pixels(
+        gl: &Gl,
+        size: Size2D<i32>,
+        format: u32,
+        pixel_type: u32,
+        offset: usize,
+    ) -> Option<u32> {
+        let state = |name| u64::try_from(unsafe { gl.get_parameter_i32(name) }).ok();
+        let len = packed_pixels_len(
+            size,
+            read_pixels_bytes_per_pixel(format, pixel_type)?,
+            PackLayout {
+                alignment: state(gl::PACK_ALIGNMENT)?,
+                row_length: state(gl::PACK_ROW_LENGTH)?,
+                skip_rows: state(gl::PACK_SKIP_ROWS)?,
+                skip_pixels: state(gl::PACK_SKIP_PIXELS)?,
+            },
+        );
+        Self::offset_in_bound_buffer(gl, gl::PIXEL_PACK_BUFFER, u64::try_from(offset).ok(), len)
+    }
+
+    /// `offset`, if an upload of `size` texels from the buffer that is bound to
+    /// PIXEL_UNPACK_BUFFER reads inside of it from there.
+    fn offset_for_tex_image(
+        gl: &Gl,
+        format: TexFormat,
+        effective_data_type: u32,
+        size: Size2D<u32>,
+        alignment: u32,
+        offset: i64,
+    ) -> Option<u32> {
+        let len = tex_upload_len(
+            format,
+            effective_data_type,
+            size.width,
+            size.height,
+            1,
+            alignment,
+        );
+        Self::offset_in_bound_buffer(gl, gl::PIXEL_UNPACK_BUFFER, u64::try_from(offset).ok(), len)
+    }
+
+    /// Whether `count` indices of `type_` at `offset` lie inside the buffer that is bound to
+    /// ELEMENT_ARRAY_BUFFER (of the vertex array that is bound). A draw of elements without a
+    /// buffer reads the indices from the address that its offset names, in the compatibility
+    /// contexts that WebGL 1 gets on desktop GL: the first process's memory at an address that
+    /// the process chooses (check 34). WebGL requires the buffer and the range
+    /// (`INVALID_OPERATION` at the script), so a page that is not taken over never draws without.
+    fn indices_are_in_the_bound_buffer(gl: &Gl, count: i32, type_: u32, offset: u32) -> bool {
+        let size = match type_ {
+            gl::UNSIGNED_BYTE => 1,
+            gl::UNSIGNED_SHORT => 2,
+            gl::UNSIGNED_INT => 4,
+            _ => return false,
+        };
+        Self::offset_in_bound_buffer(
+            gl,
+            gl::ELEMENT_ARRAY_BUFFER,
+            Some(offset.into()),
+            u64::try_from(count).ok().map(|count| count * size),
+        )
+        .is_some()
+    }
+
+    /// Unbind the buffer that is bound to `target` (PIXEL_PACK_BUFFER or PIXEL_UNPACK_BUFFER), if
+    /// there is one, before GL is given an address of this process: with a buffer bound GL takes
+    /// the address for an offset in it. The script refuses to read or upload with one bound; a
+    /// process that has been taken over does not. [`Self::rebind_pixel_buffer`] puts it back.
+    fn unbind_pixel_buffer(gl: &Gl, target: u32) -> Option<gl::NativeBuffer> {
+        let binding = if target == gl::PIXEL_PACK_BUFFER {
+            gl::PIXEL_PACK_BUFFER_BINDING
+        } else {
+            gl::PIXEL_UNPACK_BUFFER_BINDING
+        };
+        let bound = unsafe { gl.get_parameter_buffer(binding) };
+        if bound.is_some() {
+            unsafe { gl.bind_buffer(target, None) };
+        }
+        bound
+    }
+
+    fn rebind_pixel_buffer(gl: &Gl, target: u32, bound: Option<gl::NativeBuffer>) {
+        if bound.is_some() {
+            unsafe { gl.bind_buffer(target, bound) };
+        }
+    }
+
+    /// The first `N` values of a uniform. The process names the location and the command, and
+    /// they need not fit each other: see [`uniform_values`].
+    fn uniform_i32<const N: usize>(gl: &Gl, program: WebGLProgramId, location: i32) -> [i32; N] {
+        let location = NativeUniformLocation(location as u32);
+        uniform_values(|room| unsafe { gl.get_uniform_i32(program.glow(), &location, room) })
+    }
+
+    fn uniform_u32<const N: usize>(gl: &Gl, program: WebGLProgramId, location: i32) -> [u32; N] {
+        let location = NativeUniformLocation(location as u32);
+        uniform_values(|room| unsafe { gl.get_uniform_u32(program.glow(), &location, room) })
+    }
+
+    fn uniform_f32<const N: usize>(gl: &Gl, program: WebGLProgramId, location: i32) -> [f32; N] {
+        let location = NativeUniformLocation(location as u32);
+        uniform_values(|room| unsafe { gl.get_uniform_f32(program.glow(), &location, room) })
     }
 
     /// Whether an attribute pointer with `stride` at `offset` may be made: the offset is a place
@@ -2960,6 +2936,80 @@ impl WebGLImpl {
         Some(pixels)
     }
 
+    /// `TexStorage2D` (`dimensions` is 2) or `TexStorage3D` (3): makes the texture and fills it
+    /// with zeros. The numbers are the process's to write, and the zeros are uploaded for as many
+    /// levels, images and rows as they name, on the thread that every page shares. So they are
+    /// held against what GL takes before, and nothing is filled if GL has made no texture.
+    fn tex_storage(
+        gl: &Gl,
+        dimensions: u8,
+        target: u32,
+        levels: u32,
+        internal_format: TexFormat,
+        (width, height, depth): (u32, u32, u32),
+    ) {
+        let allowed = webgl::tex_storage_is_sound(dimensions, target, levels, width, height, depth) &&
+            Self::a_texture_may_be_as_large(gl, target, width, height, depth);
+        // An error that is older, or of a limit that this GL does not know, is not the texture's.
+        Self::clear_errors(gl);
+        if !allowed {
+            warn!(
+                "TexStorage{dimensions}D: refused {width} by {height} by {depth}, {levels} levels"
+            );
+            return;
+        }
+        let format = internal_format.as_gl_constant();
+        let (gl_levels, gl_width, gl_height) = (levels as i32, width as i32, height as i32);
+        unsafe {
+            if dimensions == 2 {
+                gl.tex_storage_2d(target, gl_levels, format, gl_width, gl_height);
+            } else {
+                gl.tex_storage_3d(target, gl_levels, format, gl_width, gl_height, depth as i32);
+            }
+        }
+        let error = unsafe { gl.get_error() };
+        if error != gl::NO_ERROR {
+            warn!("TexStorage{dimensions}D: GL made no texture ({error:#x})");
+            return;
+        }
+        // Zero-initialize the texture for security
+        Self::zero_initialize_texture(gl, target, internal_format, width, height, depth, levels);
+    }
+
+    /// Whether GL's limits allow a texture of this size for `target`.
+    fn a_texture_may_be_as_large(
+        gl: &Gl,
+        target: u32,
+        width: u32,
+        height: u32,
+        depth: u32,
+    ) -> bool {
+        let limit = |name| u32::try_from(unsafe { gl.get_parameter_i32(name) }).unwrap_or(0);
+        let (size, layers) = match target {
+            gl::TEXTURE_CUBE_MAP => (limit(gl::MAX_CUBE_MAP_TEXTURE_SIZE), 1),
+            gl::TEXTURE_3D => {
+                let size = limit(gl::MAX_3D_TEXTURE_SIZE);
+                (size, size)
+            },
+            gl::TEXTURE_2D_ARRAY => (
+                limit(gl::MAX_TEXTURE_SIZE),
+                limit(gl::MAX_ARRAY_TEXTURE_LAYERS),
+            ),
+            _ => (limit(gl::MAX_TEXTURE_SIZE), 1),
+        };
+        width <= size && height <= size && depth <= layers
+    }
+
+    /// Forget GL's errors. The number is bounded, because a context that is lost can answer with
+    /// an error for ever.
+    fn clear_errors(gl: &Gl) {
+        for _ in 0..16 {
+            if unsafe { gl.get_error() } == gl::NO_ERROR {
+                return;
+            }
+        }
+    }
+
     /// Zero-initializes a texture after texStorage allocation using tex_sub_image_2d or tex_sub_image_3d.
     /// This is required by WebGL for security to prevent information leakage
     /// from uninitialized GPU memory without causing state corruption or format incompatibility.
@@ -2989,11 +3039,11 @@ impl WebGLImpl {
         };
 
         // Temporarily unbind PIXEL_UNPACK_BUFFER if bound.
-        let prev_pbo = unsafe { gl.get_parameter_i32(gl::PIXEL_UNPACK_BUFFER_BINDING) };
-        if prev_pbo != 0 {
-            unsafe { gl.bind_buffer(gl::PIXEL_UNPACK_BUFFER, None) };
+        let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
+        unsafe {
+            gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, 1);
+            Self::reset_unpack_layout(gl);
         }
-        unsafe { gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, 1) };
 
         // Upload in bands of rows using a buffer capped to at most 1 MiB to avoid OOM crashes on huge textures.
         const MAX_CHUNK_BYTES: usize = 1024 * 1024;
@@ -3071,14 +3121,7 @@ impl WebGLImpl {
             }
         }
 
-        if prev_pbo != 0 {
-            unsafe {
-                gl.bind_buffer(
-                    gl::PIXEL_UNPACK_BUFFER,
-                    NonZeroU32::new(prev_pbo as u32).map(gl::NativeBuffer),
-                );
-            }
-        }
+        Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
     }
 
     fn initialize_framebuffer(gl: &Gl, state: &GLState, color: bool, depth: bool, stencil: bool) {
@@ -4096,6 +4139,56 @@ fn read_pixels_bytes_per_pixel(format: u32, pixel_type: u32) -> Option<usize> {
     }
 }
 
+/// How GL lays out the pixels that it writes (its pack state).
+#[derive(Clone, Copy)]
+struct PackLayout {
+    alignment: u64,
+    /// The pixels from one row to the next, or 0 for the width of what is read.
+    row_length: u64,
+    skip_rows: u64,
+    skip_pixels: u64,
+}
+
+/// How many bytes from the offset on `ReadPixels` of `size` pixels reaches with `layout`, or none
+/// for a size that is negative or a sum that cannot be. The last row is not padded.
+fn packed_pixels_len(size: Size2D<i32>, bytes_per_pixel: usize, layout: PackLayout) -> Option<u64> {
+    let width = u64::try_from(size.width).ok()?;
+    let height = u64::try_from(size.height).ok()?;
+    if width == 0 || height == 0 {
+        return Some(0);
+    }
+    let bytes_per_pixel = u64::try_from(bytes_per_pixel).ok()?;
+    let row_length = if layout.row_length == 0 {
+        width
+    } else {
+        layout.row_length
+    };
+    let stride = row_length
+        .checked_mul(bytes_per_pixel)?
+        .checked_next_multiple_of(layout.alignment)?;
+    let rows_before_the_last = layout.skip_rows.checked_add(height - 1)?;
+    let last_row = layout
+        .skip_pixels
+        .checked_add(width)?
+        .checked_mul(bytes_per_pixel)?;
+    rows_before_the_last
+        .checked_mul(stride)?
+        .checked_add(last_row)
+}
+
+/// The most values that a uniform of any type has: those of a 4 by 4 matrix.
+const MOST_UNIFORM_VALUES: usize = 16;
+
+/// The first `N` values of a uniform that `get` has GL write. GL is not told how much room there
+/// is, and writes as many values as the uniform has, not as many as the command asks for. So the
+/// room is always that of the largest uniform.
+fn uniform_values<T: Copy + Default, const N: usize>(get: impl FnOnce(&mut [T])) -> [T; N] {
+    const { assert!(N <= MOST_UNIFORM_VALUES) };
+    let mut room = [T::default(); MOST_UNIFORM_VALUES];
+    get(&mut room);
+    std::array::from_fn(|index| room[index])
+}
+
 /// The time limit of a `ClientWaitSync` as `glow` takes it, or `None` if it is longer than the page
 /// is told that it may be. `glow` takes an `i32` and hands the driver a `u64`: a number cut down
 /// to 32 bits with the top one set would become a wait without end, for every page
@@ -4167,6 +4260,70 @@ mod tests {
         ] {
             assert_eq!(client_wait_timeout(refused), None, "{refused} ns");
         }
+    }
+
+    /// Check 34 (#910): GL writes as many values as the uniform has, so the room that it is
+    /// given does not depend on how many the command asks for.
+    #[test]
+    fn check_34_the_room_for_a_uniform_is_that_of_the_largest() {
+        fn room<const N: usize>() -> usize {
+            let mut room = 0;
+            let _: [f32; N] = uniform_values(|values| room = values.len());
+            room
+        }
+        assert_eq!(
+            [room::<1>(), room::<2>(), room::<3>(), room::<4>()],
+            [16; 4]
+        );
+        assert_eq!(
+            [room::<6>(), room::<8>(), room::<9>(), room::<12>()],
+            [16; 4]
+        );
+        assert_eq!(room::<16>(), 16);
+        // The answer is the first of them.
+        let values: [i32; 3] = uniform_values(|values| {
+            for (index, value) in values.iter_mut().enumerate() {
+                *value = index as i32 + 1;
+            }
+        });
+        assert_eq!(values, [1, 2, 3]);
+    }
+
+    /// Check 34 (#910): how far a read of pixels reaches, with every part of the pack state.
+    #[test]
+    fn check_34_the_length_of_a_read_of_pixels_counts_the_pack_state() {
+        let layout = |alignment, row_length, skip_rows, skip_pixels| PackLayout {
+            alignment,
+            row_length,
+            skip_rows,
+            skip_pixels,
+        };
+        let plain = layout(4, 0, 0, 0);
+        let len = |width, height, bytes_per_pixel, layout| {
+            packed_pixels_len(Size2D::new(width, height), bytes_per_pixel, layout)
+        };
+        assert_eq!(len(64, 64, 4, plain), Some(16_384));
+        // Rows of 9 bytes, 12 apart, or 16; the last one is not padded.
+        assert_eq!(len(3, 3, 3, plain), Some(2 * 12 + 9));
+        assert_eq!(len(3, 3, 3, layout(8, 0, 0, 0)), Some(2 * 16 + 9));
+        assert_eq!(len(3, 3, 3, layout(1, 0, 0, 0)), Some(27));
+        // Rows that are 128 pixels apart; two rows and five pixels skipped.
+        assert_eq!(
+            len(64, 64, 4, layout(4, 128, 0, 0)),
+            Some(63 * 128 * 4 + 256)
+        );
+        assert_eq!(
+            len(64, 64, 4, layout(4, 0, 2, 5)),
+            Some(65 * 256 + (5 + 64) * 4)
+        );
+        // Nothing is read; a size that is none; an alignment that is none; more than can be.
+        assert_eq!(len(0, 64, 4, layout(4, 128, 2, 5)), Some(0));
+        assert_eq!(len(64, 0, 4, layout(4, 128, 2, 5)), Some(0));
+        assert_eq!(len(-1, 64, 4, plain), None);
+        assert_eq!(len(64, -1, 4, plain), None);
+        assert_eq!(len(64, 64, 4, layout(0, 0, 0, 0)), None);
+        assert_eq!(len(64, 64, 4, layout(4, u64::MAX, 0, 0)), None);
+        assert_eq!(len(64, 64, 4, layout(4, 0, u64::MAX, 0)), None);
     }
 
     /// `prepare_pixels` of a 2 by 2 upload with `len` bytes, aligned to 4 unless said.
@@ -5403,6 +5560,631 @@ mod tests {
                 assert_eq!(stride_of_attribute_0(&context), kept, "stride {stride}");
             }
             assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        // -----------------------------------------------------------------------------------
+        // Check 34 (#910): what a command needs before GL sees it. Mesa refuses much of this
+        // itself, so these look at what the command did or at the rule, and not at the error.
+
+        /// Every byte of the buffer that is bound to `target`.
+        fn contents(context: &mut SoftwareContext, target: u32, len: usize) -> Vec<u8> {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GetBufferSubData(target, 0, len, sender));
+            receiver.recv().expect("the contents").to_vec()
+        }
+
+        /// A new texture, bound to `target`.
+        fn texture(context: &mut SoftwareContext, target: u32) {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::CreateTexture(sender));
+            let texture = receiver.recv().expect("an answer").expect("a texture");
+            context.apply(WebGLCommand::BindTexture(target, Some(texture)));
+        }
+
+        /// Level 0 of the texture that is bound to `target`, which has `texels` texels.
+        fn texels(context: &SoftwareContext, target: u32, texels: usize) -> Vec<u8> {
+            let mut bytes = vec![0; texels * 4];
+            unsafe {
+                context.gl.pixel_store_i32(gl::PACK_ALIGNMENT, 1);
+                context.gl.get_tex_image(
+                    target,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut bytes)),
+                );
+            }
+            bytes
+        }
+
+        fn fill_red(context: &SoftwareContext) {
+            unsafe {
+                context.gl.clear_color(1., 0., 0., 1.);
+                context.gl.clear(gl::COLOR_BUFFER_BIT);
+            }
+        }
+
+        fn read_into_buffer(offset: usize) -> WebGLCommand {
+            WebGLCommand::ReadPixelsPP(
+                euclid::default::Rect::new(
+                    euclid::default::Point2D::new(0, 0),
+                    Size2D::new(64, 64),
+                ),
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                offset,
+            )
+        }
+
+        /// Pixels are read into the buffer that is bound, and only inside of it. With none bound,
+        /// GL would write them to the address that the offset names.
+        #[test]
+        fn check_34_pixels_are_read_into_a_bound_buffer_only() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            fill_red(&context);
+            context.apply(read_into_buffer(0));
+            context.apply(read_into_buffer(0x10));
+            assert_eq!(context.read_pixels(), 16_384, "the thread is there");
+
+            context.buffer(gl::PIXEL_PACK_BUFFER, &[7; 16_384]);
+            context.apply(read_into_buffer(4));
+            assert!(
+                contents(&mut context, gl::PIXEL_PACK_BUFFER, 16_384) == [7; 16_384],
+                "four bytes too many"
+            );
+            context.apply(read_into_buffer(0));
+            assert!(
+                contents(&mut context, gl::PIXEL_PACK_BUFFER, 16_384)
+                    .chunks(4)
+                    .all(|pixel| pixel == [255, 0, 0, 255]),
+                "the control: the pixels are in the buffer"
+            );
+
+            // The rule itself: Mesa refuses a read past the end of the buffer as well, and another
+            // driver may not.
+            let offset = |context: &SoftwareContext, width, height, offset| {
+                WebGLImpl::offset_for_read_pixels(
+                    &context.gl,
+                    Size2D::new(width, height),
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    offset,
+                )
+            };
+            assert_eq!(offset(&context, 64, 64, 0), Some(0));
+            assert_eq!(offset(&context, 64, 63, 256), Some(256));
+            assert_eq!(offset(&context, 0, 0, 16_384), Some(16_384));
+            for (width, height, start) in [
+                (64, 64, 1),
+                (64, 65, 0),
+                (64, 63, 257),
+                (0, 0, 16_385),
+                (-1, 1, 0),
+                (1, -1, 0),
+                (i32::MAX, i32::MAX, 0),
+                (1, 1, usize::MAX),
+            ] {
+                assert_eq!(
+                    offset(&context, width, height, start),
+                    None,
+                    "{width} by {height} at {start}"
+                );
+            }
+            // Cut down to 32 bits, this one would be 0.
+            if let Ok(start) = usize::try_from(1u64 << 32) {
+                assert_eq!(offset(&context, 1, 1, start), None);
+            }
+            assert_eq!(
+                WebGLImpl::offset_for_read_pixels(
+                    &context.gl,
+                    Size2D::new(1, 1),
+                    gl::RGBA,
+                    0x1234,
+                    0
+                ),
+                None,
+                "a type that is none"
+            );
+            // The pack state is the page's to set, and moves the end of the read.
+            for (name, value) in [
+                (gl::PACK_ROW_LENGTH, 65),
+                (gl::PACK_SKIP_ROWS, 1),
+                (gl::PACK_SKIP_PIXELS, 1),
+            ] {
+                context.apply(WebGLCommand::PixelStorei(name, value));
+                assert_eq!(offset(&context, 64, 64, 0), None, "pack state {name:#x}");
+                context.apply(WebGLCommand::PixelStorei(name, 0));
+                assert_eq!(offset(&context, 64, 64, 0), Some(0));
+            }
+            context.apply(WebGLCommand::BindBuffer(gl::PIXEL_PACK_BUFFER, None));
+            assert_eq!(offset(&context, 1, 1, 0), None, "no buffer is bound");
+        }
+
+        /// The same for a texture that is made from the buffer that is bound: with none bound, GL
+        /// would read the texels from the address that the offset names.
+        #[test]
+        fn check_34_a_texture_is_made_from_a_bound_buffer_only() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let upload = |offset| WebGLCommand::TexImage2DPBO {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                internal_format: TexFormat::RGBA8,
+                size: Size2D::new(64, 64),
+                format: TexFormat::RGBA,
+                effective_data_type: gl::UNSIGNED_BYTE,
+                unpacking_alignment: 4,
+                offset,
+            };
+            texture(&mut context, gl::TEXTURE_2D);
+            context.apply(upload(0x10));
+            assert_eq!(context.read_pixels(), 16_384, "the thread is there");
+            context.buffer(gl::PIXEL_UNPACK_BUFFER, &[7; 16_384]);
+            context.apply(upload(0));
+            assert!(
+                texels(&context, gl::TEXTURE_2D, 64 * 64) == [7; 16_384],
+                "the control: the texture is made"
+            );
+
+            let offset = |context: &SoftwareContext, width, height, alignment, offset| {
+                WebGLImpl::offset_for_tex_image(
+                    &context.gl,
+                    TexFormat::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    Size2D::new(width, height),
+                    alignment,
+                    offset,
+                )
+            };
+            assert_eq!(offset(&context, 64, 64, 4, 0), Some(0));
+            assert_eq!(offset(&context, 64, 63, 4, 256), Some(256));
+            for (width, height, alignment, start) in [
+                (64, 64, 4, 1),
+                (64, 65, 4, 0),
+                (u32::MAX, u32::MAX, 4, 0),
+                (64, 64, 3, 0),
+                (1, 1, 4, -1),
+                (1, 1, 4, i64::MIN),
+                (1, 1, 4, i64::MAX),
+                (1, 1, 4, 1 << 32),
+            ] {
+                assert_eq!(
+                    offset(&context, width, height, alignment, start),
+                    None,
+                    "{width} by {height} at {start}, alignment {alignment}"
+                );
+            }
+            context.apply(WebGLCommand::BindBuffer(gl::PIXEL_UNPACK_BUFFER, None));
+            assert_eq!(offset(&context, 1, 1, 4, 0), None, "no buffer is bound");
+        }
+
+        /// While a buffer is bound, GL takes the address of this process's memory for an offset in
+        /// it. So none is bound while GL reads or writes that memory, and it is bound again after.
+        #[test]
+        fn check_34_no_buffer_is_bound_while_gl_is_given_an_address() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let bound = |context: &SoftwareContext, name| {
+                let id = unsafe { context.gl.get_parameter_i32(name) };
+                id != 0
+            };
+            fill_red(&context);
+            context.buffer(gl::PIXEL_PACK_BUFFER, &[0; 16]);
+            assert!(context.drawn(), "the pixels are in the memory");
+            assert!(bound(&context, gl::PIXEL_PACK_BUFFER_BINDING));
+            context.apply(WebGLCommand::BindBuffer(gl::PIXEL_PACK_BUFFER, None));
+
+            let data = |byte, len| GenericSharedMemory::from_vec(vec![byte; len]).into();
+            let size = Size2D::new(4, 4);
+            texture(&mut context, gl::TEXTURE_2D);
+            texture(&mut context, gl::TEXTURE_3D);
+            context.buffer(gl::PIXEL_UNPACK_BUFFER, &[0; 16]);
+            context.apply(WebGLCommand::TexImage2D {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                internal_format: TexFormat::RGBA8,
+                size,
+                format: TexFormat::RGBA,
+                data_type: TexDataType::UnsignedByte,
+                effective_data_type: gl::UNSIGNED_BYTE,
+                unpacking_alignment: 4,
+                alpha_treatment: None,
+                y_axis_treatment: YAxisTreatment::AsIs,
+                pixel_format: None,
+                data: data(7, 64),
+            });
+            assert_eq!(texels(&context, gl::TEXTURE_2D, 16), [7; 64], "TexImage2D");
+            assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
+            context.apply(WebGLCommand::TexSubImage2D {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                xoffset: 0,
+                yoffset: 0,
+                size,
+                format: TexFormat::RGBA,
+                data_type: TexDataType::UnsignedByte,
+                effective_data_type: gl::UNSIGNED_BYTE,
+                unpacking_alignment: 4,
+                alpha_treatment: None,
+                y_axis_treatment: YAxisTreatment::AsIs,
+                pixel_format: None,
+                data: data(8, 64),
+            });
+            assert_eq!(
+                texels(&context, gl::TEXTURE_2D, 16),
+                [8; 64],
+                "TexSubImage2D"
+            );
+            assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
+            context.apply(WebGLCommand::TexImage3D {
+                target: gl::TEXTURE_3D,
+                level: 0,
+                internal_format: TexFormat::RGBA8,
+                size,
+                depth: 2,
+                format: TexFormat::RGBA,
+                data_type: TexDataType::UnsignedByte,
+                effective_data_type: gl::UNSIGNED_BYTE,
+                unpacking_alignment: 4,
+                alpha_treatment: None,
+                y_axis_treatment: YAxisTreatment::AsIs,
+                pixel_format: None,
+                data: data(9, 128),
+            });
+            assert_eq!(texels(&context, gl::TEXTURE_3D, 32), [9; 128], "TexImage3D");
+            assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
+
+            // One block of DXT1 with both colors the same: all of its 16 texels have it.
+            let block = |low, high| {
+                GenericSharedMemory::from_vec(vec![low, high, low, high, 0, 0, 0, 0]).into()
+            };
+            texture(&mut context, gl::TEXTURE_2D);
+            context.apply(WebGLCommand::CompressedTexImage2D {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                internal_format: gl::COMPRESSED_RGB_S3TC_DXT1_EXT,
+                size,
+                data: block(0x00, 0xF8),
+            });
+            assert_eq!(
+                texels(&context, gl::TEXTURE_2D, 16)[..4],
+                [255, 0, 0, 255],
+                "CompressedTexImage2D"
+            );
+            assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
+            context.apply(WebGLCommand::CompressedTexSubImage2D {
+                target: gl::TEXTURE_2D,
+                level: 0,
+                xoffset: 0,
+                yoffset: 0,
+                size,
+                format: gl::COMPRESSED_RGB_S3TC_DXT1_EXT,
+                data: block(0x1F, 0x00),
+            });
+            assert_eq!(
+                texels(&context, gl::TEXTURE_2D, 16)[..4],
+                [0, 0, 255, 255],
+                "CompressedTexSubImage2D"
+            );
+            assert!(bound(&context, gl::PIXEL_UNPACK_BUFFER_BINDING));
+        }
+
+        /// A buffer is bound only to a target that WebGL has.
+        #[test]
+        fn check_34_a_buffer_is_bound_to_a_target_of_webgl_only() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let bound = |context: &SoftwareContext, name| {
+                let id = unsafe { context.gl.get_parameter_i32(name) };
+                id != 0
+            };
+            context.buffer(gl::COPY_READ_BUFFER, &[0; 16]);
+            assert!(bound(&context, gl::COPY_READ_BUFFER_BINDING), "the control");
+            context.buffer(gl::TEXTURE_BUFFER, &[0; 16]);
+            assert!(!bound(&context, gl::TEXTURE_BUFFER_BINDING));
+        }
+
+        /// The indices of a draw lie in the buffer that is bound. (What a draw without a buffer
+        /// does is in `check_34_a_draw_or_a_pointer_without_a_buffer_does_not_reach_gl`.)
+        #[test]
+        fn check_34_the_indices_of_a_draw_lie_in_the_buffer() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            let inside = |context: &SoftwareContext, count, type_, offset| {
+                WebGLImpl::indices_are_in_the_bound_buffer(&context.gl, count, type_, offset)
+            };
+            assert!(!inside(&context, 0, gl::UNSIGNED_SHORT, 0));
+            context.buffer(gl::ELEMENT_ARRAY_BUFFER, &[0; 12]);
+            for (count, type_, offset, expected) in [
+                (12, gl::UNSIGNED_BYTE, 0, true),
+                (13, gl::UNSIGNED_BYTE, 0, false),
+                (6, gl::UNSIGNED_SHORT, 0, true),
+                (7, gl::UNSIGNED_SHORT, 0, false),
+                (5, gl::UNSIGNED_SHORT, 2, true),
+                (6, gl::UNSIGNED_SHORT, 2, false),
+                (3, gl::UNSIGNED_INT, 0, true),
+                (4, gl::UNSIGNED_INT, 0, false),
+                (0, gl::UNSIGNED_INT, 12, true),
+                (1, gl::UNSIGNED_BYTE, u32::MAX, false),
+                (i32::MAX, gl::UNSIGNED_INT, 0, false),
+                (-1, gl::UNSIGNED_BYTE, 0, false),
+                (1, gl::FLOAT, 0, false),
+            ] {
+                assert_eq!(
+                    inside(&context, count, type_, offset),
+                    expected,
+                    "{count} of {type_:#x} at {offset}"
+                );
+            }
+        }
+
+        /// The process names the location of a uniform and the command that reads it, and GL
+        /// writes as many values as the uniform has. Every command is asked of a uniform with one
+        /// value and of the largest one; the answer is the first of its values.
+        #[test]
+        fn check_34_a_uniform_is_read_with_room_for_all_of_its_values() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let program = unsafe {
+                let gl = &context.gl;
+                let program = gl.create_program().expect("a program");
+                for (kind, source) in [
+                    (
+                        gl::VERTEX_SHADER,
+                        "#version 150\nuniform mat4 m; uniform float f;\n\
+                         void main() { gl_Position = m * vec4(f); }",
+                    ),
+                    (
+                        gl::FRAGMENT_SHADER,
+                        "#version 150\nout vec4 color; void main() { color = vec4(1.0); }",
+                    ),
+                ] {
+                    let shader = gl.create_shader(kind).expect("a shader");
+                    gl.shader_source(shader, source);
+                    gl.compile_shader(shader);
+                    assert!(gl.get_shader_compile_status(shader), "{source}");
+                    gl.attach_shader(program, shader);
+                }
+                gl.link_program(program);
+                assert!(gl.get_program_link_status(program));
+                gl.use_program(Some(program));
+                program
+            };
+            let matrix: [f32; 16] = std::array::from_fn(|index| index as f32 + 1.);
+            let (matrix_at, one_at) = unsafe {
+                let gl = &context.gl;
+                let matrix_at = gl.get_uniform_location(program, "m").expect("m");
+                let one_at = gl.get_uniform_location(program, "f").expect("f");
+                gl.uniform_matrix_4_f32_slice(Some(&matrix_at), false, &matrix);
+                gl.uniform_1_f32(Some(&one_at), 5.);
+                (matrix_at.0 as i32, one_at.0 as i32)
+            };
+            let program = WebGLProgramId::from_glow(program);
+            macro_rules! first_values {
+                ($($command:ident: $value:ty, $count:literal;)+) => { $(
+                    for (location, first) in [(matrix_at, matrix[0]), (one_at, 5.)] {
+                        let (sender, receiver) = channel().expect("a channel");
+                        context.apply(WebGLCommand::$command(program, location, sender));
+                        let values: [$value; $count] = receiver.recv().expect("an answer");
+                        assert_eq!(values[0], first as $value, stringify!($command));
+                        if location == matrix_at {
+                            for (value, wanted) in values.iter().zip(matrix) {
+                                assert_eq!(*value, wanted as $value, stringify!($command));
+                            }
+                        }
+                    }
+                )+ };
+            }
+            first_values! {
+                GetUniformInt2: i32, 2;
+                GetUniformInt3: i32, 3;
+                GetUniformInt4: i32, 4;
+                GetUniformUint2: u32, 2;
+                GetUniformUint3: u32, 3;
+                GetUniformUint4: u32, 4;
+                GetUniformFloat2: f32, 2;
+                GetUniformFloat3: f32, 3;
+                GetUniformFloat4: f32, 4;
+                GetUniformFloat9: f32, 9;
+                GetUniformFloat16: f32, 16;
+                GetUniformFloat2x3: f32, 6;
+                GetUniformFloat2x4: f32, 8;
+                GetUniformFloat3x2: f32, 6;
+                GetUniformFloat3x4: f32, 12;
+                GetUniformFloat4x2: f32, 8;
+                GetUniformFloat4x3: f32, 12;
+            }
+            for location in [matrix_at, one_at] {
+                let first = if location == matrix_at { 1. } else { 5. };
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetUniformFloat(program, location, sender));
+                assert_eq!(receiver.recv().expect("an answer"), first);
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetUniformInt(program, location, sender));
+                assert_eq!(receiver.recv().expect("an answer"), first as i32);
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetUniformUint(program, location, sender));
+                assert_eq!(receiver.recv().expect("an answer"), first as u32);
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetUniformBool(program, location, sender));
+                assert!(receiver.recv().expect("an answer"));
+            }
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GetUniformBool2(program, matrix_at, sender));
+            assert_eq!(receiver.recv().expect("an answer"), [true; 2]);
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GetUniformBool3(program, matrix_at, sender));
+            assert_eq!(receiver.recv().expect("an answer"), [true; 3]);
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GetUniformBool4(program, matrix_at, sender));
+            assert_eq!(receiver.recv().expect("an answer"), [true; 4]);
+        }
+
+        /// GL reads four values for a color and one for the depth or the stencil, however many
+        /// the process sent. A shorter list does not reach it.
+        #[test]
+        fn check_34_a_buffer_is_cleared_with_as_many_values_as_gl_reads() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            context.clear();
+            // An empty list has no memory behind it: GL would read at an address next to 0.
+            for len in 0..4 {
+                context.apply(WebGLCommand::ClearBufferfv(gl::COLOR, 0, vec![1.; len]));
+                context.apply(WebGLCommand::ClearBufferiv(gl::COLOR, 0, vec![1; len]));
+                context.apply(WebGLCommand::ClearBufferuiv(gl::COLOR, 0, vec![1; len]));
+                assert!(!context.drawn(), "{len} values");
+            }
+            context.apply(WebGLCommand::ClearBufferfv(gl::DEPTH, 0, Vec::new()));
+            context.apply(WebGLCommand::ClearBufferiv(gl::STENCIL, 0, Vec::new()));
+            assert!(!context.drawn(), "the thread is there");
+            context.apply(WebGLCommand::ClearBufferfv(gl::COLOR, 0, vec![1.; 4]));
+            assert!(context.drawn(), "the control: four values clear the color");
+        }
+
+        /// The color of a sampler's border is four values, and there is room for one. WebGL does
+        /// not have it.
+        #[test]
+        fn check_34_a_parameter_of_a_sampler_is_one_value() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::GenerateSampler(sender));
+            let sampler = receiver.recv().expect("a sampler");
+            unsafe {
+                context.gl.sampler_parameter_f32_slice(
+                    sampler.glow(),
+                    gl::TEXTURE_BORDER_COLOR,
+                    &[1.; 4],
+                );
+            }
+            let mut int = |name| {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetSamplerParameterInt(sampler, name, sender));
+                receiver.recv().expect("an answer")
+            };
+            assert_eq!(int(gl::TEXTURE_BORDER_COLOR), 0);
+            assert_eq!(
+                int(gl::TEXTURE_MAG_FILTER),
+                gl::LINEAR as i32,
+                "the control"
+            );
+            let mut float = |name| {
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::GetSamplerParameterFloat(
+                    sampler, name, sender,
+                ));
+                receiver.recv().expect("an answer")
+            };
+            assert_eq!(float(gl::TEXTURE_BORDER_COLOR), 0.);
+            assert_eq!(float(gl::TEXTURE_MAX_LOD), 1000., "the control");
+        }
+
+        /// The zeros of a new texture are uploaded for as many levels, images and rows as the
+        /// command names. A texture that cannot be is not made, and none is filled that GL did not
+        /// make. The commands run in a thread of their own, so that a loop of billions of rounds
+        /// is a failure and not a hang.
+        #[test]
+        fn check_34_the_zeros_of_a_texture_are_bounded() {
+            let (done, answered) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+                texture(&mut context, gl::TEXTURE_2D);
+                texture(&mut context, gl::TEXTURE_3D);
+                texture(&mut context, gl::TEXTURE_2D_ARRAY);
+                texture(&mut context, gl::TEXTURE_CUBE_MAP);
+                let format = TexFormat::RGBA8;
+                for (levels, width, height) in [
+                    (u32::MAX, 1, 1),
+                    (4, 4, 4),
+                    (1, u32::MAX, u32::MAX),
+                    (1, 1, u32::MAX),
+                    (0, 4, 4),
+                    (1, 0, 4),
+                ] {
+                    context.apply(WebGLCommand::TexStorage2D(
+                        gl::TEXTURE_2D,
+                        levels,
+                        format,
+                        width,
+                        height,
+                    ));
+                }
+                for target in [gl::TEXTURE_3D, gl::TEXTURE_2D_ARRAY] {
+                    context.apply(WebGLCommand::TexStorage3D(
+                        target,
+                        1,
+                        format,
+                        1,
+                        1,
+                        u32::MAX,
+                    ));
+                }
+
+                // GL's own limits: they are asked, and one more is too large.
+                let limit = |name| unsafe { context.gl.get_parameter_i32(name) } as u32;
+                let fits = |target, width, height, depth| {
+                    WebGLImpl::a_texture_may_be_as_large(&context.gl, target, width, height, depth)
+                };
+                let flat = limit(gl::MAX_TEXTURE_SIZE);
+                assert!(fits(gl::TEXTURE_2D, flat, flat, 1));
+                assert!(!fits(gl::TEXTURE_2D, flat + 1, 1, 1));
+                assert!(!fits(gl::TEXTURE_2D, 1, flat + 1, 1));
+                let cube = limit(gl::MAX_CUBE_MAP_TEXTURE_SIZE);
+                assert!(fits(gl::TEXTURE_CUBE_MAP, cube, cube, 1));
+                assert!(!fits(gl::TEXTURE_CUBE_MAP, cube + 1, cube + 1, 1));
+                let deep = limit(gl::MAX_3D_TEXTURE_SIZE);
+                assert!(fits(gl::TEXTURE_3D, deep, deep, deep));
+                assert!(!fits(gl::TEXTURE_3D, deep + 1, 1, 1));
+                assert!(!fits(gl::TEXTURE_3D, 1, 1, deep + 1));
+                let layers = limit(gl::MAX_ARRAY_TEXTURE_LAYERS);
+                assert!(fits(gl::TEXTURE_2D_ARRAY, flat, flat, layers));
+                assert!(!fits(gl::TEXTURE_2D_ARRAY, 1, 1, layers + 1));
+
+                // The control: a texture is made, and filled. A second time GL refuses it, because
+                // it has its storage already, and what it holds stays.
+                let storage = || WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 3, format, 4, 4);
+                context.apply(storage());
+                assert_eq!(texels(&context, gl::TEXTURE_2D, 16), [0; 64]);
+                context.apply(WebGLCommand::TexSubImage2D {
+                    target: gl::TEXTURE_2D,
+                    level: 0,
+                    xoffset: 0,
+                    yoffset: 0,
+                    size: Size2D::new(4, 4),
+                    format: TexFormat::RGBA,
+                    data_type: TexDataType::UnsignedByte,
+                    effective_data_type: gl::UNSIGNED_BYTE,
+                    unpacking_alignment: 4,
+                    alpha_treatment: None,
+                    y_axis_treatment: YAxisTreatment::AsIs,
+                    pixel_format: None,
+                    data: GenericSharedMemory::from_vec(vec![7; 64]).into(),
+                });
+                assert_eq!(texels(&context, gl::TEXTURE_2D, 16), [7; 64]);
+                context.apply(storage());
+                assert_eq!(texels(&context, gl::TEXTURE_2D, 16), [7; 64]);
+                let _ = done.send(());
+            });
+            answered
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("a texture that cannot be was filled, or an assertion above failed");
+        }
+
+        /// GL refuses a size or a level that cannot be by itself, but it has targets that WebGL
+        /// does not have. No texture is made for one of those, and the control shows that GL
+        /// would have made it.
+        #[test]
+        fn check_34_a_texture_is_made_for_a_target_of_webgl_only() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let is_made = |context: &SoftwareContext, target| {
+                let made = gl::TEXTURE_IMMUTABLE_FORMAT;
+                unsafe { context.gl.get_tex_parameter_i32(target, made) != 0 }
+            };
+            for target in [gl::TEXTURE_RECTANGLE, gl::TEXTURE_1D_ARRAY] {
+                texture(&mut context, target);
+                let storage = WebGLCommand::TexStorage2D(target, 1, TexFormat::RGBA8, 4, 4);
+                context.apply(storage);
+                assert!(!is_made(&context, target), "target {target:#x}");
+                unsafe { context.gl.tex_storage_2d(target, 1, gl::RGBA8, 4, 4) };
+                assert!(is_made(&context, target), "the control: {target:#x}");
+            }
+            texture(&mut context, gl::TEXTURE_2D);
+            let storage = WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 1, TexFormat::RGBA8, 4, 4);
+            context.apply(storage);
+            assert!(is_made(&context, gl::TEXTURE_2D), "a target of WebGL");
         }
 
         // -----------------------------------------------------------------------------------
