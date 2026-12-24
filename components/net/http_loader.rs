@@ -917,8 +917,12 @@ fn obtain_response_setup_router_callback(
 
     let mut sink = Some(sink);
 
-    ROUTER.add_typed_route(
+    // The process writes this channel: what the router keeps of its unfinished messages is
+    // counted against it.
+    let group = unreadable_report.group();
+    ROUTER.add_typed_route_in_group(
         body_port,
+        group,
         Box::new(move |message| {
             info!("Received message");
             // The process writes these, and this runs on the router, which is one thread for
