@@ -321,12 +321,11 @@ fn test_broken_upload_not_streamed_whole() {
 /// HTTP/2: the stream of a body that fails is reset, so that the server can tell.
 #[test]
 fn test_broken_upload_resets_an_http2_stream() {
-    let certificate = CertificateDer::from_pem_slice(include_bytes!(
-        "self_signed_certificate_for_testing.crt"
-    ))
-    .expect("a certificate");
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("privatekey_for_testing.key"))
-        .expect("a key");
+    let certificate =
+        CertificateDer::from_pem_slice(include_bytes!("self_signed_certificate_for_testing.crt"))
+            .expect("a certificate");
+    let key =
+        PrivateKeyDer::from_pem_slice(include_bytes!("privatekey_for_testing.key")).expect("a key");
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut config = rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -390,7 +389,11 @@ fn test_broken_upload_resets_an_http2_stream() {
     assert_eq!(received.recv_timeout(WAIT).expect("data"), FIRST);
     sender.send(BodyChunkResponse::Error).expect("sent");
 
-    assert_eq!(ended.recv_timeout(WAIT), Ok(false), "the stream was not reset");
+    assert_eq!(
+        ended.recv_timeout(WAIT),
+        Ok(false),
+        "the stream was not reset"
+    );
     assert_eq!(
         answered.recv_timeout(WAIT),
         Ok(Some(NetworkError::ConnectionFailure))

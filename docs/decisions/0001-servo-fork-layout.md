@@ -204,7 +204,7 @@ Once a month. Servo releases every month: at the end of the month a commit title
 - **One release per merge, in order.** If we fall behind, the releases are merged one after another, never two in one merge. Each merge then matches one set of Servo's release notes and stays small enough to bisect.
 - **Not the release tag.** Tags sit on release branches, which carry backports that are not on `main` (2 commits for `v0.8.0`, 21 for `v0.6.0`).
 - **The first regular merge** is the bump to 0.10.0, expected around 1 January 2027.
-- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request.
+- **Between merges,** a fix that cannot wait is cherry-picked from Servo's `main` with `git cherry-pick -x` and lands as an ordinary pull request. How we notice a security release of the code that we pin, also one that Servo has not taken, and how fast we mean to release it, is in [security-releases.md](../security-releases.md).
 
 ### How a merge lands
 

@@ -85,7 +85,7 @@ use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
     RequestBoxedBody, Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
@@ -867,6 +867,9 @@ async fn obtain_response(
             };
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
+            }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
             }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.

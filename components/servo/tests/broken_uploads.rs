@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
@@ -111,9 +112,8 @@ fn upload_then(then: Then) {
     assert_eq!(started, Ok(JSValue::Boolean(true)));
 
     let start = Instant::now();
-    servo_test.spin(|| {
-        !contains(&upload.lock().unwrap(), b"the first part") && start.elapsed() < WAIT
-    });
+    servo_test
+        .spin(|| !contains(&upload.lock().unwrap(), b"the first part") && start.elapsed() < WAIT);
     assert!(contains(&upload.lock().unwrap(), b"the first part"));
 
     // The page goes on, or breaks the upload off.
@@ -137,13 +137,13 @@ fn upload_then(then: Then) {
     };
 
     let start = Instant::now();
-    let mut has_ended = false;
+    let has_ended = Cell::new(false);
     servo_test.spin(|| {
-        has_ended = has_ended || ended.try_recv().is_ok();
-        !has_ended && start.elapsed() < WAIT
+        has_ended.set(has_ended.get() || ended.try_recv().is_ok());
+        !has_ended.get() && start.elapsed() < WAIT
     });
     let got = String::from_utf8_lossy(&upload.lock().unwrap()).into_owned();
-    assert!(has_ended, "the connection stays open: {got:?}");
+    assert!(has_ended.get(), "the connection stays open: {got:?}");
     assert_eq!(
         got.contains("0\r\n\r\n"),
         then == Then::Close,
