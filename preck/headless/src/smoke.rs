@@ -66,7 +66,14 @@ pub struct SmokeOptions {
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
 /// that is proposed for Windows.
 #[cfg(windows)]
-const TEXT_PAGES: [&str; 6] = ["fonts", "hello", "layout", "scripts", "text", "variable-font"];
+const TEXT_PAGES: [&str; 6] = [
+    "fonts",
+    "hello",
+    "layout",
+    "scripts",
+    "text",
+    "variable-font",
+];
 
 /// The page of [`TEXT_PAGES`] with a large colour emoji, and how many pixels of a clear colour
 /// its picture has at the least. Everything else on it is black on white.
