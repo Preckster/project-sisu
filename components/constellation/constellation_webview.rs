@@ -629,6 +629,7 @@ mod tests {
             Default::default(),
             TEST_BROWSING_CONTEXT_ID,
             None,
+            false,
         );
         let mut move_over = |pipeline_id: PipelineId| {
             let point = Point2D::new(1.0, 1.0);
