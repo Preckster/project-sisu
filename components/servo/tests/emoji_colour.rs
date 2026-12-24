@@ -42,7 +42,12 @@ fn emoji_are_drawn_in_colour() {
         ("a text sign as emoji", "\u{2764}\u{FE0F}", "", Some(true)),
         ("a text sign", "\u{2764}", "", Some(false)),
         // A rotation is left to the shader, which the font's flags must say.
-        ("a rotated face", "\u{1F600}", "transform: rotate(30deg)", Some(true)),
+        (
+            "a rotated face",
+            "\u{1F600}",
+            "transform: rotate(30deg)",
+            Some(true),
+        ),
     ];
     let mut page = String::from(
         "<!DOCTYPE html><meta charset=\"utf-8\"><style>body { margin: 0; background: white; \
