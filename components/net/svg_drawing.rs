@@ -33,13 +33,17 @@ const LAYER: u64 = 20_000;
 /// A pixel of a layer: it is cleared, and drawn on the layer below.
 const LAYER_PIXEL: u64 = 120;
 /// The same if the layer is turned, or blended in a way that needs the exact pipeline.
-const SLOW_LAYER_PIXEL: u64 = 250;
+const SLOW_LAYER_PIXEL: u64 = 190;
 /// A pixel of a clip path: a layer, and a mask that is made of it and applied.
 const CLIP_PIXEL: u64 = 60;
 /// The same for a mask.
 const MASK_PIXEL: u64 = 120;
+/// More for a clip path that has a clip path itself. Its layer is kept until the other one is
+/// drawn, so without this a long chain of them could take gigabytes.
+const HELD_PIXEL: u64 = 60;
 /// A pixel of the tile of a pattern. Its shapes count for themselves, but a tile can be very large.
-const PATTERN_PIXEL: u64 = 60;
+/// It takes half as long: this is for the memory.
+const PATTERN_PIXEL: u64 = 120;
 /// A pixel of the picture itself.
 const CANVAS_PIXEL: u64 = 15;
 
@@ -48,24 +52,24 @@ const SHAPE: u64 = 10_000;
 /// A line or a curve of a shape.
 const SEGMENT: u64 = 600;
 /// A line or a curve that gets an outline, before the outline is known.
-const STROKED_SEGMENT: u64 = 6_000;
+const STROKED_SEGMENT: u64 = 2_000;
 /// A line or a curve of such an outline, beside what it costs as a part of a shape.
 const OUTLINE_SEGMENT: u64 = 600;
 /// A dash.
-const DASH: u64 = 10_000;
+const DASH: u64 = 1_500;
 /// The same limit as in `tiny_skia`, which draws nothing beyond it.
 const MAX_DASHES: f64 = 1_000_000.0;
 /// A number in the list of dashes, which is copied and added up for each shape.
 const DASH_NUMBER: u64 = 50;
 /// A piece of a curve with dashes. `tiny_skia` halves the curve until each piece is nearly
 /// straight, and keeps all the pieces.
-const CURVE_PIECE: u64 = 2_000;
+const CURVE_PIECE: u64 = 250;
 /// It halves a curve at most 21 times.
 const MAX_CURVE_PIECES: f64 = 2_097_152.0;
 /// A row of pixels of a shape.
 const ROW: u64 = 200;
 /// A column of pixels of a shape. The count itself goes through all of them.
-const COLUMN: u64 = 40;
+const COLUMN: u64 = 12;
 /// The most rows or columns that a shape may have. The count keeps some numbers for each of them,
 /// so without this a tile that is one pixel wide could take gigabytes.
 const MAX_SIDE: u64 = 1_000_000;
@@ -80,16 +84,16 @@ const SUBROWS: usize = 4;
 /// `tiny_skia` draws a layer that is larger than this in tiles, and each shape again for each tile.
 const TILE: u32 = 8191;
 /// A pixel along a line that is one pixel wide or less. It is drawn in two runs.
-const HAIRLINE_PIXEL: u64 = 400;
+const HAIRLINE_PIXEL: u64 = 300;
 /// One of the lines that a curve of that width is made of.
 const HAIRLINE: u64 = 1_500;
 
 /// A pixel, and a run of pixels at the edge of a shape, in one opaque colour.
-const OPAQUE: Shader = Shader { pixel: 6, run: 400 };
+const OPAQUE: Shader = Shader { pixel: 4, run: 200 };
 /// The same for a colour that is not opaque, and for everything in a clip path.
 const TRANSLUCENT: Shader = Shader {
     pixel: 40,
-    run: 400,
+    run: 250,
 };
 /// The same for a pattern.
 const PATTERN: Shader = Shader {
@@ -107,35 +111,38 @@ const STOP: u64 = 10;
 const STOP_SETUP: u64 = 500;
 
 /// A pixel of a filter: it is copied, and drawn on its layer at the end.
-const FILTER_PIXEL: u64 = 200;
+const FILTER_PIXEL: u64 = 30;
 /// What each part of a filter costs beside its pixels.
 const PRIMITIVE: u64 = 20_000;
-/// A pixel of each part of a filter: it is cut to its region.
+/// A pixel of each part of a filter: it is cut to its region. The results of all parts are kept
+/// until the end, so this is more than the time, for the memory.
 const PRIMITIVE_PIXEL: u64 = 120;
 /// A pixel of each input of a part: it is copied, and its colours are converted.
-const INPUT_PIXEL: u64 = 200;
+const INPUT_PIXEL: u64 = 110;
 /// An earlier part that is looked at to find an input by its name.
 const NAME: u64 = 30;
-/// A byte of the name of a part, which is copied each time.
-const NAME_BYTE: u64 = 3;
+/// Two bytes of the name of a part, which is copied each time, and compared.
+const TWO_NAME_BYTES: u64 = 1;
 /// A blur of two pixels or more. A smaller one is made in another way, which takes longer.
-const BLUR_PIXEL: u64 = 1_500;
+const BLUR_PIXEL: u64 = 1_300;
 const SMALL_BLUR_PIXEL: u64 = 3_300;
-const DROP_SHADOW_PIXEL: u64 = 800;
-const BLEND_PIXEL: u64 = 400;
+const DROP_SHADOW_PIXEL: u64 = 400;
+const BLEND_PIXEL: u64 = 220;
 const TRANSFER_PIXEL: u64 = 1_300;
-const COLOR_MATRIX_PIXEL: u64 = 400;
-const DISPLACEMENT_PIXEL: u64 = 400;
-const LIGHTING_PIXEL: u64 = 1_500;
-const TILE_PIXEL: u64 = 400;
-const FLOOD_PIXEL: u64 = 60;
-const MORPHOLOGY_PIXEL: u64 = 300;
+const COLOR_MATRIX_PIXEL: u64 = 150;
+const DISPLACEMENT_PIXEL: u64 = 170;
+const LIGHTING_PIXEL: u64 = 800;
+const TILE_PIXEL: u64 = 60;
+/// A pixel of an input that `feOffset` or `feMerge` draws as it is.
+const DRAWN_INPUT_PIXEL: u64 = 60;
+const FLOOD_PIXEL: u64 = 20;
+const MORPHOLOGY_PIXEL: u64 = 60;
 /// A pixel that `feMorphology` looks at for each pixel.
-const MORPHOLOGY_STEP: u64 = 10;
+const MORPHOLOGY_STEP: u64 = 6;
 /// A number of the matrix of `feConvolveMatrix`, for each pixel.
-const MATRIX_STEP: u64 = 110;
+const MATRIX_STEP: u64 = 55;
 /// One octave of `feTurbulence` for each pixel, and its tables.
-const OCTAVE: u64 = 1_700;
+const OCTAVE: u64 = 1_350;
 const TURBULENCE: u64 = 1_400_000;
 
 /// A pixel that such a picture is drawn on: a PNG, JPEG, GIF or WebP.
@@ -457,7 +464,10 @@ impl Work {
         self.take(canvas.pixels(), CLIP_PIXEL)?;
         self.clip_path_nodes(clip.root(), transform.pre_concat(clip.transform()), canvas)?;
         match clip.clip_path() {
-            Some(clip) => self.clip_path(clip, transform, canvas),
+            Some(clip) => {
+                self.take(canvas.pixels(), HELD_PIXEL)?;
+                self.clip_path(clip, transform, canvas)
+            },
             None => Ok(()),
         }
     }
@@ -881,7 +891,7 @@ impl Work {
 
         for (index, primitive) in filter.primitives().iter().enumerate() {
             self.take(1, PRIMITIVE)?;
-            self.take(primitive.result().len() as u64, NAME_BYTE)?;
+            self.take(primitive.result().len() as u64 / 2, TWO_NAME_BYTES)?;
             self.take(pixels, PRIMITIVE_PIXEL)?;
             let mut inputs: [Option<&Input>; 2] = [None; 2];
             let weight = match primitive.kind() {
@@ -947,7 +957,7 @@ impl Work {
                 },
                 Kind::Offset(offset) => {
                     inputs[0] = Some(offset.input());
-                    LAYER_PIXEL
+                    DRAWN_INPUT_PIXEL
                 },
                 Kind::Tile(tile) => {
                     inputs[0] = Some(tile.input());
@@ -956,7 +966,7 @@ impl Work {
                 Kind::Merge(merge) => {
                     for input in merge.inputs() {
                         self.filter_input(input, index, pixels)?;
-                        self.take(pixels, LAYER_PIXEL)?;
+                        self.take(pixels, DRAWN_INPUT_PIXEL)?;
                     }
                     0
                 },
@@ -990,7 +1000,10 @@ impl Work {
     fn filter_input(&mut self, input: &Input, parts_before: usize, pixels: u64) -> Result<()> {
         if let Input::Reference(name) = input {
             // The names are compared one by one, and they can be long.
-            self.take(parts_before as u64, NAME + name.len() as u64)?;
+            self.take(
+                parts_before as u64,
+                NAME + name.len() as u64 / 2 * TWO_NAME_BYTES,
+            )?;
         }
         self.take(pixels, INPUT_PIXEL)
     }
@@ -1241,9 +1254,10 @@ mod tests {
         );
         // A clip path on it, and one on a shape inside, which needs one more layer.
         let nested = clip(SHAPE_100, r#"clip-path="url(#a)""#);
-        assert!(nested >= one + PIXELS * CLIP_PIXEL);
+        let content = 90 * 100 * TRANSLUCENT.pixel + 800 * (CROSSED_ROW + TRANSLUCENT.run);
+        assert!(nested >= one + PIXELS * (CLIP_PIXEL + HELD_PIXEL) + content);
         let inside = clip(&shape(r#"clip-path="url(#a)""#), "");
-        assert!(inside >= nested + PIXELS * LAYER_PIXEL);
+        assert!(inside >= nested + PIXELS * (LAYER_PIXEL - HELD_PIXEL));
     }
 
     #[test]
@@ -1707,11 +1721,11 @@ mod tests {
             ("<feGaussianBlur stdDeviation='3'/>", one + BLUR_PIXEL),
             ("<feGaussianBlur stdDeviation='0 3'/>", one + BLUR_PIXEL),
             ("<feGaussianBlur stdDeviation='1'/>", one + SMALL_BLUR_PIXEL),
-            ("<feOffset dx='3'/>", one + LAYER_PIXEL),
+            ("<feOffset dx='3'/>", one + DRAWN_INPUT_PIXEL),
             ("<feTile/>", one + TILE_PIXEL),
             (
                 "<feMerge><feMergeNode/><feMergeNode/><feMergeNode/></feMerge>",
-                3 * (one + LAYER_PIXEL),
+                3 * (one + DRAWN_INPUT_PIXEL),
             ),
         ] {
             assert_eq!(
@@ -1781,18 +1795,18 @@ mod tests {
 
         // Each part looks for the first one through all those before it.
         let named = |parts: usize| {
-            let part = r#"<feOffset in="abc" dx="1" result="other"/>"#.repeat(parts);
-            filter(&format!(r#"<feFlood result="abc"/>{part}"#))
+            let part = r#"<feOffset in="abcdef" dx="1" result="other"/>"#.repeat(parts);
+            filter(&format!(r#"<feFlood result="abcdef"/>{part}"#))
         };
         let (second, last) = (named(2) - named(1), named(11) - named(10));
-        assert_eq!(last - second, 9 * (NAME + 3));
+        assert_eq!(last - second, 9 * (NAME + 3 * TWO_NAME_BYTES));
 
         // The name of each part is copied, also if nothing uses it.
         let result = |length: usize| {
             let name = "a".repeat(length);
             filter(&format!(r#"<feFlood result="{name}"/>"#))
         };
-        assert_eq!(result(1010) - result(10), 1000 * NAME_BYTE);
+        assert_eq!(result(1010) - result(10), 500 * TWO_NAME_BYTES);
     }
 
     #[test]
