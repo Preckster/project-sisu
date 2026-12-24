@@ -1134,6 +1134,16 @@ where
             },
         };
 
+        // The parent's display lists may embed the page. Which page is the parent is what the
+        // constellation knows of the frame, not what the message that started the load says.
+        if let Some(parent) = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id)
+        {
+            self.hold_frame(parent, new_pipeline_id, webview_id);
+        }
+
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
@@ -1177,6 +1187,16 @@ where
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
+    }
+
+    /// The page `page` is made in a frame of `parent`, in `webview_id`: tell the process of
+    /// `parent`, before any process holds `page` (docs/design/process-broker.md, check 18).
+    fn hold_frame(&self, parent: PipelineId, page: PipelineId, webview_id: WebViewId) {
+        if let Some(parent) = self.pipelines.get(&parent) &&
+            parent.webview_id == webview_id
+        {
+            parent.event_loop.hold_frame(parent.id, page);
+        }
     }
 
     /// Get an iterator for the fully active browsing contexts in a subtree.
@@ -3716,6 +3736,11 @@ where
             return;
         };
 
+        // The page that it was in a frame of may be another process's.
+        for event_loop in self.event_loops() {
+            event_loop.release_frame(pipeline_id);
+        }
+
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
         // The network keeps the answers of the page's preloads; no request will use them now.
@@ -4478,6 +4503,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
+        self.hold_frame(parent_pipeline_id, new_pipeline_id, webview_id);
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,

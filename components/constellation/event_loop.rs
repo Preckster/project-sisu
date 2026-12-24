@@ -452,6 +452,29 @@ impl EventLoop {
         let _ = pipeline;
     }
 
+    /// The constellation makes the page `page` in a frame of `parent`, a page of this event loop:
+    /// the display lists of `parent` may embed it (docs/design/process-broker.md, check 18). This
+    /// must happen before the page is put into an event loop.
+    pub(crate) fn hold_frame(&self, parent: PipelineId, page: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.hold_frame(parent, page);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (parent, page);
+    }
+
+    /// The constellation closed `page`, which may have been in a frame of a page of this event
+    /// loop.
+    pub(crate) fn release_frame(&self, page: PipelineId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.release_frame(page);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = page;
+    }
+
     /// The constellation closed `pipeline`, which was in this event loop.
     pub(crate) fn release_pipeline(&self, pipeline: PipelineId) {
         #[cfg(feature = "multiprocess")]
@@ -694,14 +717,14 @@ pub struct NewScriptEventLoopProcessInfo {
 /// loop of a process whose script port and hang monitor's port are never read.
 #[cfg(all(test, feature = "multiprocess"))]
 pub(crate) mod tests {
-    use std::sync::{Once, mpsc};
+    use std::sync::{Arc, Once, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use background_hang_monitor_api::BackgroundHangMonitorControlMsg;
     use preck_broker::ProcessRecord;
     use script_traits::ScriptThreadMessage;
-    use servo_base::generic_channel::{channel, use_ipc};
+    use servo_base::generic_channel::{GenericReceiver, channel, use_ipc};
     use servo_base::id::{TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID};
     use servo_config::opts::{self, Opts};
 
@@ -721,6 +744,27 @@ pub(crate) mod tests {
             });
         });
         assert!(use_ipc(), "the channels are between processes");
+    }
+
+    /// The event loop of a process with `record`, and its two ports.
+    pub(crate) fn event_loop_of(
+        record: Arc<ProcessRecord>,
+    ) -> (
+        EventLoop,
+        GenericReceiver<ScriptThreadMessage>,
+        GenericReceiver<BackgroundHangMonitorControlMsg>,
+    ) {
+        ipc();
+        let (script_chan, script_port) = channel().expect("a port");
+        let (hang_monitor, hang_monitor_port) = channel().expect("a port");
+        let event_loop = EventLoop::for_process(
+            script_chan,
+            TEST_SCRIPT_EVENT_LOOP_ID,
+            false,
+            hang_monitor,
+            Some(record),
+        );
+        (event_loop, script_port, hang_monitor_port)
     }
 
     /// What the constellation does to a process that has stopped reading both of its ports: 100

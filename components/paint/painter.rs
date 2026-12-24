@@ -60,6 +60,7 @@ use webrender_api::{
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
+use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::transaction_adding_font;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
@@ -138,6 +139,9 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Which page embeds which, in the display lists that WebRender holds.
+    embedded_pages: EmbeddedPages,
 }
 
 impl Drop for Painter {
@@ -301,6 +305,7 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            embedded_pages: Default::default(),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background();
@@ -946,6 +951,7 @@ impl Painter {
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
             self.send_transaction(transaction);
@@ -964,6 +970,7 @@ impl Painter {
         let starting_epoch = Epoch(0);
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
         details.display_list_epoch = Some(starting_epoch);
+        self.embedded_pages.remove(pipeline_id);
 
         let mut txn = Transaction::new();
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
@@ -1103,6 +1110,12 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
+        if !self
+            .embedded_pages
+            .install(pipeline_id, &display_list_info.iframes)
+        {
+            return warn!("The display list of {pipeline_id:?} embeds a page that it may not");
+        }
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1388,6 +1401,7 @@ impl Painter {
 
         let mut transaction = Transaction::new();
         for pipeline_id in webview_renderer.pipelines.keys() {
+            self.embedded_pages.remove(pipeline_id.into());
             transaction.remove_pipeline(pipeline_id.into());
         }
         self.send_transaction(transaction);

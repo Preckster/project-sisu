@@ -80,3 +80,4 @@ webxr-api = { workspace = true }
 
 [dev-dependencies]
 fonts = { workspace = true }
+webrender_api = { workspace = true }
