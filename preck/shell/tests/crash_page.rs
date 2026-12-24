@@ -10,11 +10,12 @@
 //! back in a new process. It needs no display. The content processes are `preck-shell`, so that
 //! its `--content-process` is what is tested.
 //!
-//! The engine starts once in a process, so this is one test.
+//! The engine starts once in a process, so what is done with it here is one test. The other starts
+//! `preck-shell --multiprocess` and sees that it starts a content process.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,10 +52,10 @@ fn answer(mut stream: TcpStream) {
     );
 }
 
-/// The content processes that this process has started and that have not ended.
+/// The content processes that the process `parent_id` has started and that have not ended.
 #[cfg(target_os = "linux")]
-fn content_processes() -> Vec<u32> {
-    let own = std::process::id().to_string();
+fn content_processes(parent_id: u32) -> Vec<u32> {
+    let own = parent_id.to_string();
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").expect("/proc").flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
@@ -79,14 +80,13 @@ fn content_processes() -> Vec<u32> {
 }
 
 #[cfg(target_os = "windows")]
-fn content_processes() -> Vec<u32> {
-    // PowerShell is a child of this process too, and its command line holds the word that is
+fn content_processes(parent_id: u32) -> Vec<u32> {
+    // PowerShell is a child of the test's process, and its command line holds the word that is
     // looked for: it does not count itself.
     let question = format!(
-        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | \
+        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent_id}' | \
          Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*--content-process*' }} | \
-         ForEach-Object {{ $_.ProcessId }}",
-        std::process::id()
+         ForEach-Object {{ $_.ProcessId }}"
     );
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &question])
@@ -159,14 +159,15 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "the first page", |engine| {
         loaded(engine, 0, "first")
     });
-    let of_first = content_processes();
+    let own = std::process::id();
+    let of_first = content_processes(own);
     assert_eq!(of_first.len(), 1, "the page runs in a process of its own");
 
     engine.open_tab(address("second"));
     until(&engine, "the second page", |engine| {
         loaded(engine, 1, "second")
     });
-    assert_eq!(content_processes().len(), 2, "one process for each tab");
+    assert_eq!(content_processes(own).len(), 2, "one process for each tab");
 
     end(of_first[0]);
     until(&engine, "the first tab is told of the crash", |engine| {
@@ -193,4 +194,45 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
         loaded(engine, 0, "first") && text(engine) == "page first"
     });
     assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
+
+    // Asking for another address leaves the crash too.
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "the tab is told of the second crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    engine.load(address("fourth"));
+    assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
+    until(&engine, "another page after a crash", |engine| {
+        loaded(engine, 0, "fourth")
+    });
+}
+
+/// `preck-shell --multiprocess` runs its pages in content processes, each of them the program
+/// itself started again. The run with no window is used, so this needs no display either.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn the_option_multiprocess_starts_a_content_process() {
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+        .args(["--check-location", "--multiprocess"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("preck-shell starts");
+    let started = Instant::now();
+    let found = loop {
+        if !content_processes(shell.id()).is_empty() {
+            break true;
+        }
+        let ended = shell.try_wait().expect("the state of preck-shell").is_some();
+        if ended || started.elapsed() > Duration::from_secs(90) {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    // It may have ended by itself by now.
+    let _ = shell.kill();
+    let _ = shell.wait();
+    assert!(found, "no content process was seen");
 }
