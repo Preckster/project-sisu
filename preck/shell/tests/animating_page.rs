@@ -205,6 +205,30 @@ fn a_page_where_nothing_moves_asks_for_no_updates_and_removed_elements_are_let_g
         false,
     );
 
+    // The elements inside an inline SVG have no boxes of their own.
+    for (name, drawing, wanted) in [
+        ("a shown drawing", "<svg><rect/></svg>", false),
+        (
+            "a hidden drawing",
+            "<svg style=\"display:none\"><rect/></svg>",
+            true,
+        ),
+        (
+            "a hidden group",
+            "<svg><g style=\"display:none\"><rect/></g></svg>",
+            true,
+        ),
+    ] {
+        report.rests(
+            &engine,
+            &format!("endless on a shape in {name}"),
+            &format!(
+                "var d = make(); d.innerHTML = '{drawing}'; endless(d.querySelector('rect'))"
+            ),
+            wanted,
+        );
+    }
+
     // Hidden, the page rests; shown again, the animation goes on.
     read(
         &engine,

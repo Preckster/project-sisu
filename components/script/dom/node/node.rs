@@ -722,6 +722,47 @@ impl Node {
         )
     }
 
+    /// Whether CSS and script animations of this node run. The elements inside an inline SVG
+    /// have no boxes of their own: they run while the outermost `<svg>` is rendered and none of
+    /// them, up to it, is taken out with `display: none`.
+    pub(crate) fn is_rendered_for_animations(
+        &self,
+        pseudo_element: Option<PseudoElement>,
+    ) -> bool {
+        if self.is_being_rendered_or_delegates_rendering(pseudo_element) {
+            return true;
+        }
+        if pseudo_element.is_some() {
+            return false;
+        }
+        let Some(element) = self
+            .downcast::<Element>()
+            .filter(|element| *element.namespace() == ns!(svg))
+        else {
+            return false;
+        };
+        let mut current = DomRoot::from_ref(element);
+        while let Some(parent) = current
+            .upcast::<Node>()
+            .GetParentElement()
+            .filter(|parent| *parent.namespace() == ns!(svg))
+        {
+            // Without a style it is below an element with `display: none`.
+            if current
+                .style_without_reflow()
+                .is_none_or(|style| style.get_box().display.is_none())
+            {
+                return false;
+            }
+            current = parent;
+        }
+        // The outermost `<svg>` has a box if it is shown.
+        *current != *element &&
+            current
+                .upcast::<Node>()
+                .is_being_rendered_or_delegates_rendering(None)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#being-rendered>
     pub(crate) fn is_being_rendered(&self, pseudo_element: Option<PseudoElement>) -> bool {
         matches!(

@@ -960,6 +960,7 @@ the Windows job does not build Boa.
 The page test of what script animations cost (issue #663, `preck/shell/tests/animating_page.rs`).
 The engine loads an empty page from a server on the loopback address, and the test runs scripts in it and looks whether the page still asks for rendering updates.
 It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
+An element inside an inline SVG counts as shown while its `<svg>` is (issue #849).
 A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
 200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
 It needs no display.

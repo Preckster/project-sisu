@@ -227,10 +227,27 @@ impl ScriptAnimations {
         }
     }
 
+    /// An animation that was told to play or pause during this rendering update is ready at
+    /// the time of this frame, not of the next one.
+    ///
+    /// <https://drafts.csswg.org/web-animations-1/#ready>
+    pub(crate) fn run_pending_tasks(&self, cx: &mut JSContext, document: &Document) {
+        let tracked: Vec<DomRoot<Animation>> = self
+            .tracked
+            .borrow()
+            .iter()
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect();
+        for animation in tracked {
+            animation.run_pending_task(cx);
+        }
+        self.update_presence(document);
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#removing-replaced-animations>
     ///
     /// Without it, a page that starts an animation that fills on every scroll or pointer move
-    /// would collect them without end. No `remove` event is sent yet (issue #849).
+    /// would collect them without end. Each one that goes gets a `remove` event.
     fn remove_replaced(&self, document: &Document) {
         // The elements that have an animation which has just become or stayed replaceable.
         let mut elements: Vec<DomRoot<Element>> = vec![];
@@ -279,6 +296,7 @@ impl ScriptAnimations {
                     properties.iter().all(|property| covered.contains(property))
                 {
                     animation.replace();
+                    animation.queue_event(Atom::from("remove"), animation.current_time());
                     animation.unpark();
                     self.tracked
                         .borrow_mut()
