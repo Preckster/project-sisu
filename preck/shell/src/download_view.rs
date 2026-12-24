@@ -181,16 +181,20 @@ pub fn button_of<'a, M: Clone + 'static>(
             .center_y(Fill)
             .into(),
     };
-    let face = button(face)
-        .height(look::TARGET)
-        .padding(iced::Padding {
-            left: look::DOWNLOADS_PADDING,
-            right: look::DOWNLOADS_PADDING,
-            bottom: line_room(bar),
-            top: 0.0,
-        })
-        .style(paint.button())
-        .on_press(press);
+    let face = crate::animate::button(
+        paint,
+        button(face)
+            .height(look::TARGET)
+            .padding(iced::Padding {
+                left: look::DOWNLOADS_PADDING,
+                right: look::DOWNLOADS_PADDING,
+                bottom: line_room(bar),
+                top: 0.0,
+            })
+            .on_press(press),
+        paint.button(),
+        true,
+    );
     let mut stack = Stack::new().push(face);
     if bar.running {
         stack = stack.push(
@@ -255,11 +259,15 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
 
     /// A button with words.
     fn worded(&self, stop: Stop, label: &str) -> Element<'a, M> {
-        let face = button(container(text(label.to_owned()).size(look::TEXT)).center_y(Fill))
-            .height(look::LIST_BUTTON)
-            .padding([0.0, look::BUTTON_SIDE])
-            .style(self.paint.button())
-            .on_press(self.pressed(stop));
+        let face = crate::animate::button(
+            self.paint,
+            button(container(text(label.to_owned()).size(look::TEXT)).center_y(Fill))
+                .height(look::LIST_BUTTON)
+                .padding([0.0, look::BUTTON_SIDE])
+                .on_press(self.pressed(stop)),
+            self.paint.button(),
+            true,
+        );
         self.placed(
             stop,
             sidebar_view::ringed(self.paint, face, self.keyboard(stop)),
@@ -436,14 +444,13 @@ pub fn panel<'a, M: Clone + 'static>(
         foot = foot.push(draw.worded(Stop::Clear, words::CLEAR));
     }
     // Every button has the room of its ring round it, which is a part of each distance.
-    let ring = look::RING_WIDTH + look::RING_GAP;
+    let ring = look::RING_WIDTH;
     let mut foot = column![foot].spacing(look::DOWNLOADS_FOOT_GAP - ring);
     // Under the note, or under the buttons with their ring, the panel's own room follows.
     let mut under = look::DOWNLOADS_FOOT_PAD - look::PANEL_PADDING;
     if screen.total > 0 {
-        foot = foot.push(
-            container(draw.quiet(words::CLEAR_NOTE, look::SMALL_TEXT)).padding([0.0, ring]),
-        );
+        foot = foot
+            .push(container(draw.quiet(words::CLEAR_NOTE, look::SMALL_TEXT)).padding([0.0, ring]));
     } else {
         under -= ring;
     }

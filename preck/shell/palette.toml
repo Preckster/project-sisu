@@ -101,9 +101,10 @@ window_buttons_before = 8.0
 # The space above and below the row of tabs, inside its band: with the ring round a tab it makes
 # the band 42 high.
 strip_padding = 4.0
-# The height that the tab row, the toolbar and the padding take from the window, used only to
-# guess the size of the page before the window has reported the real one.
-chrome_height = 103
+# The height that the tab row and the toolbar with its padding take from the window: what the
+# engine's first page is given before the window has been laid out. It has to be exact, since a
+# page can read it (issue #1310); a test lays the window out and holds it to this.
+chrome_height = 91
 # The pages of the window itself: the width of their text column and the space round it, the
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0

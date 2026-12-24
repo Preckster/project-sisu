@@ -16,14 +16,15 @@
 //! step (NM3).
 
 use iced::advanced::widget;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
+use crate::animate::Running;
 use crate::icons::{Icon, Picture};
 use crate::notice::{Row, Screen};
 use crate::paint::Paint;
-use crate::{fonts, loading, look};
+use crate::{fonts, look};
 
 const LINE_ID: &str = "line";
 const OURS_ID: &str = "ours";
@@ -93,13 +94,15 @@ pub fn page<M: Clone + 'static>(
         let buttons = row(screen.buttons.iter().enumerate().map(|(index, action)| {
             ringed(
                 paint,
-                container(
+                container(crate::animate::button(
+                    paint,
                     button(text(action.words()).size(look::TEXT))
                         .height(look::TARGET)
                         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
                         .on_press(press(index)),
-                )
+                    paint.button(),
+                    true,
+                ))
                 .id(ours_button_id(index)),
                 focus == Some(index),
             )
@@ -132,22 +135,8 @@ pub fn page<M: Clone + 'static>(
 /// shows that something is happening and not how much is left. With less motion it stands still.
 /// It is drawn over the toolbar's lower edge and takes no room, so nothing moves when it comes
 /// and goes.
-pub fn loading_bar<'a, M: 'a>(paint: Paint, phase: f32, less_motion: bool) -> Element<'a, M> {
-    let [before, line, after] = loading::portions(phase, less_motion);
-    let share = |part: u16| iced::Length::FillPortion(part);
-    let bar = row![
-        Space::new().width(share(before)).height(look::RING_WIDTH),
-        container(Space::new())
-            .width(share(line))
-            .height(look::RING_WIDTH)
-            .style(paint.loading()),
-        Space::new().width(share(after)).height(look::RING_WIDTH),
-    ];
-    container(bar)
-        .width(Fill)
-        .height(Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+pub fn loading_bar<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
+    Running::new(paint, look::RING_WIDTH).into()
 }
 
 /// The line under the toolbar: its sentence, and its buttons at the right, in a row of their
@@ -180,13 +169,15 @@ pub fn line<M: Clone + 'static>(
     for (index, shown_button) in shown.buttons.iter().enumerate() {
         items = items.push(ringed(
             paint,
-            container(
+            container(crate::animate::button(
+                paint,
                 button(text(shown_button.words()).size(look::TEXT))
                     .height(look::TARGET)
                     .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
                     .on_press(press(index)),
-            )
+                paint.button(),
+                true,
+            ))
             .id(line_button_id(index)),
             focus == Some(index),
         ));
