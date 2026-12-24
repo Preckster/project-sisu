@@ -80,6 +80,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `No test that never runs (etc/ci/check_unit_tests_run.py)`: no test is written where it is never compiled (below).
 - `Tests of the check for security releases (etc/ci/security_releases.py)`: the program that a scheduled job runs (below).
 - `The address of the repository (etc/ci/check_repository_address.py)`: no file names the address the repository had before (below).
+- `Tests of the check of the build-check pictures (etc/ci/test_check_page.py)`: what the Boa part does when [a picture differs](#the-build-check-pictures-test) (below).
 - `Install uv, taplo and cargo-deny`: the tools that `./mach test-tidy` needs ("How the runner is prepared", below).
 - `Install the Rust toolchain named in rust-toolchain.toml`: with `rustfmt` only.
 - `Tidy and formatting (./mach test-tidy)`: Servo's tidy lints and the formatting (below).
@@ -163,6 +164,8 @@ The same step runs `python3 etc/ci/prune_build_caches.py --self-test` and `pytho
 **The tests of the check for security releases.** The step is `python3 etc/ci/security_releases.py --self-test` (issue #931), without a network and in under a second. The program itself is no check of a pull request: a scheduled job runs it, and [security-releases.md](security-releases.md) says what it reads.
 
 **The address of the repository.** The step is `python3 etc/ci/check_repository_address.py --self-test` and then `python3 etc/ci/check_repository_address.py` (issue #1103). The repository moved to `preck-dev/project-sisu`, and GitHub forwards the address it had before, so a program or a manifest that still names that one would work and nobody would notice. The check reads every tracked text file and fails on the old owner and name, in any case of letters. History is left as it was: the folders `docs/decisions/`, `docs/design/` and `docs/measurements/`; in Markdown, a link to a numbered issue, pull request or run; and the few sentences that say what a command printed at the time, which the script lists (`OBSERVED`). The programs take the address from `repository` in their own `Cargo.toml`. **Run it yourself**, from anywhere in a checkout: `python3 etc/ci/check_repository_address.py`.
+
+<a id="the-build-check-pictures-test"></a>**The tests of the check of the build-check pictures.** The step is `python3 etc/ci/test_check_page.py` (issue #1169), in a few seconds and without a build: a small program stands in for `servoshell`. It tries `check-page.sh same` on pictures that are the same, that differ and of which one is missing, and runs the script of the step of the Linux workflow that renders the pages on the Boa build, taken from `build-linux.yml`, with one page that gives another picture: every page after it must still be loaded, the step must fail at its end, and the two pictures and their logs must be in the folder that is uploaded. It also tries the second and third picture of `build-check-stubs.html` in the mode `ban` (issue #1169). **Run it yourself,** on Linux, from the root of any checkout: `python3 etc/ci/test_check_page.py`.
 
 **Why there is no separate `./mach fmt --check` step.** `./mach fmt --check` runs the same three formatters (`format_python_files_with_ruff`, `format_toml_files_with_taplo` and `format_with_rustfmt` in the same file) that `./mach test-tidy` already runs, so a second step would only repeat them.
 
@@ -1188,6 +1191,9 @@ A run fails if servoshell does not end with status 0 within 120 seconds, if it l
 Both PNGs of the build-check page must also be the same bytes as the one that the SpiderMonkey build made in the step "The build-check pages, rendered on SpiderMonkey (check-page.sh)" of the build part, which also renders the page of classic scripts and its expected page and compares the two (and since [#630](https://github.com/Preckster/project-sisu/issues/630) the pages of `eval` under a content security policy and under Trusted Types, `build-check-eval.html` and `build-check-trusted-eval.html`, which the Boa part loads in both ways too);
 the comparison between the builds is a step of the job `Linux build and test`, which runs it when every part has passed.
 Since issue [#540](https://github.com/Preckster/project-sisu/issues/540) it does the same with a second page, `build-check-slots.html` (a `<details>` with content and a shadow tree with a slotted node, which layout reads through the slot), in both ways, and compares with the PNG that SpiderMonkey made of that page.
+A check of the part `servoshell on Boa` that fails does not end its step (issue #1169): the pages after it are loaded too, and the step fails at its end with a list of what failed.
+When two pictures differ, `check-page.sh` prints the log of `servoshell` of each, and the pictures and logs are uploaded as the artefact `differing-pictures-boa`, kept for 7 days.
+Until the cause of issue #1169 is mended, one page is different: the picture of `build-check-stubs.html` in the mode `ban` is taken up to three times when it differs. Each difference is printed and its pictures are kept; the step fails only if the third picture differs too.
 The runs add a few seconds to the job (the step prints how many);
 the SpiderMonkey renders add a few more.
 What the build costs is in the pull request of issue #443.
@@ -1246,6 +1252,7 @@ Neither uses a third-party action.
   the pictures of the window's checks and of the Boa build on Windows (14 days);
   and, only for a push to `dev`, what each part added to the build cache (one day), which the job that saves the cache downloads;
   and, on every run of `Linux build and test`, the build-check pictures of the SpiderMonkey and the Boa build (`build-check-spidermonkey` and `build-check-boa`, one day each), which its last job downloads and compares;
+  when pictures differ on the Boa build on Linux, those pictures with the logs of `servoshell` (`differing-pictures-boa`, 7 days);
   and, only for a push to `dev`, the [Boa part's store](#the-parts-own-stores-issue-592) (14 days), which that part downloads in later runs: the one artefact that a run takes from another run.
   The job `Windows download` downloads `windows-programs-staged`.
   No other job downloads an artefact.
