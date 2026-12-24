@@ -43,6 +43,31 @@ use servo_url::ServoUrl;
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+/// Check 50: what a page's script asks of the window without the person, or too often.
+#[test]
+fn check_50_a_page_that_asks_the_window_too_much_does_not_end_its_process() {
+    let world = world();
+    let refused_for_ever = |name: &str| {
+        never_ends::never_ends(&world.record, || {
+            let asked = message(name, world.webview, world.page);
+            assert!(embedder::rule(&world.record, asked).is_none(), "{name}");
+        });
+    };
+    refused_for_ever("SetClipboardText");
+    refused_for_ever("RequestGeolocationPosition");
+
+    // Questions that the window has not answered.
+    let asked = || message("RequestPermission", world.webview, world.page);
+    let open: Vec<_> = (0..MOST_OPEN_QUESTIONS)
+        .map(|_| embedder::rule(&world.record, asked()).expect("a question within the bound"))
+        .collect();
+    refused_for_ever("RequestPermission");
+    drop(open);
+}
+
 /// How long a test waits for an answer that must come.
 const PATIENCE: Duration = Duration::from_secs(60);
 

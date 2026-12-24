@@ -906,7 +906,10 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
 /// site of the workers' origin and the pages that connected to it.
 pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
     if worker_may_send(&message.2) {
-        return rule(record, message);
+        // A shared worker goes on to speak for the page that made it after that page has gone.
+        // It is refused, and that is not the manager's fault (check 50).
+        let breaks_a_rule = !record.has_gone(message.1);
+        return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(
         CHANNEL,
@@ -936,8 +939,38 @@ fn stamp_bodies(
     }
 }
 
+/// Whether `message` would make a new page for one that the constellation is closing. A new page
+/// takes back that the process was told to end (check 50), so a process whose pages are all
+/// closing could keep itself. An honest page may do this while it unloads: the message is dropped
+/// and is no refusal.
+fn makes_a_page_for_a_closing_one(record: &ProcessRecord, message: &Message) -> bool {
+    use ScriptToConstellationMessage as M;
+    match &message.2 {
+        M::ScriptNewIFrame(load) | M::ScriptLoadedURLInIFrame(load) => {
+            record.is_closing_pipeline(load.info.parent_pipeline_id)
+        },
+        M::CreateAuxiliaryWebView(request) => {
+            record.is_closing_pipeline(request.opener_pipeline_id)
+        },
+        M::LoadUrl(..) => record.is_closing_pipeline(message.1),
+        // It names no page: the sender could be any number that the process made.
+        M::TraverseHistory(_) => record.told_to_end().is_some(),
+        _ => false,
+    }
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
+    rule_as(record, message, true)
+}
+
+/// [`rule`], saying whether a refusal counts towards the end of the process
+/// ([`ProcessRecord::refuse_as`]).
+fn rule_as(
+    record: &std::sync::Arc<ProcessRecord>,
+    message: Message,
+    breaks_a_rule: bool,
+) -> Option<Message> {
     use ScriptToConstellationMessage as M;
     match check(record, &message) {
         Ok(()) if too_late(record, &message) => {
@@ -945,6 +978,10 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<
             None
         },
         Ok(()) => {
+            if makes_a_page_for_a_closing_one(record, &message) {
+                answer_refusal(message.2);
+                return None;
+            }
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
                 &message
@@ -970,7 +1007,7 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<
                     ) {
                         Ok(reply) => M::CreateCanvasPaintThread(size, reply),
                         Err(refused) => {
-                            record.refuse(CHANNEL, refused.message, refused.reason);
+                            record.turn_away(CHANNEL, &refused);
                             return None;
                         },
                     }
@@ -980,7 +1017,12 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<
             Some((webview, pipeline, content))
         },
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.refuse_as(
+                CHANNEL,
+                refused.message,
+                refused.reason,
+                breaks_a_rule && refused.counts,
+            );
             answer_refusal(message.2);
             None
         },

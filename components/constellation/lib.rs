@@ -9,6 +9,13 @@
 #[macro_use]
 mod tracing;
 
+// The tests use what only the feature brings. The unit tests of the whole workspace have it on.
+#[cfg(all(test, not(feature = "multiprocess")))]
+compile_error!(
+    "The tests of servo-constellation need the feature `multiprocess`: \
+     cargo test -p servo-constellation --features multiprocess"
+);
+
 #[cfg(any(feature = "multiprocess", test))]
 mod ancestors;
 mod broadcastchannel;

@@ -46,6 +46,7 @@ Each piece was taken out alone (a script in the build container changes one plac
 | 17: a refused query is not answered (its reply is dropped) | `a_refused_query_is_answered_and_not_waited_for`, `asks` (the first run of this piece held the reply and the test waited for ever; it drops it) |
 | 18: a pipeline, a numbered pipeline, a web view, a painter: each looked at | `check_18_…` (`asks` for a pipeline and a painter) |
 | 18: what only the first process sends to painting is passed on | `check_18_…` |
+| 18: `GenerateFontKeys` passes for a window of the process | `check_18_font_keys_are_asked_of_painting_by_the_first_process_only` |
 | 18: a numbered pipeline is made into one (index 0 panics) | `check_18_…` |
 
 With nothing taken out: 29 unit tests, 3 in `arms.rs`, 1 in `asks.rs`, 25 in `rules.rs`, 18 in `pages.rs`.
