@@ -46,7 +46,9 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::{io, mem, ptr};
 
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+};
 use windows_sys::Win32::Security::{
     ACL, ACL_REVISION, AddMandatoryAce, CreateWellKnownSid, GetLengthSid, GetSidSubAuthority,
     GetSidSubAuthorityCount, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
@@ -55,12 +57,15 @@ use windows_sys::Win32::Security::{
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     TokenIntegrityLevel, WELL_KNOWN_SID_TYPE, WinLowLabelSid,
 };
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken, OpenThread, ResumeThread,
-    THREAD_SUSPEND_RESUME,
+    CREATE_SUSPENDED, DETACHED_PROCESS, GetCurrentProcess, OpenProcessToken, OpenThread,
+    ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 use crate::kind::ChildKind;
@@ -101,7 +106,8 @@ impl Lockdown for WindowsTestToken {
             )));
         }
         refuse_lower_levels(level)?;
-        command.creation_flags(CREATE_SUSPENDED);
+        // These take the place of the flags that the launcher set, so the second is given again.
+        command.creation_flags(CREATE_SUSPENDED | DETACHED_PROCESS);
         Ok(())
     }
 
@@ -128,6 +134,26 @@ impl Lockdown for WindowsTestToken {
             )));
         }
         Ok(())
+    }
+}
+
+/// Keep the console and the standard handles of this process from the child that `command`
+/// describes (issue #936). A child with no console cannot open it. A program that was started
+/// with its output in a file or a pipe usually holds those handles as inheritable ones, and
+/// Rust's `Command` lets a child inherit every such handle, whatever its own standard streams
+/// are.
+pub(crate) fn keep_standard_handles_and_console(command: &mut Command) {
+    command.creation_flags(DETACHED_PROCESS);
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain calls on a handle that this process owns, or on nothing. A failure is
+        // that there is no such handle to inherit.
+        #[allow(unsafe_code)]
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
     }
 }
 

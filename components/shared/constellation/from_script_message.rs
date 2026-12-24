@@ -17,6 +17,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionEvent, ScriptToEmbedderChan, ViewportDetails, WakeLockType,
 };
 use encoding_rs::Encoding;
+use euclid::Rect;
 use euclid::default::Size2D as UntypedSize2D;
 use fonts_traits::SystemFontServiceProxySender;
 use http::{HeaderMap, Method};
@@ -47,6 +48,7 @@ use storage_traits::StorageThreads;
 use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
+use style_traits::CSSPixel;
 #[cfg(feature = "webgpu")]
 use webgpu_traits::{WebGPU, WebGPUAdapterResponse};
 
@@ -636,6 +638,16 @@ pub struct IFrameSizeMsg {
     pub type_: WindowSizeType,
 }
 
+/// What part of an `<iframe>` whose page runs in another script thread the person can see.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct IFrameVisiblePart {
+    /// The child browsing context of the `<iframe>`.
+    pub browsing_context_id: BrowsingContextId,
+    /// The visible part, in the coordinates of the frame's own viewport. `None` if no part of
+    /// the frame is visible.
+    pub visible_part: Option<Rect<f32, CSSPixel>>,
+}
+
 /// An enum that describe a type of keyboard scroll.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum KeyboardScroll {
@@ -848,6 +860,9 @@ pub enum ScriptToConstellationMessage {
     RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
+    /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps
+    /// what the frame has now for the loads that it starts itself, from the session history.
+    SetFrameTargetSnapshotParams(BrowsingContextId, TargetSnapshotParams),
     /// A load of the initial `about:blank` has been completed in an IFrame.
     ScriptNewIFrame(IFrameLoadInfoWithData),
     /// Script has opened a new auxiliary browsing context.
@@ -888,6 +903,9 @@ pub enum ScriptToConstellationMessage {
     TitleChanged(PipelineId, String),
     /// Notify the constellation that the size of some `<iframe>`s has changed.
     IFrameSizes(Vec<IFrameSizeMsg>),
+    /// Tells the pages of frames that run apart from the sending page what part of them can be
+    /// seen, which their `IntersectionObserver`s need.
+    IFrameVisibleParts(Vec<IFrameVisiblePart>),
     /// Request results from the memory reporter.
     ReportMemory(GenericCallback<MemoryReportResult>),
     /// Return the result of the evaluated JavaScript with the given [`JavaScriptEvaluationId`].

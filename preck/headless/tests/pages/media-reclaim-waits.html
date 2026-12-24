@@ -158,5 +158,37 @@
     clear();
   }
 
-  run("media reclaim waits", [allReset, refusedSeek, scrolledThere, thumbnails, pictures], 60000);
+  // The file behind the address got shorter while the element had no player: the new one cannot
+  // go to where the element was. The page goes on, and a seek that it asked for ends.
+  async function shorter(source) {
+    var ways = ["play", "seek"];
+    for (var i = 0; i < ways.length; i++) {
+      step = "a file that got shorter, then " + ways[i];
+      await fetch("/shorter/reset");
+      var first = place(video("/shorter/clip.webm"));
+      first.scrollIntoView();
+      await first.play();
+      first.pause();
+      var sought = next(first, "seeked");
+      first.currentTime = 8;
+      await sought;
+      await eightPaused(source);
+      await fetch("/shorter/now");
+      first.scrollIntoView();
+      if (ways[i] === "play") {
+        await first.play();
+        await until("the short file plays", function () { return picture(first) === "red"; });
+      } else {
+        var done = false;
+        first.addEventListener("seeked", function () { done = true; });
+        first.currentTime = 5;
+        await until("seeked", function () { return done; });
+        expect("seeking", first.seeking, false);
+      }
+      clear();
+    }
+  }
+
+  run("media reclaim waits",
+    [allReset, refusedSeek, scrolledThere, thumbnails, pictures, shorter], 60000);
 </script>

@@ -23,7 +23,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionActionType, MouseButton, PaintHitTestResult,
     PermissionFeature, ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
 };
-use euclid::{Scale, Size2D};
+use euclid::{Box2D, Point2D, Rect, Scale, Size2D};
 use fonts_traits::{SystemFontServiceProxySender, WebFontLoadEvent};
 use keyboard_types::Modifiers;
 use malloc_size_of::malloc_size_of_is_0;
@@ -189,6 +189,10 @@ pub enum ScriptThreadMessage {
     UpdateWebViewState(WebViewState),
     /// Notifies script that window has been resized but to not take immediate action.
     ResizeInactive(PipelineId, ViewportDetails),
+    /// The part of this frame's viewport that the person can see, as the page that embeds the
+    /// frame says, in the frame's own coordinates. Sent only to a frame whose parent runs in
+    /// another script thread.
+    SetVisiblePart(PipelineId, Option<Rect<f32, CSSPixel>>),
     /// Window switched from fullscreen mode.
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
@@ -229,7 +233,6 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
-        TargetSnapshotParams,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -590,4 +593,109 @@ pub struct DrawAPaintImageResult {
     pub image_key: Option<ImageKey>,
     /// Drawing the image might have requested loading some image URLs.
     pub missing_image_urls: Vec<ServoUrl>,
+}
+
+/// What a page that runs in another script thread has said can be seen of a frame of this one.
+/// It can only be read cut to the frame's viewport, see [`visible_part_within_viewport`].
+#[derive(Default)]
+pub struct ToldVisiblePart(Cell<Option<Rect<f32, CSSPixel>>>);
+
+impl ToldVisiblePart {
+    /// Note what the embedding page says. Returns whether it changed.
+    pub fn set(&self, told: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.0.replace(told) != told
+    }
+
+    /// The part of a viewport of size `viewport` that can be seen. It is cut here, at the
+    /// time of use, so that a resize that is still on its way does not cut off what the
+    /// embedding page said for good.
+    pub fn within(&self, viewport: Size2D<f32, CSSPixel>) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.0.get()?, viewport)
+    }
+}
+
+/// The part of a frame's viewport, of size `viewport`, that the person can see, when the page
+/// that embeds the frame runs in another script thread and says it is `told`. That page's
+/// process is not trusted to stay within the frame: what is outside of the viewport is cut
+/// off, and `None` is left of a part that is wholly outside. A part of no area, such as one
+/// on the edge of the viewport, stays: edge to edge counts as in view.
+pub fn visible_part_within_viewport(
+    told: Rect<f32, CSSPixel>,
+    viewport: Size2D<f32, CSSPixel>,
+) -> Option<Rect<f32, CSSPixel>> {
+    let viewport = Box2D::new(
+        Point2D::zero(),
+        Point2D::new(viewport.width, viewport.height),
+    );
+    let part = told.to_box2d().intersection_unchecked(&viewport);
+    (!part.is_negative()).then(|| part.to_rect())
+}
+
+#[cfg(test)]
+mod tests {
+    use euclid::{Point2D, Rect, Size2D};
+    use style_traits::CSSPixel;
+
+    use super::{ToldVisiblePart, visible_part_within_viewport};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect<f32, CSSPixel> {
+        Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+    }
+
+    #[test]
+    fn what_is_told_is_kept_whole_and_read_cut_to_the_viewport() {
+        let part = ToldVisiblePart::default();
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
+        assert!(part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert!(!part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert_eq!(
+            part.within(Size2D::new(300., 150.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // The frame has grown since: nothing of what was told is lost.
+        assert_eq!(
+            part.within(Size2D::new(600., 400.)),
+            Some(rect(0., 0., 600., 400.))
+        );
+        assert!(part.set(None));
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
+    }
+
+    #[test]
+    fn a_told_visible_part_stays_within_the_viewport() {
+        let bound = |told| visible_part_within_viewport(told, Size2D::new(300., 150.));
+        // Within the viewport.
+        assert_eq!(
+            bound(rect(10., 20., 30., 40.)),
+            Some(rect(10., 20., 30., 40.))
+        );
+        // Larger than the viewport.
+        assert_eq!(
+            bound(rect(-50., -50., 1000., 1000.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // Partly outside, and with a negative origin.
+        assert_eq!(
+            bound(rect(200., 100., 300., 300.)),
+            Some(rect(200., 100., 100., 50.))
+        );
+        assert_eq!(
+            bound(rect(-10., -20., 30., 40.)),
+            Some(rect(0., 0., 20., 20.))
+        );
+        // Wholly outside: below, to the right, above and to the left.
+        assert_eq!(bound(rect(0., 151., 300., 10.)), None);
+        assert_eq!(bound(rect(301., 0., 10., 150.)), None);
+        assert_eq!(bound(rect(0., -20., 300., 10.)), None);
+        assert_eq!(bound(rect(-20., 0., 10., 150.)), None);
+        // No area, on the edge.
+        assert_eq!(
+            bound(rect(0., 150., 300., 0.)),
+            Some(rect(0., 150., 300., 0.))
+        );
+        assert_eq!(
+            bound(rect(300., 150., 0., 0.)),
+            Some(rect(300., 150., 0., 0.))
+        );
+    }
 }

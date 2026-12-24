@@ -15,7 +15,8 @@
 //!
 //! It listens on `127.0.0.1` and, where the machine has IPv6, on `::1` at the same port, because
 //! the engine tries the addresses of `localhost` one after the other. With nothing at `::1`,
-//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried.
+//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried. It
+//! also listens on [`THIRD_SITE`] at that port, for the pages of a third site.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -64,6 +65,9 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame of another site hears that it came into view (issue #711).
+const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
+const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
 /// The pages of the check of a page that is left while its frames load (issue #659).
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
@@ -76,9 +80,16 @@ const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
+const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
+const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
+const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
+/// The pages of the check of frames of other sites on several levels (issue #737).
+const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
+const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -135,6 +146,10 @@ pub struct Hit {
     pub part_from: Option<usize>,
 }
 
+/// A second address of this machine, for a page of a third site (`127.0.0.1` and `localhost` are
+/// the first two).
+pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
 pub struct Server {
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
@@ -144,17 +159,25 @@ pub struct Server {
     threads: Vec<(SocketAddr, JoinHandle<()>)>,
 }
 
-/// Listens on a free port of `127.0.0.1` and on the same port of `::1`. A machine without IPv6
-/// has the first only.
+/// Listens on a free port of `127.0.0.1` and on the same port of [`THIRD_SITE`] and of `::1`. A
+/// machine without IPv6 has the first two only.
 fn listen() -> io::Result<Vec<TcpListener>> {
     let mut taken = None;
-    // The port that is free for one address may be taken for the other: try other ports.
+    // The port that is free for one address may be taken for another: try other ports.
     for _ in 0..16 {
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())) {
-            Ok(v6) => return Ok(vec![v4, v6]),
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = first.local_addr()?.port();
+        let third = match TcpListener::bind((THIRD_SITE, port)) {
+            Ok(third) => third,
+            Err(error) => {
+                taken = Some(error);
+                continue;
+            },
+        };
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(v6) => return Ok(vec![first, third, v6]),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => taken = Some(error),
-            Err(_) => return Ok(vec![v4]),
+            Err(_) => return Ok(vec![first, third]),
         }
     }
     Err(taken.unwrap_or_else(|| io::ErrorKind::AddrInUse.into()))
@@ -402,28 +425,25 @@ fn handle(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
-            let length = CROSS_SITE_VIDEO.len();
-            let type_ = "video/webm";
-            let caching = if path == CROSS_SITE_VIDEO_PATH {
-                ("Cache-Control", "no-store")
+        CROSS_SITE_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from)
+        },
+        CROSS_SITE_CACHED_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "max-age=3600", part_from)
+        },
+        // A file that gets shorter while a page has it (issue #797): ten seconds, and two once
+        // `/shorter/now` was asked for, until `/shorter/reset` is.
+        "/shorter/clip.webm" => {
+            let video = if SHORTENED.load(Ordering::SeqCst) {
+                SHORT_VIDEO
             } else {
-                ("Cache-Control", "max-age=3600")
+                CROSS_SITE_VIDEO
             };
-            match part_from.filter(|&start| start < length) {
-                Some(start) => {
-                    let range = format!("bytes {start}-{}/{length}", length - 1);
-                    let headers = [caching, ("Content-Range", range.as_str())];
-                    respond(
-                        &mut stream,
-                        206,
-                        type_,
-                        &headers,
-                        &CROSS_SITE_VIDEO[start..],
-                    )
-                },
-                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
-            }
+            respond_video(&mut stream, video, "no-store", part_from)
+        },
+        "/shorter/now" | "/shorter/reset" => {
+            SHORTENED.store(path == "/shorter/now", Ordering::SeqCst);
+            respond(&mut stream, 200, "text/plain", &[("Cache-Control", "no-store")], b"ok")
         },
         "/cross-site-answers.html" => respond(
             &mut stream,
@@ -491,6 +511,20 @@ fn handle(
                 )
                 .as_bytes(),
         ),
+        "/unasked-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_PAGE.as_bytes(),
+        ),
+        "/unasked-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_CHILD.as_bytes(),
+        ),
         "/left-frames.html" => respond(
             &mut stream,
             200,
@@ -505,6 +539,13 @@ fn handle(
             &[("Cache-Control", "no-store")],
             BACK_FRAMES_PAGE.as_bytes(),
         ),
+        "/back-two-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            BACK_TWO_FRAMES_PAGE.as_bytes(),
+        ),
         "/back-frame.html" => respond(
             &mut stream,
             200,
@@ -518,6 +559,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
+        ),
+        "/levels-top.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_TOP_PAGE.as_bytes(),
+        ),
+        "/levels.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_PAGE.as_bytes(),
         ),
         "/left-scripts.html" => respond(
             &mut stream,
@@ -604,6 +659,20 @@ fn handle(
                 ("Content-Security-Policy", "frame-ancestors 'none'"),
             ],
             LEFT_FRAME.as_bytes(),
+        ),
+        "/sandbox-back.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_PAGE.as_bytes(),
+        ),
+        "/sandbox-back-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_FRAME.as_bytes(),
         ),
         "/opaque-top.html" => respond(
             &mut stream,
@@ -732,6 +801,29 @@ fn handle(
 
 /// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
 const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
+
+/// Whether `/shorter/clip.webm` is the short file now, and that file.
+static SHORTENED: AtomicBool = AtomicBool::new(false);
+const SHORT_VIDEO: &[u8] = include_bytes!("../tests/pages/media-red.webm");
+
+/// A video, whole or from `part_from` on (`Range: bytes=START-`), as a media element asks for it.
+fn respond_video(
+    stream: &mut TcpStream,
+    video: &[u8],
+    caching: &str,
+    part_from: Option<usize>,
+) -> std::io::Result<()> {
+    let length = video.len();
+    let caching = ("Cache-Control", caching);
+    match part_from.filter(|&start| start < length) {
+        Some(start) => {
+            let range = format!("bytes {start}-{}/{length}", length - 1);
+            let headers = [caching, ("Content-Range", range.as_str())];
+            respond(stream, 206, "video/webm", &headers, &video[start..])
+        },
+        None => respond(stream, 200, "video/webm", &[caching], video),
+    }
+}
 
 /// The requests for `/left-refused.html`.
 static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);

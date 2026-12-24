@@ -35,7 +35,7 @@ import re
 import sys
 from typing import TextIO
 
-PROCESS = re.compile(r"^preck-lockdown: (content|worker) process \d+: (.*)$")
+PROCESS = re.compile(r"^(?:\[(?:content|worker) \d+\] )?preck-lockdown: (content|worker) process \d+: (.*)$")
 # As in `slice_filter.py`.
 DID_NOT_END_WELL = ("CRASH", "TIMEOUT", "ERROR", "INTERNAL-ERROR")
 AFTERWARDS = 5000

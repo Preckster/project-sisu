@@ -475,10 +475,16 @@ impl HTMLMediaElement {
         self.player_use.resume_seek_sent.set(true);
         // A picture from before the seek must not be shown.
         self.video_renderer.lock().unwrap().drop_pending_picture();
-        if let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().seek(position)
-        {
+        // In a statement of its own: `finish_resume` locks the player again.
+        let sought = self
+            .player
+            .borrow()
+            .as_ref()
+            .map(|player| player.lock().unwrap().seek(position));
+        if let Some(Err(error)) = sought {
             error!("Could not seek player: {error:?}");
+            // The file may have got shorter. A seek that the page asked for ends all the same.
+            self.playback_seek_done(cx, self.current_seek_position.get());
             self.finish_resume(cx);
         }
     }

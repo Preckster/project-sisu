@@ -124,6 +124,9 @@ impl PageItem for BookmarkItem {
     fn has_stop(&self) -> bool {
         self.stop.is_some()
     }
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
+    }
 }
 
 impl PageItem for HistoryItem {
@@ -247,7 +250,7 @@ fn page_item_node(item: &impl PageItem) -> Node {
             node.set_level(2);
             node
         },
-        BookmarkKind::Text | BookmarkKind::Name => {
+        BookmarkKind::Text => {
             let mut node = Node::new(Role::Label);
             node.set_value(item.name().to_owned());
             node
