@@ -1233,24 +1233,38 @@ fn test_webview_title_updates_when_title_element_is_created_from_javascript() {
 
 #[test]
 fn test_webview_clear_history() {
-    let session_history_changed = Rc::new(Cell::new(false));
-    let entries = Rc::new(RefCell::new(vec![]));
+    /// The entries and the current index of the last report.
+    #[derive(Default)]
     struct MyDelegate {
-        session_history_changed: Rc<Cell<bool>>,
-        entries: Rc<RefCell<Vec<Url>>>,
+        history: RefCell<(Vec<Url>, usize)>,
     }
     impl WebViewDelegate for MyDelegate {
-        fn notify_history_changed(&self, _webview: WebView, entries: Vec<Url>, _current: usize) {
-            self.session_history_changed.set(true);
-            *self.entries.borrow_mut() = entries;
+        fn notify_history_changed(&self, _webview: WebView, entries: Vec<Url>, current: usize) {
+            *self.history.borrow_mut() = (entries, current);
         }
     }
 
     let servo_test = ServoTest::new();
-    let delegate = Rc::new(MyDelegate {
-        session_history_changed: session_history_changed.clone(),
-        entries: entries.clone(),
-    });
+    servo_test.set_deadline(Duration::from_secs(60));
+    let delegate = Rc::new(MyDelegate::default());
+    // A page can have its title before its entry is in the history, and a report can come after
+    // the title it goes with: wait for the history itself before the next step.
+    let wait_for_history = |length: usize, current: usize| {
+        servo_test.spin_for(
+            || {
+                let history = delegate.history.borrow();
+                format!(
+                    "a history of {length} entries at {current}, not {} at {}",
+                    history.0.len(),
+                    history.1
+                )
+            },
+            || {
+                let history = delegate.history.borrow();
+                (history.0.len(), history.1) != (length, current)
+            },
+        );
+    };
 
     let url_1 = Url::parse("data:text/html,<body><title>Success</title></body>").unwrap();
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -1261,6 +1275,7 @@ fn test_webview_clear_history() {
         let webview = webview.clone();
         servo_test.spin(move || webview.page_title() != Some("Success".into()));
     }
+    wait_for_history(1, 0);
     let second_url =
         Url::parse("data:text/html,<script>document.title='Success2';</script>").unwrap();
     webview.load(second_url.clone());
@@ -1268,12 +1283,14 @@ fn test_webview_clear_history() {
         let webview = webview.clone();
         servo_test.spin(move || webview.page_title() != Some("Success2".into()));
     }
+    wait_for_history(2, 1);
 
     webview.load(Url::parse("data:text/html,<script>document.title='Success3';</script>").unwrap());
     {
         let webview = webview.clone();
         servo_test.spin(move || webview.page_title() != Some("Success3".into()));
     }
+    wait_for_history(3, 2);
 
     assert!(webview.can_go_back());
 
@@ -1282,16 +1299,15 @@ fn test_webview_clear_history() {
         let webview = webview.clone();
         servo_test.spin(move || webview.page_title() != Some("Success2".into()));
     }
+    wait_for_history(3, 1);
+    assert!(webview.can_go_forward());
 
-    session_history_changed.set(false);
-    entries.borrow_mut().clear();
     webview.clear_session_history();
-
-    servo_test.spin(move || !session_history_changed.get());
+    wait_for_history(1, 0);
 
     assert!(!webview.can_go_back());
     assert!(!webview.can_go_forward());
-    assert_eq!(&*entries.borrow(), &vec![second_url]);
+    assert_eq!(delegate.history.borrow().0, vec![second_url]);
 }
 
 #[test]
