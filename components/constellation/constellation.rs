@@ -5932,6 +5932,11 @@ where
                 .change_discarded_load_data(top_level, |load_data| {
                     // An empty page would be made in the event loop of the page that made it.
                     load_data.creator_pipeline_id = None;
+                    // Nor is it of that page's origin any more: its new process holds no site,
+                    // and would be refused whatever it asked for in that site's name.
+                    if load_data.url.scheme() == "about" {
+                        load_data.load_origin = LoadOrigin::Constellation;
+                    }
                     // Nothing is sent a second time without the person.
                     if !load_data.method.is_safe() {
                         load_data.method = Default::default();

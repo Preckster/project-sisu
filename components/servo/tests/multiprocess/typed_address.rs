@@ -481,6 +481,8 @@ fn discarded_before_the_cut(
     if multiprocess {
         assert_eq!(content_processes(), before + 1);
     }
+    // It is of no site any more, so that its process asks for nothing that it does not hold.
+    assert_eq!(browser.ask(&popup, "self.origin"), "null");
     // The name finds nothing, so that a new tab is opened.
     browser.opens(&popup, "open('', 'o')");
 
