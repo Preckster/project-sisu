@@ -294,6 +294,7 @@ impl ErrorInfo {
             message: info.message,
             lineno: info.line,
             column: info.col,
+            muted: false,
         })
     }
 

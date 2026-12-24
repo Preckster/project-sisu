@@ -29,7 +29,7 @@ use js::rust::wrappers2::{
 use js::rust::{
     HandleValue, JSEngine, JSEngineHandle, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS, StackEntry,
     capture_stack, compile_script, describe_scripted_caller, error_info_from_error_object,
-    execute_script, mute_rejections_of, rejections,
+    error_info_from_exception_stack, execute_script, mute_rejections_of, rejections,
 };
 
 /// A handle to the engine, which starts once in a process: a thread of its own owns it for as long as the
@@ -215,6 +215,31 @@ fn a_script_with_muted_errors_tells_no_rejection() {
         assert_eq!(rejections::take(cx).len(), 0);
         run(cx, "Promise.reject(3);", "https://example.org/own.js");
         assert_eq!(rejections::take(cx).len(), 1);
+    });
+}
+
+/// Whether the error that `code` throws is reported as muted.
+fn throws_muted(cx: &mut JSContext, code: &str, filename: &str) -> bool {
+    let script = compile_script(cx, code, filename, 1);
+    assert!(execute_script(cx, &script, None).is_err(), "{code}");
+    rooted!(&in(cx) let mut value = UndefinedValue());
+    error_info_from_exception_stack(cx, value.handle_mut())
+        .expect("an exception is pending")
+        .muted_errors
+}
+
+#[test]
+fn an_exception_goes_by_the_file_that_threw_it() {
+    in_a_realm(|cx| {
+        let throws = "throw new Error('secret');";
+        assert!(!throws_muted(cx, throws, MUTED));
+        mute_rejections_of(cx, MUTED);
+        assert!(throws_muted(cx, throws, MUTED));
+        assert!(throws_muted(cx, "eval('null.secret');", MUTED));
+        assert!(!throws_muted(cx, throws, OWN));
+        // The page calls a function of the muted script, as a timer or a listener does.
+        run(cx, "function secret() { null.secret; }", MUTED);
+        assert!(throws_muted(cx, "secret();", OWN));
     });
 }
 

@@ -511,6 +511,11 @@ impl Hooks {
         self.set_fallback(context);
     }
 
+    /// Whether the errors of the file `filename` are muted.
+    pub(crate) fn is_muted(&self, filename: &str) -> bool {
+        self.muted.borrow().contains(filename)
+    }
+
     /// Tells the engine whose code a string is that is compiled while no script is running: the script that the host
     /// names, or else the stand-in for a muted one.
     fn set_fallback(&self, context: &mut Context) {

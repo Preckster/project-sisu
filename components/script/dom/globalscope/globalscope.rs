@@ -2919,6 +2919,7 @@ impl GlobalScope {
                         filename: parse_error.filename.clone(),
                         lineno: parse_error.line,
                         column: parse_error.col,
+                        muted: false,
                     };
                     GlobalScope::from_current_realm(cx).report_an_error(
                         cx,
