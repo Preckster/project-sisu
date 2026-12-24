@@ -609,6 +609,10 @@ pub(crate) struct Document {
     page_showing: Cell<bool>,
     /// Whether the document is salvageable.
     salvageable: Cell<bool>,
+    /// How far the load of this top-level page is, as the embedder was last told, or will be
+    /// told when the page is shown again (issue #1245).
+    #[no_trace]
+    load_status: Cell<LoadStatus>,
     /// Whether the document was aborted with an active parser
     active_parser_was_aborted: Cell<bool>,
     /// Whether the unload event has already been fired.
@@ -1224,6 +1228,43 @@ impl Document {
         self.selection.get()
     }
 
+    /// Tells the embedder how far the load of this top-level page is. A page that is kept in the
+    /// history while another one is shown only remembers it, and says it when it is shown again:
+    /// the status of the tab is that of the page in it (issue #1245).
+    pub(crate) fn report_load_status(&self, status: LoadStatus) {
+        self.tell_load_status(status, false);
+    }
+
+    fn tell_load_status(&self, status: LoadStatus, shown_again: bool) {
+        // A body that is put in after the load has ended does not start a load.
+        if !self.window.is_top_level() ||
+            (status == LoadStatus::HeadParsed && self.load_status.get() == LoadStatus::Complete)
+        {
+            return;
+        }
+        self.load_status.set(status);
+        if self.activity.get() == DocumentActivity::FullyActive {
+            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                self.webview_id(),
+                status,
+                shown_again,
+            ));
+        }
+    }
+
+    /// Says the load status of a page that has become the tab's page, which for a page that was
+    /// kept in the history is the only time it is said. A load that was ended while the page
+    /// was on screen, as by a link that was followed before the page had loaded, is over.
+    pub(crate) fn report_load_status_again(&self) {
+        let mut status = self.load_status.get();
+        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) &&
+            self.loader.borrow().aborted()
+        {
+            status = LoadStatus::Stopped;
+        }
+        self.tell_load_status(status, true);
+    }
+
     pub(crate) fn set_activity(&self, cx: &mut JSContext, activity: DocumentActivity) {
         // This function should only be called on documents with a browsing context
         assert!(self.has_browsing_context);
@@ -1272,8 +1313,6 @@ impl Document {
         // visibility state. This comes before the checks below: a document may not have
         // finished loading.
         self.system_visibility_state_changed(cx);
-
-        self.notify_embedder_of_load_status_on_reactivation();
 
         if self.ready_state.get() != DocumentReadyState::Complete {
             return;
@@ -1679,35 +1718,9 @@ impl Document {
 
     pub(crate) fn notify_embedder_of_load_completion(&self) {
         if self.window().is_top_level() && !self.loader().aborted() {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Complete,
-            ));
+            self.report_load_status(LoadStatus::Complete);
             self.maybe_fetch_fallback_favicon();
         }
-    }
-
-    /// Say how far the load of a page is that is shown again from the history. The embedder
-    /// still holds what was said of the page it takes the place of. That one may have been left
-    /// while it loaded, and then it says nothing more, because its tasks wait while it is away
-    /// (issue #1370).
-    fn notify_embedder_of_load_status_on_reactivation(&self) {
-        if !self.window().is_top_level() {
-            return;
-        }
-        // A page that `document.open()` was called on after its load is "loading" for good.
-        let status =
-            if self.completely_loaded() || self.ready_state.get() == DocumentReadyState::Complete {
-                LoadStatus::Complete
-            } else if self.loader().aborted() {
-                LoadStatus::Stopped
-            } else {
-                LoadStatus::Started
-            };
-        self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-            self.webview_id(),
-            status,
-        ));
     }
 
     /// Set the `readyState` of this [`Document`] to `loading` for the purposes of the
@@ -1729,10 +1742,7 @@ impl Document {
 
         if self.window.is_top_level() {
             let webview_id = self.webview_id();
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            self.report_load_status(LoadStatus::Started);
             self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
             self.send_to_embedder(EmbedderMsg::SetFavicon(webview_id, None));
         }
@@ -4819,6 +4829,7 @@ impl Document {
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
             page_showing: Cell::new(false),
             salvageable: Cell::new(true),
+            load_status: Cell::new(LoadStatus::Complete),
             active_parser_was_aborted: Cell::new(false),
             fired_unload: Cell::new(false),
             responsive_images: Default::default(),

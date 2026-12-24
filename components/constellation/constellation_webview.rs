@@ -16,7 +16,7 @@ use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
-    HistoryTraversalSource, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
+    HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
 use servo_url::ServoUrl;
 
@@ -123,6 +123,11 @@ pub(crate) struct ConstellationWebView {
     /// ready to take place, at which point the Constellation informs the renderer that it
     /// can start the process of taking the screenshot.
     screenshot_readiness_requests: Vec<ScreenshotReadinessRequest>,
+
+    /// The page that was last lost to a crash, with what loads it again. The top-level browsing
+    /// context goes on naming it, although it is gone from the constellation's pipelines, until
+    /// the crash page or another page takes its place.
+    pub lost_page: Option<(PipelineId, LoadData)>,
 }
 
 impl ConstellationWebView {
@@ -154,6 +159,7 @@ impl ConstellationWebView {
             hidden: false,
             has_system_focus: true,
             accessibility_active: false,
+            lost_page: None,
             screenshot_readiness_requests: Default::default(),
         }
     }
@@ -690,6 +696,7 @@ mod tests {
                 LoadData::new_for_new_unrelated_webview(url),
                 false,
                 true,
+                None,
             );
             (id, pipeline)
         };
