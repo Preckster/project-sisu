@@ -76,6 +76,15 @@ fn order(app: &App) -> Vec<TabId> {
 }
 
 #[test]
+fn tb5_a_middle_click_on_a_tab_closes_it() {
+    let mut app = window();
+    let ids = order(&app);
+    point_at(&mut app, Hit::Tab(1));
+    send(&mut app, Message::TabsMiddle);
+    assert_eq!(order(&app), [ids[0], ids[2]]);
+}
+
+#[test]
 fn gr8_a_press_on_a_label_folds_it_and_the_next_press_ends_what_was_said() {
     let (mut app, group) = grouped();
     point_at(&mut app, Hit::Label(group));

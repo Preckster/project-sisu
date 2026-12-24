@@ -310,6 +310,7 @@ impl App {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
+                    .autoscroll(self.autoscroll_sign())
                     .into(),
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
