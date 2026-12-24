@@ -15,13 +15,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
-use servo_constellation_traits::{ScreenshotReadinessResponse, SessionHistoryTraversalRequest};
+use servo_constellation_traits::{
+    HistoryTraversalSource, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
+};
 
 use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
 use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
-use crate::session_history::{JointSessionHistory, SessionHistoryChange};
+use crate::session_history::{JointSessionHistory, LoadAskedBy, SessionHistoryChange};
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
 /// `Constellation` state for this `WebView`.
@@ -341,6 +343,26 @@ impl ConstellationWebView {
                             .contains(&change.new_pipeline_id)
                 })
             })
+    }
+
+    /// Whether something that the person asked for has not arrived yet: a Back or Forward, or a
+    /// load of the tab's page.
+    pub(crate) fn person_navigation_is_pending(&self) -> bool {
+        let top_level = BrowsingContextId::from(self.webview_id);
+        self.ongoing_history_traversal_request
+            .iter()
+            .map(|ongoing| &ongoing.traversal_request)
+            .chain(&self.session_history_traversal_request_queue)
+            .any(|request| request.source == HistoryTraversalSource::Embedder) ||
+            self.pending_changes.iter().any(|change| {
+                change.browsing_context_id == top_level && change.asked_by == LoadAskedBy::Person
+            })
+    }
+
+    /// Drop the traversals that pages asked for and that have not been applied yet.
+    pub(crate) fn drop_history_calls_of_pages(&mut self) {
+        self.session_history_traversal_request_queue
+            .retain(|request| request.source == HistoryTraversalSource::Embedder);
     }
 
     /// Whether the history has an entry `delta` away from the one it is on.

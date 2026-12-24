@@ -19,6 +19,10 @@ pub const HELD_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 /// it. Without this a response that comes a byte at a time would be kept by the million.
 pub const HELD_MESSAGE_COST: usize = 1024;
 
+/// The most tasks that are held for a document that is not fully active: timers, messages of other
+/// pages and the parts of a response (issue #795).
+pub const HELD_TASK_LIMIT: usize = 10_000;
+
 /// What is held for each document `K`: messages `M` in the order of their arrival.
 pub struct HeldResponses<K, M>(FxHashMap<K, (VecDeque<M>, usize)>);
 

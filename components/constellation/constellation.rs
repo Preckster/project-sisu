@@ -102,6 +102,7 @@ use std::{process, thread};
 use accesskit::{ActionRequest, TreeId};
 use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert,
+    MonitoredComponentId, MonitoredComponentType,
 };
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -148,7 +149,7 @@ use rand::seq::IndexedRandom;
 use rand::{RngExt, SeedableRng, make_rng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{
-    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, MouseButtons,
+    ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, LeftPage, MouseButtons,
     NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason,
 };
 use servo_background_hang_monitor::HangMonitorRegister;
@@ -174,8 +175,8 @@ use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
     IFrameSizeMsg, IFrameVisiblePart, LoadData, LogEntry, MessagePortMsg,
-    NavigationHistoryBehavior, PaintMetricEvent, PortMessageTask, PortTransferInfo,
-    RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
+    NavigationHistoryBehavior, NavigationRequestNumber, PaintMetricEvent, PortMessageTask,
+    PortTransferInfo, RemoteFocusOperation, SWManagerSenders, ScreenshotReadinessResponse,
     ScriptToConstellationMessage, ScriptToConstellationSender, ScrollStateUpdate,
     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
     SessionHistoryTraversalRequest, SharedWorkerClientMessage, SharedWorkerConnect,
@@ -218,6 +219,8 @@ use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belon
 use crate::{frame_load, webdriver_cookies};
 
 struct PendingApprovalNavigation {
+    /// The request that the embedder was asked about.
+    number: NavigationRequestNumber,
     load_data: LoadData,
     history_behaviour: NavigationHistoryBehavior,
     target_snapshot_params: TargetSnapshotParams,
@@ -600,6 +603,9 @@ pub struct Constellation<STF, SWF> {
     /// Navigation requests from script awaiting approval from the embedder.
     pending_approval_navigations: PendingApprovalNavigations,
 
+    /// The number of the newest navigation that the embedder was asked about.
+    last_navigation_request: NavigationRequestNumber,
+
     /// The pipelines that were told to reload for the person, and have not asked for it yet.
     reloads_asked_for: FxHashSet<PipelineId>,
 
@@ -911,6 +917,7 @@ where
                     webxr_registry: state.webxr_registry,
                     canvas: OnceCell::new(),
                     pending_approval_navigations: Default::default(),
+                    last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
@@ -1655,8 +1662,12 @@ where
             EmbedderToConstellationMessage::Exit => {
                 self.handle_exit();
             },
-            EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, allowed) => {
-                self.handle_allow_navigation_response(pipeline_id, allowed);
+            EmbedderToConstellationMessage::AllowNavigationResponse(
+                pipeline_id,
+                number,
+                allowed,
+            ) => {
+                self.handle_allow_navigation_response(pipeline_id, number, allowed);
             },
             // Load a new page from a typed url.
             // It replaces a page of the tab that is still pending (self.pending_changes).
@@ -1674,6 +1685,10 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
+                // What the page that is left asked of the history does not follow the person.
+                if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                    webview.drop_history_calls_of_pages();
+                }
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1692,6 +1707,7 @@ where
             },
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
+                self.stop_event_loops_of_closing_webview(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
@@ -4432,6 +4448,50 @@ where
             .prefetch_font_keys_for_painter(PainterId::from(webview_id));
     }
 
+    /// Ends the script threads that only hold pages of a web view that the embedder closes, also one that
+    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. The
+    /// hang monitor waits a few seconds first, so that the last handlers of a healthy page run. A
+    /// thread that also holds a page of another web view goes on. A page that closes itself with
+    /// `window.close()` does not come here, because its script is to run on to its end.
+    fn stop_event_loops_of_closing_webview(&mut self, webview_id: WebViewId) {
+        if !self.webviews.contains_key(&webview_id) {
+            return;
+        }
+        let mut event_loops: FxHashMap<ScriptEventLoopId, Rc<EventLoop>> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| (pipeline.event_loop.id(), pipeline.event_loop.clone()))
+            .collect();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id != webview_id {
+                event_loops.remove(&pipeline.event_loop.id());
+            }
+        }
+
+        let browsing_context_group = self.browsing_context_group_for_webview_id(&webview_id);
+        for (id, event_loop) in event_loops {
+            // No new page may go to a thread that is exiting.
+            if let Some(group) = &browsing_context_group {
+                group
+                    .borrow_mut()
+                    .event_loops
+                    .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
+            }
+            let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
+                id,
+                MonitoredComponentType::Script,
+            ));
+            // The monitor of this process, or the one of the event loop's own process.
+            if let Some(sender) = &self.background_monitor_control_sender &&
+                let Err(error) = sender.send(message.clone())
+            {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            event_loop.send_message_to_background_hang_monitor(&message);
+        }
+    }
+
     #[servo_tracing::instrument(skip_all)]
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -4448,6 +4508,10 @@ where
         // descendants given document.
 
         // Step 3. Remove browsingContext.
+        // The page hears of its end when its pipeline exits, its frames are told here.
+        if let Some(context) = self.browsing_contexts.get(&browsing_context_id) {
+            self.hide_frames(context.pipeline_id);
+        }
         self.close_browsing_context(webview_id, browsing_context_id);
 
         // Step 4. Remove traversable from the user interface (e.g., close or
@@ -5360,7 +5424,10 @@ where
         } else {
             LoadAskedBy::Page(load_data.creator_pipeline_id)
         };
+        self.last_navigation_request.0 += 1;
+        let number = self.last_navigation_request;
         let navigation = PendingApprovalNavigation {
+            number,
             load_data: load_data.clone(),
             history_behaviour: history_handling,
             target_snapshot_params,
@@ -5385,7 +5452,7 @@ where
             assert_eq!(load_data.url.as_str(), "about:blank");
             // The initial about:blank is not a navigation; the embedder only
             // cares about a navigation that follows it.
-            self.handle_allow_navigation_response(source_id, true);
+            self.handle_allow_navigation_response(source_id, number, true);
         } else {
             // Whether the pipeline is the top-level document of the webview or one of the frames
             // in it: an embedder may treat what a frame asks for as the page's own matter.
@@ -5397,6 +5464,7 @@ where
                 ConstellationToEmbedderMsg::AllowNavigationRequest(
                     webview_id,
                     source_id,
+                    number,
                     load_data.url,
                     top_level,
                 ),
@@ -5462,8 +5530,21 @@ where
     /// Perform a navigation previously requested by script, if approved by the embedder.
     /// If there is already a pending page (self.pending_changes), it will not be overridden;
     /// However, if the id is not encompassed by another change, it will be.
-    fn handle_allow_navigation_response(&mut self, pipeline_id: PipelineId, allowed: bool) {
-        let pending = self.pending_approval_navigations.remove(&pipeline_id);
+    fn handle_allow_navigation_response(
+        &mut self,
+        pipeline_id: PipelineId,
+        number: NavigationRequestNumber,
+        allowed: bool,
+    ) {
+        // A newer request of the same page may have taken the place of the one that is answered.
+        // The newer one waits for its own answer.
+        let pending = match self.pending_approval_navigations.entry(pipeline_id) {
+            Entry::Occupied(entry) if entry.get().number == number => Some(entry.remove()),
+            Entry::Occupied(_) => {
+                return debug!("{pipeline_id}: Answer to a navigation request that was replaced");
+            },
+            Entry::Vacant(_) => None,
+        };
 
         let webview_id = match self.pipelines.get(&pipeline_id) {
             Some(pipeline) => pipeline.webview_id,
@@ -5818,14 +5899,12 @@ where
             return warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
         };
 
-        // The person does not wait behind a traversal whose page has not come: it is ended
-        // when this one is applied. What pages asked for meanwhile is dropped.
-        if traversal_request.source == HistoryTraversalSource::Embedder &&
-            webview.top_level_traversal_is_pending()
-        {
-            webview
-                .session_history_traversal_request_queue
-                .retain(|request| request.source == HistoryTraversalSource::Embedder);
+        // A page does not undo what the person asked for. What pages asked of the history and
+        // still waits is dropped, and so is what they ask while the person's wish waits.
+        match traversal_request.source {
+            HistoryTraversalSource::Embedder => webview.drop_history_calls_of_pages(),
+            HistoryTraversalSource::Script if webview.person_navigation_is_pending() => return,
+            HistoryTraversalSource::Script => {},
         }
         webview
             .session_history_traversal_request_queue
@@ -7829,6 +7908,9 @@ where
                 return warn!("{pipeline_id}: Discarding after closure of {webview_id}",);
             },
         };
+        // A page that closes itself asks for this before it asks for its tab to be closed.
+        // Frames that were told before are not told again.
+        self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
     }
 
@@ -7865,9 +7947,41 @@ where
         }
     }
 
+    /// Tells the frames of a page that is left or closed, on every level, the innermost first.
+    /// Nothing is waited for: a frame whose process does not answer holds nothing up. Between
+    /// processes there is therefore no order.
+    #[servo_tracing::instrument(skip_all)]
+    fn hide_frames(&self, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        let left = LeftPage {
+            browsing_context_id: pipeline.browsing_context_id,
+            pipeline_id,
+        };
+        self.hide_frames_of(pipeline, left);
+    }
+
+    /// [`Self::hide_frames`] for the frames of `pipeline`, which is `left` or one of its frames.
+    fn hide_frames_of(&self, pipeline: &Pipeline, left: LeftPage) {
+        for browsing_context_id in &pipeline.children {
+            let Some(context) = self.browsing_contexts.get(browsing_context_id) else {
+                continue;
+            };
+            let Some(frame) = self.pipelines.get(&context.pipeline_id) else {
+                continue;
+            };
+            self.hide_frames_of(frame, left);
+            let _ = frame
+                .event_loop
+                .send(ScriptThreadMessage::HidePage(frame.id, left));
+        }
+    }
+
     /// Send a message to script requesting the document associated with this pipeline runs the 'unload' algorithm.
     #[servo_tracing::instrument(skip_all)]
     fn unload_document(&mut self, pipeline_id: PipelineId) {
+        self.hide_frames(pipeline_id);
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.set_has_active_document(false);
             let _ = pipeline
