@@ -6065,13 +6065,10 @@ where
         self.notify_history_changed(webview_id);
     }
 
-    /// The document of `pipeline_id` added an entry to the history. If it is part of what the tab
-    /// shows, the history is now on an entry of the shown document, wherever a pending traversal
-    /// had moved it.
+    /// The document of `pipeline_id` added an entry to the history. Only a page that is shown
+    /// runs scripts and follows links, so the history is now on an entry of the shown document,
+    /// wherever a pending traversal had moved it.
     fn note_pushed_history_entry(&mut self, pipeline_id: PipelineId) {
-        if self.get_activity(pipeline_id) != DocumentActivity::FullyActive {
-            return;
-        }
         let Some(webview_id) = self
             .pipelines
             .get(&pipeline_id)
