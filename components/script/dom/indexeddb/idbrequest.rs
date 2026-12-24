@@ -561,7 +561,7 @@ impl IDBRequest {
                 transaction_mode,
                 operation,
             ))
-            .unwrap();
+            .map_err(|_| Error::Operation(None))?;
 
         // Step 6
         Ok(request)

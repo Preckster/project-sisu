@@ -24,6 +24,10 @@ use parking_lot::RwLock;
 use pixels::CorsStatus;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ReportsChan;
+use profile_traits::time::ProfilerChan;
+use profile_traits::{
+    generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
+};
 use rand::{Rng, rng};
 use request::RequestId;
 use rustc_hash::FxHashMap;
@@ -46,7 +50,7 @@ use crate::response::RedirectTaint;
 pub struct CookieOperationId(pub u64);
 
 use crate::fetch::headers::determine_nosniff;
-use crate::filemanager_thread::FileManagerThreadMsg;
+use crate::filemanager_thread::{FileManagerThreadMsg, ReadFileProgress, RelativePos};
 use crate::http_status::HttpStatus;
 use crate::mime_classifier::{ApacheBugFlag, MimeClassifier};
 use crate::request::{Request, RequestBuilder};
@@ -623,6 +627,71 @@ impl ResourceThreads {
 
     // A private session's thread leaves when the session is over, maybe while it is asked. Then
     // no answer comes: each call here that waits for one returns, with nothing.
+
+    /// A blob URL entry for a slice of the file `parent`. `None` if the file manager refuses,
+    /// or does not answer.
+    pub fn add_sliced_blob_url_entry(
+        &self,
+        parent: Uuid,
+        rel_pos: RelativePos,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> Option<Uuid> {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, sender, origin),
+        ));
+        receiver.recv().ok()?.ok()
+    }
+
+    /// Make the blob URL of the file `id` valid. `false` if that fails or is not answered.
+    pub fn activate_blob_url(
+        &self,
+        id: Uuid,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> bool {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::ActivateBlobURL(id, sender, origin),
+        ));
+        matches!(receiver.recv(), Ok(Ok(())))
+    }
+
+    pub fn revoke_blob_url(
+        &self,
+        id: Uuid,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::RevokeBlobURL(id, origin, sender),
+        ));
+        let _ = receiver.recv();
+    }
+
+    /// The bytes of the file `id`. An error if it cannot be read, or if no answer comes.
+    pub fn read_blob_file(
+        &self,
+        id: Uuid,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> Result<Vec<u8>, ()> {
+        let (callback, receiver) =
+            profile_generic_callback::GenericCallback::new_blocking(time_profiler).map_err(|_| ())?;
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::ReadFile(callback, id, origin),
+        ));
+        let mut bytes = Vec::new();
+        loop {
+            match receiver.recv().map_err(|_| ())?.map_err(|_| ())? {
+                ReadFileProgress::Meta(blob_buf) => bytes.extend_from_slice(&blob_buf.bytes),
+                ReadFileProgress::Partial(bytes_in) => bytes.extend_from_slice(&bytes_in),
+                ReadFileProgress::EOF => return Ok(bytes),
+            }
+        }
+    }
 
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
