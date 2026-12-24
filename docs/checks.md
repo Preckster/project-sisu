@@ -848,6 +848,8 @@ the Windows job does not build Boa.
   Of the child that is started as `--sandbox` starts it, it requires what it requires of the shape of the design, each policy as Windows reports it, that the window system cannot be loaded, and that the same child under the plainest piece answers otherwise;
   a child of its own that asks about a handle that is not one, or waits for it, is ended by Windows;
   and handles pass both ways and the child hears on a channel that it made.
+  Since issue #1426 the child tries for half a second to open the clipboard, because only one program at a time has it open:
+  it is required that a child opens a clipboard that the test holds for a moment, and that one held until the child has ended, and the job's limits (`low,job,job-ui`), still refuse it.
   A requirement that is not met is printed on a line that begins `probe-requirement|`, with the piece's name.
   Since issue #271 also, of the start (section 5.11 of that note): the launcher makes the channel on which a child is told things and the child inherits it, so that a child makes no channel in order to start.
   Two children show it: the launcher starts the child under `restricted`, and it starts a child under `lockdown` that takes the starting token off its thread before step 2 of the start, says that the thread had none when the step was done (Windows' error 1008), and puts it back for the lockdown to give up.
