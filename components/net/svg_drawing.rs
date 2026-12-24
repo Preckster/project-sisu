@@ -1,0 +1,1595 @@
+/* Copyright (c) Preck.Dev
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! A limit on the work that it is to draw an SVG picture at one size.
+//!
+//! `resvg` draws each group with an opacity, a filter, a mask or a clip path on a layer of its own,
+//! and a pattern, a mask or a clip path again for each shape that has it. So a small file can need
+//! minutes, and `resvg` has neither a limit nor a way to stop it.
+//!
+//! This walks through the picture in the order in which `resvg` does, without drawing anything, and
+//! counts pixels, layers, filters and lines. It ends as soon as the count is beyond the limit. Where
+//! it cannot know what `resvg` does, it takes the larger number. The figures behind the weights are
+//! in `docs/measurements/svg-image-limits.md`.
+
+use resvg::tiny_skia::{IntRect, Path, PathSegment, PathStroker, Point, Transform};
+use resvg::usvg::filter::{EdgeMode, Filter, Input, Kind};
+use resvg::usvg::{
+    BlendMode, ClipPath, Group, Image, ImageKind, Mask, Node, Paint, Pattern, Stroke, Tree,
+};
+
+/// The largest amount of work that it may be to draw one SVG picture at one size.
+///
+/// One unit is about a tenth of a nanosecond in a release build.
+pub(crate) const MAX_SVG_DRAWING: u64 = 30_000_000_000;
+
+/// What an element costs beside everything else.
+const NODE: u64 = 500;
+/// What a layer costs beside its pixels.
+const LAYER: u64 = 20_000;
+/// A pixel of a layer: it is cleared, and drawn on the layer below.
+const LAYER_PIXEL: u64 = 120;
+/// The same if the layer is turned, or blended in a way that needs the exact pipeline.
+const SLOW_LAYER_PIXEL: u64 = 250;
+/// A pixel of a clip path: a layer, and a mask that is made of it and applied.
+const CLIP_PIXEL: u64 = 60;
+/// The same for a mask.
+const MASK_PIXEL: u64 = 120;
+/// A pixel of the tile of a pattern. Its shapes count for themselves, but a tile can be very large.
+const PATTERN_PIXEL: u64 = 60;
+/// A pixel of the picture itself.
+const CANVAS_PIXEL: u64 = 15;
+
+/// What a shape costs beside its lines and pixels.
+const SHAPE: u64 = 10_000;
+/// A line or a curve of a shape.
+const SEGMENT: u64 = 600;
+/// A line or a curve that gets an outline, before the outline is known.
+const STROKED_SEGMENT: u64 = 6_000;
+/// A line or a curve of such an outline, beside what it costs as a part of a shape.
+const OUTLINE_SEGMENT: u64 = 600;
+/// A dash.
+const DASH: u64 = 10_000;
+/// The same limit as in `tiny_skia`, which draws nothing beyond it.
+const MAX_DASHES: f64 = 1_000_000.0;
+/// A row of pixels of a shape.
+const ROW: u64 = 200;
+/// A line that crosses one of the four rows that `tiny_skia` makes of each row of pixels.
+const CROSSED_ROW: u64 = 250;
+/// Two lines that may cross each other: `tiny_skia` keeps them in order, step by step.
+const PAIR: u64 = 30;
+/// A line of a shape that is put into its rows and columns.
+const LINE: u64 = 100;
+/// How many rows `tiny_skia` makes of each row of pixels.
+const SUBROWS: usize = 4;
+/// `tiny_skia` draws a layer that is larger than this in tiles, and each shape again for each tile.
+const TILE: u32 = 8191;
+/// A pixel along a line that is one pixel wide or less.
+const HAIRLINE_PIXEL: u64 = 700;
+/// One of the lines that a curve of that width is made of.
+const HAIRLINE: u64 = 1_500;
+
+/// A pixel, and a run of pixels at the edge of a shape, in one opaque colour.
+const OPAQUE: Shader = Shader { pixel: 6, run: 400 };
+/// The same for a colour that is not opaque, and for everything in a clip path.
+const TRANSLUCENT: Shader = Shader {
+    pixel: 40,
+    run: 400,
+};
+/// The same for a pattern.
+const PATTERN: Shader = Shader {
+    pixel: 850,
+    run: 3_000,
+};
+/// The same for a gradient, beside its stops.
+const GRADIENT: Shader = Shader {
+    pixel: 90,
+    run: 800,
+};
+/// `tiny_skia` goes through all the stops for each run, and for each eight pixels.
+const STOP: u64 = 10;
+/// What a stop costs once for each shape.
+const STOP_SETUP: u64 = 500;
+
+/// A pixel of a filter: it is copied, and drawn on its layer at the end.
+const FILTER_PIXEL: u64 = 200;
+/// What each part of a filter costs beside its pixels.
+const PRIMITIVE: u64 = 20_000;
+/// A pixel of each part of a filter: it is cut to its region.
+const PRIMITIVE_PIXEL: u64 = 120;
+/// A pixel of each input of a part: it is copied, and its colours are converted.
+const INPUT_PIXEL: u64 = 200;
+/// An earlier part that is looked at to find an input by its name.
+const NAME: u64 = 30;
+/// A blur of two pixels or more. A smaller one is made in another way, which takes longer.
+const BLUR_PIXEL: u64 = 1_500;
+const SMALL_BLUR_PIXEL: u64 = 3_300;
+const DROP_SHADOW_PIXEL: u64 = 800;
+const BLEND_PIXEL: u64 = 400;
+const TRANSFER_PIXEL: u64 = 1_300;
+const COLOR_MATRIX_PIXEL: u64 = 400;
+const DISPLACEMENT_PIXEL: u64 = 400;
+const LIGHTING_PIXEL: u64 = 1_500;
+const TILE_PIXEL: u64 = 400;
+const FLOOD_PIXEL: u64 = 60;
+const MORPHOLOGY_PIXEL: u64 = 300;
+/// A pixel that `feMorphology` looks at for each pixel.
+const MORPHOLOGY_STEP: u64 = 10;
+/// A number of the matrix of `feConvolveMatrix`, for each pixel.
+const MATRIX_STEP: u64 = 110;
+/// One octave of `feTurbulence` for each pixel, and its tables.
+const OCTAVE: u64 = 1_700;
+const TURBULENCE: u64 = 1_400_000;
+
+/// A pixel that such a picture is drawn on: a PNG, JPEG, GIF or WebP.
+const IMAGE_PIXEL: u64 = 500;
+/// A pixel of the picture itself. It is decoded again each time it is drawn.
+const DECODED_PIXEL: u64 = 120;
+/// A byte of such a picture.
+const DECODED_BYTE: u64 = 100;
+/// The pixels that the first frame of a GIF may have. Its size is not the size of the picture, and
+/// the decoder stops at 50 MB.
+const GIF_PIXELS: u64 = 50_000_000 / 4;
+
+/// To draw the picture is more work than it may be.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TooMuchWork;
+
+type Result<T> = std::result::Result<T, TooMuchWork>;
+
+/// Count the work that it is to draw `tree` with `transform` on `width` x `height` pixels. Returns
+/// it, unless it is more than `limit`.
+pub(crate) fn svg_drawing_work(
+    tree: &Tree,
+    transform: Transform,
+    width: u32,
+    height: u32,
+    limit: u64,
+) -> Result<u64> {
+    let mut work = Work {
+        left: limit,
+        lines: Vec::new(),
+        rows: Steps::default(),
+        moving_rows: Steps::default(),
+        moving_columns: Steps::default(),
+    };
+    let canvas = Canvas { width, height };
+    work.take(canvas.pixels(), CANVAS_PIXEL)?;
+    work.tree(tree, transform, canvas)?;
+    Ok(limit - work.left)
+}
+
+/// The size of the picture or the layer that something is drawn on.
+#[derive(Clone, Copy)]
+struct Canvas {
+    width: u32,
+    height: u32,
+}
+
+impl Canvas {
+    fn pixels(self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    fn rect(self) -> Option<IntRect> {
+        IntRect::from_xywh(0, 0, self.width, self.height)
+    }
+
+    fn tiles(self) -> u64 {
+        u64::from(self.width.div_ceil(TILE)) * u64::from(self.height.div_ceil(TILE))
+    }
+
+    /// The largest region that `resvg` makes a layer for, as in its `max_filter_bbox`.
+    fn largest_layer(self) -> Option<IntRect> {
+        IntRect::from_xywh(
+            i32::try_from(self.width).ok()?.checked_mul(-2)?,
+            i32::try_from(self.height).ok()?.checked_mul(-2)?,
+            self.width.checked_mul(5)?,
+            self.height.checked_mul(5)?,
+        )
+    }
+}
+
+/// What it costs to fill a shape with something.
+#[derive(Clone, Copy)]
+struct Shader {
+    pixel: u64,
+    run: u64,
+}
+
+impl Shader {
+    fn with_stops(self, stops: usize) -> Self {
+        let stops = (stops as u64).saturating_mul(STOP);
+        Shader {
+            pixel: self.pixel + stops / 8,
+            run: self.run + stops,
+        }
+    }
+}
+
+/// How large a part of a shape is, in pixels.
+#[derive(Clone, Copy)]
+struct Extent {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Extent {
+    const EMPTY: Self = Extent {
+        left: f32::INFINITY,
+        top: f32::INFINITY,
+        right: f32::NEG_INFINITY,
+        bottom: f32::NEG_INFINITY,
+    };
+
+    fn of(points: &[Point]) -> Self {
+        let mut extent = Self::EMPTY;
+        for point in points {
+            extent.add(*point);
+        }
+        extent
+    }
+
+    fn add(&mut self, point: Point) {
+        self.left = self.left.min(point.x);
+        self.top = self.top.min(point.y);
+        self.right = self.right.max(point.x);
+        self.bottom = self.bottom.max(point.y);
+    }
+
+    /// The part on the canvas, or `None` if nothing is there.
+    fn clip(self, canvas: Canvas) -> Option<Self> {
+        let clipped = Extent {
+            left: self.left.floor().max(0.0),
+            top: self.top.floor().max(0.0),
+            right: self.right.ceil().min(canvas.width as f32),
+            bottom: self.bottom.ceil().min(canvas.height as f32),
+        };
+        (clipped.left < clipped.right && clipped.top < clipped.bottom).then_some(clipped)
+    }
+
+    fn area(self) -> f64 {
+        f64::from(self.right - self.left) * f64::from(self.bottom - self.top)
+    }
+}
+
+/// The rows and columns of a shape that a line crosses, or a curve.
+#[derive(Clone, Copy)]
+struct Line {
+    top: usize,
+    /// The first row below it.
+    bottom: usize,
+    left: usize,
+    /// The first column to the right of it.
+    right: usize,
+}
+
+/// How many lines begin before each row or column, and how many end before it or in it.
+#[derive(Default)]
+struct Steps {
+    begun: Vec<u32>,
+    ended: Vec<u32>,
+}
+
+impl Steps {
+    fn fill(&mut self, length: usize, lines: impl Iterator<Item = (usize, usize)>) {
+        for counts in [&mut self.begun, &mut self.ended] {
+            counts.clear();
+            counts.resize(length + 1, 0);
+        }
+        for (start, end) in lines {
+            self.begun[start + 1] += 1;
+            self.ended[end] += 1;
+        }
+        for counts in [&mut self.begun, &mut self.ended] {
+            let mut sum = 0;
+            for count in counts {
+                sum += *count;
+                *count = sum;
+            }
+        }
+    }
+
+    /// How many lines are somewhere between `start` and `end`.
+    fn between(&self, start: usize, end: usize) -> u64 {
+        u64::from(self.begun[end] - self.ended[start])
+    }
+}
+
+struct Work {
+    left: u64,
+    /// The lines of one shape. These are kept only to be used again for the next shape.
+    lines: Vec<Line>,
+    rows: Steps,
+    /// The same for the lines that are in more than one row.
+    moving_rows: Steps,
+    moving_columns: Steps,
+}
+
+impl Work {
+    fn take(&mut self, count: u64, weight: u64) -> Result<()> {
+        self.left = self
+            .left
+            .checked_sub(count.saturating_mul(weight))
+            .ok_or(TooMuchWork)?;
+        Ok(())
+    }
+
+    fn tree(&mut self, tree: &Tree, transform: Transform, canvas: Canvas) -> Result<()> {
+        // `resvg` takes a very large region if this one overflows. Such a picture does not exist.
+        let largest = canvas.largest_layer().ok_or(TooMuchWork)?;
+        self.nodes(tree.root(), largest, transform, canvas)
+    }
+
+    fn nodes(
+        &mut self,
+        parent: &Group,
+        largest: IntRect,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        for node in parent.children() {
+            self.take(1, NODE)?;
+            match node {
+                Node::Group(group) => self.group(group, largest, transform, canvas)?,
+                Node::Text(text) => self.group(text.flattened(), largest, transform, canvas)?,
+                Node::Path(path) if path.is_visible() => {
+                    if let Some(fill) = path.fill() {
+                        let opaque = fill.opacity().get() == 1.0;
+                        let shader =
+                            self.shader(fill.paint(), opaque, largest, transform)?;
+                        self.fill(path.data(), shader, None, transform, canvas)?;
+                    }
+                    if let Some(stroke) = path.stroke() {
+                        let opaque = stroke.opacity().get() == 1.0;
+                        let shader =
+                            self.shader(stroke.paint(), opaque, largest, transform)?;
+                        let smooth = path.rendering_mode().use_shape_antialiasing();
+                        self.stroke(path.data(), stroke, smooth, shader, transform, canvas)?;
+                    }
+                },
+                Node::Image(image) if image.is_visible() => self.image(image, transform, canvas)?,
+                Node::Path(_) | Node::Image(_) => {},
+            }
+        }
+        Ok(())
+    }
+
+    /// As `render_group` and `render_layer` in `resvg`. Whatever has no size is not drawn.
+    fn group(
+        &mut self,
+        group: &Group,
+        largest: IntRect,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        let transform = transform.pre_concat(group.transform());
+        if !group.should_isolate() {
+            return self.nodes(group, largest, transform, canvas);
+        }
+        self.take(1, LAYER)?;
+
+        let has_filters = !group.filters().is_empty();
+        // A layer with filters is not turned. Only the finished layer is.
+        let turn = if has_filters {
+            let x = transform.sx.hypot(transform.ky);
+            let y = transform.kx.hypot(transform.sy);
+            Transform::from_row(
+                transform.sx / x,
+                transform.ky / x,
+                transform.kx / y,
+                transform.sy / y,
+                0.0,
+                0.0,
+            )
+        } else {
+            Transform::identity()
+        };
+        let Some((largest, transform, region)) = turn.invert().and_then(|back| {
+            let largest = largest.to_rect().transform(back)?.round_out()?;
+            let transform = back.pre_concat(transform);
+            let region = group.layer_bounding_box()?.transform(transform)?;
+            let (x, y) = (region.x().floor() as i32, region.y().floor() as i32);
+            let (width, height) = (region.width().ceil(), region.height().ceil());
+            let region = if has_filters {
+                IntRect::from_xywh(x, y, width.max(1.0) as u32, height.max(1.0) as u32)?
+            } else {
+                IntRect::from_xywh(
+                    x.checked_sub(2)?,
+                    y.checked_sub(2)?,
+                    (width as u32).checked_add(4)?,
+                    (height as u32).checked_add(4)?,
+                )?
+            };
+            Some((largest, transform, intersect(region, largest)?))
+        }) else {
+            return Ok(());
+        };
+
+        let layer = Canvas {
+            width: region.width(),
+            height: region.height(),
+        };
+        let is_fast = turn.is_identity() && is_fast_blend_mode(group.blend_mode());
+        self.take(
+            layer.pixels(),
+            if is_fast {
+                LAYER_PIXEL
+            } else {
+                SLOW_LAYER_PIXEL
+            },
+        )?;
+        let transform = Transform::from_translate(-region.x() as f32, -region.y() as f32)
+            .pre_concat(transform);
+        self.nodes(group, largest, transform, layer)?;
+        for filter in group.filters() {
+            self.filter(filter, transform, layer)?;
+        }
+        if let Some(clip_path) = group.clip_path() {
+            self.clip_path(clip_path, transform, layer)?;
+        }
+        if let Some(mask) = group.mask() {
+            self.mask(mask, largest, transform, layer)?;
+        }
+        Ok(())
+    }
+
+    /// A clip path is drawn again for each group that has it, on a layer as large as the group's.
+    fn clip_path(&mut self, clip: &ClipPath, transform: Transform, canvas: Canvas) -> Result<()> {
+        self.take(1, LAYER)?;
+        self.take(canvas.pixels(), CLIP_PIXEL)?;
+        self.clip_path_nodes(
+            clip.root(),
+            transform.pre_concat(clip.transform()),
+            canvas,
+        )?;
+        match clip.clip_path() {
+            Some(clip) => self.clip_path(clip, transform, canvas),
+            None => Ok(()),
+        }
+    }
+
+    fn clip_path_nodes(
+        &mut self,
+        parent: &Group,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        for node in parent.children() {
+            self.take(1, NODE)?;
+            match node {
+                Node::Path(path) if path.is_visible() && path.fill().is_some() => {
+                    self.fill(path.data(), TRANSLUCENT, None, transform, canvas)?;
+                },
+                Node::Text(text) => self.clip_path_nodes(text.flattened(), transform, canvas)?,
+                Node::Group(group) => {
+                    let transform = transform.pre_concat(group.transform());
+                    if let Some(clip) = group.clip_path() {
+                        self.take(1, LAYER)?;
+                        self.take(canvas.pixels(), LAYER_PIXEL)?;
+                        self.clip_path_nodes(group, transform, canvas)?;
+                        self.clip_path(clip, transform, canvas)?;
+                    } else {
+                        self.clip_path_nodes(group, transform, canvas)?;
+                    }
+                },
+                Node::Path(_) | Node::Image(_) => {},
+            }
+        }
+        Ok(())
+    }
+
+    fn mask(
+        &mut self,
+        mask: &Mask,
+        largest: IntRect,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        self.take(1, LAYER)?;
+        self.take(canvas.pixels(), MASK_PIXEL)?;
+        self.nodes(mask.root(), largest, transform, canvas)?;
+        match mask.mask() {
+            Some(mask) => self.mask(mask, largest, transform, canvas),
+            None => Ok(()),
+        }
+    }
+
+    fn image(&mut self, image: &Image, transform: Transform, canvas: Canvas) -> Result<()> {
+        let size = image.size();
+        let pixels = (f64::from(size.width()) * f64::from(size.height())) as u64;
+        let (data, pixels) = match image.kind() {
+            ImageKind::SVG(tree) => {
+                self.take(1, LAYER)?;
+                self.take(canvas.pixels(), LAYER_PIXEL)?;
+                return self.tree(tree, transform, canvas);
+            },
+            // Each scan of a progressive JPEG can go through all the pixels.
+            ImageKind::JPEG(data) => {
+                let scans = data.windows(2).filter(|bytes| *bytes == [0xff, 0xda]);
+                (data, pixels.saturating_mul(scans.count().max(1) as u64))
+            },
+            ImageKind::GIF(data) => (data, pixels.max(GIF_PIXELS)),
+            ImageKind::PNG(data) | ImageKind::WEBP(data) => (data, pixels),
+        };
+        self.take(1, SHAPE)?;
+        self.take(data.len() as u64, DECODED_BYTE)?;
+        self.take(pixels, DECODED_PIXEL)?;
+        let mut corners = [
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(size.width(), 0.0),
+            Point::from_xy(0.0, size.height()),
+            Point::from_xy(size.width(), size.height()),
+        ];
+        transform.map_points(&mut corners);
+        match Extent::of(&corners).clip(canvas) {
+            Some(extent) => self.take(extent.area() as u64, IMAGE_PIXEL),
+            None => Ok(()),
+        }
+    }
+
+    /// What it costs to fill something with `paint`. A pattern is drawn here, as `resvg` does it
+    /// again for each shape.
+    fn shader(
+        &mut self,
+        paint: &Paint,
+        is_opaque: bool,
+        largest: IntRect,
+        transform: Transform,
+    ) -> Result<Shader> {
+        let stops = match paint {
+            Paint::Color(_) if is_opaque => return Ok(OPAQUE),
+            Paint::Color(_) => return Ok(TRANSLUCENT),
+            Paint::Pattern(pattern) => {
+                self.pattern(pattern, largest, transform)?;
+                return Ok(PATTERN);
+            },
+            Paint::LinearGradient(gradient) => gradient.stops().len(),
+            Paint::RadialGradient(gradient) => gradient.stops().len(),
+        };
+        self.take(stops as u64, STOP_SETUP)?;
+        Ok(GRADIENT.with_stops(stops))
+    }
+
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        largest: IntRect,
+        transform: Transform,
+    ) -> Result<()> {
+        self.take(1, LAYER)?;
+        let rect = pattern.rect();
+        let (x, y) = transform.pre_concat(pattern.transform()).get_scale();
+        let tile = Canvas {
+            width: (rect.width() * x).round() as u32,
+            height: (rect.height() * y).round() as u32,
+        };
+        if tile.pixels() == 0 {
+            return Ok(());
+        }
+        self.take(tile.pixels(), PATTERN_PIXEL)?;
+        let transform = Transform::from_scale(
+            tile.width as f32 / rect.width(),
+            tile.height as f32 / rect.height(),
+        );
+        self.nodes(pattern.root(), largest, transform, tile)
+    }
+
+    /// Fill a shape. If it is the outline of a line, `line_width` is the width of the line.
+    fn fill(
+        &mut self,
+        path: &Path,
+        shader: Shader,
+        line_width: Option<f32>,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        let tiles = canvas.tiles();
+        self.take(tiles, SHAPE)?;
+        self.take((path.len() as u64).saturating_mul(tiles), SEGMENT)?;
+
+        let bounds = path.bounds();
+        let mut corners = [
+            Point::from_xy(bounds.left(), bounds.top()),
+            Point::from_xy(bounds.right(), bounds.top()),
+            Point::from_xy(bounds.left(), bounds.bottom()),
+            Point::from_xy(bounds.right(), bounds.bottom()),
+        ];
+        transform.map_points(&mut corners);
+        let Some(extent) = Extent::of(&corners).clip(canvas) else {
+            return Ok(());
+        };
+        let width = (extent.right - extent.left) as u64;
+        let height = (extent.bottom - extent.top) as usize;
+        self.take(height as u64, ROW)?;
+
+        self.lines.clear();
+        let mut area = 0.0;
+        let mut length = 0.0;
+        let mut contour = Extent::EMPTY;
+        let mut first = Point::zero();
+        let mut last = Point::zero();
+        let contour_area = |contour: Extent| contour.clip(canvas).map_or(0.0, Extent::area);
+        let map = |mut point: Point| {
+            transform.map_point(&mut point);
+            point
+        };
+        for segment in path.segments() {
+            let (points, count) = match segment {
+                PathSegment::MoveTo(point) => {
+                    // A contour that is not closed is filled as if it were.
+                    self.line(extent, last, &[first]);
+                    area += contour_area(contour);
+                    contour = Extent::EMPTY;
+                    first = map(point);
+                    last = first;
+                    contour.add(first);
+                    continue;
+                },
+                PathSegment::Close => ([first; 3], 1),
+                PathSegment::LineTo(point) => ([map(point); 3], 1),
+                PathSegment::QuadTo(control, point) => {
+                    let point = map(point);
+                    ([map(control), point, point], 2)
+                },
+                PathSegment::CubicTo(control, second, point) => {
+                    ([map(control), map(second), map(point)], 3)
+                },
+            };
+            let points = &points[..count];
+            let mut before = last;
+            for point in points {
+                length += f64::from((point.x - before.x).hypot(point.y - before.y));
+                contour.add(*point);
+                before = *point;
+            }
+            self.line(extent, last, points);
+            last = before;
+        }
+        self.line(extent, last, &[first]);
+        area += contour_area(contour);
+
+        // Neither the contours nor a line can cover more than this.
+        if let Some(line_width) = line_width {
+            area = f64::min(area, length * f64::from(line_width));
+        }
+        let count = self.lines.len() as u64;
+        self.take(count, LINE)?;
+        let rows = height * SUBROWS;
+        let lines = self.lines.iter();
+        self.rows
+            .fill(rows, lines.map(|line| (line.top, line.bottom)));
+        let mut crossed = 0;
+        let mut runs = 0;
+        let mut drawn_rows = 0;
+        for row in 0..height {
+            let crossed_here: u64 = (row * SUBROWS..(row + 1) * SUBROWS)
+                .map(|row| self.rows.between(row, row + 1))
+                .sum();
+            crossed += crossed_here;
+            runs += u64::min(crossed_here, width);
+            drawn_rows += u64::from(crossed_here != 0);
+        }
+
+        // Two lines can cross only if they have a row and a column in common. Lines are put in order
+        // again after each row, so one that ends in its first row never moves.
+        self.lines.retain(|line| line.bottom - line.top > 1);
+        let lines = self.lines.iter();
+        self.moving_rows
+            .fill(rows, lines.clone().map(|line| (line.top, line.bottom)));
+        self.moving_columns
+            .fill(width as usize, lines.map(|line| (line.left, line.right)));
+        let pairs = self.lines.iter().fold(0_u64, |pairs, line| {
+            let in_rows = self.moving_rows.between(line.top, line.bottom);
+            let in_columns = self.moving_columns.between(line.left, line.right);
+            // Without the line itself.
+            pairs.saturating_add(u64::min(in_rows, in_columns) - 1)
+        }) / 2;
+
+        // In each tile the lines beside it count as well.
+        let columns = u64::from(canvas.width.div_ceil(TILE));
+        self.take(crossed * columns, CROSSED_ROW)?;
+        self.take(pairs, PAIR)?;
+        self.take(runs, shader.run)?;
+        self.take(u64::min(area as u64, drawn_rows * width), shader.pixel)
+    }
+
+    /// Put a line or a curve into the rows that it crosses. This rounds as `tiny_skia` does.
+    fn line(&mut self, extent: Extent, from: Point, points: &[Point]) {
+        let mut whole = Extent::of(points);
+        whole.add(from);
+        let last_row = (extent.bottom - extent.top) as i64 * SUBROWS as i64;
+        let row = |y: f32| {
+            let position = (y * (SUBROWS as f32) * 64.0) as i64;
+            let row = (position.saturating_add(32) >> 6) - extent.top as i64 * SUBROWS as i64;
+            row.clamp(0, last_row) as usize
+        };
+        let (top, bottom) = (row(whole.top), row(whole.bottom));
+        if top == bottom {
+            return;
+        }
+        let last_column = (extent.right - extent.left) as usize - 1;
+        let column = |x: f32| ((x - extent.left) as usize).min(last_column);
+        let line = Line {
+            top,
+            bottom,
+            left: column(whole.left),
+            right: column(whole.right) + 1,
+        };
+        // A curve is made of lines, but only one of them is in a row, unless it turns back.
+        let mut heights = [from.y; 4];
+        for (height, point) in heights[1..].iter_mut().zip(points) {
+            *height = point.y;
+        }
+        let heights = &heights[..=points.len()];
+        let is_steady = heights.is_sorted() || heights.is_sorted_by(|a, b| a >= b);
+        let count = if is_steady { 1 } else { points.len() };
+        self.lines.extend(std::iter::repeat_n(line, count));
+    }
+
+    fn stroke(
+        &mut self,
+        path: &Path,
+        stroke: &Stroke,
+        is_smooth: bool,
+        shader: Shader,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        self.take(1, SHAPE)?;
+        let scale = PathStroker::compute_resolution_scale(&transform);
+        let style = stroke.to_tiny_skia();
+
+        let dashed;
+        let mut path = path;
+        if let (Some(dash), Some(lengths)) = (&style.dash, stroke.dasharray()) {
+            self.take(path.len() as u64, STROKED_SEGMENT)?;
+            let dashes = length(path) / f64::from(lengths.iter().sum::<f32>()) *
+                (lengths.len() / 2) as f64;
+            self.take(dashes.min(MAX_DASHES) as u64, DASH)?;
+            let Some(path_with_dashes) = path.dash(dash, scale) else {
+                return Ok(());
+            };
+            dashed = path_with_dashes;
+            path = &dashed;
+        }
+
+        if is_hairline(style.width, is_smooth, transform) {
+            return self.hairline(path, shader, transform, canvas);
+        }
+        // The outline is really made here. It cannot be told from the line how many parts it has.
+        self.take(path.len() as u64, STROKED_SEGMENT)?;
+        let Some(outline) = path.stroke(&style, scale) else {
+            return Ok(());
+        };
+        self.take(outline.len() as u64, OUTLINE_SEGMENT)?;
+        self.fill(
+            &outline,
+            shader,
+            Some(style.width * scale),
+            transform,
+            canvas,
+        )
+    }
+
+    /// A line of one pixel or less is drawn along its length.
+    fn hairline(
+        &mut self,
+        path: &Path,
+        shader: Shader,
+        transform: Transform,
+        canvas: Canvas,
+    ) -> Result<()> {
+        let tiles = canvas.tiles();
+        self.take(tiles, SHAPE)?;
+        self.take((path.len() as u64).saturating_mul(tiles), SEGMENT)?;
+        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let map = |mut point: Point| {
+            transform.map_point(&mut point);
+            point
+        };
+        let mut pixels = 0_u64;
+        let mut lines = 0_u64;
+        let mut first = Point::zero();
+        let mut last = Point::zero();
+        for segment in path.segments() {
+            let (points, count) = match segment {
+                PathSegment::MoveTo(point) => {
+                    first = map(point);
+                    last = first;
+                    continue;
+                },
+                PathSegment::Close => ([last, first, first, first], 2),
+                PathSegment::LineTo(point) => ([last, map(point), last, last], 2),
+                PathSegment::QuadTo(control, point) => {
+                    ([last, map(control), map(point), last], 3)
+                },
+                PathSegment::CubicTo(control, second, point) => {
+                    ([last, map(control), map(second), map(point)], 4)
+                },
+            };
+            let points = &points[..count];
+            last = points[count - 1];
+            // A flat line has no height, but it is drawn.
+            let mut extent = Extent::of(points);
+            extent.right += 1.0;
+            extent.bottom += 1.0;
+            if extent.clip(canvas).is_none() {
+                continue;
+            }
+            let mut whole = 0.0;
+            for pair in points.windows(2) {
+                let x = (pair[1].x - pair[0].x).abs();
+                let y = (pair[1].y - pair[0].y).abs();
+                whole += x + y;
+                pixels += (x.min(width) + y.min(height)) as u64 + 1;
+            }
+            lines += if count == 2 {
+                1
+            } else {
+                // `tiny_skia` makes at most 512 lines of a curve.
+                (4.0 * whole.sqrt() + 2.0).min(512.0) as u64
+            };
+        }
+        self.take(lines, HAIRLINE)?;
+        self.take(pixels, HAIRLINE_PIXEL + shader.run + shader.pixel)
+    }
+
+    /// As `apply_inner` of the filters in `resvg`. Each part works on the whole region.
+    fn filter(&mut self, filter: &Filter, transform: Transform, canvas: Canvas) -> Result<()> {
+        let Some(region) = filter
+            .rect()
+            .transform(transform)
+            .and_then(|rect| intersect(rect.to_int_rect(), canvas.rect()?))
+        else {
+            return Ok(());
+        };
+        let transform =
+            transform.post_translate(-region.x() as f32, -region.y() as f32);
+        let region = Canvas {
+            width: region.width(),
+            height: region.height(),
+        };
+        let pixels = region.pixels();
+        self.take(pixels, FILTER_PIXEL)?;
+        let (scale_x, scale_y) = transform.get_scale();
+        let blur_pixel = |x: f32, y: f32| {
+            if x * scale_x >= 2.0 || y * scale_y >= 2.0 {
+                BLUR_PIXEL
+            } else {
+                SMALL_BLUR_PIXEL
+            }
+        };
+
+        for (index, primitive) in filter.primitives().iter().enumerate() {
+            self.take(1, PRIMITIVE)?;
+            self.take(pixels, PRIMITIVE_PIXEL)?;
+            let mut inputs: [Option<&Input>; 2] = [None; 2];
+            let weight = match primitive.kind() {
+                Kind::Blend(blend) => {
+                    inputs = [Some(blend.input1()), Some(blend.input2())];
+                    BLEND_PIXEL
+                },
+                Kind::Composite(composite) => {
+                    inputs = [Some(composite.input1()), Some(composite.input2())];
+                    BLEND_PIXEL
+                },
+                Kind::DisplacementMap(map) => {
+                    inputs = [Some(map.input1()), Some(map.input2())];
+                    DISPLACEMENT_PIXEL
+                },
+                Kind::ColorMatrix(matrix) => {
+                    inputs[0] = Some(matrix.input());
+                    COLOR_MATRIX_PIXEL
+                },
+                Kind::ComponentTransfer(transfer) => {
+                    inputs[0] = Some(transfer.input());
+                    TRANSFER_PIXEL
+                },
+                Kind::ConvolveMatrix(convolve) => {
+                    inputs[0] = Some(convolve.input());
+                    let matrix = convolve.matrix();
+                    let numbers = u64::from(matrix.columns()) * u64::from(matrix.rows());
+                    // It goes round the picture one width or height at a time.
+                    let rounds = if convolve.edge_mode() == EdgeMode::Wrap {
+                        matrix.target_x() / region.width + matrix.target_y() / region.height
+                    } else {
+                        0
+                    };
+                    numbers
+                        .saturating_mul(u64::from(rounds) + 1)
+                        .saturating_mul(MATRIX_STEP)
+                },
+                Kind::DiffuseLighting(lighting) => {
+                    inputs[0] = Some(lighting.input());
+                    LIGHTING_PIXEL
+                },
+                Kind::SpecularLighting(lighting) => {
+                    inputs[0] = Some(lighting.input());
+                    LIGHTING_PIXEL
+                },
+                Kind::DropShadow(shadow) => {
+                    inputs[0] = Some(shadow.input());
+                    blur_pixel(shadow.std_dev_x().get(), shadow.std_dev_y().get()) + DROP_SHADOW_PIXEL
+                },
+                Kind::GaussianBlur(blur) => {
+                    inputs[0] = Some(blur.input());
+                    blur_pixel(blur.std_dev_x().get(), blur.std_dev_y().get())
+                },
+                Kind::Morphology(morphology) => {
+                    inputs[0] = Some(morphology.input());
+                    let side = |radius: f32, scale: f32, length: u32| {
+                        (2.0 * f64::from(radius * scale).round() + 1.0).min(length.into())
+                    };
+                    let steps = side(morphology.radius_x().get(), scale_x, region.width) *
+                        side(morphology.radius_y().get(), scale_y, region.height);
+                    MORPHOLOGY_PIXEL + (steps as u64).saturating_mul(MORPHOLOGY_STEP)
+                },
+                Kind::Offset(offset) => {
+                    inputs[0] = Some(offset.input());
+                    LAYER_PIXEL
+                },
+                Kind::Tile(tile) => {
+                    inputs[0] = Some(tile.input());
+                    TILE_PIXEL
+                },
+                Kind::Merge(merge) => {
+                    for input in merge.inputs() {
+                        self.filter_input(input, index, pixels)?;
+                        self.take(pixels, LAYER_PIXEL)?;
+                    }
+                    0
+                },
+                Kind::Turbulence(turbulence) => {
+                    self.take(1, TURBULENCE)?;
+                    u64::from(turbulence.num_octaves()).saturating_mul(OCTAVE)
+                },
+                Kind::Image(image) => {
+                    // The position does not matter for the work, except for what lies outside.
+                    let place = primitive
+                        .rect()
+                        .transform(transform)
+                        .map_or((0.0, 0.0), |rect| (rect.x(), rect.y()));
+                    let transform =
+                        Transform::from_row(scale_x, 0.0, 0.0, scale_y, place.0, place.1);
+                    if let Some(largest) = region.rect() {
+                        self.nodes(image.root(), largest, transform, region)?;
+                    }
+                    0
+                },
+                Kind::Flood(_) => FLOOD_PIXEL,
+            };
+            for input in inputs.into_iter().flatten() {
+                self.filter_input(input, index, pixels)?;
+            }
+            self.take(pixels, weight)?;
+        }
+        Ok(())
+    }
+
+    fn filter_input(&mut self, input: &Input, parts_before: usize, pixels: u64) -> Result<()> {
+        if let Input::Reference(name) = input {
+            // The names are compared one by one, and they can be long.
+            self.take(parts_before as u64, NAME + name.len() as u64)?;
+        }
+        self.take(pixels, INPUT_PIXEL)
+    }
+}
+
+/// As `fit_to_rect` in `resvg`.
+fn intersect(rect: IntRect, bounds: IntRect) -> Option<IntRect> {
+    IntRect::from_ltrb(
+        rect.left().max(bounds.left()),
+        rect.top().max(bounds.top()),
+        rect.right().min(bounds.right()),
+        rect.bottom().min(bounds.bottom()),
+    )
+}
+
+/// Whether `tiny_skia` has a fast way to blend like this.
+fn is_fast_blend_mode(mode: BlendMode) -> bool {
+    !matches!(
+        mode,
+        BlendMode::ColorDodge |
+            BlendMode::ColorBurn |
+            BlendMode::SoftLight |
+            BlendMode::Hue |
+            BlendMode::Saturation |
+            BlendMode::Color |
+            BlendMode::Luminosity
+    )
+}
+
+/// As `treat_as_hairline` in `tiny_skia`.
+fn is_hairline(width: f32, is_smooth: bool, transform: Transform) -> bool {
+    if width == 0.0 {
+        return true;
+    }
+    let length = |x: f32, y: f32| {
+        let (x, y) = ((x * width).abs(), (y * width).abs());
+        x.max(y) + x.min(y) / 2.0
+    };
+    is_smooth &&
+        length(transform.sx, transform.ky) <= 1.0 &&
+        length(transform.kx, transform.sy) <= 1.0
+}
+
+/// How long the lines of a path are together. A curve is not longer than the lines between its
+/// control points.
+fn length(path: &Path) -> f64 {
+    let mut length = 0.0;
+    let mut first = Point::zero();
+    let mut last = Point::zero();
+    let mut add = |last: &mut Point, point: Point| {
+        length += f64::from((point.x - last.x).hypot(point.y - last.y));
+        *last = point;
+    };
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(point) => {
+                first = point;
+                last = point;
+            },
+            PathSegment::Close => add(&mut last, first),
+            PathSegment::LineTo(point) => add(&mut last, point),
+            PathSegment::QuadTo(control, point) => {
+                add(&mut last, control);
+                add(&mut last, point);
+            },
+            PathSegment::CubicTo(control, second, point) => {
+                add(&mut last, control);
+                add(&mut last, second);
+                add(&mut last, point);
+            },
+        }
+    }
+    length
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use resvg::usvg::{Options, Tree};
+
+    use super::*;
+
+    /// The pixels of the pictures of these tests, which are 100 x 100 large.
+    const PIXELS: u64 = 100 * 100;
+    const SHAPE_100: &str = r#"<rect width="100" height="100"/>"#;
+
+    fn tree(defs: &str, content: &str) -> Tree {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+            width="100" height="100"><defs>{defs}</defs>{content}</svg>"#
+        );
+        let mut options = Options::default();
+        options.fontdb_mut().load_font_data(
+            include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec(),
+        );
+        Tree::from_str(&source, &options).unwrap()
+    }
+
+    fn count(tree: &Tree, side: u32, limit: u64) -> Result<u64> {
+        let scale = side as f32 / 100.0;
+        svg_drawing_work(tree, Transform::from_scale(scale, scale), side, side, limit)
+    }
+
+    fn work(defs: &str, content: &str) -> u64 {
+        count(&tree(defs, content), 100, u64::MAX).unwrap()
+    }
+
+    /// What one more `element` adds to the work.
+    fn each(defs: &str, element: &str) -> u64 {
+        work(defs, &element.repeat(3)) - work(defs, &element.repeat(2))
+    }
+
+    fn shape(attributes: &str) -> String {
+        format!(r#"<rect width="100" height="100" {attributes}/>"#)
+    }
+
+    /// Whether `work` is at least `least`, and not very much more.
+    #[track_caller]
+    fn assert_about(work: u64, least: u64) {
+        assert!(work >= least, "{work} is less than {least}");
+        assert!(work <= least + least / 2, "{work} is far more than {least}");
+    }
+
+    #[test]
+    fn test_count_ends_at_the_limit() {
+        let tree = tree("", &shape(r#"opacity="0.5""#).repeat(10));
+        let work = count(&tree, 100, u64::MAX).unwrap();
+        assert_eq!(count(&tree, 100, work), Ok(work));
+        assert_eq!(count(&tree, 100, work - 1), Err(TooMuchWork));
+    }
+
+    #[test]
+    fn test_work_grows_with_the_size() {
+        let tree = tree("", &shape(r#"opacity="0.5""#).repeat(10));
+        let small = count(&tree, 100, u64::MAX).unwrap();
+        let large = count(&tree, 1000, u64::MAX).unwrap();
+        assert!(large > 50 * small, "{small} {large}");
+    }
+
+    #[test]
+    fn test_layers() {
+        let plain = each("", &shape(""));
+        let layer = r#"<g opacity="0.5"><rect width="100" height="100"/><path d="M0 0h1v1z"/></g>"#;
+        assert!(each("", layer) >= plain + LAYER + PIXELS * LAYER_PIXEL);
+        // The same without a layer.
+        assert!(each("", &layer.replace("opacity", "id")) < plain + PIXELS * LAYER_PIXEL);
+        // Layers inside of each other are all made.
+        let nested = format!(
+            r#"<g opacity="0.5"><path d="M0 0h1v1z"/>{layer}</g>"#
+        );
+        assert!(each("", &nested) >= plain + 2 * PIXELS * LAYER_PIXEL);
+        // A slow way to blend.
+        let hue = shape(r#"style="mix-blend-mode:hue""#);
+        assert!(each("", &hue) >= plain + PIXELS * SLOW_LAYER_PIXEL);
+    }
+
+    #[test]
+    fn test_layer_is_not_larger_than_five_pictures_each_way() {
+        let layer = r#"<g opacity="0.5"><rect x="-9000" y="-9000" width="19000" height="19000"/>
+            <path d="M0 0h1v1z"/></g>"#;
+        let work = each("", layer);
+        assert!(work >= 25 * PIXELS * LAYER_PIXEL);
+        assert!(work < 50 * PIXELS * LAYER_PIXEL);
+    }
+
+    #[test]
+    fn test_text_is_counted() {
+        let text = |letters: &str| {
+            format!(r#"<text y="50" font-family="Ahem" font-size="20">{letters}</text>"#)
+        };
+        assert!(each("", &text("XX")) > each("", &text("X")) + 4 * SEGMENT);
+    }
+
+    #[test]
+    fn test_clip_paths() {
+        let plain = each("", &shape("")) + PIXELS * LAYER_PIXEL;
+        let clip = |content: &str, attributes: &str| {
+            let defs = format!(
+                r#"<clipPath id="a"><rect width="90" height="100"/></clipPath>
+                <clipPath id="c" {attributes}>{content}</clipPath>"#
+            );
+            each(&defs, &shape(r#"clip-path="url(#c)""#))
+        };
+        let one = clip(SHAPE_100, "");
+        assert!(one >= plain + PIXELS * CLIP_PIXEL, "{one}");
+        // Its shapes are drawn again for each user.
+        let content = PIXELS * TRANSLUCENT.pixel + SHAPE;
+        assert!(clip(&SHAPE_100.repeat(5), "") >= one + 4 * content);
+        assert!(clip(&format!("<text y='50' font-family='Ahem'>X</text>{SHAPE_100}"), "") > one + SHAPE);
+        // A clip path on it, and one on a shape inside, which needs one more layer.
+        let nested = clip(SHAPE_100, r#"clip-path="url(#a)""#);
+        assert!(nested >= one + PIXELS * CLIP_PIXEL);
+        let inside = clip(&shape(r#"clip-path="url(#a)""#), "");
+        assert!(inside >= nested + PIXELS * LAYER_PIXEL);
+    }
+
+    #[test]
+    fn test_masks() {
+        let plain = each("", &shape("")) + PIXELS * LAYER_PIXEL;
+        let mask = |content: &str, attributes: &str| {
+            let defs = format!(
+                r#"<mask id="a">{SHAPE_100}</mask><mask id="c" {attributes}>{content}</mask>"#
+            );
+            each(&defs, &shape(r#"mask="url(#c)""#))
+        };
+        let one = mask(SHAPE_100, "");
+        assert!(one >= plain + PIXELS * MASK_PIXEL);
+        assert!(mask(&SHAPE_100.repeat(5), "") >= one + 4 * SHAPE);
+        assert!(mask(SHAPE_100, r#"mask="url(#a)""#) >= one + PIXELS * MASK_PIXEL);
+    }
+
+    #[test]
+    fn test_patterns_are_drawn_for_each_shape() {
+        let pattern = |side: u32, shapes: usize| {
+            let content = r#"<rect width="9" height="9"/>"#.repeat(shapes);
+            format!(
+                r#"<pattern id="c" width="{side}" height="{side}"
+                patternUnits="userSpaceOnUse">{content}</pattern>"#
+            )
+        };
+        let filled = shape(r#"fill="url(#c)""#);
+        let one = each(&pattern(10, 1), &filled);
+        assert!(one >= PIXELS * PATTERN.pixel);
+        assert!(each(&pattern(10, 5), &filled) >= one + 4 * SHAPE);
+        assert!(each(&pattern(200, 1), &filled) >= one + (200 * 200 - 10 * 10) * PATTERN_PIXEL);
+        let stroked = shape(r#"fill="none" stroke-width="9" stroke="url(#c)""#);
+        assert!(each(&pattern(10, 5), &stroked) >= each(&pattern(10, 1), &stroked) + 4 * SHAPE);
+    }
+
+    #[test]
+    fn test_stops_of_gradients() {
+        let gradient = |tag: &str, stops: u64| {
+            let stops: String = (0..stops)
+                .map(|stop| format!(r#"<stop offset="{}"/>"#, stop as f32 / 100.0))
+                .collect();
+            format!(r#"<{tag} id="c">{stops}</{tag}>"#)
+        };
+        for tag in ["linearGradient", "radialGradient"] {
+            let few = each(&gradient(tag, 2), &shape(r#"fill="url(#c)""#));
+            assert!(few >= PIXELS * GRADIENT.pixel);
+            let many = each(&gradient(tag, 82), &shape(r#"fill="url(#c)""#));
+            assert!(many >= few + PIXELS * 80 * STOP / 8 + 80 * STOP_SETUP);
+            // At the edges it is done for each pixel.
+            let thin = r#"<path fill="url(#c)" d="M0 0L9 100L10 0"/>"#;
+            let runs = each(&gradient(tag, 82), thin) - each(&gradient(tag, 2), thin);
+            assert!(runs >= 100 * 80 * STOP);
+        }
+    }
+
+    #[test]
+    fn test_pixels_of_shapes() {
+        let opaque = each("", &shape(""));
+        assert_about(opaque, PIXELS * OPAQUE.pixel + 100 * (8 * CROSSED_ROW + 2 * OPAQUE.run));
+        let translucent = each("", &shape(r#"fill-opacity="0.5""#));
+        assert_eq!(translucent - opaque, PIXELS * (TRANSLUCENT.pixel - OPAQUE.pixel));
+        // Only what lies on the picture is drawn.
+        assert!(each("", &shape(r#"x="200" fill-opacity="0.5""#)) < SHAPE + 10 * SEGMENT);
+        let outside = r#"<rect x="-900" y="-900" width="1900" height="1900"/>"#;
+        assert!(each("", outside) <= opaque);
+        assert_eq!(each("", &shape(r#"visibility="hidden""#)), NODE);
+    }
+
+    #[test]
+    fn test_space_between_the_parts_of_a_shape_is_free() {
+        let path = |second: &str| {
+            format!(r#"<path fill-opacity="0.5" d="M0 0h10v100h-10z{second}h10v100h-10z"/>"#)
+        };
+        let apart = each("", &path("M90 0"));
+        let together = each("", &path("M10 0"));
+        assert_eq!(apart, together);
+        // A contour that is not closed counts as well.
+        let open = path("M10 0").replace('z', "");
+        assert!(each("", &open) >= together - 10 * SEGMENT);
+    }
+
+    #[test]
+    fn test_lines_that_cross_rows_and_each_other() {
+        let zigzag = |lines: usize, height: u32| {
+            let lines = format!("L100 {height}L0 0").repeat(lines / 2);
+            each("", &format!(r#"<path d="M0 0{lines}"/>"#))
+        };
+        let (few, many) = (zigzag(100, 100), zigzag(200, 100));
+        assert!(many - few >= 100 * (400 * CROSSED_ROW + SEGMENT));
+        // All of them begin in the same row, so each pair of them can cross.
+        assert!(many - few >= (200 * 200 - 100 * 100) * PAIR);
+        // A row of its own for each.
+        let stairs = |lines: usize| {
+            let lines = "h1v1".repeat(lines);
+            each("", &format!(r#"<path d="M0 0{lines}"/>"#))
+        };
+        assert!(stairs(100) < 200 * SEGMENT + 1_000 * CROSSED_ROW + PIXELS * OPAQUE.pixel + 200_000);
+        // Curves that turn back cross their rows more than once.
+        let straight = each("", r#"<path d="M0 0C50 20 50 80 50 100"/>"#);
+        let turning = each("", r#"<path d="M0 0C50 100 50 0 50 100"/>"#);
+        assert!(turning >= straight + 2 * 400 * CROSSED_ROW);
+        let quadratic = each("", r#"<path d="M0 0Q50 100 50 0"/>"#);
+        assert!(quadratic >= 2 * 400 * CROSSED_ROW);
+    }
+
+    #[test]
+    fn test_large_layers_are_drawn_in_tiles() {
+        let path = r#"<path d="M0 0h1v1z"/>"#;
+        let layer = |shapes: usize| {
+            format!(
+                r#"<g opacity="0.5"><path d="M-9000 0h19000v1h-19000z"/>{}</g>"#,
+                path.repeat(shapes)
+            )
+        };
+        let added = |side: u32| {
+            let work = |shapes| count(&tree("", &layer(shapes)), side, u64::MAX).unwrap();
+            work(11) - work(1)
+        };
+        // At 4,000 pixels the layer is 20,000 pixels wide, which are three tiles.
+        assert!(added(4000) >= 3 * 10 * SHAPE);
+        assert!(added(100) < 2 * 10 * SHAPE);
+    }
+
+    #[test]
+    fn test_strokes() {
+        let line = |attributes: &str| {
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-opacity="0.5" {attributes} d="M0 0L100 100"/>"#
+                ),
+            )
+        };
+        let wide = line(r#"stroke-width="10""#);
+        assert!(wide >= STROKED_SEGMENT + 4 * OUTLINE_SEGMENT + 1_000 * TRANSLUCENT.pixel);
+        // A thin line does not cover the whole box around it.
+        let thin = line(r#"stroke-width="2""#);
+        assert!(wide - thin >= 1_000 * TRANSLUCENT.pixel, "{wide} {thin}");
+        // Round joins are more lines.
+        let bent = |join: &str| {
+            let lines = "l5 5l-5 5".repeat(10);
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-width="10" {join} d="M50 0{lines}"/>"#
+                ),
+            )
+        };
+        assert!(bent(r#"stroke-linejoin="round""#) >= bent("") + 19 * OUTLINE_SEGMENT);
+    }
+
+    #[test]
+    fn test_dashes() {
+        let line = |dash: &str| {
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-width="2" stroke-dasharray="{dash}" d="M0 50h100"/>"#
+                ),
+            )
+        };
+        let solid = line("none");
+        assert!(line("0.5") >= solid + 100 * DASH);
+        assert!(line("0.5 0.5 0.25 0.75") >= solid + 100 * DASH);
+        // Beyond a million dashes nothing is drawn, but the dashes until then may be made.
+        let many = line("0.00001");
+        assert!(many >= 1_000_000 * DASH);
+        assert!(many < 1_001_000 * DASH);
+        // The same for a curve, and for the line back to the start.
+        for path in ["M0 0C100 0 100 0 100 0", "M0 0Q50 0 100 0", "M0 0h50z"] {
+            let path = format!(
+                r#"<path fill="none" stroke="red" stroke-width="2" stroke-dasharray="0.5" d="{path}"/>"#
+            );
+            assert!(each("", &path) >= 99 * DASH);
+        }
+    }
+
+    #[test]
+    fn test_hairlines() {
+        let line = |width: &str, path: &str| {
+            each(
+                "",
+                &format!(
+                    r#"<path fill="none" stroke="red" stroke-width="{width}" d="{path}"/>"#
+                ),
+            )
+        };
+        let long = line("0.5", "M0 0L100 100");
+        let short = line("0.5", "M0 0L10 10");
+        assert!(long - short >= 90 * HAIRLINE_PIXEL);
+        assert!(line("0.5", "M0 0L100 100z") >= long + 100 * HAIRLINE_PIXEL);
+        // Wider lines get an outline.
+        assert!(line("1.5", "M0 0L100 100") >= STROKED_SEGMENT + 4 * OUTLINE_SEGMENT);
+        // What lies outside costs its lines only, and a long line what is on the picture.
+        assert!(line("0.5", "M0 200L100 300") < 5 * SEGMENT + 3 * SHAPE);
+        assert!(line("0.5", "M0 0L90000 90000") < long + 200 * (HAIRLINE_PIXEL + 1_000));
+        // A curve is made of more lines the larger it is.
+        let curve = line("0.5", "M0 0C100 0 0 100 100 100");
+        assert!(curve >= 300 * HAIRLINE_PIXEL + 40 * HAIRLINE);
+        assert!(line("0.5", "M0 0Q100 0 100 100") >= 200 * HAIRLINE_PIXEL + 40 * HAIRLINE);
+        // `shape-rendering` switches them off.
+        let sharp = r#"<path shape-rendering="crispEdges" fill="none" stroke="red" stroke-width="0.5"
+            d="M0 0L100 100"/>"#;
+        assert!(each("", sharp) >= STROKED_SEGMENT + 4 * OUTLINE_SEGMENT);
+    }
+
+    /// An `<image>` of 10 x 10 pixels that shows `data`.
+    fn image(mime: &str, data: &[u8]) -> String {
+        let data: String = data.iter().map(|byte| format!("%{byte:02x}")).collect();
+        format!(r#"<image width="10" height="10" xlink:href="data:{mime},{data}"/>"#)
+    }
+
+    #[test]
+    fn test_pictures_are_decoded_each_time() {
+        let png = |side| {
+            let picture = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+            each("", &image("image/png", &picture.encode_png().unwrap()))
+        };
+        assert!(png(300) - png(100) >= (300 * 300 - 100 * 100) * DECODED_PIXEL);
+        let large = r#"<image width="100" height="100""#;
+        let picture = resvg::tiny_skia::Pixmap::new(10, 10).unwrap();
+        let small = image("image/png", &picture.encode_png().unwrap());
+        let drawn = small.replace(r#"<image width="10" height="10""#, large);
+        assert!(each("", &drawn) - each("", &small) >= (PIXELS - 11 * 11) * IMAGE_PIXEL);
+        // Its bytes count too.
+        let mut padded = picture.encode_png().unwrap();
+        padded.resize(padded.len() + 1_000, 0);
+        assert_eq!(each("", &image("image/png", &padded)) - each("", &small), 1_000 * DECODED_BYTE);
+    }
+
+    #[test]
+    fn test_scans_of_jpeg_and_frames_of_gif() {
+        let jpeg = include_bytes!("tests/test.jpeg");
+        let one = each("", &image("image/jpeg", jpeg));
+        let scan = [0xff, 0xda];
+        let scans = jpeg.windows(2).filter(|bytes| *bytes == scan).count() as u64;
+        let mut more = jpeg.to_vec();
+        more.extend(scan.repeat(3));
+        let pixels = tree("", &image("image/jpeg", jpeg));
+        let Node::Group(group) = &pixels.root().children()[0] else {
+            panic!("no group around the picture");
+        };
+        let Node::Image(picture) = &group.children()[0] else {
+            panic!("no picture");
+        };
+        let pixels = picture.size().width() as u64 * picture.size().height() as u64;
+        assert!(one >= scans * pixels * DECODED_PIXEL);
+        let added = each("", &image("image/jpeg", &more)) - one;
+        assert_eq!(added, 3 * pixels * DECODED_PIXEL + 6 * DECODED_BYTE);
+
+        // The size of a frame is not the size in the header, which is 1 x 1 here.
+        let gif = b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\xff\xff\xff\xff\0";
+        assert!(each("", &image("image/gif", gif)) >= GIF_PIXELS * DECODED_PIXEL);
+    }
+
+    #[test]
+    fn test_svg_pictures_inside() {
+        let inner = |shapes: usize| {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}</svg>"#,
+                r#"<path d="M0 0h1v1z"/>"#.repeat(shapes)
+            );
+            each("", &image("image/svg+xml", source.as_bytes()))
+        };
+        // It is drawn on a layer as large as the whole picture.
+        assert!(inner(1) >= PIXELS * LAYER_PIXEL + SHAPE);
+        assert!(inner(11) - inner(1) >= 10 * SHAPE);
+    }
+
+    /// What it costs to draw a shape of 100 x 100 pixels with a filter of these parts.
+    fn filter(parts: &str) -> u64 {
+        let defs = format!(
+            r##"<g id="ten">{}</g>
+            <filter id="f" x="0" y="0" width="1" height="1">{parts}</filter>"##,
+            SHAPE_100.repeat(10)
+        );
+        each(&defs, &shape(r#"filter="url(#f)""#))
+    }
+
+    #[test]
+    fn test_filters() {
+        let flood = filter("<feFlood/>");
+        assert!(
+            flood >= PRIMITIVE + PIXELS * (LAYER_PIXEL + FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL)
+        );
+        assert!(filter("<feFlood/><feFlood/>") >= flood + PRIMITIVE + PIXELS * (PRIMITIVE_PIXEL + FLOOD_PIXEL));
+
+        let gamma = r#"<feComponentTransfer><feFuncG type="gamma" exponent="2"/></feComponentTransfer>"#;
+        let table = r#"<feComponentTransfer><feFuncG type="table" tableValues="0 1"/></feComponentTransfer>"#;
+        let light = r#"<feDistantLight azimuth="9"/>"#;
+        let diffuse = format!("<feDiffuseLighting>{light}</feDiffuseLighting>");
+        let specular = format!("<feSpecularLighting>{light}</feSpecularLighting>");
+        let one = INPUT_PIXEL;
+        for (part, weight) in [
+            ("<feBlend in2='SourceAlpha'/>", 2 * one + BLEND_PIXEL),
+            ("<feComposite in2='SourceAlpha'/>", 2 * one + BLEND_PIXEL),
+            (
+                "<feDisplacementMap scale='5' in2='SourceAlpha'/>",
+                2 * one + DISPLACEMENT_PIXEL,
+            ),
+            ("<feColorMatrix type='hueRotate' values='9'/>", one + COLOR_MATRIX_PIXEL),
+            (gamma, one + TRANSFER_PIXEL),
+            (table, one + TRANSFER_PIXEL),
+            (diffuse.as_str(), one + LIGHTING_PIXEL),
+            (specular.as_str(), one + LIGHTING_PIXEL),
+            (
+                "<feDropShadow stdDeviation='3'/>",
+                one + BLUR_PIXEL + DROP_SHADOW_PIXEL,
+            ),
+            ("<feGaussianBlur stdDeviation='3'/>", one + BLUR_PIXEL),
+            ("<feGaussianBlur stdDeviation='0 3'/>", one + BLUR_PIXEL),
+            ("<feGaussianBlur stdDeviation='1'/>", one + SMALL_BLUR_PIXEL),
+            ("<feOffset dx='3'/>", one + LAYER_PIXEL),
+            ("<feTile/>", one + TILE_PIXEL),
+            (
+                "<feMerge><feMergeNode/><feMergeNode/><feMergeNode/></feMerge>",
+                3 * (one + LAYER_PIXEL),
+            ),
+        ] {
+            assert_eq!(filter(part) - flood, PIXELS * (weight - FLOOD_PIXEL), "{part}");
+        }
+    }
+
+    #[test]
+    fn test_filters_whose_work_depends_on_their_values() {
+        let flood = filter("<feFlood/>") - PIXELS * FLOOD_PIXEL + PIXELS * INPUT_PIXEL;
+        let morphology = |radius: &str| filter(&format!("<feMorphology radius='{radius}'/>")) - flood;
+        assert_eq!(morphology("2"), PIXELS * (MORPHOLOGY_PIXEL + 25 * MORPHOLOGY_STEP));
+        assert_eq!(morphology("2 1"), PIXELS * (MORPHOLOGY_PIXEL + 15 * MORPHOLOGY_STEP));
+        // It does not look beyond the region.
+        assert_eq!(morphology("5000"), PIXELS * (MORPHOLOGY_PIXEL + PIXELS * MORPHOLOGY_STEP));
+
+        let matrix = |attributes: &str, numbers: usize| {
+            let numbers = "1 ".repeat(numbers);
+            filter(&format!("<feConvolveMatrix {attributes} kernelMatrix='{numbers}'/>")) - flood
+        };
+        assert_eq!(matrix("order='3'", 9), PIXELS * 9 * MATRIX_STEP);
+        assert_eq!(matrix("order='4 2'", 8), PIXELS * 8 * MATRIX_STEP);
+        let far = "order='250 1' targetX='249' edgeMode";
+        assert_eq!(matrix(&format!("{far}='none'"), 250), PIXELS * 250 * MATRIX_STEP);
+        assert_eq!(matrix(&format!("{far}='wrap'"), 250), 3 * PIXELS * 250 * MATRIX_STEP);
+
+        let turbulence = |octaves: u32| {
+            filter(&format!("<feTurbulence baseFrequency='0.1' numOctaves='{octaves}'/>"))
+        };
+        assert_eq!(turbulence(9) - turbulence(1), 8 * PIXELS * OCTAVE);
+        assert!(turbulence(0) >= TURBULENCE);
+        // This does not overflow.
+        assert!(turbulence(u32::MAX) > u64::from(u32::MAX) * PIXELS);
+    }
+
+    #[test]
+    fn test_pictures_and_names_in_filters() {
+        let image = filter(r##"<feImage xlink:href="#ten"/>"##);
+        assert!(image >= filter("<feFlood/>") + 10 * (SHAPE + PIXELS * OPAQUE.pixel));
+
+        // Each part looks for the first one through all those before it.
+        let named = |parts: usize| {
+            let part = r#"<feOffset in="abc" dx="1" result="other"/>"#.repeat(parts);
+            filter(&format!(r#"<feFlood result="abc"/>{part}"#))
+        };
+        let (second, last) = (named(2) - named(1), named(11) - named(10));
+        assert_eq!(last - second, 9 * (NAME + 3));
+    }
+
+    #[test]
+    fn test_filter_works_on_its_region_only() {
+        let work = |width: &str| {
+            let defs = format!(
+                r#"<filter id="f" x="0" y="0" width="{width}" height="1"><feFlood/></filter>"#
+            );
+            each(&defs, &shape(r#"filter="url(#f)""#))
+        };
+        assert!(work("1") >= work("0.5") + PIXELS / 2 * (FILTER_PIXEL + PRIMITIVE_PIXEL));
+        // The layer of a filter that is turned is drawn slowly.
+        let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
+        let turned = format!(r#"<g transform="rotate(30)">{}</g>"#, shape(r#"filter="url(#f)""#));
+        assert!(each(filter, &turned) >= work("1") + PIXELS * (SLOW_LAYER_PIXEL - LAYER_PIXEL) / 2);
+    }
+
+    #[test]
+    fn test_real_pictures_are_far_below_the_limit() {
+        let options = Arc::new(Options::default());
+        for (name, source) in [
+            (
+                "a map",
+                include_bytes!(
+                    "../../tests/blink_perf_tests/perf_tests/svg/resources/WorldIso.svg"
+                )
+                .as_slice(),
+            ),
+            (
+                "another map",
+                include_bytes!(
+                    "../../tests/blink_perf_tests/perf_tests/svg/resources/MtSaintHelens.svg"
+                ),
+            ),
+            (
+                "a drawing",
+                include_bytes!(
+                    "../../tests/blink_perf_tests/perf_tests/svg/resources/Worldcup.svg"
+                ),
+            ),
+            (
+                "icons",
+                include_bytes!("../../tests/wpt/tests/tools/wave/www/webfonts/fa-solid-900.svg"),
+            ),
+        ] {
+            let tree = Tree::from_data(source, &options).unwrap();
+            let size = tree.size();
+            let scale = 2000.0 / size.width().max(size.height());
+            let work = svg_drawing_work(
+                &tree,
+                Transform::from_scale(scale, scale),
+                (size.width() * scale).ceil() as u32,
+                (size.height() * scale).ceil() as u32,
+                MAX_SVG_DRAWING / 2,
+            );
+            assert!(work.is_ok(), "{name}");
+        }
+    }
+}

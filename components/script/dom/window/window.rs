@@ -910,9 +910,13 @@ impl Window {
 
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
-        no_gc: &NoGC,
+        cx: &mut JSContext,
         response: RasterizationCompleteResponse,
     ) {
+        if let Some(refusal) = response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal);
+        }
+
         let mut images = self.pending_images_for_rasterization.borrow_mut();
         let nodes = images.entry((response.image_id, response.requested_size));
         let nodes = match nodes {
@@ -920,7 +924,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Other);
         }
         nodes.remove();
     }

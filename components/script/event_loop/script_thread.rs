@@ -2715,7 +2715,7 @@ impl ScriptThread {
             ImageCacheResponseMessage::VectorImageRasterizationComplete(response) => {
                 let window = self.documents.borrow().find_window(response.pipeline_id);
                 if let Some(ref window) = window {
-                    window.handle_image_rasterization_complete_notification(cx.no_gc(), response);
+                    window.handle_image_rasterization_complete_notification(cx, response);
                 }
             },
         };

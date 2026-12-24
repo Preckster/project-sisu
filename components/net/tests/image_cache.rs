@@ -1436,3 +1436,81 @@ fn test_svg_rasterize_zero_size_fallback() {
         RasterizationResult::InvalidSvgParameters
     ));
 }
+
+/// Many half-transparent groups, each on a layer of its own. This is little work for a small
+/// picture and very much for a large one.
+fn svg_with_layers() -> Vec<u8> {
+    let shapes = r#"<rect width="10" height="10"/><rect width="9" height="9"/>"#;
+    svg(
+        "",
+        &format!(r#"<g opacity="0.5">{shapes}</g>"#).repeat(1_000),
+    )
+}
+
+/// Rasterize the picture at this size. Returns how large the result is, whether it shows anything,
+/// and the messages for the page's console.
+fn rasterize(
+    cache: &Arc<dyn ImageCache>,
+    image_id: PendingImageId,
+    side: i32,
+) -> (u32, bool, Vec<String>) {
+    let size = webrender_api::units::DeviceIntSize::new(side, side);
+    let messages = || {
+        let (sender, receiver) = unbounded();
+        // Two nodes can wait for the same picture.
+        for _ in 0..2 {
+            let sender = sender.clone();
+            cache.add_rasterization_complete_listener(
+                TEST_PIPELINE_ID,
+                image_id,
+                size,
+                Box::new(move |message| {
+                    if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) =
+                        message
+                    {
+                        let _ = sender.send(response.refusal);
+                    }
+                }),
+            );
+        }
+        (0..2)
+            .filter_map(|_| receiver.recv_timeout(Duration::from_secs(60)).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::PendingRasterization
+    ));
+    let mut refusals = messages();
+    // Whoever asks later does not get the message again.
+    refusals.extend(messages());
+    let RasterizationResult::Image(image) = cache.rasterize_vector_image(image_id, size, None)
+    else {
+        panic!("Expected an image");
+    };
+    let is_shown = image.bytes.iter().any(|byte| *byte != 0);
+    (image.metadata.width, is_shown, refusals)
+}
+
+#[test]
+fn test_svg_that_is_too_much_work_to_draw_is_transparent() {
+    let (cache, image) = load_svg_image(svg_with_layers());
+    // So that no rasterization has to wait for a key.
+    let keys = (0..10).map(|key| ImageKey::new(webrender_api::IdNamespace(42), key));
+    cache.dispatch_fill_key_cache_with_batch_of_keys(keys.collect());
+
+    assert_eq!(rasterize(&cache, image.id, 100), (100, true, vec![]));
+
+    let (width, is_shown, refusals) = rasterize(&cache, image.id, 4_000);
+    assert_eq!((width, is_shown), (1, false));
+    let [refusal] = refusals.as_slice() else {
+        panic!("Expected one message: {refusals:?}");
+    };
+    assert!(refusal.contains("http://example.com/image.svg is not shown at 4000 x 4000"));
+
+    // Another size is counted again, but the console has one message for each picture.
+    assert_eq!(rasterize(&cache, image.id, 5_000), (1, false, vec![]));
+    assert_eq!(rasterize(&cache, image.id, 200), (200, true, vec![]));
+    assert_eq!(cache.number_of_rasterize_tasks(), 0);
+}
