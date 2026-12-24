@@ -109,6 +109,9 @@ pub enum CacheStorageThreadMessage {
         callback: GenericCallback<CacheStorageThreadResponse>,
     },
     Exit(GenericSender<()>),
+    /// Drop every cache of private pages; their session has ended. Only the constellation
+    /// sends this, and only to the thread of private pages.
+    EndPrivateSession,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
