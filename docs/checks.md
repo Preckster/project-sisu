@@ -616,6 +616,8 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 
 Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (`Linux build and test` after the same checks without it, `Windows build and test` in its window part), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back. It is not one of the six checks' names; it is part of the two build checks.
 
+**What the page tests leave out with content processes**, each marked in its test: `blocker_no_tab` the requests that are still on the way when their tab is closed (they are not sent on), `downloads_page` the sandboxed frame that goes to a file (it never asks for the file), and `permission_page` what the window keeps of a clipboard read that the broker refuses before the window hears of it.
+
 ## What runs on every pull request, and what does not
 
 **On every pull request** that changes more than documents ([Documents only](#documents-only)) (and every push to `dev` or `main`), in the six checks above:

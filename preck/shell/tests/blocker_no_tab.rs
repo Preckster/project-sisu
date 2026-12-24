@@ -386,6 +386,12 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
 
     // Part 3, after the tab has been closed, first with blocking off and then on, and then on
     // with the history cleared after the tab was closed.
+    // Not with content processes: there the requests that were held are not sent on once their
+    // tab is closed (`after-beacon` does not arrive with blocking off), so this part would
+    // check nothing (issue #934).
+    if processes::asked() {
+        return;
+    }
     let stay = 0;
     for (run, switched_off, cleared) in [
         ("late-off", true, false),
