@@ -78,8 +78,8 @@ const TESTS: &[(&str, fn())] = &[
         test_a_content_process_busy_with_unload_ends_by_itself,
     ),
     (
-        "test_a_content_process_that_keeps_being_refused_is_ended",
-        test_a_content_process_that_keeps_being_refused_is_ended,
+        "test_a_page_that_is_refused_all_the_time_does_not_end_its_process",
+        test_a_page_that_is_refused_all_the_time_does_not_end_its_process,
     ),
     (
         "test_fonts_of_pages_that_go_in_one_process",
@@ -528,27 +528,23 @@ fn test_a_content_process_busy_with_unload_ends_by_itself() {
     tabs.tab_b_goes_on();
 }
 
-/// Issue #844: a process that keeps asking for what it may not is ended; its tab shows the crash
-/// page and can be loaded again.
-fn test_a_content_process_that_keeps_being_refused_is_ended() {
+/// Issue #844: a page that asks for ever for what it may not is refused, and its process, which it
+/// shares with other pages of its site, is not ended for that.
+fn test_a_page_that_is_refused_all_the_time_does_not_end_its_process() {
     let tabs = TwoTabs::open(
         "<script>setInterval(() => { for (let i = 0; i < 200; i++) \
          fetch('file:///preck-no-such-file').catch(() => {}); }, 100)</script>",
     );
     assert!(
-        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
+        spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
             tabs.delegate_a.crashes.get() == 0
         }),
-        "the process that was refused all the time was not ended"
+        "the process of a page that is only refused was ended"
     );
-    spin_for_at_most(&tabs.servo_test, Duration::from_secs(2), || true);
-    assert_eq!(tabs.delegate_a.crashes.get(), 1);
-    assert!(!is_running(tabs.process_a));
-    tabs.tab_b_goes_on();
-
+    assert!(is_running(tabs.process_a));
     let tab_a = tabs.tab_a.as_ref().expect("tab A is open");
-    tab_a.load(page("tab A again"));
-    assert!(wait_for_title(&tabs.servo_test, tab_a, "tab A again"));
+    assert!(wait_for_title(&tabs.servo_test, tab_a, "tab A"));
+    tabs.tab_b_goes_on();
 }
 
 /// Whether the title of the page in `webview` is `title` within 10 seconds. A page that is still

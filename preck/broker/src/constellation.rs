@@ -1017,7 +1017,7 @@ fn rule_as(
                     ) {
                         Ok(reply) => M::CreateCanvasPaintThread(size, reply),
                         Err(refused) => {
-                            record.refuse(CHANNEL, refused.message, refused.reason);
+                            record.turn_away(CHANNEL, &refused);
                             return None;
                         },
                     }
@@ -1027,7 +1027,12 @@ fn rule_as(
             Some((webview, pipeline, content))
         },
         Err(refused) => {
-            record.refuse_as(CHANNEL, refused.message, refused.reason, breaks_a_rule);
+            record.refuse_as(
+                CHANNEL,
+                refused.message,
+                refused.reason,
+                breaks_a_rule && refused.counts,
+            );
             answer_refusal(message.2);
             None
         },

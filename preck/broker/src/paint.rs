@@ -374,7 +374,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
                 given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "AddFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -448,7 +448,7 @@ pub(crate) fn gate(
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
                 // Dropping the message closes its channels.
-                record.refuse(
+                record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
@@ -520,7 +520,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
                 format!("the {part} of its display list could not be read: {error:?}")
             },
         };
-        record.refuse(CHANNEL, "SendDisplayList", reason);
+        record.refuse_asked(CHANNEL, "SendDisplayList", reason);
     };
     let display_list_info = display_list_info_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
@@ -530,7 +530,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
     let named = display_list_info.pipeline_id;
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let display_list_data = display_list_data_receiver
@@ -573,7 +573,7 @@ pub fn rule(
     mut message: PaintMessage,
 ) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let is_shown = match &mut message {
@@ -599,7 +599,7 @@ pub fn rule(
             ) {
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     None
                 },
             }
@@ -620,7 +620,7 @@ pub fn rule(
                 // because the process has ended.
                 Err(_) if record.is_closed() => None,
                 Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                    record.refuse_asked(CHANNEL, "GenerateFontKeys", reason);
                     None
                 },
             }

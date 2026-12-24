@@ -476,7 +476,7 @@ impl ChannelAnswers {
                 .answers
                 .submit(answer, servo_base::generic_channel::ANSWER_OVERHEAD);
         }
-        record.refuse(self.0.channel, message, why.to_owned());
+        record.refuse_asked(self.0.channel, message, why.to_owned());
     }
 }
 

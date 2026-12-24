@@ -93,10 +93,33 @@ pub struct Refused {
     /// The variant of the message.
     pub message: &'static str,
     pub reason: String,
+    /// Whether it is one of the refusals that end a process (check 50). Not one that the engine
+    /// itself runs into for what a page's script asks: a page must not be able to end the
+    /// process that it shares with other pages.
+    pub counts: bool,
 }
 
 impl Refused {
     pub fn new(message: &'static str, reason: String) -> Refused {
-        Refused { message, reason }
+        Refused {
+            message,
+            reason,
+            counts: true,
+        }
+    }
+
+    /// As [`new`](Refused::new), for what an honest engine sends for a page that asks too much:
+    /// a limit of the first process, or an address that the page may not have.
+    pub(crate) fn asked_by_a_page(message: &'static str, reason: String) -> Refused {
+        Refused {
+            counts: false,
+            ..Refused::new(message, reason)
+        }
+    }
+
+    /// As [`asked_by_a_page`](Refused::asked_by_a_page) if `asked`.
+    pub(crate) fn asked_by_a_page_if(mut self, asked: bool) -> Refused {
+        self.counts &= !asked;
+        self
     }
 }

@@ -29,15 +29,20 @@ A tab does not show the crash page for a process that held only pages that were 
 
 ## Refusals
 
-**A process with 1,000 refusals within 60 seconds is ended** (`MOST_REFUSALS_IN_WINDOW`, `REFUSAL_WINDOW`). Every kind of refusal counts, but one. (A refusal about the lifeline ends the process at once, as before.)
+**A process with 1,000 refusals within 60 seconds is ended** (`MOST_REFUSALS_IN_WINDOW`, `REFUSAL_WINDOW`). The refusals that count are those that an honest engine does not send, whatever its pages do. (A refusal about the lifeline ends the process at once, as before.)
 
 This includes what [check 44](802-what-a-tab-shows.md) (#802) refuses: a page that was left more than 10 seconds ago and still draws, scrolls or asks. No honest page is known to repeat one of these quickly; the numbers under "Measured" were taken before that rule.
 
-**Not counted:** what a worker's manager sends to the constellation for a page that connected to it and has gone. A shared worker speaks for the page that made it for as long as it runs. When that page is closed and another still uses the worker, every message that the worker sends to the constellation is refused after `RELEASED_GRACE` (10 seconds), as often as it sends: an honest manager gets to 1,000 in under a minute with 17 messages a second. The message is still refused, only not held against the process. A record remembers the last 16,384 pages that have gone. (That such a worker can no longer answer the other pages is a fault of its own, which this check neither makes nor mends.)
+**Not counted: what a page's script can make an honest engine send**, as often as the script likes. A process is shared by the pages of a site, so a page that could bring it to 1,000 could crash the others. Each of these is refused as before, and only not held against the process (`Refused::counts`):
 
-Why not fewer than 1,000, or only some kinds: an honest process can be refused. A page can ask for what it may not (a `fetch` of a `file:` address reaches the first process), and a late message can be counted. These are a few, or some tens. A rule that chose kinds would have to be right about each of the many messages, and a wrong one closes a person's tab.
+* an address that the page may not have: a `file:` address from a process with no `file:` page, a `chrome:` address, a `blob:` of another site;
+* what needs the person, without them: the clipboard, the position, a notification, an immersive session;
+* every limit of the first process: canvases and their pixels, WebGL contexts and their area, answers that are still on their way, bottles, open questions, media starts, memory reporters (also the `UnregisterReporter` of one that was refused), hang alerts, font keys, instances and variations, WebXR's requests, sessions, features, devices and callbacks, requests for a pipeline namespace, the senders that the first process answers into, the messages that wait for painting, a display list that does not arrive in time, and what the system would not give (a thread, a channel);
+* what the first process has forgotten to make room: a request, a file token, the address of a navigation or of a redirect. Only after the record has forgotten one is such a refusal not counted.
 
-**Accepted:** a refusal of a limit of the first process counts too (bottles, memory reporters, WebGL contexts, canvases). A page at the limit of canvases that asks for one in every frame is refused about 60 times a second, and loses its tab after some 17 seconds, where without this check it only gets no canvas. Such a page is at a limit that is set far above what pages need, and does not work as it is. A process that asks in a loop reaches 1,000 in seconds. One that stays below the rate (16 a second for ever) is not ended: every one of its requests is still refused, and the log stops after 100 lines, so it costs little.
+**Not counted either:** what a worker's manager sends to the constellation for a page that connected to it and has gone. A shared worker speaks for the page that made it for as long as it runs. When that page is closed and another still uses the worker, every message that the worker sends to the constellation is refused after `RELEASED_GRACE` (10 seconds), as often as it sends: an honest manager gets to 1,000 in under a minute with 17 messages a second. The message is still refused, only not held against the process. A record remembers the last 16,384 pages that have gone. (That such a worker can no longer answer the other pages is a fault of its own, which this check neither makes nor mends.)
+
+Why not fewer than 1,000: an honest process can be refused without its page asking for it, as when a late message is counted. These are a few, or some tens. A process that has been taken over and asks in a loop for what counts reaches 1,000 in seconds. One that stays below the rate, or asks only for what does not count, is not ended: every one of its requests is still refused, and the log stops after 100 lines, so it costs little.
 
 The number of refusals is looked at by the same thread, so the process is gone within about 5 seconds of the thousandth.
 
@@ -66,10 +71,12 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | Threads, descriptors and handles of the first process do not grow with ended processes | `what_an_ended_process_held_is_given_back` |
 | The count and its window; which pages make a process told to end | the unit tests `check_50_…` of `preck/broker/src/record.rs` |
 | A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_50_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
-| In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused in a loop, its crash and its reload | `test_a_content_process_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
+| What a page's script can ask for too often is refused and does not end the process, one test for each kind | `check_50_a_page_…` and the tests of the limits (`preck/broker/tests/`), with 2,000 refusals each |
+| In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused all the time, whose process is left to run | `test_a_content_process_…`, `test_a_page_that_is_refused_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
 
 ## What is left
 
 * A process with one page that ignores its closing and another that stays open is not ended. It is still needed by the open page.
+* Some bounds that a page could perhaps fill still count: more than 1,048,576 image keys at once, and the late messages of more than 1,024 pages that have just been removed. Neither was tried.
 * A shared worker's manager that ignores the constellation's `Exit` or `RemoveOwner` lives until the first process ends, unless it breaks a rule.
 * **Needed before service workers are switched on** (`dom_serviceworker_enabled` is off now). A service worker keeps the channel of the page that registered it, not one of its manager. What it says after that page has closed is therefore refused on the page's process and counted, so another page of that process could lose its tab. Found by reading, not run.

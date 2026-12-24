@@ -207,6 +207,79 @@ fn fetch(of: &str) -> CoreResourceMsg {
     )
 }
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+/// Check 50: addresses that a page may name and may not have.
+#[test]
+fn check_50_a_page_that_fetches_what_it_may_not_does_not_end_its_process() {
+    let record = holding_one_site();
+    for address in ["file:///etc/hostname", "chrome:allowcert"] {
+        never_ends::never_ends(&record, || {
+            assert!(resource::rule(&record, fetch(address)).is_none());
+        });
+    }
+}
+
+/// Check 50: what the first process remembers of a process is bounded. What it has forgotten is
+/// refused, and that does not end the process; before it has forgotten anything, it does.
+#[test]
+fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
+    use net_traits::request::RequestId;
+    use net_traits::{BlobTokenRevocationRequest, CoreResourceMsg as C};
+    use preck_broker::{MOST_FILE_TOKENS, MOST_REQUESTS};
+
+    let ends = |record: &Arc<ProcessRecord>, refused: &dyn Fn() -> CoreResourceMsg| {
+        for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+            assert!(resource::rule(record, refused()).is_none());
+        }
+        record.why_to_end(Duration::from_secs(60)).is_some()
+    };
+    let never = || C::Cancel(vec![RequestId::default()]);
+    let not_given = || {
+        C::RevokeTokenForFile(BlobTokenRevocationRequest {
+            blob_id: Uuid::new_v4(),
+            token: Uuid::new_v4(),
+        })
+    };
+    let unnamed = || {
+        navigation_to(
+            "http://www.own.example/never",
+            Some(PAGE),
+            RedirectMode::Manual,
+        )
+    };
+
+    for refused in [&never as &dyn Fn() -> CoreResourceMsg, &not_given, &unnamed] {
+        assert!(ends(&holding_one_site(), refused));
+    }
+
+    let record = holding_one_site();
+    for _ in 0..=MOST_REQUESTS {
+        record.note_request(RequestId::default());
+    }
+    never_ends::never_ends(&record, || {
+        assert!(resource::rule(&record, never()).is_none());
+    });
+
+    let record = holding_one_site();
+    for _ in 0..=MOST_FILE_TOKENS {
+        record.grant_token(Uuid::new_v4(), Uuid::new_v4());
+    }
+    never_ends::never_ends(&record, || {
+        assert!(resource::rule(&record, not_given()).is_none());
+    });
+
+    // More names than the record keeps (1,024).
+    let record = holding_one_site();
+    for _ in 0..2000 {
+        record.name_page(PAGE, &own());
+    }
+    never_ends::never_ends(&record, || {
+        assert!(resource::rule(&record, unnamed()).is_none());
+    });
+}
+
 /// Check 1, cookies: `cookies_of` in `src/resource.rs`.
 #[test]
 fn check_1_cookies_of_a_site_that_the_process_does_not_hold_are_refused() {

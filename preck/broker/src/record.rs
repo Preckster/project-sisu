@@ -38,6 +38,7 @@ use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
 use webrender_api::{FontInstanceKey, FontKey};
 
+use crate::Refused;
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
@@ -251,6 +252,8 @@ struct FileTokens {
     order: VecDeque<(Uuid, Uuid)>,
     by_blob: HashMap<Uuid, HashSet<Uuid>>,
     count: usize,
+    /// Whether one has been forgotten to make room (check 50).
+    forgot: bool,
 }
 
 impl FileTokens {
@@ -271,6 +274,7 @@ impl FileTokens {
                 break;
             };
             self.remove(blob, token);
+            self.forgot = true;
         }
     }
 
@@ -531,11 +535,14 @@ fn take_first<T>(list: &mut VecDeque<T>, is: impl Fn(&T) -> bool) -> bool {
 }
 
 /// Keep `most` at the most: the oldest is forgotten first.
-fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) {
-    if list.len() >= most {
+/// Says whether the oldest was forgotten for it.
+fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) -> bool {
+    let full = list.len() >= most;
+    if full {
         list.pop_front();
     }
     list.push_back(new);
+    full
 }
 
 /// An address as navigations are compared: without its fragment, which the network does not
@@ -716,6 +723,11 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// Whether what a page can fill has had to forget something, or turn something away
+    /// (check 50): see the methods of these names.
+    forgot_a_request: bool,
+    forgot_a_name: bool,
+    refused_a_reporter: bool,
     /// The answers that the network keeps for the process (check 12).
     kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
@@ -880,14 +892,19 @@ impl ProcessRecord {
     /// cookies. So a name is used up by the one navigation that it was given for, and is for the
     /// pipeline that the constellation made it for.
     pub fn name_page(&self, pipeline: PipelineId, url: &ServoUrl) {
-        keep_newest(
-            &mut self.held().named,
-            MOST_NAMED_PAGES,
-            Name {
-                pipeline,
-                address: navigation_key(url),
-            },
-        );
+        let name = Name {
+            pipeline,
+            address: navigation_key(url),
+        };
+        let mut held = self.held();
+        held.forgot_a_name |= keep_newest(&mut held.named, MOST_NAMED_PAGES, name);
+    }
+
+    /// Whether a name that the constellation gave the process, or an answer to one of its
+    /// navigations, has been forgotten to make room. A page that starts very many loads at once
+    /// does that, and what is then refused is not one of the refusals that end it (check 50).
+    pub(crate) fn has_forgotten_names(&self) -> bool {
+        self.held().forgot_a_name
     }
 
     /// The constellation names `origin` as the **initiator** of the navigation of `pipeline`'s
@@ -910,14 +927,11 @@ impl ProcessRecord {
         let mut held = self.held();
         held.initiators
             .retain(|initiator| initiator.pipeline != pipeline);
-        keep_newest(
-            &mut held.initiators,
-            MOST_NAMED_PAGES,
-            Initiator {
-                pipeline,
-                origin: origin.clone(),
-            },
-        );
+        let initiator = Initiator {
+            pipeline,
+            origin: origin.clone(),
+        };
+        held.forgot_a_name |= keep_newest(&mut held.initiators, MOST_NAMED_PAGES, initiator);
     }
 
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
@@ -1040,15 +1054,13 @@ impl ProcessRecord {
         if let Some(to) = redirect_to &&
             matches!(to.scheme(), "http" | "https")
         {
-            keep_newest(
-                &mut held.answers,
-                MOST_UNFOLLOWED_ANSWERS,
-                Answer {
-                    pipeline,
-                    from: navigation_key(response),
-                    to: navigation_key(to),
-                },
-            );
+            let answer = Answer {
+                pipeline,
+                from: navigation_key(response),
+                to: navigation_key(to),
+            };
+            held.forgot_a_name |=
+                keep_newest(&mut held.answers, MOST_UNFOLLOWED_ANSWERS, answer);
         }
     }
 
@@ -1773,15 +1785,18 @@ impl ProcessRecord {
             return;
         }
         let key = navigation_key(url);
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
+        let mut held = self.held();
+        if let Some(info) = held.pipelines.get_mut(&pipeline) &&
             !info.answered_urls.contains(&key)
         {
             // A chain of redirects is at most 20 long and a page is answered once; a process that
             // makes the network answer a pipeline again and again forgets its own older answers.
-            if info.answered_urls.len() >= MOST_ANSWERED_PER_PIPELINE {
+            let full = info.answered_urls.len() >= MOST_ANSWERED_PER_PIPELINE;
+            if full {
                 info.answered_urls.remove(0);
             }
             info.answered_urls.push(key);
+            held.forgot_a_name |= full;
         }
     }
 
@@ -2381,12 +2396,19 @@ impl ProcessRecord {
             return Err("the process has been collected".to_owned());
         }
         if held.reporters.len() >= MOST_REPORTERS {
+            held.refused_a_reporter = true;
             return Err(format!(
                 "it has registered {MOST_REPORTERS} reporters already"
             ));
         }
         held.reporters.insert(name.to_owned());
         Ok(())
+    }
+
+    /// Whether a reporter was one too many: the process then unregisters what it never got to
+    /// register.
+    pub(crate) fn has_refused_a_reporter(&self) -> bool {
+        self.held().refused_a_reporter
     }
 
     /// Take every reporter off the record and return the names. After [`ProcessRecord::close`]
@@ -2478,7 +2500,13 @@ impl ProcessRecord {
             let Some(oldest) = held.requests.pop_front()
         {
             held.request_set.remove(&oldest);
+            held.forgot_a_request = true;
         }
+    }
+
+    /// Whether a request of the process has been forgotten to make room.
+    pub(crate) fn has_forgotten_requests(&self) -> bool {
+        self.held().forgot_a_request
     }
 
     /// Whether the process made the request `id` (and it is not forgotten yet).
@@ -2587,6 +2615,11 @@ impl ProcessRecord {
         self.held().file_tokens.holds_any_of(blob)
     }
 
+    /// Whether a token that the process was given has been forgotten to make room.
+    pub(crate) fn has_forgotten_tokens(&self) -> bool {
+        self.held().file_tokens.forgot
+    }
+
     /// Take `token` for `blob` from the process, which revokes it or passes it on. Says whether
     /// the process held it. It is one step under the lock, so of two that take a token at once
     /// (the gate that revokes it and the constellation that hands it over) only one is told yes.
@@ -2643,6 +2676,27 @@ impl ProcessRecord {
     /// Say that a message was not passed on: keep it, count it, and write it to the log.
     pub fn refuse(&self, channel: &'static str, message: &'static str, reason: String) {
         self.refuse_as(channel, message, reason, true);
+    }
+
+    /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine
+    /// send: it is not one of the refusals that end a process (check 50).
+    pub(crate) fn refuse_asked(
+        &self,
+        channel: &'static str,
+        message: &'static str,
+        reason: String,
+    ) {
+        self.refuse_as(channel, message, reason, false);
+    }
+
+    /// Refuse what a rule turned away, counted as [`Refused::counts`] says.
+    pub(crate) fn turn_away(&self, channel: &'static str, refused: &Refused) {
+        self.refuse_as(
+            channel,
+            refused.message,
+            refused.reason.clone(),
+            refused.counts,
+        );
     }
 
     /// As [`refuse`](ProcessRecord::refuse). With `breaks_a_rule` false, the refusal is not one
