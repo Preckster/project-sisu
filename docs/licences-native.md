@@ -47,7 +47,7 @@ The files in this section are the ones in the Windows download of a published bu
 
 | Library | Version | Brought by | Licence | Notes |
 | --- | --- | --- | --- | --- |
-| SpiderMonkey | Firefox 153.8.0 | `mozjs_sys` 153.8.0-0 | MPL 2.0 | The source of the crate is the source that the licence asks for: `Cargo.lock` names it, and it is at github.com/servo/mozjs and crates.io. The licence text is on the page with the other MPL 2.0 code. |
+| SpiderMonkey | Firefox 153.9.0 | `mozjs_sys` 153.9.0-1 | MPL 2.0 | The source of the crate is the source that the licence asks for: `Cargo.lock` names it, and it is at github.com/servo/mozjs and crates.io. The licence text is on the page with the other MPL 2.0 code. |
 | ICU (C++) | 78.3 | `mozjs_sys` | Unicode licence 3.0, with the other notices of ICU's `LICENSE` | Built into SpiderMonkey (about 370 object files). The whole `LICENSE` of ICU 78.3 is on the page. |
 | Irregexp (V8) | the copy in SpiderMonkey | `mozjs_sys` | BSD 3-clause (V8 project authors) | `js/src/irregexp/LICENSE.v8` |
 | double-conversion | the copy in SpiderMonkey | `mozjs_sys` | BSD 3-clause (V8 project authors) | `mfbt/double-conversion/LICENSE`; the same text as Irregexp's |
