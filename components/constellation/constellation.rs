@@ -6176,8 +6176,10 @@ where
             let Some(context) = self.browsing_contexts.get(&top_level) &&
             let Some(load_data) = self.lost_page(webview_id, context.pipeline_id)
         {
-            browsing_context_changes
-                .insert(top_level, NeedsToReload::Yes(context.pipeline_id, load_data));
+            browsing_context_changes.insert(
+                top_level,
+                NeedsToReload::Yes(context.pipeline_id, load_data),
+            );
         }
 
         // The pages that are still alive go first, and then the ones that must load again. Such a
