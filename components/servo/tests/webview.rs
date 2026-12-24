@@ -2448,7 +2448,15 @@ fn test_a_traversal_of_the_page_does_not_weaken_a_reload() {
     let slow = HeldServer::new();
     let (server, url, requests) = page_server();
     let second = url.join("/c").unwrap();
-    let (webview, delegate) = web_view_with_held_navigations(&servo_test, &slow.url("/a"), "/c");
+    // Not `web_view_with_held_navigations`: the first page here waits for this test to answer.
+    let delegate = Rc::new(HeldNavigation {
+        path: "/c",
+        held: RefCell::default(),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(slow.url("/a"))
+        .build();
     slow.wait_for_requests(&servo_test, "/a", 1);
     slow.answer("/a", "<!DOCTYPE html><title>a</title>");
     wait_for_page(&servo_test, &webview, &slow.url("/a"));
