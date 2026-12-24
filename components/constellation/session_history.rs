@@ -76,34 +76,39 @@ impl JointSessionHistory {
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        if let Some(SessionHistoryDiff::Pipeline {
-            new_history_state_id,
-            new_url,
-            ..
-        }) = self.past.iter_mut().find(|diff| match diff {
-            SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
+        let of_this_document = |diff: &&mut SessionHistoryDiff| {
+            matches!(diff,
+                SessionHistoryDiff::Pipeline { pipeline_reloader: NeedsToReload::No(id), .. } |
+                SessionHistoryDiff::Hash { pipeline_reloader: NeedsToReload::No(id), .. }
+                    if *id == pipeline_id)
+        };
+
+        // The entry shown is between the two lists, and both end next to it. So the last past
+        // diff of this document leads to that entry, and the last future one leads from it.
+        match self.past.iter_mut().rev().find(of_this_document) {
+            Some(SessionHistoryDiff::Pipeline {
+                new_history_state_id,
+                new_url,
                 ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
-            *new_history_state_id = history_state_id;
-            *new_url = url.clone();
+            }) => {
+                *new_history_state_id = history_state_id;
+                *new_url = url.clone();
+            },
+            Some(SessionHistoryDiff::Hash { new_url, .. }) => *new_url = url.clone(),
+            _ => {},
         }
 
-        if let Some(SessionHistoryDiff::Pipeline {
-            old_history_state_id,
-            old_url,
-            ..
-        }) = self.future.iter_mut().find(|diff| match diff {
-            SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
+        match self.future.iter_mut().rev().find(of_this_document) {
+            Some(SessionHistoryDiff::Pipeline {
+                old_history_state_id,
+                old_url,
                 ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
-            *old_history_state_id = Some(history_state_id);
-            *old_url = url;
+            }) => {
+                *old_history_state_id = Some(history_state_id);
+                *old_url = url;
+            },
+            Some(SessionHistoryDiff::Hash { old_url, .. }) => *old_url = url,
+            _ => {},
         }
     }
 
@@ -367,6 +372,84 @@ mod tests {
             old_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
             new_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
         }
+    }
+
+    fn state(index: u32) -> HistoryStateId {
+        HistoryStateId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        }
+    }
+
+    fn address(path: &str) -> ServoUrl {
+        ServoUrl::parse(&format!("https://example.org/{path}")).expect("an address")
+    }
+
+    fn pushed(old: u32, new: u32) -> SessionHistoryDiff {
+        SessionHistoryDiff::Pipeline {
+            pipeline_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            old_history_state_id: Some(state(old)),
+            old_url: address(&old.to_string()),
+            new_history_state_id: state(new),
+            new_url: address(&new.to_string()),
+        }
+    }
+
+    fn fragment(old: &str, new: &str) -> SessionHistoryDiff {
+        SessionHistoryDiff::Hash {
+            pipeline_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            old_url: address(old),
+            new_url: address(new),
+        }
+    }
+
+    /// The old and the new end of a diff: the path of the address, and the index of the state.
+    fn ends(diff: &SessionHistoryDiff) -> [(&str, Option<u32>); 2] {
+        match diff {
+            SessionHistoryDiff::Pipeline {
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+                ..
+            } => [
+                (old_url.path(), old_history_state_id.map(|id| id.index.0.get())),
+                (new_url.path(), Some(new_history_state_id.index.0.get())),
+            ],
+            SessionHistoryDiff::Hash {
+                old_url, new_url, ..
+            } => [(old_url.path(), None), (new_url.path(), None)],
+            SessionHistoryDiff::BrowsingContext { .. } => unreachable!(),
+        }
+    }
+
+    /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.
+    #[test]
+    fn test_replace_history_state_changes_the_entry_shown() {
+        // On entry 3 of 1 to 5. The future entries are listed from the farthest.
+        let mut history = JointSessionHistory {
+            past: vec![pushed(1, 2), pushed(2, 3), entry_of(2)],
+            future: vec![pushed(4, 5), pushed(3, 4), entry_of(2)],
+        };
+        history.replace_history_state(TEST_PIPELINE_ID, state(9), address("9"));
+        assert_eq!(ends(&history.past[0]), [("/1", Some(1)), ("/2", Some(2))]);
+        assert_eq!(ends(&history.past[1]), [("/2", Some(2)), ("/9", Some(9))]);
+        assert_eq!(ends(&history.future[1]), [("/9", Some(9)), ("/4", Some(4))]);
+        assert_eq!(ends(&history.future[0]), [("/4", Some(4)), ("/5", Some(5))]);
+    }
+
+    /// The entry of a fragment is the one changed, not the pushed one before or after it.
+    #[test]
+    fn test_replace_history_state_on_the_entry_of_a_fragment() {
+        let mut history = JointSessionHistory {
+            past: vec![pushed(1, 2), fragment("2", "a")],
+            future: vec![pushed(3, 4), fragment("a", "b")],
+        };
+        history.replace_history_state(TEST_PIPELINE_ID, state(9), address("9"));
+        assert_eq!(ends(&history.past[0]), [("/1", Some(1)), ("/2", Some(2))]);
+        assert_eq!(ends(&history.past[1]), [("/2", None), ("/9", None)]);
+        assert_eq!(ends(&history.future[1]), [("/9", None), ("/b", None)]);
+        assert_eq!(ends(&history.future[0]), [("/3", Some(3)), ("/4", Some(4))]);
     }
 
     /// Only the entries between the current place and the documents that are shown count, on
