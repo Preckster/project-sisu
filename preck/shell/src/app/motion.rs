@@ -12,7 +12,7 @@ use iced::widget::container;
 use super::*;
 use crate::animate::{self, Origin};
 use crate::motion;
-use crate::surfaces::{self, Surface};
+use crate::surfaces::{self, Side, Surface};
 
 /// The keys of what goes start after those of what comes.
 const GOING: u64 = 100;
@@ -25,13 +25,86 @@ pub(super) enum Way {
     Going(u64),
 }
 
+/// The places of what hangs over the page, from the lowest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Layer {
+    /// A sidebar that is going.
+    Sidebar,
+    /// A find bar that is going.
+    Find,
+    /// What takes a press outside the downloads panel.
+    DownloadsOutside,
+    Downloads,
+    Suggestions,
+    PanelOutside,
+    Panel,
+    Question,
+    Status,
+    Notification,
+    MenuOutside,
+    Menu,
+}
+
+const LAYERS: [Layer; 12] = [
+    Layer::Sidebar,
+    Layer::Find,
+    Layer::DownloadsOutside,
+    Layer::Downloads,
+    Layer::Suggestions,
+    Layer::PanelOutside,
+    Layer::Panel,
+    Layer::Question,
+    Layer::Status,
+    Layer::Notification,
+    Layer::MenuOutside,
+    Layer::Menu,
+];
+
+impl Layer {
+    /// Where this thing stands, coming or going, if it hangs over the page. A kind is never
+    /// both, so one place serves for the two.
+    pub(super) fn of(surface: &Surface) -> Option<Layer> {
+        Some(match surface {
+            Surface::Sidebar(_) => Layer::Sidebar,
+            Surface::Find(_) => Layer::Find,
+            Surface::Downloads(_) => Layer::Downloads,
+            Surface::Suggestions(_) => Layer::Suggestions,
+            Surface::Panel(_) => Layer::Panel,
+            Surface::Question(_) => Layer::Question,
+            Surface::Notification(_) => Layer::Notification,
+            Surface::Menu(_) => Layer::Menu,
+            Surface::TabMenu(_) => return None,
+        })
+    }
+}
+
+/// `page` with what hangs over it, each in its own place. A stack keeps what a widget knows by
+/// its place, so the place is there also while nothing stands in it: what comes or goes does
+/// not make anything else start anew.
+pub(super) fn layered<'a, M: 'a>(
+    page: Stack<'a, M>,
+    mut hung: Vec<(Layer, Element<'a, M>)>,
+) -> Stack<'a, M> {
+    LAYERS.into_iter().fold(page, |page, layer| {
+        let here = hung.iter().position(|(at, _)| *at == layer);
+        page.push(here.map_or_else(|| Space::new().into(), |at| hung.swap_remove(at).1))
+    })
+}
+
 impl App {
     /// Takes note of what is up, after a message.
     pub(super) fn follow_surfaces(&mut self) {
         let state = self.access_state();
         let up = surfaces::up(&state, self.suggestions.as_ref());
+        let side = if self.is_narrow() {
+            Side::Rows
+        } else if self.tabs.active().content == Content::Settings {
+            Side::Page
+        } else {
+            Side::Column
+        };
         self.surfaces
-            .note(up, self.tabs.active().id, self.paint.motion());
+            .note(up, self.tabs.active().id, self.paint.motion(), side);
     }
 
     /// `length`, or nothing with less motion.
@@ -54,7 +127,13 @@ impl App {
         go: Duration,
     ) -> Element<'a, Message> {
         match way {
-            Way::Coming => animate::come(content, from, kind, self.length(come)),
+            Way::Coming => animate::come(
+                content,
+                from,
+                kind,
+                self.length(come),
+                self.surfaces.slides(kind).then_some(Message::Came(kind)),
+            ),
             Way::Going(serial) => animate::go(
                 content,
                 from,
@@ -204,5 +283,71 @@ impl App {
             Surface::TabMenu(_) | Surface::Find(_) | Surface::Sidebar(_) => return None,
         };
         Some(page_area::hung(hung, inset))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use iced::widget::button;
+
+    use super::*;
+    use crate::animate::tests::{Held, started};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn block() -> Element<'static, u32> {
+        button(Space::new().width(40).height(20)).into()
+    }
+
+    fn over_a_page(hung: Vec<(Layer, Element<'static, u32>)>) -> Element<'static, u32> {
+        layered(Stack::new().push(Space::new().width(Fill).height(Fill)), hung).into()
+    }
+
+    /// When the widget in this place started, the page being under all of them.
+    fn start_of(held: &Held<'_>, layer: Layer) -> Option<Instant> {
+        let at = LAYERS.iter().position(|at| *at == layer).expect("a place");
+        started(&held.tree.children[at + 1])
+    }
+
+    fn menu() -> (Layer, Element<'static, u32>) {
+        let come = animate::come(block(), Origin::Above, 1, 120 * MS, None);
+        (Layer::Menu, come)
+    }
+
+    #[test]
+    fn an_open_menu_stays_as_it_is_when_a_status_comes_and_goes() {
+        let start = Instant::now();
+        let mut held = Held::new(over_a_page(vec![menu()]));
+        held.picture(start, None);
+        for (status, later) in [(true, 200), (false, 400)] {
+            let mut hung = vec![menu()];
+            if status {
+                hung.push((Layer::Status, block()));
+            }
+            held = held.view(over_a_page(hung));
+            assert!(!held.picture(start + later * MS, None), "it came long ago");
+            assert_eq!(start_of(&held, Layer::Menu), Some(start), "{status}");
+        }
+    }
+
+    #[test]
+    fn what_goes_does_not_start_again_when_something_else_has_gone() {
+        let start = Instant::now();
+        let suggestions = || {
+            let go = animate::go(block(), Origin::Above, 101, 80 * MS, 1);
+            (Layer::Suggestions, go)
+        };
+        let sidebar = || {
+            let go = animate::go(block(), Origin::Left, 102, 150 * MS, 2);
+            (Layer::Sidebar, go)
+        };
+        let mut held = Held::new(over_a_page(vec![sidebar(), suggestions()]));
+        held.picture(start, None);
+        held.picture(start + 80 * MS, None);
+        held = held.view(over_a_page(vec![sidebar()]));
+        held.picture(start + 90 * MS, None);
+        assert_eq!(start_of(&held, Layer::Sidebar), Some(start));
     }
 }

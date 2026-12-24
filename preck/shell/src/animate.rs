@@ -436,6 +436,12 @@ impl<'a, Message> Switch<'a, Message> {
     fn end(&self) -> [f32; 1] {
         [if self.on { 1.0 } else { 0.0 }]
     }
+
+    /// How far the colours are on their way to those of "on", with the knob at `at`. Where
+    /// colours do not fade they are those of the end at once (rule 4 of `motion.md`).
+    fn shade(&self, at: f32) -> f32 {
+        if self.paint.fades() { at } else { self.end()[0] }
+    }
 }
 
 impl<'a, Message: 'a> From<Switch<'a, Message>> for Element<'a, Message> {
@@ -565,7 +571,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
         let at = state.now.map_or(self.end(), |now| state.at.value(now))[0];
         let looks = [false, true]
             .map(|on| self.paint.switch()(theme, toggler::Status::Active { is_toggled: on }));
-        let blend = |off: Color, on: Color| mix([1.0 - at, at, 0.0], [off, on, Color::TRANSPARENT]);
+        let shade = self.shade(at);
+        let blend =
+            |off: Color, on: Color| mix([1.0 - shade, shade, 0.0], [off, on, Color::TRANSPARENT]);
         let flat = |background: Background| match background {
             Background::Color(colour) => colour,
             Background::Gradient(_) => Color::TRANSPARENT,
@@ -660,14 +668,17 @@ pub struct Slide<'a, Message> {
     duration: Duration,
     /// What to say once it has gone. `None` for what comes.
     gone: Option<Message>,
+    /// What to say once it has come, if the window wants to know.
+    came: Option<Message>,
 }
 
-/// `content` coming in, in `duration`. With no duration it is there.
+/// `content` coming in, in `duration`, and `came` said when it has. With no duration it is there.
 pub fn come<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message>>,
     from: Origin,
     key: u64,
     duration: Duration,
+    came: Option<Message>,
 ) -> Element<'a, Message> {
     Element::new(Slide {
         content: content.into(),
@@ -675,6 +686,7 @@ pub fn come<'a, Message: Clone + 'a>(
         key,
         duration,
         gone: None,
+        came,
     })
 }
 
@@ -694,6 +706,7 @@ pub fn go<'a, Message: Clone + 'a>(
         key,
         duration,
         gone: Some(gone),
+        came: None,
     })
 }
 
@@ -809,11 +822,11 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Slide<'_, Message> {
         let start = state.start.unwrap_or(now);
         if motion::progress(start, self.duration, now) < 1.0 {
             shell.request_redraw_at(now + motion::FRAME);
-        } else if let Some(gone) = &self.gone &&
+        } else if let Some(done) = self.gone.as_ref().or(self.came.as_ref()) &&
             !state.said
         {
             state.said = true;
-            shell.publish(gone.clone());
+            shell.publish(done.clone());
         }
     }
 
@@ -928,6 +941,8 @@ struct SlotsState<K> {
     now: Option<Instant>,
     stamp: f32,
     pictures: u32,
+    /// Whether something was on its way in the last picture.
+    moving: bool,
 }
 
 /// Things that stand beside each other and slide to their new places: the row of tabs. Each is
@@ -941,9 +956,11 @@ pub struct Slots<'a, K, Message> {
     /// Another one means that the room has changed (the window was resized): nothing slides.
     stamp: f32,
     motion: bool,
-    /// The face that is left where something was, while the others close over it, and its
-    /// corner.
-    ghost: Option<(Color, f32)>,
+    /// The face that is left where something was, while the others close over it, its corner,
+    /// and which things leave one.
+    ghost: Option<(Color, f32, fn(&K) -> bool)>,
+    /// How far from the left edge of what is seen a thing on its way is still drawn.
+    reach: f32,
 }
 
 impl<'a, K: Copy + PartialEq + 'static, Message: 'a> Slots<'a, K, Message> {
@@ -963,12 +980,21 @@ impl<'a, K: Copy + PartialEq + 'static, Message: 'a> Slots<'a, K, Message> {
             stamp,
             motion,
             ghost: None,
+            reach: 0.0,
         }
     }
 
-    /// Leaves a face of this colour and corner where something has gone, shrinking.
-    pub fn ghost(mut self, colour: Color, corner: f32) -> Self {
-        self.ghost = Some((colour, corner));
+    /// Leaves a face of this colour and corner where something of `which` has gone, shrinking.
+    pub fn ghost(mut self, colour: Color, corner: f32, which: fn(&K) -> bool) -> Self {
+        self.ghost = Some((colour, corner, which));
+        self
+    }
+
+    /// While things slide, draws them up to `reach` from the left edge of what is seen, also
+    /// where that is past the end the row has now: what stood after a tab that closed comes
+    /// from there.
+    pub fn reach(mut self, reach: f32) -> Self {
+        self.reach = reach;
         self
     }
 }
@@ -1003,6 +1029,7 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
             now: None,
             stamp: self.stamp,
             pictures: 0,
+            moving: false,
         })
     }
 
@@ -1041,7 +1068,10 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
             tree.children.push(child);
         }
         for (slot, _) in before.into_iter().flatten() {
-            // Its top and height are not kept: everything that can go is a tab's size.
+            if !self.ghost.is_some_and(|(_, _, which)| which(&slot.key)) {
+                continue;
+            }
+            // Its top and height are not kept: what leaves a face is as high as the row.
             let [x, width] = state
                 .now
                 .map_or(slot.drawn.target(), |now| slot.drawn.value(now));
@@ -1154,8 +1184,12 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
         moving |= !state.gone.is_empty();
         state.now = Some(now);
         state.stamp = self.stamp;
-        if moving {
+        // The picture in which the movement ends is painted again as a whole too.
+        if moving || state.moving {
             state.pictures = state.pictures.wrapping_add(1);
+        }
+        state.moving = moving;
+        if moving {
             shell.request_redraw_at(now + motion::FRAME);
         }
     }
@@ -1193,8 +1227,30 @@ impl<K: Copy + PartialEq + 'static, Message> Widget<Message, Theme, Renderer>
     ) {
         let state = tree.state.downcast_ref::<SlotsState<K>>();
         let origin = layout.bounds();
-        whole_again(renderer, origin, (state.pictures % 16) as f32);
-        if let (Some(now), Some((colour, corner))) = (state.now, self.ghost) {
+        // The right edge of what may be drawn on: further than what is seen while something
+        // comes from there.
+        let mut right = viewport.x + viewport.width;
+        if let Some(now) = state.now.filter(|_| state.moving) {
+            let extent = state
+                .slots
+                .iter()
+                .map(|slot| {
+                    let [x, width] = slot.drawn.value(now);
+                    origin.x + x + width
+                })
+                .fold(right, f32::max);
+            right = extent.min(viewport.x + self.reach).max(right);
+        }
+        let viewport = &Rectangle {
+            width: right - viewport.x,
+            ..*viewport
+        };
+        let painted = Rectangle {
+            width: origin.width.max(right - origin.x),
+            ..origin
+        };
+        whole_again(renderer, painted, (state.pictures % 16) as f32);
+        if let (Some(now), Some((colour, corner, _))) = (state.now, self.ghost) {
             for (gone, y, height) in &state.gone {
                 let [x, width] = gone.value(now);
                 if width >= 1.0 {
@@ -1407,7 +1463,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Running {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use iced::widget::Space;
     use iced::window::RedrawRequest;
     use iced::{Font, Pixels, Point};
@@ -1425,16 +1481,26 @@ mod tests {
         ))
     }
 
+    /// The shares of the three looks of the [`Faded`] whose tree this is.
+    pub(crate) fn shares_of(tree: &Tree, now: Instant) -> [f32; 3] {
+        tree.state.downcast_ref::<FadeState>().shares.value(now)
+    }
+
+    /// When the [`Slide`] whose tree this is started.
+    pub(crate) fn started(tree: &Tree) -> Option<Instant> {
+        tree.state.downcast_ref::<SlideState>().start
+    }
+
     /// A widget as Iced holds it from one picture to the next.
-    struct Held<'a> {
-        element: Element<'a, u32>,
-        tree: Tree,
-        renderer: Renderer,
-        said: Vec<u32>,
+    pub(crate) struct Held<'a> {
+        pub(crate) element: Element<'a, u32>,
+        pub(crate) tree: Tree,
+        pub(crate) renderer: Renderer,
+        pub(crate) said: Vec<u32>,
     }
 
     impl<'a> Held<'a> {
-        fn new(element: impl Into<Element<'a, u32>>) -> Self {
+        pub(crate) fn new(element: impl Into<Element<'a, u32>>) -> Self {
             let element = element.into();
             let tree = Tree::new(&element);
             Held {
@@ -1446,13 +1512,13 @@ mod tests {
         }
 
         /// Another view of the window.
-        fn view(mut self, element: impl Into<Element<'a, u32>>) -> Self {
+        pub(crate) fn view(mut self, element: impl Into<Element<'a, u32>>) -> Self {
             self.element = element.into();
             self.tree.diff(&self.element);
             self
         }
 
-        fn layout(&mut self) -> layout::Node {
+        pub(crate) fn layout(&mut self) -> layout::Node {
             let limits = layout::Limits::new(Size::ZERO, Size::new(600.0, 100.0));
             self.element
                 .as_widget_mut()
@@ -1460,7 +1526,7 @@ mod tests {
         }
 
         /// What is asked for after `event`, with the pointer at `at`.
-        fn tell(&mut self, event: Event, at: Option<Point>) -> RedrawRequest {
+        pub(crate) fn tell(&mut self, event: Event, at: Option<Point>) -> RedrawRequest {
             let node = self.layout();
             let mut shell = Shell::new(&mut self.said);
             self.element.as_widget_mut().update(
@@ -1477,7 +1543,7 @@ mod tests {
         }
 
         /// A picture at `now`: whether another one is asked for.
-        fn picture(&mut self, now: Instant, at: Option<Point>) -> bool {
+        pub(crate) fn picture(&mut self, now: Instant, at: Option<Point>) -> bool {
             let event = Event::Window(window::Event::RedrawRequested(now));
             self.tell(event, at) != RedrawRequest::Wait
         }
@@ -1577,6 +1643,18 @@ mod tests {
         assert_eq!(at(&held, start + 300 * MS), [0.0]);
     }
 
+    #[test]
+    fn in_high_contrast_a_switch_changes_its_colours_at_once() {
+        let contrast = Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::HighContrast,
+            &System::default(),
+        ));
+        let drawn = |paint| Switch::<u32>::new(Space::new(), true, paint, 7).shade(0.25);
+        assert_eq!(drawn(contrast), 1.0);
+        assert_eq!(drawn(paint()), 0.25);
+    }
+
     fn block() -> Element<'static, u32> {
         iced::widget::button(Space::new().width(40).height(20))
             .padding(0)
@@ -1587,7 +1665,7 @@ mod tests {
     #[test]
     fn what_comes_takes_a_press_at_once_and_stops_asking_for_pictures() {
         let start = Instant::now();
-        let mut held = Held::new(come(block(), Origin::Above, 3, 100 * MS));
+        let mut held = Held::new(come(block(), Origin::Above, 3, 100 * MS, None));
         assert!(held.picture(start, None));
         let at = Some(Point::new(5.0, 5.0));
         held.tell(pressed(), at);
@@ -1612,9 +1690,21 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_says_once_that_it_has_come() {
+        let start = Instant::now();
+        let mut held = Held::new(come(block(), Origin::Left, 3, 100 * MS, Some(8)));
+        assert!(held.picture(start, None));
+        assert!(held.picture(start + 50 * MS, None));
+        assert!(held.said.is_empty());
+        held.picture(start + 100 * MS, None);
+        held.picture(start + 110 * MS, None);
+        assert_eq!(held.said, [8]);
+    }
+
+    #[test]
     fn with_no_length_a_thing_is_there_or_gone_at_once() {
         let start = Instant::now();
-        let mut held = Held::new(come(block(), Origin::Left, 3, Duration::ZERO));
+        let mut held = Held::new(come(block(), Origin::Left, 3, Duration::ZERO, None));
         assert!(!held.picture(start, None));
         let mut held = Held::new(go(block(), Origin::Left, 3, Duration::ZERO, 9));
         assert!(!held.picture(start, None));
@@ -1700,6 +1790,55 @@ mod tests {
             "and then all is still"
         );
         assert_eq!(drawn(&held, 3, start + 800 * MS), [100.0, 100.0]);
+    }
+
+    #[test]
+    fn the_picture_in_which_a_slide_ends_is_painted_as_a_whole() {
+        let start = Instant::now();
+        let stamp = |held: &Held<'_>| held.tree.state.downcast_ref::<SlotsState<u32>>().pictures;
+        let mut held = Held::new(row(&[1, 2], 0.0, true));
+        held.picture(start, None);
+        held = held.view(row(&[2, 1], 0.0, true));
+        held.picture(start + MS, None);
+        let on_the_way = stamp(&held);
+        held.picture(start + 200 * MS, None);
+        let at_the_end = stamp(&held);
+        assert_ne!(at_the_end, on_the_way);
+        held.picture(start + 210 * MS, None);
+        assert_eq!(stamp(&held), at_the_end, "then nothing is painted again");
+    }
+
+    #[test]
+    fn only_what_is_asked_to_leaves_a_face_behind() {
+        let start = Instant::now();
+        let faces = |keys: &[u32]| -> Element<'static, u32> {
+            let items = keys
+                .iter()
+                .enumerate()
+                .map(|(at, &key)| {
+                    let place = Place {
+                        key,
+                        x: 100.0 * at as f32,
+                        y: 0.0,
+                        width: 100.0,
+                        height: 30.0,
+                        clips: true,
+                    };
+                    (place, Space::new().into())
+                })
+                .collect();
+            Slots::new(items, Length::Fill, 30.0, 0.0, true)
+                .ghost(Color::BLACK, 0.0, |key| *key != 1)
+                .into()
+        };
+        let mut held = Held::new(faces(&[1, 2, 3]));
+        held.picture(start, None);
+        held = held.view(faces(&[3]));
+        held.picture(start + MS, None);
+        assert_eq!(
+            held.tree.state.downcast_ref::<SlotsState<u32>>().gone.len(),
+            1
+        );
     }
 
     #[test]

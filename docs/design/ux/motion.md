@@ -38,7 +38,7 @@ Nothing else moves. Choosing a tab, going to another page and resizing the windo
 3. **Less motion.** When the system asks for it (read on Windows only), or with the setting `accessibility.motion` at "Reduce motion", nothing moves: every change is made at once and the loading line stands still. The setting `accessibility.motion_pages`, which tells web pages, is another thing and does not change the window.
 4. **High contrast.** Colours change at once, because a mix of the two colours of a change can be hard to read. Things still slide.
 5. **A window in which nothing happens draws nothing.** A widget asks for another picture only while something of it is moving.
-6. **Going to a tab moves nothing** of that tab: its find bar and sidebar are just there.
+6. **Going to a tab moves nothing** of that tab: its find bar and sidebar are just there. A sidebar that is already seen, on Settings or as rows, is just there as a column too.
 7. **The page is sized once.** The find bar slides into a row that has its height at once, so that the web page is not sized again for every picture.
 
 ## Why these, and not more

@@ -8,7 +8,7 @@
 
 use iced::widget::{center, column};
 
-use super::motion::Way;
+use super::motion::{Layer, Way, layered};
 use super::*;
 use crate::animate::Origin;
 use crate::icons::{Icon, Picture};
@@ -430,6 +430,9 @@ impl App {
                 } else {
                     Duration::ZERO
                 }),
+                self.surfaces
+                    .slides(surfaces::SIDEBAR)
+                    .then_some(Message::Came(surfaces::SIDEBAR)),
             ),
             _ => content,
         };
@@ -444,29 +447,33 @@ impl App {
                 tab.content,
                 Content::Settings | Content::Bookmarks | Content::History
             );
-        let mut page = page_area::page_area(paint, content, room, ringed);
-        let come = |surface: Surface| self.hang(&surface, focus, inset, Way::Coming);
+        let page = page_area::page_area(paint, content, room, ringed);
+        // What hangs over the page, each in its own place (`motion.rs`).
+        let mut hung: Vec<(Layer, Element<'_, Message>)> = Vec::new();
+        let come = |layer: Layer, surface: Surface| {
+            let element = self.hang(&surface, focus, inset, Way::Coming);
+            element.map(|element| (layer, element))
+        };
+        // A click outside one of these closes it and does nothing else, or is passed on to
+        // nothing (section 9.3).
+        let outside_of = |message: Message| -> Element<'static, Message> {
+            mouse_area(container(Space::new()).width(Fill).height(Fill))
+                .on_press(message)
+                .into()
+        };
         if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.clone()) {
-            // A click outside the panel closes it and does nothing else.
-            page = page.push(
-                mouse_area(container(Space::new()).width(Fill).height(Fill))
-                    .on_press(Message::CloseDownloads),
-            );
-            page = page.extend(come(Surface::Downloads(screen)));
+            hung.push((Layer::DownloadsOutside, outside_of(Message::CloseDownloads)));
+            hung.extend(come(Layer::Downloads, Surface::Downloads(screen)));
         }
         if let Some(panel) = &self.suggestions {
-            page = page.extend(come(Surface::Suggestions(panel.clone())));
+            hung.extend(come(Layer::Suggestions, Surface::Suggestions(panel.clone())));
         }
         if let Some(open) = &state.panel {
-            // A click outside the panel closes it and is passed on to nothing (section 9.3).
-            page = page.push(
-                mouse_area(container(Space::new()).width(Fill).height(Fill))
-                    .on_press(Message::ClosePanel),
-            );
-            page = page.extend(come(Surface::Panel(open.clone())));
+            hung.push((Layer::PanelOutside, outside_of(Message::ClosePanel)));
+            hung.extend(come(Layer::Panel, Surface::Panel(open.clone())));
         }
         if let Some(question) = &state.question {
-            page = page.extend(come(Surface::Question(question.clone())));
+            hung.extend(come(Layer::Question, Surface::Question(question.clone())));
         }
         if let Some(status) = state.status.clone() {
             // The refusal of an address that was typed stands under the address field, where
@@ -491,23 +498,25 @@ impl App {
                     .align_left(Fill)
                     .align_bottom(Fill)
             };
-            page = page.push(page_area::hung(placed, inset));
+            hung.push((Layer::Status, page_area::hung(placed, inset)));
         }
         if let Some(shown) = &state.notification {
-            page = page.extend(come(Surface::Notification(shown.clone())));
+            hung.extend(come(
+                Layer::Notification,
+                Surface::Notification(shown.clone()),
+            ));
         }
         if let Some(menu) = &state.menu {
-            // A click outside the menu closes it and does nothing else.
-            page = page.push(
-                mouse_area(container(Space::new()).width(Fill).height(Fill))
-                    .on_press(Message::CloseMenu),
-            );
-            page = page.extend(come(Surface::Menu(menu.clone())));
+            hung.push((Layer::MenuOutside, outside_of(Message::CloseMenu)));
+            hung.extend(come(Layer::Menu, Surface::Menu(menu.clone())));
         }
-        // What has been closed is seen going, over everything: it takes no press, and the
+        // What has been closed is seen going, in the place it had: it takes no press, and the
         // accessibility tree is already without it.
         for gone in self.surfaces.gone() {
             let way = Way::Going(gone.serial);
+            let Some(layer) = Layer::of(&gone.surface) else {
+                continue;
+            };
             match &gone.surface {
                 Surface::Find(facts) => {
                     let mut was = state.clone();
@@ -521,9 +530,12 @@ impl App {
                             motion::BAR_COME,
                             motion::BAR_GO,
                         );
-                        page = page.push(page_area::hung(
-                            container(bar).padding(look::GAP).align_top(Fill),
-                            iced::Padding::ZERO,
+                        hung.push((
+                            layer,
+                            page_area::hung(
+                                container(bar).padding(look::GAP).align_top(Fill),
+                                iced::Padding::ZERO,
+                            ),
                         ));
                     }
                 },
@@ -544,13 +556,15 @@ impl App {
                         motion::SIDE_COME,
                         motion::SIDE_GO,
                     );
-                    page = page.push(page_area::hung(column, inset));
+                    hung.push((layer, page_area::hung(column, inset)));
                 },
                 surface => {
-                    page = page.extend(self.hang(surface, Focus::Page, inset, way));
+                    let element = self.hang(surface, Focus::Page, inset, way);
+                    hung.extend(element.map(|element| (layer, element)));
                 },
             }
         }
+        let page = layered(page, hung);
         let page = container(page)
             .id(widget::Id::new(PAGE_ID))
             .width(Fill)

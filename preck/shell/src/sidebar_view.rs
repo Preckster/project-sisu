@@ -225,6 +225,7 @@ pub fn beside<'a, M: Clone + 'static>(
     send: fn(Entry) -> M,
     page: Element<'a, M>,
     coming: Duration,
+    came: Option<M>,
 ) -> Element<'a, M> {
     let mut rows = library(paint, sidebar, focused, false, scale, send);
     rows.push(heading(paint, words::SETTINGS, false));
@@ -234,6 +235,7 @@ pub fn beside<'a, M: Clone + 'static>(
         Origin::Left,
         surfaces::SIDEBAR,
         coming,
+        came,
     );
     row![column, page].width(Fill).height(Fill).into()
 }

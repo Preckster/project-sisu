@@ -58,6 +58,17 @@ impl Surface {
 pub const FIND: u64 = 7;
 pub const SIDEBAR: u64 = 8;
 
+/// How the window now shows a sidebar, where there is one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Side {
+    /// As a column of its own beside the page: the only one that slides in.
+    Column,
+    /// Drawn by the page it is part of (Settings).
+    Page,
+    /// As rows over the page, in a narrow window.
+    Rows,
+}
+
 /// What is up in the window now, of the things that come and go.
 pub fn up(state: &State, suggestions: Option<&Suggestions>) -> Vec<Surface> {
     let mut up = Vec::new();
@@ -97,15 +108,15 @@ pub struct Surfaces {
     tab: Option<TabId>,
     /// Every tab that has been shown: one of these that is shown again is as it was left.
     seen: Vec<TabId>,
-    /// The kinds that are up and slide in: the find bar and the sidebar, which also appear
-    /// when a person only goes to a tab that has them, and then are just there.
+    /// The kinds that are sliding in: the find bar and the sidebar, which also appear when a
+    /// person only goes to a tab that has them, and then are just there.
     slid: Vec<u64>,
 }
 
 impl Surfaces {
     /// Takes note of what is up after a message, on the tab `tab`. With no `motion` nothing is
     /// kept to be seen going.
-    pub fn note(&mut self, now: Vec<Surface>, tab: TabId, motion: bool) {
+    pub fn note(&mut self, now: Vec<Surface>, tab: TabId, motion: bool, side: Side) {
         // Another tab than before, that the person has been on: its things are just there, and
         // those of the tab that was left are just gone.
         let back = self.tab != Some(tab) && self.seen.contains(&tab);
@@ -121,6 +132,10 @@ impl Surfaces {
                 _ => self.slid.retain(|slid| *slid != kind),
             }
         }
+        // A sidebar that is seen without a column of its own has nothing left to slide in.
+        if side != Side::Column {
+            self.slid.retain(|slid| *slid != SIDEBAR);
+        }
         if same && motion {
             for surface in &self.up {
                 if now.iter().all(|other| other.kind() != surface.kind()) {
@@ -134,9 +149,11 @@ impl Surfaces {
         } else {
             self.gone.clear();
         }
-        // What is up again does not also go.
-        self.gone
-            .retain(|gone| now.iter().all(|other| other.kind() != gone.surface.kind()));
+        // What is up again does not also go, and a narrow window has no column to see go.
+        self.gone.retain(|gone| {
+            now.iter().all(|other| other.kind() != gone.surface.kind()) &&
+                (side != Side::Rows || gone.surface.kind() != SIDEBAR)
+        });
         if !self.seen.contains(&tab) {
             self.seen.push(tab);
         }
@@ -152,6 +169,11 @@ impl Surfaces {
     /// The one with this number has gone.
     pub fn done(&mut self, serial: u64) {
         self.gone.retain(|gone| gone.serial != serial);
+    }
+
+    /// The thing of this kind has slid in: from now on it is just there.
+    pub fn came(&mut self, kind: u64) {
+        self.slid.retain(|slid| *slid != kind);
     }
 
     /// Whether the thing of this kind slides in ([`FIND`], [`SIDEBAR`]).
@@ -182,15 +204,15 @@ mod tests {
     #[test]
     fn what_is_closed_is_kept_until_it_has_gone() {
         let mut surfaces = Surfaces::default();
-        surfaces.note(Vec::new(), 1, true);
-        surfaces.note(vec![find("a")], 1, true);
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![find("a")], 1, true, Side::Column);
         assert!(surfaces.slides(FIND));
         assert!(surfaces.gone().is_empty());
         // More words on it: it goes on sliding, and nothing goes.
-        surfaces.note(vec![find("ab")], 1, true);
+        surfaces.note(vec![find("ab")], 1, true, Side::Column);
         assert!(surfaces.slides(FIND));
         assert!(surfaces.gone().is_empty());
-        surfaces.note(Vec::new(), 1, true);
+        surfaces.note(Vec::new(), 1, true, Side::Column);
         assert_eq!(
             surfaces.gone(),
             [Gone {
@@ -206,9 +228,9 @@ mod tests {
     #[test]
     fn what_is_opened_again_does_not_also_go() {
         let mut surfaces = Surfaces::default();
-        surfaces.note(vec![find("a")], 1, true);
-        surfaces.note(Vec::new(), 1, true);
-        surfaces.note(vec![find("a")], 1, true);
+        surfaces.note(vec![find("a")], 1, true, Side::Column);
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![find("a")], 1, true, Side::Column);
         assert!(surfaces.gone().is_empty());
         assert!(surfaces.slides(FIND));
     }
@@ -217,38 +239,77 @@ mod tests {
     fn going_to_another_tab_moves_nothing() {
         let mut surfaces = Surfaces::default();
         // What is there at the start is just there.
-        surfaces.note(vec![find("a")], 1, true);
+        surfaces.note(vec![find("a")], 1, true, Side::Column);
         assert!(!surfaces.slides(FIND));
         // A new tab: nothing of the old one is seen going.
-        surfaces.note(Vec::new(), 2, true);
+        surfaces.note(Vec::new(), 2, true, Side::Column);
         assert!(surfaces.gone().is_empty());
         // Back: the bar of that tab is just there.
-        surfaces.note(vec![find("a")], 1, true);
+        surfaces.note(vec![find("a")], 1, true, Side::Column);
         assert!(!surfaces.slides(FIND));
         assert!(surfaces.gone().is_empty());
     }
 
     #[test]
     fn a_new_tab_with_a_sidebar_has_it_slide_in() {
-        let side = || {
-            Surface::Sidebar(Sidebar {
-                current: crate::sidebar::Current::History,
-                bookmarks: 0,
-                downloads: 0,
-                version: String::new(),
-            })
-        };
         let mut surfaces = Surfaces::default();
-        surfaces.note(Vec::new(), 1, true);
-        surfaces.note(vec![side()], 2, true);
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![side()], 2, true, Side::Column);
         assert!(surfaces.slides(SIDEBAR));
+    }
+
+    fn side() -> Surface {
+        Surface::Sidebar(Sidebar {
+            current: crate::sidebar::Current::History,
+            bookmarks: 0,
+            downloads: 0,
+            version: String::new(),
+        })
+    }
+
+    #[test]
+    fn a_sidebar_that_has_come_does_not_come_again() {
+        let mut surfaces = Surfaces::default();
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![side()], 1, true, Side::Column);
+        assert!(surfaces.slides(SIDEBAR));
+        surfaces.came(SIDEBAR);
+        surfaces.note(vec![side()], 1, true, Side::Column);
+        assert!(!surfaces.slides(SIDEBAR));
+    }
+
+    #[test]
+    fn from_settings_to_history_the_sidebar_is_just_there() {
+        for drawn in [Side::Page, Side::Rows] {
+            let mut surfaces = Surfaces::default();
+            surfaces.note(Vec::new(), 1, true, Side::Column);
+            surfaces.note(vec![side()], 1, true, drawn);
+            assert!(!surfaces.slides(SIDEBAR), "{drawn:?}");
+            // History, or the window made wide: a sidebar that the person already sees.
+            surfaces.note(vec![side()], 1, true, Side::Column);
+            assert!(!surfaces.slides(SIDEBAR), "{drawn:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_has_no_sidebar_column_to_see_go() {
+        let mut surfaces = Surfaces::default();
+        surfaces.note(vec![side()], 1, true, Side::Rows);
+        surfaces.note(Vec::new(), 1, true, Side::Rows);
+        assert!(surfaces.gone().is_empty());
+        // One that was going when the window was made narrow is gone at once.
+        surfaces.note(vec![side()], 1, true, Side::Column);
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        assert_eq!(kinds(&surfaces), [SIDEBAR]);
+        surfaces.note(Vec::new(), 1, true, Side::Rows);
+        assert!(surfaces.gone().is_empty());
     }
 
     #[test]
     fn with_less_motion_nothing_is_kept_to_go() {
         let mut surfaces = Surfaces::default();
-        surfaces.note(vec![find("a")], 1, false);
-        surfaces.note(Vec::new(), 1, false);
+        surfaces.note(vec![find("a")], 1, false, Side::Column);
+        surfaces.note(Vec::new(), 1, false, Side::Column);
         assert_eq!(kinds(&surfaces), Vec::<u64>::new());
     }
 }

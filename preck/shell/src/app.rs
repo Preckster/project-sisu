@@ -606,6 +606,8 @@ enum Message {
     CloseTabMenu,
     /// What was closed, and kept under this number to be seen going, has gone.
     Gone(u64),
+    /// What slides in, of this kind, has come.
+    Came(u64),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -982,6 +984,10 @@ impl App {
         match message {
             Message::Gone(serial) => {
                 self.surfaces.done(serial);
+                Task::none()
+            },
+            Message::Came(kind) => {
+                self.surfaces.came(kind);
                 Task::none()
             },
             Message::Wake => {
