@@ -5,6 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, Command, ExitStatus};
 
 use log::warn;
@@ -122,6 +124,27 @@ impl ChildProcess {
         }
     }
 
+    /// Something to wait on until the child ends, which needs nothing from the child and does
+    /// not collect it. Take it before the child is collected, while its number is its own. Only
+    /// Linux has it (a pidfd); elsewhere this is an error.
+    pub fn end_watch(&self) -> io::Result<EndWatch> {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `pidfd_open` takes a number and flags and touches no memory of ours.
+            let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid(), 0) };
+            if descriptor < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the call returned a new descriptor, which nothing else owns.
+            let pidfd = unsafe { OwnedFd::from_raw_fd(descriptor as RawFd) };
+            Ok(EndWatch { pidfd })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// End a child that was started and did not come up, and collect it.
     pub fn kill(&mut self) {
         // An error here means that the child has ended already.
@@ -154,6 +177,41 @@ impl ChildProcess {
                 None
             },
         }
+    }
+}
+
+/// The end of one child, to wait for on any thread ([`ChildProcess::end_watch`]).
+#[derive(Debug)]
+pub struct EndWatch {
+    #[cfg(target_os = "linux")]
+    pidfd: OwnedFd,
+    /// There is none to make on this system.
+    #[cfg(not(target_os = "linux"))]
+    never: std::convert::Infallible,
+}
+
+impl EndWatch {
+    /// Wait until the child has ended. It also returns if the wait itself fails, so that the
+    /// caller ends a child that it can no longer watch.
+    pub fn wait(self) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut waited = libc::pollfd {
+                fd: self.pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `poll` writes only into the one entry, which lives through the call.
+            while unsafe { libc::poll(&mut waited, 1, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    warn!("Could not wait for a child to end: {error}");
+                    return;
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        match self.never {}
     }
 }
 
