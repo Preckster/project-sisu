@@ -80,7 +80,25 @@
       heard = [];
       frame.contentWindow.postMessage({ act: "twice" }, "*");
       for (const end = Date.now() + 1000; Date.now() < end;) {}
-      await step("twice", "loaded", acts.length + 2);
+      ok = await step("twice", "loaded", acts.length + 2);
+    }
+    if (ok && chain.join() === "b") {
+      // The frame asks while this page is busy, and this page then goes Back in the frame: in
+      // several processes the answer comes after that, and the load is not to happen.
+      heard = [];
+      frame.contentWindow.postMessage({ act: "left" }, "*");
+      for (const end = Date.now() + 500; Date.now() < end;) {}
+      history.back();
+      // Longer than the server takes to answer with `one`.
+      await sleep(2000);
+      const loaded = heard.filter(one => one.kind === "loaded").map(one => " " + one.p).join("");
+      heard = [];
+      frame.contentWindow.postMessage({ act: "ping" }, "*");
+      await step("left" + (loaded && ", loaded" + loaded), "here", acts.length + 2);
+      // The `<iframe>` still works.
+      heard = [];
+      frame.contentWindow.postMessage({ act: "link" }, "*");
+      await step("link", "loaded", acts.length + 3);
     }
     document.getElementById("state").textContent =
       "frame " + chain.join(" in ") + ": " + said.join("; ") + ".";

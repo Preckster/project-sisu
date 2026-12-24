@@ -1137,9 +1137,11 @@ fn check_frame_navigates_itself(
          q=sent length 5 events 5; location: loc GET - length 6 events 6; away: away GET - length \
          7 events 7; back: loc GET - length 7 events 7{}.",
         chain.replace(',', " in "),
-        // Two loads asked for in a row: the second alone is shown.
+        // Two loads asked for in a row: the second alone is shown. Then one that the frame has
+        // gone Back from before it was answered: nothing loads, and the next load works.
         if chain == "b" {
-            "; twice: two GET - length 7 events 8"
+            "; twice: two GET - length 7 events 8; left: loc GET - length 7 events 8; \
+             link: link GET - length 7 events 9"
         } else {
             ""
         }

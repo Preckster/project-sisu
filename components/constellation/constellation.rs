@@ -203,6 +203,7 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::EventLoop;
+use crate::frame_load::{FrameLoad, frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
@@ -234,6 +235,8 @@ type PendingApprovalNavigations = FxHashMap<PipelineId, PendingApprovalNavigatio
 struct AskedFrameLoad {
     /// The number that the parent's answer must carry.
     request: u64,
+    /// The page that asked. It may be left before the parent's event loop answers.
+    source_id: PipelineId,
     load_data: LoadData,
     history_handling: NavigationHistoryBehavior,
     target_snapshot_params: TargetSnapshotParams,
@@ -4738,6 +4741,11 @@ where
                 return debug!("{browsing_context_id}: The load that was asked for is replaced");
             }
             let asked = asked.remove();
+            // As when it was asked: a page that the frame has left meanwhile loads nothing.
+            if frame_load(false, self.get_activity(asked.source_id), false) == FrameLoad::Drop {
+                self.settle_frame(browsing_context_id);
+                return;
+            }
             load_data = asked.load_data;
             history_handling = asked.history_handling;
             target_snapshot_params = asked.target_snapshot_params;
@@ -4844,6 +4852,25 @@ where
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
         }
         self.close_ended_pipelines(webview_id, ended_pipelines);
+    }
+
+    /// A load that the parent's event loop made a number for is not made. Its `<iframe>` waits
+    /// for that number, so it is told which page the frame has.
+    fn settle_frame(&mut self, browsing_context_id: BrowsingContextId) {
+        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+            return;
+        };
+        let Some(parent_pipeline_id) = browsing_context.parent_pipeline_id else {
+            return;
+        };
+        let msg = ScriptThreadMessage::UpdatePipelineId(
+            parent_pipeline_id,
+            browsing_context_id,
+            browsing_context.webview_id,
+            browsing_context.pipeline_id,
+            UpdatePipelineIdReason::Reload,
+        );
+        self.send_message_to_pipeline(parent_pipeline_id, msg, "Frame load dropped after closure");
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -5594,17 +5621,21 @@ where
                     return None;
                 };
                 let parent_loop = parent_pipeline.event_loop.clone();
-                let asks_for_itself = source.event_loop.id() != parent_loop.id();
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
-                if asks_for_itself && self.get_activity(source_id) == DocumentActivity::Inactive {
+                let what = frame_load(
+                    source.event_loop.id() == parent_loop.id(),
+                    self.get_activity(source_id),
+                    load_data.url.scheme() == "javascript",
+                );
+                if what == FrameLoad::Drop {
                     return None;
                 }
                 // A frame of another event loop asks for itself. The parent's event loop only
                 // makes the number of the new page, and is told nothing of the load: it may be
                 // the process of another site. A `javascript:` URL is run by the parent's thread.
                 let (load_data, frame_request) =
-                    if asks_for_itself && load_data.url.scheme() != "javascript" {
+                    if what == FrameLoad::AskParent {
                         self.last_frame_request += 1;
                         let request = self.last_frame_request;
                         parent_loop.expect_frame_load(browsing_context_id, request);
@@ -5612,6 +5643,7 @@ where
                             browsing_context_id,
                             AskedFrameLoad {
                                 request,
+                                source_id,
                                 load_data,
                                 history_handling: history_handling.clone(),
                                 target_snapshot_params,
