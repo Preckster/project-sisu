@@ -499,6 +499,17 @@ impl EventLoop {
         let _ = page;
     }
 
+    /// The constellation does not do what a message of this event loop asks for, and counts it
+    /// against its process.
+    pub(crate) fn refuse(&self, message: &'static str, reason: String) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.refuse(preck_broker::constellation::CHANNEL, message, reason);
+            return;
+        }
+        error!("Refused {message}: {reason}");
+    }
+
     /// The constellation closed `pipeline`, which was in this event loop.
     pub(crate) fn release_pipeline(&self, pipeline: PipelineId) {
         #[cfg(feature = "multiprocess")]
