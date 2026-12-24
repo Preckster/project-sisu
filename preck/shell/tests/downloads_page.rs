@@ -466,7 +466,7 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
 
     // 6. A frame that is sandboxed without `allow-downloads` goes to a file by its script: the
     // server is asked for the file, and nothing is offered (rule DL1).
-    // Not with content processes: there the frame never asks for its file (issue #934).
+    // Not with content processes: there the frame never asks for its file (issue #1061).
     if !processes::asked() {
         engine.load(address("framed"));
         pump(&engine, &mut manager, "the frame asks for its file", |_| {

@@ -806,7 +806,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     });
     assert!(!window.asked(), "a question with no click on the page");
     // Not with content processes: the broker refuses such a read itself, so the window is not
-    // told and the panel has no row (issue #934).
+    // told and the panel has no row (issue #1061).
     if !processes::asked() {
         assert!(
             window.outcomes.contains(&Outcome::NoGesture),
