@@ -1212,7 +1212,8 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         Run::start(options).and_then(|mut run| {
             // The page pauses after each step for about 25 seconds in all.
             let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
-                !page.text.contains("waiting")
+                // The text is empty while the whole page is left for another one.
+                page.text.contains("frame history:") && !page.text.contains("waiting")
             });
             run.finish();
             page
