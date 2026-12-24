@@ -1013,11 +1013,11 @@ fn test_svg_circle_of_uses_keeps_the_rest_of_the_document() {
 #[test]
 fn test_svg_with_very_many_ways_through_its_circles_comes_to_an_end() {
     // Each element uses all of them.
-    let svg = |count: usize| {
-        let uses: String = (0..count)
+    let svg = |number: usize| {
+        let uses: String = (0..number)
             .map(|i| format!("<use href='#g{i}'/>"))
             .collect();
-        let elements: String = (0..count)
+        let elements: String = (0..number)
             .map(|i| format!("<g id='g{i}'>{uses}</g>"))
             .collect();
         format!(
