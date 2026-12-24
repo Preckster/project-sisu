@@ -3045,7 +3045,9 @@ fn late_answer_to_a_replaced_navigation_request(allow_the_first: bool) {
         delegate.held.borrow().len() == 1
     });
     webview.reload();
-    spin_for(&servo_test, "the reload", || delegate.held.borrow().len() == 2);
+    spin_for(&servo_test, "the reload", || {
+        delegate.held.borrow().len() == 2
+    });
 
     let pages = delegate.held.borrow_mut().remove(0);
     if allow_the_first {

@@ -39,7 +39,13 @@ pub enum ConstellationToEmbedderMsg {
     AllowOpeningWebView(WebViewId, GenericSender<Option<NewWebViewDetails>>),
     /// Whether or not to allow a pipeline to load a url. The flag says whether the pipeline is
     /// the top-level document of the webview (and not one of its inner frames).
-    AllowNavigationRequest(WebViewId, PipelineId, NavigationRequestNumber, ServoUrl, bool),
+    AllowNavigationRequest(
+        WebViewId,
+        PipelineId,
+        NavigationRequestNumber,
+        ServoUrl,
+        bool,
+    ),
     /// The history state has changed.
     HistoryChanged(WebViewId, Vec<ServoUrl>, usize),
     /// A pipeline exited, whether cleanly or because its content process died.

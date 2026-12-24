@@ -1573,7 +1573,11 @@ where
             EmbedderToConstellationMessage::Exit => {
                 self.handle_exit();
             },
-            EmbedderToConstellationMessage::AllowNavigationResponse(pipeline_id, number, allowed) => {
+            EmbedderToConstellationMessage::AllowNavigationResponse(
+                pipeline_id,
+                number,
+                allowed,
+            ) => {
                 self.handle_allow_navigation_response(pipeline_id, number, allowed);
             },
             // Load a new page from a typed url.
