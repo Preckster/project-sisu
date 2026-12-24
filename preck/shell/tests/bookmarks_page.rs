@@ -129,6 +129,8 @@ fn a_page_is_kept_found_edited_moved_deleted_and_taken_back_across_restarts() {
     while page.focus != Stop::Folder {
         assert!(page.press(Key::Tab));
     }
+    // The button goes from "Other bookmarks" to the bookmarks bar, and then to the folder.
+    page.press(Key::Enter);
     page.press(Key::Enter);
     page.press(Key::Tab);
     assert_eq!(page.focus, Stop::Save);
