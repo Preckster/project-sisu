@@ -109,6 +109,8 @@ pub struct Facts {
     pub version: String,
     /// The folder for downloads, for this account.
     pub folder: String,
+    /// The folder where what the person does is kept; none where nothing is kept.
+    pub data_folder: Option<String>,
     /// Whether this is the default browser, when the system says.
     pub default_browser: Option<bool>,
     /// The date of the blocking lists, when they have one.
@@ -886,6 +888,11 @@ impl Page {
                     self.keep_place();
                 } else {
                     self.placing = Some(PlaceField::default());
+                }
+            },
+            Control::DataFolder => {
+                if self.facts.data_folder.is_some() {
+                    self.pressed.push(id);
                 }
             },
             Control::Button | Control::Folder | Control::Line => {

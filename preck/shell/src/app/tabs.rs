@@ -18,6 +18,7 @@
 use iced::widget::scrollable::AbsoluteOffset;
 
 use super::*;
+use crate::data_folder;
 use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
@@ -309,6 +310,35 @@ impl App {
         } else {
             Task::none()
         }
+    }
+
+    /// Opens what second starts of the program handed over (rule DF5): each in a new tab, and
+    /// the window asks to be in front.
+    pub(super) fn take_second_starts(&mut self) -> Task<Message> {
+        if !self.options.takes_second_starts || self.engine.is_none() {
+            return Task::none();
+        }
+        let Some(folder) = self.options.profile.clone() else {
+            return Task::none();
+        };
+        let addresses = data_folder::take_requests(&folder);
+        if addresses.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for address in addresses {
+            tasks.push(self.open_tab(None, true));
+            if address.is_empty() {
+                tasks.push(self.set_focus(Focus::Address));
+            } else {
+                self.tabs.active_mut().address = address;
+                tasks.push(self.submit_address());
+            }
+        }
+        tasks.push(window::oldest().and_then(|id| {
+            Task::batch([window::minimize(id, false), window::gain_focus(id)])
+        }));
+        Task::batch(tasks)
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.

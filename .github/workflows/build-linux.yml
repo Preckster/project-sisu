@@ -919,6 +919,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
+      # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and
+      # clearing reaches what an earlier run left. It needs no display.
+      - name: What websites keep for the next run (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test kept_page
+
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
       # with no window, the place that it is given and nothing else; a page that watches is told
@@ -979,6 +989,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
+
+      # A second start on a folder that a window holds hands its address over and ends (issue
+      # #1126, docs/checks.md). The test stands for the first window; no display is needed.
+      - name: A second start hands over its address (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test second_start
 
       # The search field of the settings page holds a long text in one line, inside the field, with
       # its end in view (issue #548). The field is laid out as the window lays it out; no display

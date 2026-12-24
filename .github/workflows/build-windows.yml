@@ -695,6 +695,8 @@ jobs:
           function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
+            # A window that is not given a folder keeps nothing: no read touches the account's.
+            if ($Address -notcontains '--profile') { $Address = @('--no-profile') + $Address }
             $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
               -ArgumentList $Address `
               -RedirectStandardOutput $log -RedirectStandardError $err -PassThru

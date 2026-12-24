@@ -237,6 +237,16 @@ required-features = ["window"]
 name = "clear_page"
 required-features = ["window"]
 
+# The page test of what websites keep from one run to the next (issue #1126), and of clearing it.
+[[test]]
+name = "kept_page"
+required-features = ["window"]
+
+# A second start on a folder that is held hands its address over and ends (issue #1126).
+[[test]]
+name = "second_start"
+required-features = ["window"]
+
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download
 # starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
 # middle is started again, and each file ends with the bytes the server sent.

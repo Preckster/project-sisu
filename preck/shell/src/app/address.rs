@@ -85,6 +85,8 @@ impl App {
             Some(notice.clone())
         } else if let Some(said) = &self.downloads_said {
             Some(said.clone())
+        } else if let Some(said) = &self.kept_said {
+            Some(said.clone())
         } else if tab.content == Content::Web &&
             let Some(said) = self.load.said(&self.page_address())
         {

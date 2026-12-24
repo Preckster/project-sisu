@@ -154,7 +154,7 @@ function Empty($lines) {
 }
 
 $script:errors = [System.IO.Path]::GetTempFileName()
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
 try {
     & $Uia --pid $script:process.Id --wait 120 `
         expect Button Minimize expect Button Maximize expect Button Close `

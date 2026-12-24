@@ -778,6 +778,9 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
+    /// panel over the page until the next key.
+    kept_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -950,7 +953,8 @@ impl App {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
-                self.pump()
+                let second = self.take_second_starts();
+                Task::batch([second, self.pump()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -1064,6 +1068,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.kept_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },

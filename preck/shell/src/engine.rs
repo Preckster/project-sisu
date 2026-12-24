@@ -18,6 +18,7 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -32,10 +33,10 @@ use servo::{
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
+    PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -55,6 +56,7 @@ use crate::switch::WindowKind;
 mod clear;
 mod find;
 mod location;
+mod websites;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;
@@ -890,6 +892,9 @@ pub struct Engine {
     source: location::SharedSource,
     backend: location::SharedBackend,
     wake: location::Wake,
+    /// The folder of what websites keep, where the window keeps it. The last field, so that it
+    /// is dropped after the engine has written its files.
+    websites: Option<websites::Websites>,
 }
 
 impl Engine {
@@ -918,6 +923,19 @@ impl Engine {
         url: Url,
         blocker: Option<Hook>,
     ) -> Result<Self, EngineError> {
+        Engine::with_storage(wake, size, scale, url, blocker, None)
+    }
+
+    /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
+    /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    pub fn with_storage(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -932,7 +950,12 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let websites = storage.map(websites::Websites::open);
         let servo = ServoBuilder::default()
+            .opts(Opts {
+                storage_directory: websites.as_ref().map(|websites| websites.folder().to_owned()),
+                ..Opts::default()
+            })
             .event_loop_waker(Box::new(Waker(wake.clone())))
             .build();
         servo.setup_logging();
@@ -975,6 +998,7 @@ impl Engine {
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
+            websites,
         };
         limit::step("making the first page");
         let first = engine.make_view(url);

@@ -89,6 +89,9 @@ pub enum Control {
     /// A list that opens, for a choice among a few named values.
     Choice,
     Folder,
+    /// The folder where what the person does is kept (`data_folder.rs`), with a button that
+    /// opens it; a sentence and no button where nothing is kept.
+    DataFolder,
     /// The place that sites that are allowed to know the location are told: the state of it, a
     /// button that opens a field for coordinates, and what is typed in it (`place.rs`).
     Place,
@@ -380,7 +383,7 @@ mod tests {
 
     #[test]
     fn every_thing_has_a_name_and_a_specification_that_asks_for_it() {
-        assert_eq!(THINGS.len(), 45);
+        assert_eq!(THINGS.len(), 46);
         for thing in THINGS.iter() {
             assert!(!thing.name.is_empty(), "{}", thing.id);
         }
@@ -388,8 +391,8 @@ mod tests {
 
     #[test]
     fn forty_three_things_have_a_place_in_some_build() {
-        // Thirty settings, four lists and nine lines, buttons and pages (section 3.3).
-        assert_eq!(shown_things().count(), 43);
+        // Thirty settings, four lists and ten lines, buttons and pages (section 3.3).
+        assert_eq!(shown_things().count(), 44);
         assert_eq!(
             shown_things()
                 .filter(|thing| thing.kind == Kind::Setting)

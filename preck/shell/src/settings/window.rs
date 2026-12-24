@@ -42,6 +42,7 @@ pub const SHOWN: &[&str] = &[
     "blocking.update_lists",
     "history.keep",
     "clear data",
+    "data.folder",
     "search.engine",
     "appearance.palette",
     "appearance.theme",
@@ -64,6 +65,9 @@ pub const LICENCES: &str = "licences";
 /// The button of Privacy and protection that clears what has been stored: it opens the history
 /// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
 pub const CLEAR_DATA: &str = "clear data";
+
+/// The button beside the folder where what the person does is kept, which opens it.
+pub const DATA_FOLDER: &str = "data.folder";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -232,6 +236,12 @@ impl Loaded {
         Facts {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             folder: String::new(),
+            data_folder: self.store.as_ref().map(|store| {
+                std::path::absolute(store.directory())
+                    .unwrap_or_else(|_| store.directory().to_owned())
+                    .display()
+                    .to_string()
+            }),
             default_browser: None,
             lists_date: None,
             private: false,

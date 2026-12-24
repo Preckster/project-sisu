@@ -99,6 +99,7 @@ pub mod cli;
 pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
+pub mod data_folder;
 pub mod download;
 pub mod download_list;
 pub mod download_page;
