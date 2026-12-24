@@ -184,13 +184,12 @@ Each call is written **once for each process and each set of those arguments**, 
 
 ### 2.9 The allow list
 
-Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list.
+Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/process/src/allow_list.rs` holds one common base, which the media process's list ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)) has too, and a short list for each kind. Each entry says there who needs it. Content processes and worker processes have the same list. Where the kernel does not know `MFD_NOEXEC_SEAL` (before Linux 6.3), the common base also lets `memfd_create` through without it, for `ipc-channel`'s shared memory.
 
 | Beyond the common base | Who needs it |
 | --- | --- |
 | `openat`, to read, in the held descriptor of `/` only | The handler that opens the files of 2.6 |
 | `mmap` of no file, executable and not writable (only where the engine makes machine code). `mmap` maps no file as code; a file that is mapped to read and then made executable with `mprotect` is stopped by the ban of 2.4 only, which such an engine runs without | SpiderMonkey's JIT |
-| `memfd_create` without `MFD_NOEXEC_SEAL`, only where the kernel does not know the flag (before Linux 6.3) | `ipc-channel`'s shared memory |
 | `prlimit64` that sets the process's own limit on descriptors | `raise_file_handle_limit` in `components/script/engine/init.rs` |
 | `sched_setaffinity` of the calling thread | Servo's thread booster, on machines with small and large cores |
 
@@ -200,7 +199,7 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.
 - **Limits:** 1 TiB of addresses (`RLIMIT_AS`), and 512 threads (`RLIMIT_NPROC`, which the kernel does not apply to `root`) where the process has a user namespace of its own, from Linux 5.14. The most that a content process held in a measurement (x86-64, debug builds, the smoke test and directories of web platform tests) was 50 threads and 72 GiB of addresses with SpiderMonkey (16 directories, of which `encoding` and `webaudio` were cut off), and 12 threads and 29 GiB with Boa (8 directories, and `encoding` cut off; its smoke test had failures).
 
-**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
+**What the list does not hold.** `openat` in the held descriptor is still not seen by the handler (2.6); it is now for reading only. **Under Landlock, and before Linux 5.14, there is no limit on threads:** the kernel would count all of the user's, so that other tabs and programs could keep a content process from starting one. The media process has the same rule, in the same code (issue #1154). A file in memory that is mapped to read can be made executable with `mprotect` where there is no ban on new machine code. The list is measured on x86-64; aarch64 is not yet measured.
 
 ## 3. The crate
 
