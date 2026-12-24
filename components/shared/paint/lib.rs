@@ -48,6 +48,21 @@ use webrender_api::{
 
 use crate::viewport_description::ViewportDescription;
 
+/// The number in a key that answers a request for a font or instance key which nothing will
+/// ever be drawn with: the window is gone, or the request is refused. WebRender counts a
+/// painter's keys up from 0, so this is the number of no other key (#1031).
+const UNUSED_KEY_NUMBER: u32 = u32::MAX;
+
+/// The font key of that kind for `painter_id`.
+pub fn unused_font_key(painter_id: PainterId) -> FontKey {
+    FontKey::new(painter_id.into(), UNUSED_KEY_NUMBER)
+}
+
+/// The font instance key of that kind for `painter_id`.
+pub fn unused_font_instance_key(painter_id: PainterId) -> FontInstanceKey {
+    FontInstanceKey::new(painter_id.into(), UNUSED_KEY_NUMBER)
+}
+
 /// Sends messages to `Paint`.
 #[derive(Clone)]
 pub struct PaintProxy {
