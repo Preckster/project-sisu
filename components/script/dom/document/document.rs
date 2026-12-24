@@ -69,7 +69,7 @@ use script_bindings::interfaces::DocumentHelpers;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::tasks::NonSendTaskBox;
 use script_bindings::trace::CustomTraceable;
-use script_traits::{DocumentActivity, ProgressiveWebMetricType};
+use script_traits::{DocumentActivity, LeftPage, ProgressiveWebMetricType};
 use servo_arc::Arc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSend;
@@ -1269,8 +1269,8 @@ impl Document {
         }
 
         // Step 4.6.3 of "reactivate a document": update the visibility state to the system
-        // visibility state. This comes before the checks below: a frame is not told that
-        // its page is left, so it is still "showing", and it may not have finished loading.
+        // visibility state. This comes before the checks below: a document may not have
+        // finished loading.
         self.system_visibility_state_changed(cx);
 
         if self.ready_state.get() != DocumentReadyState::Complete {
@@ -2551,8 +2551,97 @@ impl Document {
         can_unload
     }
 
+    /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
+    /// <https://html.spec.whatwg.org/multipage/#unload-a-document>, for this document and,
+    /// before it, for its frames. The frame stays as it is otherwise, it may come back from the
+    /// history with its page: no `unload` event is fired and nothing is cleaned up.
+    pub(crate) fn hide_page(&self, cx: &mut JSContext, left: LeftPage) {
+        if self.window_detached() {
+            return;
+        }
+        self.incr_ignore_opens_during_unload_counter();
+        self.hide_frames(cx, left);
+        Self::while_left(cx, left, |cx| self.fire_pagehide(cx));
+        self.decr_ignore_opens_during_unload_counter();
+    }
+
+    /// Calls `tell`, which tells a frame of `left`, so that what the frame does to that page
+    /// through `parent` or `top` reaches it, and not the page that comes after it. The
+    /// `WindowProxy` of the two is one, and may show the new page by now: it is turned back for
+    /// the call, or made that of another origin where this script thread does not have the left
+    /// page. Opening and navigating the left page are ignored meanwhile.
+    fn while_left(cx: &mut JSContext, left: LeftPage, tell: impl FnOnce(&mut JSContext)) {
+        let left_document = ScriptThread::find_document(left.pipeline_id);
+        let window_proxy =
+            ScriptThread::window_proxies().find_window_proxy(left.browsing_context_id);
+        let next = window_proxy.as_ref().and_then(|window_proxy| {
+            let shown = window_proxy.currently_active()?;
+            (shown != left.pipeline_id).then_some(shown)
+        });
+
+        if let Some(document) = &left_document {
+            document.incr_ignore_opens_during_unload_counter();
+        }
+        if next.is_some() &&
+            let Some(window_proxy) = &window_proxy
+        {
+            match &left_document {
+                Some(document) => window_proxy.set_currently_active(cx, document.window()),
+                None => window_proxy.unset_currently_active(cx),
+            }
+        }
+
+        tell(cx);
+
+        if let Some(window_proxy) = &window_proxy &&
+            let Some(document) = next.and_then(ScriptThread::find_document)
+        {
+            window_proxy.set_currently_active(cx, document.window());
+        }
+        if let Some(document) = &left_document {
+            document.decr_ignore_opens_during_unload_counter();
+        }
+    }
+
+    /// [`Self::hide_page`] for the frames whose documents this script thread has. The
+    /// constellation tells the others.
+    fn hide_frames(&self, cx: &mut JSContext, left: LeftPage) {
+        // A handler can change the frames of the page, so they are collected first.
+        let iframes: Vec<_> = self.iframes().iter().collect();
+        for iframe in &iframes {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                document.hide_page(cx, left);
+            }
+        }
+    }
+
+    /// If the page is showing: fire `pagehide` and make the document hidden.
+    fn fire_pagehide(&self, cx: &mut JSContext) {
+        // Step 3-6 If oldDocument's page showing is true:
+        if !self.page_showing.get() {
+            return;
+        }
+        // Set oldDocument's page showing to false.
+        self.page_showing.set(false);
+        // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
+        // salvageable state.
+        let event = PageTransitionEvent::new(
+            cx,
+            &self.window,
+            atom!("pagehide"),
+            false,                  // bubbles
+            false,                  // cancelable
+            self.salvageable.get(), // persisted
+        );
+        let event = event.upcast::<Event>();
+        event.set_trusted(true);
+        self.window.dispatch_event_with_target_override(cx, event);
+        // Step 6 Update the visibility state of oldDocument to "hidden".
+        self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    pub(crate) fn unload(&self, cx: &mut JSContext, recursive_flag: bool) {
+    pub(crate) fn unload(&self, cx: &mut JSContext) {
         if self.window_detached() {
             return;
         }
@@ -2560,26 +2649,14 @@ impl Document {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
-        // Step 3-6 If oldDocument's page showing is true:
-        if self.page_showing.get() {
-            // Set oldDocument's page showing to false.
-            self.page_showing.set(false);
-            // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
-            // salvageable state.
-            let event = PageTransitionEvent::new(
-                cx,
-                &self.window,
-                atom!("pagehide"),
-                false,                  // bubbles
-                false,                  // cancelable
-                self.salvageable.get(), // persisted
-            );
-            let event = event.upcast::<Event>();
-            event.set_trusted(true);
-            self.window.dispatch_event_with_target_override(cx, event);
-            // Step 6 Update the visibility state of oldDocument to "hidden".
-            self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
-        }
+        // The frames are told first:
+        // <https://html.spec.whatwg.org/multipage/#unload-a-document-and-its-descendants>
+        let left = LeftPage {
+            browsing_context_id: self.window.window_proxy().browsing_context_id(),
+            pipeline_id: self.window.pipeline_id(),
+        };
+        self.hide_frames(cx, left);
+        self.fire_pagehide(cx);
         // Step 7
         if !self.fired_unload.get() {
             let event = Event::new(
@@ -2600,21 +2677,6 @@ impl Document {
             }
         }
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
-
-        // Step 13
-        if !recursive_flag {
-            // `unload` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                document.unload(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-            }
-        }
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
@@ -3582,7 +3644,6 @@ impl Document {
 
         // The renderer should wait to display the frame until all canvas images are
         // uploaded. This allows canvas image uploading to happen asynchronously.
-        let pipeline_id = self.window().pipeline_id();
         if !image_keys.is_empty() {
             phases.insert(ReflowPhasesRun::UpdatedImageData);
             self.waiting_on_canvas_image_updates.set(true);
@@ -3597,13 +3658,19 @@ impl Document {
         let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
         let phases = phases.union(reflow_phases);
 
+        (phases, statistics)
+    }
+
+    /// Tells painting the epoch of the last [`Self::update_the_rendering`]. A caller that asks
+    /// for a frame does that first: painting takes a screenshot once it has the epoch and no
+    /// frame is on its way, so an epoch that arrived before its `GenerateFrame` gave a picture of
+    /// the frame before (issue #1169).
+    pub(crate) fn send_rendering_epoch(&self) {
         self.window().paint_api().update_epoch(
             self.webview_id(),
-            pipeline_id,
-            current_rendering_epoch,
+            self.window().pipeline_id(),
+            self.current_rendering_epoch(),
         );
-
-        (phases, statistics)
     }
 
     pub(crate) fn handle_no_longer_waiting_on_asynchronous_image_updates(&self) {

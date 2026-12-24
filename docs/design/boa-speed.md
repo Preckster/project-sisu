@@ -13,9 +13,9 @@
 **In short.**
 
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
-- **Now: 3.4 times on a first visit, 3.3 on a later one and 2.3 on hot loops, all measured.** So 29, 30 and 43 times are missing. Three steps are done (section 5); the third is merged in the fork and in the browser's pinned Boa, switched off.
+- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. **The browser has nearly all of it since that evening:** its pinned Boa (`dd43ee7f`, pull request 1228) parses functions at their first call and has `lean-calls`; `plain-get` and `plain-add` follow with pull request 1299. Each saves about 1% of the instructions of nine of the 99 sites. The browser itself was not measured.
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
-- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
+- **Parsing a script, with its check, is 27% of a first visit in that build**, and was 56% in the baseline of the same run. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
@@ -243,7 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
-- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv` and `step5-reading-counted.tsv`.
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*`, `step5-topics-counted.tsv`, `step5-release-counted.tsv`, `step5-reading-counted.tsv` and `step5-reads-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -477,7 +477,7 @@ The files are `step5-counted.tsv` and `step5-ten-sites.tsv`.
 
 ### Step 5, calls and variables, together with step 3
 
-Step 3 is in the fork but switched off, until a script that nests very deep throws an error there and does not end the process. This is what the switch brings on the eight sites above, all of them heavy (processor time in milliseconds, five runs in turns, first visit, 23 December 2026):
+When this was measured, step 3 was in the fork but switched off, until a script that nests very deep threw an error there and did not end the process. It is on since 24 December 2026, in the browser too. This is what the switch brought on the eight sites above, all of them heavy (processor time in milliseconds, five runs in turns, first visit, 23 December 2026):
 
 | | Median (smallest to largest) | Times less |
 | --- | ---: | ---: |
@@ -559,7 +559,7 @@ One job on 24 December 2026, all builds with fat link-time optimisation and one 
 - **`simple-opcodes`:** opcodes that only move, compare or count run within the loop of the machine, and so do reads and writes of captured variables. 3.2% in the sum, up to 6.2% (position 175), hardly anything where little code runs. Without the captured variables it is 1.4%; two jobs with the old settings had said the opposite.
 - **`lean-calls`:** a call no longer writes to a second list for backtraces, and does not count its variables again. 1.1% in the sum, up to 1.8%.
 - **With these settings small changes can be read.** Compared function by function, nearly all of the difference is in the functions that a topic changes: for `lean-calls`, 777 of 781 million in five functions that a call goes through.
-- `simple-opcodes` and `lean-calls` were not merged when this was written.
+- Both are merged since: `simple-opcodes`, and `lean-calls` on 24 December 2026.
 
 The file is `step5-release-counted.tsv`. Its column `config` says `dev`, `base`, `v2` and `calls` for the columns above, and `v1` for `simple-opcodes` without captured variables.
 
@@ -586,6 +586,25 @@ Counted in the same way on 24 December 2026, on a newer state of the fork (`prec
 - Neither was merged when this was written.
 
 The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `recheck`, `names` and `two` for the columns above.
+
+### Reads without a property descriptor
+
+**`plain-get`:** a read that no inline cache answers takes the value or the getter straight out of the object. Before, it built a description of the property, copied the value out of it and dropped it. Counted in the same way on 24 December 2026, on `preck-0.22` at `fdf31348`, millions of instructions, first visit, step 3 on:
+
+| Position | Before | `plain-get` alone | and `lean-calls` |
+| --- | ---: | ---: | ---: |
+| 1 | 2,730 | 2,715 (-0.6%) | 2,706 (-0.9%) |
+| 53 | 2,259 | 2,256 (-0.1%) | 2,256 (-0.1%) |
+| 119 | 3,595 | 3,585 (-0.3%) | 3,583 (-0.3%) |
+| 129 | 3,491 | 3,471 (-0.6%) | 3,469 (-0.6%) |
+| 135 | 20,610 | 20,342 (-1.3%) | 20,113 (-2.4%) |
+| 171 | 7,955 | 7,817 (-1.7%) | 7,922 (-0.4%) |
+| 173 | 4,125 | 4,028 (-2.4%) | 3,996 (-3.1%) |
+| 175 | 20,006 | 19,896 (-0.5%) | 19,700 (-1.5%) |
+| 184 | 9,462 | 9,329 (-1.4%) | 9,281 (-1.9%) |
+| All added up | 74,233 | 73,438 (**-1.1%**) | 73,025 (**-1.6%**) |
+
+Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. `lean-calls` was merged on 24 December 2026, and `plain-get` was still in review that day. The file is `step5-reads-counted.tsv`.
 
 ### A step back that the counts did not show: the stack of a worker
 
@@ -622,19 +641,54 @@ One counted run of all 99 heavy sites on 23 December 2026, first visit, step 3 o
 - **The parser is the largest single part outside of it.** It takes about 1,950 instructions for each token, and the check, which makes no tree, about 290.
 - The rest to 100% is not divided further. The raw output of the profile is not in the repository, because it is one large file for each site.
 
+### The same profile on 24 December 2026
+
+One counted run of all 99 sites with the build called "now" in the next section: 364,096 million instructions, 17% fewer than in the profile above.
+
+| Part, with everything that it calls | Share |
+| --- | ---: |
+| The check of the syntax | 13.5% |
+| Parsing whole scripts | 10.4% |
+| Compiling whole scripts, with their scopes | 6.0% |
+| Functions at their first call: parsing, scopes and compiling | 14.2% |
+| Running, without that | about 55% |
+
+- **Everything before running is 44%.** If all of it cost nothing, a first visit would be 1.8 times as fast, and not 19.
+- **Running has no single large part left.** Reading and writing properties by name or by a computed key is about 18% of all instructions (the computed keys alone 9%), the loop of the machine with the simple opcodes that run inside it 12%, and no other function that only running needs has more than 2% of its own. So what is left for the interpreter is many small steps; a large one needs a compiler (step 8).
+- **An inline cache for computed keys would bring almost nothing.** A read with a computed key takes 146 instructions, and only 59 of them are the lookup that a cache could save.
+- **The waste beside it is a write that adds a property:** about 1,130 instructions on a plain object (3.7 million times on the 99 sites) and 610 on an array (4.3 million times), only for the last step, which builds a description of the property and checks it against nothing. The topic `plain-add` puts the value into the object at once if no prototype has a say.
+- The shares are read off the call graph and rounded; about 1% is in none of the rows.
+
 ### The distance to 100 times
 
-| Measure | Now, against the baseline | Still missing |
-| --- | ---: | ---: |
-| First visit | 3.4 times, measured in turns on 99 sites | 29 times |
-| Later visit | 3.3 times, measured in the same run | 30 times |
-| Hot loops | 2.3 times, measured in the same run (2.1 to 2.8, see step 2) | 43 times |
+Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the three builds in turns. Processor time in milliseconds, median (smallest to largest):
 
-Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 is merged there since and is in the browser's pinned Boa, switched off. The topics of step 5 are not in this table: they were measured on eight or nine sites, and the distance is measured again on all 99.
+| Measure | Baseline | Steps 1 to 3 | Now | Against the baseline | Still missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 365,040 (337,942 to 367,128) | 106,208 (100,799 to 106,859) | 70,375 (64,220 to 71,019) | **5.2 times** | 19 times |
+| Later visit | 352,640 (338,688 to 364,607) | 103,781 (100,242 to 104,354) | 69,278 (67,359 to 70,523) | **5.1 times** | 20 times |
+| Hot loops | 11,833 (10,430 to 13,681) | 5,104 (3,977 to 6,632) | 4,457 (2,853 to 4,933) | **2.7 times** | 38 times |
+
+- **"Baseline" and "Steps 1 to 3" are the same two programs as on 23 December**, not built again. They gave 3.4, 3.3 and 2.3 times then, and 3.4, 3.4 and 2.3 now.
+- **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged later that day), the switch of step 3 and `plain-get` (both still in review that day), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
+- **The browser did not have the build "now" when it was measured:** its pinned Boa was `9f980488`, with step 3 switched off and without `lean-calls` and `plain-get`. Since pull request 1228, merged later that day, it is `dd43ee7f`, which has the first two and not `plain-get`. The browser itself was not measured.
+- **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
+- **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
+- **In instructions, which the load of the machine does not change:** 1,805,451 million for the baseline, 578,735 million after steps 1 to 3 and 364,096 million now, on a first visit to all 99 sites, one counted run each. That is 3.1 and 5.0 times fewer.
+- The files are `distance-20261224.tsv` and, for the instructions, `distance-20261224-counted.tsv`: `before`, `late` and `now` are the three builds.
 
 ### Tried and not merged
 
 - **`object-literal-walk`: 0.3% fewer instructions.** The check for `({ a = 1 })` goes through every function once more for each function around it. Stopping it at function bodies is right and small, and does not show on the three sites that were counted. The branch `topic/object-literal-walk` of the fork keeps it, for a page with deeper nesting.
+- **`simple-opcodes-2`: 0.3% fewer instructions.** `this`, texts of the source and elements of arrays, read within the loop of the machine like the other simple opcodes. They are among the most frequent opcodes that still go to a handler (68, 48 and 36 million on the nine sites), and the estimate was 5%. It was wrong: the handlers of these opcodes cost little, and the loop took over what they did (949 million instructions more in the loop, about 1,200 million fewer elsewhere). Position 173 gained 3.0%, position 175 lost 1.2%. The branch `topic/simple-opcodes-2` of the fork keeps it.
+- **The check on another thread (step 6): the load is about 5% shorter, the first paint is not.** The script came from the network, another thread checked its syntax, and the page's thread then parsed and ran it. Measured on 24 December 2026 on the clock, with 23 pages made from the recorded scripts with their `async` and `defer`, seven runs in turns. Each run's sum over the pages against the same run without it, median (smallest to largest):
+
+  | Cores | First contentful paint | DOMContentLoaded | Load |
+  | --- | ---: | ---: | ---: |
+  | 8 | 1.04 (1.00 to 1.18) | 0.95 (0.91 to 1.02) | 0.95 (0.92 to 1.01) |
+  | 2 | 1.08 (1.00 to 1.19) | 0.95 (0.93 to 1.09) | 0.96 (0.92 to 1.11) |
+
+  The rule was set before: with 8 cores shorter by more than the runs differ, and with 2 cores not longer. The runs without it took 51 to 84 s with 8 cores, so 5% is far inside that, and with 2 cores the first paint is later. It is no better with only scripts from 50,000 bytes on. The run began with 24 sites; position 009 gave no times and is left out. The pages do not have the elements of the real ones, the machine did other work, and two runs without it were not compared with each other. Not tried: only `async` and `defer` scripts. The branch `topic/check-elsewhere` of the fork keeps it (fork pull request 101), but only the half of the engine. The other half, in the browser, is not in the repository. It had a fault when a page is stopped (`window.stop()`, `document.open()`) while a script is checked: the task that ends the check must be cancelled with the load, or it takes a script from an empty list. The mend, with the task on the networking task source, was written and never tested. The files are `check-elsewhere-clock.tsv` and `clock.py`.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
@@ -648,13 +702,15 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. **The settings are done: 1.13 times on pages and 1.24 on hot loops with step 3 on, 1.04 and 1.34 without it** (section 5). The profile, about 1.3 on pages with step 3, is a proposal there |
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3. **Partly done:** the collector, and calls and variables: with step 3, 2.46 times on eight heavy sites, 1.26 of it without step 3 (section 5) |
-| 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
+| 6 | Parse and compile on other threads while the page downloads | first, on the clock | **tried with the check, not merged:** the load is about 5% shorter, the first paint is not (section 5, "Tried and not merged"). The check is 13.5% of a first visit's instructions, and only it can move | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first. A page only gains while it can do something else: 81% of the bytes of script on the 99 sites are in `async` and `defer` scripts, 14% in scripts that the parser waits for, and 5% in the page itself |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
 
 After step 3 the profile is taken again and the rest is put in order again.
 
-**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times now; step 4 makes it 3.8 with its settings and 4.5 with the profile (measured with step 3 on); a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
+**Measured on 24 December 2026, with the settings of step 4, without its profile and with the finished part of step 5: 5.2 times on a first visit.** The estimate from before that measurement stays here for comparison.
+
+**What is still missing after steps 4 and 5 (an estimate, nothing of it measured):** a first visit would be at about 5.5 to 7 times, so **about 14 to 18 times are missing, and no step that is known brings them.** The sum: 3.4 times after step 3; step 4 makes it 3.8 with its settings and 4.5 with the profile (measured with step 3 on); a little over half of what is left then is running (the 29% of section 3, of a sum that step 3 has nearly halved), and step 5 makes that half 2 to 4 times as fast. Steps 6 and 7 move work to other threads or to a later visit and do not change this figure.
 
 **What step 5 can take from calls and from the collector.** Measured on 22 December 2026 on the counted scripts of the 108 sites, with counters in a build of the fork that is not kept. The raw output of the two tables is not in the repository.
 
@@ -708,7 +764,7 @@ The right column is the honest one: twelve domains of one company are not twelve
 
 **The same a day later:** the sites were recorded again on 23 December 2026, about a day after the first time. 54.8% of the bytes were the same file on the same site, and 58.7% without the five sites that gave no scripts on the second day (positions 46, 99, 131, 167 and 170). On the middle site it is 57.4%; two sites had not changed at all, and on 40 less than half was the same. The figures come from the SHA-256 sums of all scripts of both days, compared by a small script; neither the full list of sums of the second day nor the script is in the repository. The two `frozen` lists hold the sums of the heavy sites of each day only. So code that is kept between visits by whole files (step 7 of the plan) can serve little more than half of a site's script on the next day. How much single functions would add is not known: the texts of the first recording are lost.
 
-**Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
+**Where they stand:** A as a whole picture is dead; with holes it is dead for a visit on the next day, and open only for one soon after the last. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
 
 **A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window.
 
@@ -733,6 +789,22 @@ A picture of the beginning saves 3.6%. Even a picture for each script, if script
 
 So for the clock and the random numbers the idea is open: 84 of 108 sites take one path whatever these say, and 85.3% of the time comes before the first script that takes another. This run did not change what a site stored, the size of the window or the answers of servers, and it says nothing yet about how to find the holes in a picture.
 
+*The next visit, run on 24 December 2026.* [`visits.py`](../measurements/boa-speed/visits.py) runs two visits of each of the 99 sites of the second recording, one after the other, and then the second again with one thing changed. The storage is what the visit before really left behind. The rule was written before the run: kept code (step 7) saves the 44% of a visit that is not running, and a picture is only worth its risks if it leaves at most half of what kept code leaves. So at least 72% of the time has to come before the first script that takes another path.
+
+| Changed | Time in scripts with the same path | Time before the first other path | Sites with one path |
+| --- | ---: | ---: | ---: |
+| Nothing | 100.0% | 100.0% | 99 (100.0% of the time) |
+| The clock and the random numbers | 91.9% | 81.4% | 76 (72.0% of the time) |
+| What the site stored | 88.4% | 82.0% | 76 (76.1% of the time) |
+| The size of the window (only this, for comparison) | 98.9% | 93.4% | 89 (92.8% of the time) |
+| The next visit: clock, random numbers and storage | 85.1% | **74.0%** | 73 (67.0% of the time) |
+
+That is just above the limit, and it is the best case: every script is the same file on all visits, and no request gets an answer.
+
+*But the files are not the same.* [`next_day.py`](../measurements/boa-speed/next_day.py) compares the sums of the two recordings, about a day apart, on the 93 sites that are in both, with the same limit of 72%, also set before the run. Only **4.8%** of the time comes before the first script that the site did not have the day before (4.0% if it must also stand at the same place), and 2 of the 93 sites had no new script. A picture holds what all scripts before a point have done together, so it ends there. **For a visit on the next day the idea is dead, with or without holes.** Kept code does not have this limit, because each script counts for itself: 53.9% of the time is in scripts that the site had the day before.
+
+*What is not known:* how much changes within minutes or an hour. Of the scripts that stand in the page itself, 34% were new after a day, and of the loaded files 22%; how many of them change with every request was not measured. The smallest experiment is to record the sites twice, a few minutes apart, and run `next_day.py` on the two lists. A picture for so short a time would be kept in memory and not on disk, so it competes with E, which is much simpler.
+
 **B. Run first, check beside it** (first visit, on the clock). A skimmer finds where function bodies end without a grammar, at about the speed of memory, and the script starts at once. The full syntax check of the skipped bodies runs on other threads, and nothing that the outside can see (a request, a paint, a message) leaves before it is done. *Most:* the parse of everything that is not called goes from the time that a user waits for: with step 4, up to the 4 to 6 times. *What could break:* a syntax error in a skipped body must stop the script before it did anything, so the engine must be able to go back to before the script; and a skimmer can take a division for a regular expression. 
 
 *The experiment was run, twice, and the idea got better than it was.* [`skim.rs`](../measurements/boa-speed/function-overlap/src/skim.rs) finds the braces without a grammar: 2,406,220 functions in 7,205 scripts, **no wrong end**, 616 million bytes in 3.2 seconds. Then [`check.rs`](../measurements/boa-speed/function-overlap/src/check.rs), a full check of the syntax that makes no tree, turned out nearly as cheap (section 8). A check that costs so little need not run beside the script, so nothing has to go back. This is step 3, and moving the check to another thread is left for step 6.
@@ -756,7 +828,7 @@ It is not dead by the rule that was set before (a few percent for 10,000 functio
 
 ## 8. Step 3: check a function, and parse it when it is called
 
-**Where it stands, 23 December 2026: built, measured (section 5), in review in the fork.** The text below is the design with what came out of it. What was found while building it:
+**Where it stands, 24 December 2026: built, measured (section 5), merged, and switched on in the browser.** The text below is the design with what came out of it. What was found while building it:
 
 - **A script is checked once, before the parser starts.** The parser then jumps over the body of each function that can wait. Parsed with the script are: a function that is called where it stands, the constructor of a class, a function with a direct `eval` in it, and a function inside one that holds a sloppy direct `eval`. The last was found by random programs: such an `eval` adds its variables to the scope that the compiler keeps, so what a function sees would depend on whether it was called before.
 - **The check may refuse what is right, never accept what is wrong.** Of the 8,596 recorded scripts it refuses one that the parser takes, and it accepts none that the parser refuses.

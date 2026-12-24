@@ -154,7 +154,39 @@ mod media_platform {
         Ok(servo_constellation::MediaProcessSetup {
             types: preck_media::TypeTable { containers, codecs },
             registry,
+            #[cfg(target_os = "linux")]
+            sound_device: sound_device(servo_config::pref!(media_process_audio_sink)),
         })
+    }
+
+    /// The device that the sound of a media process is played on, in this, the first process.
+    #[cfg(all(feature = "multiprocess", target_os = "linux"))]
+    fn sound_device(
+        sink: String,
+    ) -> std::sync::Arc<dyn Fn() -> Result<Box<dyn preck_media::sound::Device>, String> + Send + Sync>
+    {
+        std::sync::Arc::new(move || {
+            let sink = if sink.is_empty() {
+                "autoaudiosink"
+            } else {
+                &sink
+            };
+            let device = servo_media_gstreamer::OutputDevice::open(sink)?;
+            Ok(Box::new(device) as Box<dyn preck_media::sound::Device>)
+        })
+    }
+
+    /// In a media process: its players' sound goes into the pipe that the lockdown kept.
+    #[cfg(all(
+        feature = "multiprocess",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn take_sound_pipe() -> Result<(), String> {
+        let pipe = preck_process::media_sound_pipe().ok_or("there is no pipe for the sound")?;
+        let mixer = preck_media::sound::Mixer::start(pipe).map_err(|error| error.to_string())?;
+        servo_media_gstreamer::set_sound_output(mixer);
+        Ok(())
     }
 
     /// Where the library keeps its registry: where the user's environment says, or in the
@@ -967,6 +999,7 @@ impl ServoInner {
             ConstellationToEmbedderMsg::AllowNavigationRequest(
                 webview_id,
                 pipeline_id,
+                number,
                 servo_url,
                 is_top_level,
             ) => {
@@ -975,6 +1008,7 @@ impl ServoInner {
                         url: servo_url.into_url(),
                         is_top_level,
                         pipeline_id,
+                        number,
                         constellation_proxy: self.constellation_proxy.clone(),
                         response_sent: false,
                     };
@@ -1038,6 +1072,11 @@ impl ServoInner {
                     webview
                         .delegate()
                         .notify_crashed(webview, reason, backtrace);
+                }
+            },
+            ConstellationToEmbedderMsg::PendingLoadChanged(webview_id, url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.set_pending_load_url(url.map(|url| url.into_url()));
                 }
             },
             ConstellationToEmbedderMsg::PipelineExited(pipeline_id) => {
@@ -1631,7 +1670,7 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// players say so when they are made, so that a media element fires `error` at once, and a page
 /// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
 /// not there (issue #454). Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-broker.md` (section 8).
+/// decoding should live is in `docs/design/process-broker/454-media-process.md`.
 #[cfg(feature = "multiprocess")]
 fn init_media_in_content_process(media: Option<MediaProcessInfo>) {
     if let Some(media) = media {
@@ -1714,8 +1753,10 @@ fn media_process_setup() -> Option<MediaProcessSetup> {
     setup.ok()
 }
 
-/// How a media process locks itself down: the media library and its plug-ins are loaded first,
-/// while the process has one thread and has been sent nothing.
+/// How a child locks itself down: what it cannot load any more afterwards is loaded first, while
+/// the process has one thread and has been sent nothing. A media process loads the media library
+/// and its plug-ins. A process that draws text loads DirectWrite on Windows
+/// (`fonts::load_before_lockdown`).
 #[cfg(feature = "multiprocess")]
 struct LoadThenLock(Arc<dyn Lockdown>);
 
@@ -1725,6 +1766,10 @@ impl Lockdown for LoadThenLock {
         if kind == ChildKind::Media {
             media_platform::load_for_media_process().map_err(std::io::Error::other)?;
         }
+        #[cfg(windows)]
+        if kind.needs_fonts() {
+            fonts::load_before_lockdown();
+        }
         self.0.enter(kind)
     }
 }
@@ -1733,6 +1778,15 @@ impl Lockdown for LoadThenLock {
 #[cfg(feature = "multiprocess")]
 fn run_media_process(content: MediaProcessContent) {
     let _ = env_logger::try_init();
+    #[cfg(all(
+        feature = "media-gstreamer",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Err(error) = media_platform::take_sound_pipe() {
+        // The players then fail at their first use, and say why.
+        log::error!("No sound in this media process: {error}");
+    }
     match media_platform::media_process_backend() {
         Some(backend) => preck_media::serve(
             &*backend,
@@ -1764,14 +1818,8 @@ impl Default for ContentProcessParameters {
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
 /// this one, enters the lockdown if there is one, and only then receives the options, the
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
-/// On Windows one thing comes before it: `fonts::load_before_lockdown` loads DirectWrite, which a
-/// locked-down process cannot do.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
-    // Under the Windows lockdown token no library can be loaded any more.
-    #[cfg(windows)]
-    fonts::load_before_lockdown();
-
     let lockdown = preck_process::lockdown_for_this_system()
         .map(|lockdown| Arc::new(LoadThenLock(lockdown)) as Arc<dyn Lockdown>);
     let bootstrap = preck_process::enter_with::<UnprivilegedContent>(token, lockdown.as_deref())

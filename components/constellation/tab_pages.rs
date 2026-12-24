@@ -5,8 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Which pages belong to what a web view shows, for the first process's check of the tab that a
-//! request is for (`docs/design/process-broker.md`, section 4.1t, check 42). The judgement is apart
-//! from the constellation so that it can be tested without one.
+//! request is for (`docs/design/process-broker/717-tab-of-a-request.md`, check 42). The judgement is
+//! apart from the constellation so that it can be tested without one.
 
 use servo_base::id::PipelineId;
 

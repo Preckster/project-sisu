@@ -1005,7 +1005,7 @@ impl Window {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#nav-stop>
-    fn stop_loading(&self, cx: &mut JSContext) {
+    pub(crate) fn stop_loading(&self, cx: &mut JSContext) {
         // 1. Let document be navigable's active document.
         let document = self.Document();
         let was_loading = document.ReadyState() != DocumentReadyState::Complete;
@@ -1078,7 +1078,7 @@ impl Window {
         // Step 3. Append the following session history traversal steps to traversable:
         // TODO
         // Step 3.2. Unload a document and its descendants given traversable's active document, null, and afterAllUnloads.
-        document.unload(cx, false);
+        document.unload(cx);
         // Step 3.1. Let afterAllUnloads be an algorithm step which destroys traversable.
         self.destroy_top_level_traversable(cx);
     }
@@ -3179,9 +3179,12 @@ impl Window {
             return;
         }
         let document = self.Document();
-        if !document.is_render_blocked() && document.update_the_rendering(cx).0.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        if !document.is_render_blocked() {
+            if document.update_the_rendering(cx).0.needs_frame() {
+                self.paint_api()
+                    .generate_frame(vec![self.webview_id().into()]);
+            }
+            document.send_rendering_epoch();
         }
     }
 

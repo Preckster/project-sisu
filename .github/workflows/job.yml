@@ -86,6 +86,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # To fetch a store of compiled crates, an artifact of a run of the checks. Nothing here can write.
+    permissions:
+      actions: read
+      contents: read
     # At most 16 of these jobs at once, over all runs, so that the checks of pull requests keep their
     # places: 16 groups, one running job in each, and the others wait in the group. Jobs on Linux arm64
     # have one group of their own beside these, so one of them runs at a time.
@@ -227,28 +231,15 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'LIBCLANG_PATH=C:\Program Files\LLVM\bin'
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTUP_WINDOWS_PATH_ADD_BIN=1'
 
-      # Restore only: this workflow has no step that saves (etc/ci/check_build_cache.py). The paths are
-      # written as the build workflows write them, or the cache is not found.
-      # The checks build for x86-64 only, so there is nothing to take for an arm64 machine.
-      - name: Restore the build cache of the checks (Linux)
-        if: ${{ runner.os == 'Linux' && runner.arch == 'X64' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      - name: Restore the build cache of the checks (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
+      # Fetch only: this workflow uploads no store (etc/ci/check_build_cache.py). The store is the one of the
+      # unit tests' part. The checks build for x86-64 only, so there is nothing to take for an arm64 machine.
+      - name: Fetch a store of compiled crates of the checks (etc/ci/build_store.py)
+        if: ${{ runner.os == 'Windows' || runner.arch == 'X64' }}
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ${{ runner.os == 'Windows' && 'python etc/ci/build_store.py fetch windows-unit' || 'python3 etc/ci/build_store.py fetch linux-unit' }}
 
       - name: Install the system packages and the Rust toolchain (Linux, ./mach bootstrap)
         if: ${{ runner.os == 'Linux' }}
