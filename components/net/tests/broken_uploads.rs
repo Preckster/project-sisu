@@ -9,13 +9,13 @@
 //! The test plays the content process, which writes the body, and the server, which writes
 //! down every byte that it gets.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use http::Method;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Bytes, Incoming};
@@ -93,7 +93,9 @@ fn whole_request(bytes: &[u8]) -> bool {
     }
 }
 
-fn reading_server() -> Server {
+/// With `answer_early`, the server sends the headers of its answer as soon as it has the first
+/// chunk, says so there, and goes on reading. The body of that answer never comes.
+fn reading_server(mut answer_early: Option<Sender<()>>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let port = listener.local_addr().expect("an address").port();
     let got = Arc::new(Mutex::new(Vec::new()));
@@ -116,10 +118,23 @@ fn reading_server() -> Server {
                             );
                             break;
                         }
+                        if find(&written, FIRST).is_some() &&
+                            let Some(answered) = answer_early.take()
+                        {
+                            stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+                                .expect("the headers go out");
+                            let _ = answered.send(());
+                        }
                     },
-                    // A reset connection ends here too; one that stays open does not.
-                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                    Err(_) => return,
+                    // Only a connection that stays open runs into the timeout. A reset or
+                    // aborted one has ended.
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                    {
+                        return;
+                    },
+                    Err(_) => break,
                 }
             }
             let _ = end.send(());
@@ -205,7 +220,7 @@ fn arrives(got: &Mutex<Vec<u8>>, part: &[u8]) {
 }
 
 fn breaks_off(kind: Kind, how: Break) {
-    let server = reading_server();
+    let server = reading_server(None);
     let (request, body, asked) = upload(&server.url, kind);
     let (answered, cancellation) = start(request);
 
@@ -241,7 +256,11 @@ fn breaks_off(kind: Kind, how: Break) {
 
     let answer = answered.recv_timeout(WAIT);
     if kind == Kind::Streamed {
-        let _ = server.ended.recv_timeout(WAIT);
+        assert_eq!(
+            server.ended.recv_timeout(WAIT),
+            Ok(()),
+            "the connection stays open"
+        );
     } else {
         thread::sleep(SETTLE);
     }
@@ -290,8 +309,40 @@ breaks_off_tests! {
     test_broken_upload_streamed_gone: Streamed, Gone;
 }
 
+/// Once the answer has begun, a cancel no longer drops what waits for it: the body has to
+/// end the upload itself.
+#[test]
+fn test_broken_upload_streamed_cancel_after_the_answer_began() {
+    let (answer_early, answer_began) = unbounded();
+    let server = reading_server(Some(answer_early));
+    let (request, _body, asked) = upload(&server.url, Kind::Streamed);
+    let (_answered, cancellation) = start(request);
+
+    let sender = connected(&asked);
+    chunk(&sender, FIRST);
+    asks_for_a_chunk(&asked);
+    answer_began.recv_timeout(WAIT).expect("the headers");
+    // Nothing tells when the client has read them.
+    thread::sleep(SETTLE);
+    cancellation.cancel();
+
+    // Not the answer of the fetch: it waits for the body, whose sender the test holds.
+    assert_eq!(
+        server.ended.recv_timeout(WAIT),
+        Ok(()),
+        "the connection stays open"
+    );
+    let got = server.got.lock().unwrap();
+    assert!(
+        find(&got, LAST_CHUNK).is_none(),
+        "the server takes the body for a whole one: {:?}",
+        String::from_utf8_lossy(&got)
+    );
+    drop((sender, asked));
+}
+
 fn is_whole(kind: Kind) {
-    let server = reading_server();
+    let server = reading_server(None);
     let (request, _body, asked) = upload(&server.url, kind);
     let (answered, _) = start(request);
 

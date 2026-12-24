@@ -310,7 +310,7 @@ impl Callback for TransmitBodyPromiseHandler {
             Err(_) => {
                 // Step 5.5, the "otherwise" steps.
                 // TODO: terminate fetch.
-                let _ = self.bytes_sender.send(BodyChunkResponse::Done);
+                let _ = self.bytes_sender.send(BodyChunkResponse::Error);
                 return self.stream.stop_reading(cx);
             },
         };
