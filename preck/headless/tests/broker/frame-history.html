@@ -100,8 +100,7 @@
       heard.filter(message => message.kind === "loaded").length + " loaded again");
 
     // A document that a form was sent to says nothing. It is found by the `<iframe>`'s event.
-    // The form is sent by a page of this origin: with several processes a frame of another site
-    // cannot send itself elsewhere (issue #843). The answer is of the frame's origin.
+    // The form is sent by a page of this origin; the answer is of the frame's origin.
     makeFrame(location.origin + "/history-frame.html?n=d");
     await until(() => said("loaded"));
     loads = 0;

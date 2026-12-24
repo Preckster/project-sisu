@@ -1749,11 +1749,11 @@ impl ScriptThread {
     /// that loads the document again, for one that is shown before that is heard or that cannot
     /// be discarded.
     fn load_again_when_shown(&self, pipeline_id: PipelineId) {
-        // A frame of another site cannot be loaded again by itself: the whole page is asked
-        // for again. The task below loads the frame alone. It is used for a page that is
-        // shown again before that is heard, for a page that a form was sent to (it is not
-        // discarded), and for a frame that was left alone in a shown page and is kept (one
-        // that a form was sent to; history loads other frames again).
+        // The whole page is asked for again, not only this document. The task below loads the
+        // frame alone. It is used for a page that is shown again before that is heard, for a
+        // page that a form was sent to (it is not discarded), and for a frame that was left
+        // alone in a shown page and is kept (one that a form was sent to; history loads other
+        // frames again).
         if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
         }
@@ -2130,12 +2130,14 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -4518,6 +4520,7 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
+        frame_request: Option<u64>,
     ) {
         let iframe = self
             .documents
@@ -4528,6 +4531,7 @@ impl ScriptThread {
                 cx,
                 load_data,
                 history_handling,
+                frame_request,
             );
         }
     }
