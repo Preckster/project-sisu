@@ -92,4 +92,18 @@ mod tests {
         assert!(left_of("https://site.example/", "GET").form_post.is_none());
         assert!(left_of("javascript:void(0)", "POST").form_post.is_none());
     }
+
+    #[test]
+    fn a_crash_keeps_a_form_only_for_the_notice() {
+        let mut answer = left_of("https://site.example/answer", "POST");
+        let reload = answer.for_reload_after_crash();
+        assert_eq!(reload.method.as_str(), "GET");
+        assert!(reload.form_post.is_none());
+
+        answer.turn_into_resubmission_notice();
+        let reload = answer.for_reload_after_crash();
+        assert!(reload.shows_resubmission_notice());
+        assert_eq!(reload.method.as_str(), "POST");
+        assert!(reload.form_post.is_some());
+    }
 }

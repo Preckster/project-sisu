@@ -44,6 +44,9 @@ that the form has to be sent again and has one button. Nothing is fetched for it
   the page it led to is loaded again without a question, and the form is not sent. A 307 or 308
   keeps the `POST`.
 
+- After a crash, the crash page gets nothing of the form. A reload from it asks for the answer
+  with `GET`; if the page that crashed was the notice, the notice comes back with its form.
+
 The history keeps the bytes of each form for as long as it keeps the entry, in memory only.
 
 The tests are `components/servo/tests/form_resubmission.rs` and, with several processes,

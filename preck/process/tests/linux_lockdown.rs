@@ -338,6 +338,8 @@ fn only_what_is_on_the_list_is_let_through() {
             open.report
         );
     }
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(open.line("arch_prctl:"), "arch_prctl: ok");
     assert_eq!(
         open.line("a call of the future:"),
         format!(
@@ -360,6 +362,21 @@ fn only_what_is_on_the_list_is_let_through() {
             assert_eq!(
                 run.line(&format!("{name}:")),
                 format!("{name}: ok"),
+                "{}",
+                run.log
+            );
+        }
+        // Only x86-64 has the call, and nothing makes it once the lockdown is on.
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert_eq!(
+                run.line("arch_prctl:"),
+                "arch_prctl: error PermissionDenied (os error 1)",
+                "{}",
+                run.log
+            );
+            assert!(
+                run.log.contains(": arch_prctl() was refused (EPERM)"),
                 "{}",
                 run.log
             );
