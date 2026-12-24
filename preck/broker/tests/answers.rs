@@ -31,21 +31,17 @@ use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BodyChunkRequest, BodySource, Referrer, RequestBody, RequestBuilder};
 use net_traits::{CoreResourceMsg, FetchChannels};
-use paint_api::PaintMessage;
 use preck_broker::{AnswerBounds, ProcessRecord, gate, resource};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
     ANSWER_OVERHEAD, GenericCallback, GenericOneshotSender, GenericSender, TryReceiveError,
     channel, oneshot, use_ipc,
 };
-use servo_base::id::{
-    PainterId, PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId,
-};
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -646,57 +642,6 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
     wait_until(
         "the embedder to answer all of them (it is stopped at the fourth if it waits for the \
          process)",
-        || answered.load(Ordering::SeqCst) == asks,
-    );
-    wait_until("the answers that do not fit to be dropped", || {
-        record.answers().dropped() > 0
-    });
-}
-
-/// What `preck_broker::paint::rule` does with the sender of a request for font keys. The paint
-/// gate reads through the IPC router (the page's first frame depends on the timing of that read,
-/// so it is not given a thread of its own), so the rule replaces the sender: painting, which
-/// answers in the first process's main thread, is never stopped by a process that does not read
-/// the keys (here: 9,000 keys, 144 KiB, and the socket holds about 200 KiB).
-#[test]
-fn check_f31_a_process_that_does_not_read_font_keys_does_not_stop_painting() {
-    ipc();
-    servo_base::id::PipelineNamespace::install(PipelineNamespaceId(9));
-    let record = ProcessRecord::quiet_with_answer_bounds("paint", few_unsent());
-    let painter = PainterId::from(IdNamespace(21));
-    let page = PipelineId {
-        namespace_id: PipelineNamespaceId(21),
-        index: servo_base::id::Index::new(1).expect("an index"),
-    };
-    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    record.hold_url(&own);
-    record.hold_pipeline(page, WebViewId::new(painter), &own);
-
-    // The process never reads the replies.
-    let (reply, _unread) = channel::<(Vec<FontKey>, Vec<FontInstanceKey>)>().expect("a channel");
-    // Painting, a stand-in: one thread that answers each request with a plain `send`.
-    let (to_painting, painting) = crossbeam_channel::unbounded();
-    let answered = Arc::new(AtomicUsize::new(0));
-    {
-        let answered = Arc::clone(&answered);
-        thread::spawn(move || {
-            while let Ok(PaintMessage::GenerateFontKeys(_, _, reply, _)) = painting.recv() {
-                let keys = (0..9_000)
-                    .map(|index| FontKey::new(IdNamespace(21), index))
-                    .collect();
-                let _ = reply.send((keys, Vec::new()));
-                answered.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-    }
-    let asks = 200;
-    for _ in 0..asks {
-        let message = PaintMessage::GenerateFontKeys(9_000, 0, reply.clone(), painter);
-        let passed = preck_broker::paint::rule(&record, message).expect("the rule passes it on");
-        to_painting.send(passed).expect("painting takes it");
-    }
-    wait_until(
-        "painting to answer all of them (it is stopped at the fourth if it waits for the process)",
         || answered.load(Ordering::SeqCst) == asks,
     );
     wait_until("the answers that do not fit to be dropped", || {

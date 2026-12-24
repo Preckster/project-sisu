@@ -133,6 +133,7 @@ pub(crate) struct WebViewInner {
     user_content_manager: Option<Rc<UserContentManager>>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     load_status: LoadStatus,
+    pending_load_url: Option<Url>,
     status_text: Option<String>,
     page_title: Option<String>,
     favicon: Option<Image>,
@@ -189,6 +190,7 @@ impl WebView {
             accessibility_viewport_changed: Cell::new(false),
             hidpi_scale_factor: builder.hidpi_scale_factor,
             load_status: LoadStatus::Started,
+            pending_load_url: None,
             status_text: None,
             page_title: None,
             favicon: None,
@@ -343,7 +345,11 @@ impl WebView {
     }
 
     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
-        if self.inner().load_status == new_value {
+        let old_value = self.inner().load_status;
+        // Nothing is left to stop in a page that is complete.
+        if old_value == new_value ||
+            (old_value == LoadStatus::Complete && new_value == LoadStatus::Stopped)
+        {
             return;
         }
         self.inner_mut().load_status = new_value;
@@ -609,6 +615,33 @@ impl WebView {
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::Reload(self.id()))
+    }
+
+    /// The address of the page that this [`WebView`] waits for: one that is to take the place
+    /// of the page shown and has not arrived. [`WebViewDelegate::notify_pending_load_changed`]
+    /// says when it changes.
+    pub fn pending_load_url(&self) -> Option<Url> {
+        self.inner().pending_load_url.clone()
+    }
+
+    pub(crate) fn set_pending_load_url(self, url: Option<Url>) {
+        if self.inner().pending_load_url == url {
+            return;
+        }
+        self.inner_mut().pending_load_url.clone_from(&url);
+        self.delegate().notify_pending_load_changed(self, url);
+    }
+
+    /// Stop loading, as the person asks: a page that has not arrived is given up and the page
+    /// shown stays, and the page shown stops loading what it still loads, as `window.stop()`
+    /// does. A tab whose first page has not arrived gets `about:blank`.
+    pub fn stop(&self) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::Stop(self.id()));
+        // Said at once, so that the embedder does not take the load to go on.
+        self.clone().set_pending_load_url(None);
+        self.clone().set_load_status(LoadStatus::Stopped);
     }
 
     /// Whether or not this [`WebView`] can go backward in its navigation history.

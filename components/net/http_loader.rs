@@ -75,12 +75,8 @@ use servo_config::pref;
 use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
-use tokio::sync::mpsc::{
-    Receiver as TokioReceiver, Sender as TokioSender, UnboundedReceiver, UnboundedSender, channel,
-    unbounded_channel,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
-use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
 use uuid::Uuid;
@@ -89,11 +85,11 @@ use crate::async_runtime::spawn_task;
 use crate::connections;
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
-    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    RequestBoxedBody, Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
-use crate::decoder::Decoder;
+use crate::decoder::{Decoder, EndUnknown};
 #[cfg(feature = "devtools")]
 use crate::devtools::{
     body_for_devtools, prepare_devtools_request, send_request_to_devtools,
@@ -513,9 +509,9 @@ enum BodyChunk {
 
 /// The stream side of the body passed to hyper.
 enum BodyStream {
-    /// A receiver that can be used in Body::wrap_stream,
-    /// for streaming the request over the network.
-    Chunked(TokioReceiver<Result<Frame<Bytes>, hyper::Error>>),
+    /// A receiver for [`streamed_body`], for streaming the request over the network,
+    /// and whether all of the body was put into it.
+    Chunked(UnboundedReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A body whose bytes are buffered
     /// and sent in one chunk over the network.
     Buffered(UnboundedReceiver<BodyChunk>),
@@ -524,8 +520,9 @@ enum BodyStream {
 /// The sink side of the body passed to hyper,
 /// used to enqueue chunks.
 enum BodySink {
-    /// A Tokio sender used to feed chunks to the network stream.
-    Chunked(TokioSender<Result<Frame<Bytes>, hyper::Error>>),
+    /// A Tokio sender used to put chunks into the network stream,
+    /// and the flag that says that the body is whole.
+    Chunked(UnboundedSender<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A Crossbeam sender used to send chunks to the fetch worker,
     /// where they will be buffered
     /// in order to ensure they are not streamed them over the network.
@@ -535,13 +532,11 @@ enum BodySink {
 impl BodySink {
     fn transmit_bytes(&self, bytes: GenericSharedMemory) {
         match self {
-            BodySink::Chunked(sender) => {
-                let sender = sender.clone();
-                spawn_task(async move {
-                    let _ = sender
-                        .send(Ok(Frame::data(Bytes::copy_from_slice(&bytes))))
-                        .await;
-                });
+            // Put in here and now, so that the chunks keep the order in which they came:
+            // tasks that each send one chunk can overtake each other. The queue has no
+            // limit, as the next chunk is asked for without waiting for this one to go out.
+            BodySink::Chunked(sender, _) => {
+                let _ = sender.send(Frame::data(Bytes::copy_from_slice(&bytes)));
             },
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Chunk(bytes));
@@ -549,14 +544,49 @@ impl BodySink {
         }
     }
 
+    /// The body is whole. A sink that is dropped without this gives the body up: what is left
+    /// of it is not sent, and the server can tell that it did not get all of it.
     fn close(self) {
         match self {
-            BodySink::Chunked(_) => {},
+            // Before the sender goes, which ends the stream once every chunk is in it.
+            BodySink::Chunked(_, whole) => whole.store(true, Ordering::SeqCst),
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Done);
             },
         }
     }
+}
+
+/// The body of a streamed request. It ends as a whole body only if the sink said that it is
+/// one. A body that ends in any other way, or whose fetch is cancelled first, ends in an error:
+/// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
+fn streamed_body(
+    receiver: UnboundedReceiver<Frame<Bytes>>,
+    whole: StdArc<AtomicBool>,
+    cancelled: OwnedNotified,
+    broken_off: StdArc<AtomicBool>,
+) -> RequestBoxedBody {
+    let state = Some((receiver, Box::pin(cancelled)));
+    let frames = futures::stream::unfold(state, move |state| {
+        let whole = whole.clone();
+        let broken_off = broken_off.clone();
+        async move {
+            let (mut receiver, mut cancelled) = state?;
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {},
+                frame = receiver.recv() => match frame {
+                    Some(frame) => return Some((Ok(frame), Some((receiver, cancelled)))),
+                    None if whole.load(Ordering::SeqCst) => return None,
+                    None => {},
+                },
+            }
+            broken_off.store(true, Ordering::SeqCst);
+            let error = std::io::Error::other("The request body broke off.");
+            Some((Err(error), None))
+        }
+    });
+    BoxBody::new(http_body_util::StreamBody::new(frames))
 }
 
 fn request_body_stream_closed_error(action: &str) -> NetworkError {
@@ -619,14 +649,21 @@ async fn obtain_response(
     // https://url.spec.whatwg.org/#percent-encoded-bytes
     let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
 
+    // Set by a streamed body that ends before it is whole.
+    let broken_off = StdArc::new(AtomicBool::new(false));
+
     let request = if let Some(chunk_requester) = body_sender {
         let (sink, stream) = if source_is_null {
             // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
             // TODO: this should not be set for HTTP/2(currently not supported?).
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
 
-            let (sender, receiver) = channel(1);
-            (BodySink::Chunked(sender), BodyStream::Chunked(receiver))
+            let (sender, receiver) = unbounded_channel();
+            let whole = StdArc::new(AtomicBool::new(false));
+            (
+                BodySink::Chunked(sender, whole.clone()),
+                BodyStream::Chunked(receiver, whole),
+            )
         } else {
             // Note: Hyper seems to already buffer bytes when the request appears not stream-able,
             // see https://github.com/hyperium/hyper/issues/2232#issuecomment-644322104
@@ -657,10 +694,15 @@ async fn obtain_response(
         )?;
 
         let body = match stream {
-            BodyStream::Chunked(receiver) => {
-                let stream = ReceiverStream::new(receiver);
-                BoxBody::new(http_body_util::StreamBody::new(stream))
-            },
+            BodyStream::Chunked(receiver, whole) => streamed_body(
+                receiver,
+                whole,
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified(),
+                broken_off.clone(),
+            ),
             BodyStream::Buffered(mut receiver) => {
                 // Accumulate bytes received over IPC into a vector.
                 let mut body = vec![];
@@ -848,6 +890,11 @@ async fn obtain_response(
     let client_future = client_future.instrument(trace_span!("HyperRequest"));
     let result = client_future.await;
 
+    // hyper failed because of us: the page gets the error of the upload, not hyper's.
+    if result.is_err() && broken_off.load(Ordering::SeqCst) {
+        return Err(NetworkError::ConnectionFailure);
+    }
+
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
     // is not built.
     if forwarded &&
@@ -935,7 +982,7 @@ fn obtain_response_setup_router_callback(
                     unreadable_report.tell(&error.to_string());
                     // Before the sink goes: the answer must not be taken for a whole one.
                     let _ = fetch_terminated.send(true);
-                    // Not `close`: a buffered body that is not whole is not sent.
+                    // Not `close`: the body is not whole.
                     sink = None;
                     return;
                 },
@@ -967,9 +1014,8 @@ fn obtain_response_setup_router_callback(
                             "handling request body stream error",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    // Not `close`: the body is not whole.
+                    sink = None;
 
                     return;
                 },
@@ -1004,9 +1050,7 @@ fn obtain_response_setup_router_callback(
                             "handling failure to request the next request body chunk",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    sink = None;
                 }
             } else {
                 log_request_body_stream_closed("request the next request body chunk", None);
@@ -1016,9 +1060,7 @@ fn obtain_response_setup_router_callback(
                         "handling a closed request body stream while requesting the next chunk",
                     );
                 }
-                if let Some(sink) = sink.take() {
-                    sink.close();
-                }
+                sink = None;
             }
         }),
     );
@@ -1751,7 +1793,8 @@ async fn http_network_or_cache_fetch(
     }
 
     // TODO(#33616) Step 8.22 If there’s a proxy-authentication entry, use it as appropriate.
-    let should_wait = {
+    // `None`: ask again. Otherwise whether the body of a stored response is waited for.
+    let should_wait = 'critical: {
         // Enter critical section on cache entry.
         let mut cache_guard = block_for_cache_ready(
             context,
@@ -1800,6 +1843,7 @@ async fn http_network_or_cache_fetch(
                     .await;
             }
 
+            let mut validated = false;
             // Step 10.4 If the revalidatingFlag is set and forwardResponse’s status is 304, then:
             if revalidating_flag && forward_response.status == StatusCode::NOT_MODIFIED {
                 // Ensure done_chan is None,
@@ -1812,11 +1856,13 @@ async fn http_network_or_cache_fetch(
                 match &mut response {
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
+                        validated = true;
                     },
-                    // The validated entry was no longer in the cache when we expected it to be.
+                    // What the 304 was about broke off, or left the cache, while it was asked
+                    // about.
                     None => {
                         *done_chan = None;
-                        return Response::network_error(NetworkError::CacheError);
+                        break 'critical None;
                     },
                 }
             }
@@ -1834,9 +1880,9 @@ async fn http_network_or_cache_fetch(
                     cache_guard.insert(http_request, forward_response);
                 }
             }
-            false
+            Some(validated)
         } else {
-            true
+            Some(true)
         }
     }; // Exit Critical Section on cache entry
 
@@ -1844,12 +1890,33 @@ async fn http_network_or_cache_fetch(
     // we must wait for it to finish in case it is still receiving from the network.
     // Note: this means only the fetch from which the original network response originated
     // will be able to stream it; all others receive a cached response in one chunk.
-    if should_wait &&
-        wait_for_inflight_requests(done_chan, &mut response).await == Waited::Cancelled
-    {
-        // The load was cancelled, so what is stored is not the answer, and the cache no longer
-        // gives it out. Ask again.
-        return http_network_or_cache_fetch(
+    let ask_again = match should_wait {
+        None => true,
+        Some(true) => {
+            wait_for_inflight_requests(done_chan, &mut response).await == Waited::BrokenOff
+        },
+        Some(false) => false,
+    };
+    if ask_again {
+        // What is stored is not the answer, and the cache no longer gives it out. Ask again,
+        // without the validators that were taken from it: `httpRequest` may be the request
+        // itself (step 8.1).
+        if revalidating_flag {
+            fetch_params
+                .request
+                .headers
+                .remove(header::IF_MODIFIED_SINCE);
+            fetch_params.request.headers.remove(header::IF_NONE_MATCH);
+        }
+        // A 304 that renewed nothing may have been about an answer that is still stored: one
+        // whose `Vary` names a validator matches only until the validator is added. No stored
+        // answer is used this time, or the server would be asked about it without end. The
+        // mode is put back afterwards: a redirect of this fetch may use the cache.
+        let cache_mode = fetch_params.request.cache_mode;
+        if should_wait.is_none() {
+            fetch_params.request.cache_mode = CacheMode::Reload;
+        }
+        let response = http_network_or_cache_fetch(
             fetch_params,
             authentication_fetch_flag,
             cors_flag,
@@ -1857,6 +1924,8 @@ async fn http_network_or_cache_fetch(
             context,
         )
         .await;
+        fetch_params.request.cache_mode = cache_mode;
+        return response;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2117,8 +2186,8 @@ fn spawn_stale_while_revalidate(
 enum Waited {
     /// The response is the one to use, or a network error.
     Ended,
-    /// The load that brought the body was cancelled.
-    Cancelled,
+    /// The body broke off: the load that brought it was cancelled, or its connection was cut.
+    BrokenOff,
 }
 
 /// Wait for a cached response from channel.
@@ -2147,8 +2216,8 @@ async fn wait_for_inflight_requests(
                 },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
-                    // The response was cancelled while the fetch was ongoing.
-                    waited = Waited::Cancelled;
+                    // The body broke off while it was arriving.
+                    waited = Waited::BrokenOff;
                     break;
                 },
                 None => panic!("HTTP cache should always send Done or Cancelled"),
@@ -2594,6 +2663,7 @@ async fn http_network_fetch(
     let url2 = request.url();
     let gate = answering_road.map(|road| road.gate.clone());
     let aborted = response.aborted.clone();
+    let end_unknown = response.end_unknown.clone();
     spawn_task(async move {
         handle_response_stream(
             response_stream,
@@ -2605,6 +2675,7 @@ async fn http_network_fetch(
             timing_ptr2,
             gate,
             aborted,
+            end_unknown,
             #[cfg(feature = "devtools")]
             devtools_context,
         )
@@ -2668,12 +2739,15 @@ async fn handle_response_stream(
     timing_ptr: ResourceFetchTimingContainer,
     gate: Option<Gate>,
     aborted: ServoArc<AtomicBool>,
+    end_unknown: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
+    let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
+    let aborted2 = aborted.clone();
     let end = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
@@ -2696,7 +2770,7 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
-                *response_body2.lock() = ResponseBody::Done(vec![]);
+                drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
@@ -2748,7 +2822,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
+                        drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::Interrupted,
@@ -2781,6 +2855,9 @@ async fn handle_response_stream(
         } else {
             None
         };
+        // Marked before the body ends, as below.
+        let unknown = unclosed.is_some_and(|unclosed| unclosed.0.load(Ordering::Acquire));
+        end_unknown.store(unknown, Ordering::Release);
         *body = ResponseBody::Done(completed_body);
         #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
@@ -2793,12 +2870,16 @@ async fn handle_response_stream(
         );
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
-        Data::Done
+        // The request that started the load has its answer. Who waits for it in the cache,
+        // which does not keep it, asks the server.
+        if unknown { Data::Cancelled } else { Data::Done }
     }).map_err(|error| {
-        // What a change of the proxy configuration cut off is not the whole answer: it fails,
-        // and the cache does not keep it.
+        // The body broke off: the connection was cut, it could not be decompressed, or the load
+        // was cancelled. It is not the whole answer, and the cache must not give it out. Marked
+        // before the body ends, so that whoever finds it ended sees the mark.
+        aborted.store(true, Ordering::Release);
+        // What a change of the proxy configuration cut off fails.
         if gate.is_some_and(|gate| gate.is_closed()) {
-            aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
             let changed = Data::Error(NetworkError::HttpError(Refusal::Changed.to_string()));
@@ -2823,17 +2904,27 @@ async fn handle_response_stream(
         let _ = done_sender.send(Data::Done);
         match error.kind() {
             std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
-            // Cancelled, which only the loop above reports like this. The cache must not give
-            // the body out to those who are woken now.
-            std::io::ErrorKind::Interrupted => {
-                aborted.store(true, Ordering::Release);
-                Data::Cancelled
-            },
-            _ => Data::Done,
+            // Cut off or cancelled: who waits in the cache for this body asks the server again.
+            _ => Data::Cancelled,
         }
     }).unwrap_or_else(|end| end);
     // The body is complete by now.
     wake_waiting(&response_body, end);
+}
+
+/// Throw away the body of a cancelled load. The cache shares the body and the mark: the mark is
+/// set first, so that nobody takes the empty body for the whole one.
+fn drop_cancelled_body(
+    body: &Mutex<ResponseBody>,
+    aborted: &AtomicBool,
+    cancellation_listener: &CancellationListener,
+) {
+    aborted.store(true, Ordering::Release);
+    *body.lock() = ResponseBody::Done(vec![]);
+    #[cfg(feature = "test-util")]
+    cancellation_listener.hold_after_dropping_the_body();
+    #[cfg(not(feature = "test-util"))]
+    let _ = cancellation_listener;
 }
 
 struct BackpressureState {

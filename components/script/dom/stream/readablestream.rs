@@ -919,6 +919,10 @@ pub(crate) struct ReadableStream {
     /// <https://streams.spec.whatwg.org/#readablestream-disturbed>
     disturbed: Cell<bool>,
 
+    /// Whether the stream was closed by cancelling it: a read then says "done" although what
+    /// was read is not all of it.
+    cancelled: Cell<bool>,
+
     /// <https://streams.spec.whatwg.org/#readablestream-reader>
     reader: RefCell<Option<ReaderType>>,
 
@@ -934,6 +938,7 @@ impl ReadableStream {
             controller: RefCell::new(None),
             stored_error: Heap::default(),
             disturbed: Default::default(),
+            cancelled: Default::default(),
             reader: RefCell::new(None),
             state: Cell::new(Default::default()),
         }
@@ -1416,6 +1421,10 @@ impl ReadableStream {
         }
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.get()
+    }
+
     pub(crate) fn is_disturbed(&self) -> bool {
         self.disturbed.get()
     }
@@ -1642,6 +1651,7 @@ impl ReadableStream {
             promise.reject_native(cx, &rval.handle());
             return promise;
         }
+        self.cancelled.set(true);
         // Perform ! ReadableStreamClose(stream).
         self.close(cx);
 
