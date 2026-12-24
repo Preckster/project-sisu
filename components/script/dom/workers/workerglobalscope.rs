@@ -1304,7 +1304,9 @@ impl WorkerGlobalScope {
         // that interrupt, also one that was running when the worker was told to end, and then
         // only the handler was aborted. Ask again, for the script that waits for it.
         if let Some(runtime) = self.runtime.borrow().as_ref() {
-            runtime.thread_safe_js_context().request_interrupt_callback();
+            runtime
+                .thread_safe_js_context()
+                .request_interrupt_callback();
         }
         false
     }
