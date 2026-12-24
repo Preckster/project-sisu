@@ -181,6 +181,11 @@ impl App {
             report.step_problem(by);
         }
         self.refresh_report_text();
+        // The arrow moved the choice, which is where the keyboard is in the group.
+        self.note(Cause::Key {
+            travels: true,
+            moved: false,
+        });
         Some(Task::none())
     }
 

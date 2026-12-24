@@ -18,10 +18,11 @@ use embedder_traits::AuthenticationResponse;
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-use net::connector::{CACertificates, create_http_client, create_tls_config};
+use net::connector::{CACertificates, VerifierChoice, choose_verifier};
 use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route};
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::methods::{FetchContext, WebSocketChannel};
+use net::http_loader::change_proxy;
 use net::test_util::{Server, make_server, make_ssl_server};
 use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -36,6 +37,7 @@ use servo_url::ServoUrl;
 
 use crate::{
     create_generic_embedder_proxy_and_receiver, fetch_with_context, mock_origin, new_fetch_context,
+    set_proxy,
 };
 
 /// A configuration in the mode `system`, with these environment variables and no others.
@@ -372,17 +374,7 @@ fn nothing_listens() -> String {
 fn context(config: ProxyConfig) -> FetchContext {
     let mut context = new_fetch_context(None, None, None);
     let state = Arc::get_mut(&mut context.state).unwrap();
-    let config = Arc::new(config);
-    state.client = create_http_client(
-        create_tls_config(
-            CACertificates::Default,
-            false,
-            state.override_manager.clone(),
-            &config,
-        ),
-        config.clone(),
-    );
-    state.proxy = config;
+    set_proxy(state, config, CACertificates::Default);
     context
 }
 
@@ -1135,6 +1127,38 @@ fn test_socks5_is_given_an_address_that_was_typed_as_numbers() {
             (asked.address_type, asked.host.as_str(), asked.port),
             (address_type, host, 8001)
         );
+    }
+}
+
+/// What the certificates are checked with is made anew with each configuration (XP14). On Linux
+/// the system's own check fetches nothing, so the test takes the choice of a system where it does.
+#[test]
+fn test_a_change_of_the_proxy_takes_the_verifier_of_the_new_one() {
+    let mut context = context(ProxyConfig::direct());
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    state.verifier_for = |config| choose_verifier(config.is_direct(), true, false);
+
+    for (config, verifier) in [
+        (
+            manual("127.0.0.1:1", ""),
+            VerifierChoice::BuiltInAndLocalRoots,
+        ),
+        (ProxyConfig::direct(), VerifierChoice::Platform),
+        (
+            manual("socks5://127.0.0.1:1", ""),
+            VerifierChoice::BuiltInAndLocalRoots,
+        ),
+    ] {
+        let before = state.road();
+        change_proxy(&[state], || config.clone(), CACertificates::Default, false);
+        let road = state.road();
+        assert_eq!(*road.proxy, config);
+        assert_eq!(road.verifier, verifier, "{config:?}");
+        assert!(!Arc::ptr_eq(&before, &road), "{config:?}");
+
+        // The same configuration again changes nothing.
+        change_proxy(&[state], || config.clone(), CACertificates::Default, false);
+        assert!(Arc::ptr_eq(&road, &state.road()), "{config:?}");
     }
 }
 
