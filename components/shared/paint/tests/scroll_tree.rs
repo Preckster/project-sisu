@@ -217,3 +217,34 @@ fn test_scroll_tree_chain_through_overflow_hidden() {
         Some(LayoutVector2D::new(0.0, 0.0))
     );
 }
+
+#[test]
+fn test_scroll_target_counts_what_is_pending_and_moves_nothing() {
+    let mut scroll_tree = ScrollTree::default();
+    let (parent_id, parent) = add_mock_scroll_node(&mut scroll_tree);
+    let (child_id, child) = add_mock_scroll_node(&mut scroll_tree);
+    let down = |y| LayoutVector2D::new(0.0, y);
+    let target = |pending_for_child: f32| {
+        scroll_tree.scroll_target(child, down(60.0), ScrollType::InputEvents, |node| {
+            if node == child {
+                down(pending_for_child)
+            } else {
+                down(0.0)
+            }
+        })
+    };
+
+    // Each node can go 100 down. The child takes the step, or what is left of its way.
+    assert_eq!(target(0.0), Some((child, down(60.0))));
+    assert_eq!(target(60.0), Some((child, down(40.0))));
+    // A child that is on its way to its end passes the step on to its parent.
+    assert_eq!(target(100.0), Some((parent, down(60.0))));
+    assert_eq!(scroll_tree.get_node(child_id).offset(), Some(down(0.0)));
+    assert_eq!(scroll_tree.get_node(parent_id).offset(), Some(down(0.0)));
+
+    // Nothing can go up from the start.
+    assert_eq!(
+        scroll_tree.scroll_target(child, down(-60.0), ScrollType::InputEvents, |_| down(0.0)),
+        None
+    );
+}

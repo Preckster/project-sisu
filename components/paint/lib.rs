@@ -30,6 +30,7 @@ mod pipeline_details;
 mod refresh_driver;
 mod render_notifier;
 mod screenshot;
+mod scroll_glide;
 mod touch;
 mod web_content_animation;
 #[cfg(feature = "webgl")]

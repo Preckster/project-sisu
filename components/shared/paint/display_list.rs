@@ -284,14 +284,7 @@ impl ScrollableNodeInfo {
         }
 
         let original_layer_scroll_offset = self.offset;
-        let (min_scroll_range, max_scroll_range) = self.scroll_range();
-        if min_scroll_range.x != max_scroll_range.x && self.scroll_sensitivity.x.contains(context) {
-            self.offset.x = new_offset.x.clamp(min_scroll_range.x, max_scroll_range.x);
-        }
-
-        if min_scroll_range.y != max_scroll_range.y && self.scroll_sensitivity.y.contains(context) {
-            self.offset.y = new_offset.y.clamp(min_scroll_range.y, max_scroll_range.y);
-        }
+        self.offset = self.clamped_offset(self.offset, new_offset, context);
 
         if self.offset != original_layer_scroll_offset {
             self.offset_changed.set(true);
@@ -299,6 +292,24 @@ impl ScrollableNodeInfo {
         } else {
             None
         }
+    }
+
+    /// The offset that a node at `from` has after it was asked to go to `to`.
+    fn clamped_offset(
+        &self,
+        from: LayoutVector2D,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> LayoutVector2D {
+        let mut offset = from;
+        let (min_scroll_range, max_scroll_range) = self.scroll_range();
+        if min_scroll_range.x != max_scroll_range.x && self.scroll_sensitivity.x.contains(context) {
+            offset.x = to.x.clamp(min_scroll_range.x, max_scroll_range.x);
+        }
+        if min_scroll_range.y != max_scroll_range.y && self.scroll_sensitivity.y.contains(context) {
+            offset.y = to.y.clamp(min_scroll_range.y, max_scroll_range.y);
+        }
+        offset
     }
 
     fn scroll_to_webrender_location(
@@ -622,6 +633,30 @@ impl ScrollTree {
             self.invalidate_cached_transforms();
         }
         result
+    }
+
+    /// Which node [`ScrollTree::scroll_node_or_ancestor`] would scroll by `delta`, and by how
+    /// much, if every node were `pending` further than it is. Nothing is moved.
+    pub fn scroll_target(
+        &self,
+        external_id: ExternalScrollId,
+        delta: LayoutVector2D,
+        context: ScrollType,
+        pending: impl Fn(ExternalScrollId) -> LayoutVector2D,
+    ) -> Option<(ExternalScrollId, LayoutVector2D)> {
+        let mut next = self.node_with_external_scroll_node_id(external_id);
+        while let Some(id) = next {
+            let node = self.get_node(id);
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
+                let from = info.offset + pending(info.external_id);
+                let moved = info.clamped_offset(from, from + delta, context) - from;
+                if moved != LayoutVector2D::zero() {
+                    return Some((info.external_id, moved));
+                }
+            }
+            next = node.parent;
+        }
+        None
     }
 
     /// Given an [`ExternalScrollId`] and an offset, update the scroll offset of the scroll node
