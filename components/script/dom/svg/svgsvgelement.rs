@@ -271,11 +271,6 @@ impl SVGSVGElement {
             .unregister(self, self.serialized_content.borrow().used_ids());
     }
 
-    /// Whether a `<use>` shows something in the current picture.
-    pub(crate) fn has_picture_with_copies(&self) -> bool {
-        !self.serialized_styles.borrow().copies.is_empty()
-    }
-
     /// Whether the current picture was made while it needed this other file.
     pub(crate) fn has_picture_with_file(&self, url: &ServoUrl) -> bool {
         self.serialized_content
@@ -286,25 +281,23 @@ impl SVGSVGElement {
     }
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
-    /// only two changes are taken into account: used elements in an inline SVG that the last reflow
-    /// has styled anew, because their animations show here, and other style sheets, because their
-    /// rules can match a copy and nothing else. Neither counts if this element `is_restyled`
+    /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
+    /// into account, because their animations show here, and not if this element `is_restyled`
     /// itself: then it was already compared with them. A second update would let go of the old
     /// picture before the new one is ready. An element whose update was put off counts as outdated.
+    ///
+    /// A new rule can match a copy and no element of the page. That needs nothing here: with other
+    /// style sheets the engine styles the whole page anew, and so each inline SVG.
     pub(crate) fn has_outdated_picture(
         &self,
         no_gc: &NoGC,
         used_ids: &UsedIds,
         is_restyled: bool,
-        stylesheets_changed: bool,
     ) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() {
             return false;
         }
         if self.is_update_put_off.get() {
-            return true;
-        }
-        if stylesheets_changed && !is_restyled && self.has_picture_with_copies() {
             return true;
         }
         let content = self.serialized_content.borrow();

@@ -2987,9 +2987,6 @@ impl Window {
             };
 
         // Send new document and relevant styles to layout.
-        let stylesheets_changed = restyle
-            .as_ref()
-            .is_some_and(|restyle| restyle.stylesheets_changed);
         let reflow = ReflowRequest {
             document: document.upcast::<Node>().to_trusted_node_address(),
             epoch: document.current_rendering_epoch(),
@@ -3029,7 +3026,6 @@ impl Window {
             reflow_result.pending_images,
             reflow_result.pending_rasterization_images,
             reflow_result.pending_svg_elements_for_serialization,
-            stylesheets_changed,
         );
 
         if let Some(candidate) = reflow_result.lcp_candidate {
@@ -4230,7 +4226,6 @@ impl Window {
         pending_images: Vec<PendingImage>,
         pending_rasterization_images: Vec<PendingRasterizationImage>,
         pending_svg_element_for_serialization: Vec<UntrustedNodeAddress>,
-        stylesheets_changed: bool,
     ) {
         let pipeline_id = self.pipeline_id();
         let image_cache = self.image_cache();
@@ -4315,12 +4310,10 @@ impl Window {
             .map(|svg| svg.upcast::<Node>().to_opaque())
             .collect();
         let document = self.Document();
-        let outdated_svgs = document.inline_svg_pictures().find_outdated(
-            cx.no_gc(),
-            &document,
-            &restyled,
-            stylesheets_changed,
-        );
+        let outdated_svgs =
+            document
+                .inline_svg_pictures()
+                .find_outdated(cx.no_gc(), &document, &restyled);
         for svg in outdated_svgs {
             update(cx, &svg);
         }

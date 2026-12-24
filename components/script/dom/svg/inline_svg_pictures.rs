@@ -173,21 +173,16 @@ impl InlineSvgPictures {
 
     /// The `<svg>` elements whose picture was made from something that has changed since. The
     /// inline SVGs that the last reflow has styled anew are in `restyled`. They were updated
-    /// already. `stylesheets_changed` says whether the last reflow had other style sheets.
+    /// already.
     pub(crate) fn find_outdated(
         &self,
         no_gc: &NoGC,
         document: &Document,
         restyled: &FxHashSet<OpaqueNode>,
-        stylesheets_changed: bool,
     ) -> Vec<DomRoot<SVGSVGElement>> {
         let version = document.upcast::<Node>().inclusive_descendants_version();
         let is_same_version = self.version.replace(version) == version;
-        if is_same_version &&
-            restyled.is_empty() &&
-            !stylesheets_changed &&
-            self.changed.borrow().is_empty()
-        {
+        if is_same_version && restyled.is_empty() && self.changed.borrow().is_empty() {
             return Vec::new();
         }
 
@@ -198,11 +193,6 @@ impl InlineSvgPictures {
             .map(|svg| DomRoot::from_ref(&**svg))
             .collect();
         self.changed.borrow_mut().clear();
-        if stylesheets_changed {
-            let svgs = self.svgs.borrow();
-            let with_copies = svgs.iter().filter(|svg| svg.has_picture_with_copies());
-            candidates.extend(with_copies.map(|svg| DomRoot::from_ref(&**svg)));
-        }
         // Not a `for` loop: that binds the iterator, which `crown` takes for an unrooted value.
         self.used.borrow_mut().iter_mut().for_each(|(id, used)| {
             let target = UsedTarget::find(no_gc, document, id);
@@ -217,13 +207,7 @@ impl InlineSvgPictures {
         let mut seen = FxHashSet::default();
         candidates.retain(|svg| {
             let node = svg.upcast::<Node>().to_opaque();
-            seen.insert(node) &&
-                svg.has_outdated_picture(
-                    no_gc,
-                    &used,
-                    restyled.contains(&node),
-                    stylesheets_changed,
-                )
+            seen.insert(node) && svg.has_outdated_picture(no_gc, &used, restyled.contains(&node))
         });
         candidates
     }
