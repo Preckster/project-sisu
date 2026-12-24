@@ -67,6 +67,7 @@ mod allow_list;
 ))]
 mod call_names;
 mod child;
+mod child_signal;
 #[cfg(any(windows, test))]
 mod command_line;
 #[cfg(target_os = "linux")]
