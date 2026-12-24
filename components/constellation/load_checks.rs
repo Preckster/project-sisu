@@ -16,6 +16,14 @@ pub(crate) fn is_initial_about_blank(load: &LoadData) -> bool {
     load.is_initial_about_blank && load.url.as_str() == "about:blank"
 }
 
+/// The load that a reload of the page with the load `stored` brings back: that of the page that
+/// crashed, if `stored` is the load of the page shown for the crash. No other load has one to
+/// give, whatever it carries.
+pub(crate) fn load_after_crash(stored: &LoadData) -> Option<&LoadData> {
+    stored.crash.as_ref()?;
+    stored.before_crash.as_deref()
+}
+
 /// Whether the result of a `javascript:` URL may be loaded at `url`. The result has the address
 /// of the document that it takes the place of; `pages` are the addresses of the pages that run
 /// in that document's event loop, its own among them. The others count because
@@ -59,6 +67,18 @@ mod tests {
         ] {
             assert!(!is_address_of_a_page(&url(at), &pages), "{at}");
         }
+    }
+
+    #[test]
+    fn check_15_only_the_page_shown_for_a_crash_brings_a_load_back() {
+        let mut stored = LoadData::new_for_no_page(url("http://a.example/"));
+        let crashed = LoadData::new_for_no_page(url("http://b.example/"));
+        stored.before_crash = Some(Box::new(crashed));
+        assert!(load_after_crash(&stored).is_none());
+
+        stored.crash = Some("text".to_owned());
+        let kept = load_after_crash(&stored).expect("the kept load");
+        assert_eq!(kept.url, url("http://b.example/"));
     }
 
     #[test]

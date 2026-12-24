@@ -5866,7 +5866,7 @@ where
             let Some(before_crash) = self
                 .pipelines
                 .get(&source_id)
-                .and_then(|pipeline| pipeline.load_data.before_crash.as_deref())
+                .and_then(|pipeline| load_checks::load_after_crash(&pipeline.load_data))
         {
             // Whether a person asked is a matter of this load, not of the one that is kept.
             let has_transient_activation = load_data.has_transient_activation;

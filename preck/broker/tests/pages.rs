@@ -781,6 +781,17 @@ fn check_15_a_content_process_does_not_say_that_a_page_crashed() {
 }
 
 #[test]
+fn check_15_a_content_process_does_not_give_a_load_after_a_crash() {
+    let world = world();
+    let kept = |load: &mut LoadData| {
+        load.before_crash = Some(Box::new(LoadData::new_for_no_page(own())))
+    };
+    for (name, message) in loads_with(&world, own(), kept) {
+        is_refused_for(&world, name, message, "to bring back after a crash");
+    }
+}
+
+#[test]
 fn check_15_only_an_about_blank_load_is_called_the_initial_one() {
     let world = world();
     let initial = |load: &mut LoadData| load.is_initial_about_blank = true;

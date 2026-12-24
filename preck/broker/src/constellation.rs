@@ -189,6 +189,13 @@ fn load_data(
             "it said that the page had crashed".to_owned(),
         ));
     }
+    // The first process alone says which load to bring back after a crash.
+    if load.before_crash.is_some() {
+        return Err(Refused::new(
+            message,
+            "it gave a load to bring back after a crash".to_owned(),
+        ));
+    }
     if load.is_initial_about_blank && load.url.as_str() != "about:blank" {
         return Err(Refused::new(
             message,
