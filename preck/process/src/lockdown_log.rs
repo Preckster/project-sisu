@@ -27,10 +27,11 @@ use std::process::Command;
 use std::{env, io, thread};
 
 use libc::{c_int, c_long, c_uint};
-use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, SeccompRule};
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 
+use crate::allow_list::{self, Rules};
 use crate::kind::ChildKind;
-use crate::{call_names, linux, media_lockdown};
+use crate::{call_names, linux};
 
 /// Set in the environment of the first process, with `--sandbox`: `unlisted` or `all`.
 pub(crate) const VARIABLE: &str = "PRECK_LOCKDOWN_LOG";
@@ -404,9 +405,9 @@ impl Channel {
     /// Install the filter and send its listener to the launcher. To be called when every other
     /// filter is on, by the only thread of the process: the filter is not put on other threads.
     /// That there is no other is checked earlier in the lockdown, by
-    /// [`media_lockdown::hold_paths`], which fails the start of a process that has one.
-    pub(crate) fn start(self) -> io::Result<()> {
-        let program = filter(self.calls, self.socket.as_raw_fd())?;
+    /// [`crate::media_lockdown::hold_paths`], which fails the start of a process that has one.
+    pub(crate) fn start(self, listed: Rules) -> io::Result<()> {
+        let program = filter(self.calls, listed, self.socket.as_raw_fd())?;
         // The message is made before the filter is installed: from then until the launcher has
         // the listener, a call that the filter does not let through would wait for ever, and an
         // allocation can be such a call.
@@ -451,33 +452,31 @@ impl Channel {
     }
 }
 
-/// The list that a call is measured against: that of the media process's lockdown, which is where
-/// the list of a content process starts from (issue #937), with `clone` for a thread only.
-fn listed() -> io::Result<BTreeMap<i64, Vec<SeccompRule>>> {
-    let mut rules = media_lockdown::allowed_rules()?;
-    let thread = libc::CLONE_THREAD as u64;
-    let namespaces = media_lockdown::NAMESPACE_FLAGS
-        .iter()
-        .fold(0, |all, &flag| all | flag as u64);
-    rules.insert(
-        libc::SYS_clone,
-        vec![media_lockdown::rule(vec![media_lockdown::masked(
-            0,
-            thread | namespaces,
-            thread,
-        )?])?],
-    );
-    Ok(rules)
-}
-
 /// The filter: "ask the launcher" for every call that is not to be let through unseen.
-fn filter(calls: LogCalls, channel: RawFd) -> io::Result<BpfProgram> {
+fn filter(calls: LogCalls, listed: Rules, channel: RawFd) -> io::Result<BpfProgram> {
     let rules = match calls {
-        LogCalls::Unlisted => listed()?,
+        LogCalls::Unlisted => {
+            // The list holds every `clone`, because the filter of `allow_list::threads_only`
+            // beside it answers all but a thread's. What that one answers is written here.
+            let thread = libc::CLONE_THREAD as u64;
+            let namespaces = allow_list::NAMESPACE_FLAGS
+                .iter()
+                .fold(0, |all, &flag| all | flag as u64);
+            let mut listed = listed;
+            listed.insert(
+                libc::SYS_clone,
+                vec![allow_list::rule(vec![allow_list::masked(
+                    0,
+                    thread | namespaces,
+                    thread,
+                )?])?],
+            );
+            listed
+        },
         // Only the message that brings the listener to its reader, which cannot be asked about.
         LogCalls::All => BTreeMap::from([(
             libc::SYS_sendmsg,
-            vec![media_lockdown::rule(vec![media_lockdown::equals(
+            vec![allow_list::rule(vec![allow_list::equals(
                 0,
                 channel as u64,
             )?])?],
@@ -544,14 +543,16 @@ fn install(program: &BpfProgram) -> io::Result<OwnedFd> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for, listed};
+    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for};
+    use crate::allow_list;
 
     /// The lockdown answers `clone3` with an error code before this mode can see it, so no
     /// log shows it. It stays on the list: without its entry a list that traps would trap it,
     /// which goes before an error code, and no thread could be made.
     #[test]
     fn clone3_is_on_the_list_though_no_log_shows_it() {
-        assert!(listed().unwrap().contains_key(&libc::SYS_clone3));
+        let listed = allow_list::content_rules(0, false).unwrap();
+        assert!(listed.contains_key(&libc::SYS_clone3));
     }
 
     #[test]

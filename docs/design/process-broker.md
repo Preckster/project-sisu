@@ -1597,7 +1597,7 @@ Four questions, and the answers this note gives:
 
 ### 8.3 What the media process may open and call
 
-The lockdown of [process-lockdown-linux.md](process-lockdown-linux.md) is a **refusal list**: it refuses `open`, `socket` and `execve` and allows the rest, and it says in section 2.2 and section 6 that it is a test tool and not a boundary (a descriptor of `/` is a way round the list; `connect`, `bind`, `mkdir`, `unlink`, `rename` and `memfd_create` work). That is enough to find what a content process reaches for. It is **not enough for a decoder**, whose purpose in being a process is that its input is hostile. So the media process gets a lockdown of its own, as an **allow list**, applied before it receives its channel ([process-launch.md, section 3](process-launch.md#3-where-the-lockdown-hook-runs)).
+The lockdown of [process-lockdown-linux.md](process-lockdown-linux.md) was, when this was designed, a **refusal list**: it refused `open`, `socket` and `execve` and allowed the rest (a descriptor of `/` was a way round the list; `connect`, `bind`, `mkdir`, `unlink`, `rename` and `memfd_create` worked). Since issue #937 it is an allow list too, on the same common base ([2.9](process-lockdown-linux.md#29-the-allow-list)), and it is still not called a sandbox. A refusal list was enough to find what a content process reaches for. It was **not enough for a decoder**, whose purpose in being a process is that its input is hostile. So the media process gets a lockdown of its own, as an **allow list**, applied before it receives its channel ([process-launch.md, section 3](process-launch.md#3-where-the-lockdown-hook-runs)).
 
 | What | Allowed in the media process | Refused | What it was based on |
 | --- | --- | --- | --- |
