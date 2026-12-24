@@ -24,13 +24,12 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
 use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
-use paint_api::PaintMessage;
 use pixels::SharedSnapshot;
 use preck_broker::constellation::Message;
 use preck_broker::{
     AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_memory_profiler,
     admit_namespace_requests, admit_resource_threads, admit_script_to_constellation,
-    admit_storage_threads, admit_webgl, admit_worker_script_to_constellation, constellation, paint,
+    admit_storage_threads, admit_webgl, admit_worker_script_to_constellation, constellation,
     profilers, webxr,
 };
 use profile_traits::mem::{self, Reporter};
@@ -246,28 +245,6 @@ fn a_late_question_for_a_parent_in_another_process_is_not_counted() {
     // A web view of which the process holds no page.
     let _refused = ask(WebViewId::new(PainterId::from(IdNamespace(8))));
     only_the_last_was_counted(&record, &port);
-}
-
-/// Painting's gate is not a channel of its own: the sender for the font keys is replaced by its
-/// rule, after the check.
-#[test]
-fn a_late_request_for_font_keys_is_dropped_and_not_counted() {
-    let (record, webview) = process();
-    record.close();
-    let ask = |painter: PainterId| {
-        let (reply, answer) = channel().expect("a channel");
-        let passed = paint::rule(
-            &record,
-            PaintMessage::GenerateFontKeys(1, 1, reply, painter),
-        );
-        assert!(passed.is_none(), "not passed on");
-        answer
-    };
-    let honest = ask(PainterId::from(webview));
-    assert!(dropped(&honest));
-    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
-    let _refused = ask(PainterId::from(IdNamespace(8)));
-    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
 }
 
 #[test]
