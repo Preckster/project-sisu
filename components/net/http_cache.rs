@@ -7,15 +7,13 @@
 //! A memory cache implementing the logic specified in <http://tools.ietf.org/html/rfc7234>
 //! and <http://tools.ietf.org/html/rfc7232>.
 
-use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use headers::{
-    CacheControl, ContentRange, ContentType, Expires, HeaderMapExt, LastModified, Pragma, Range,
-    Vary,
+    CacheControl, ContentRange, ContentType, Expires, HeaderMapExt, LastModified, Pragma, Vary,
 };
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use hyper_serde::Serde;
@@ -166,6 +164,8 @@ impl CachedResource {
     /// 2. The fields named in the `Vary` header match those of the `Request`.
     /// 3. It is not a partial (206) response or the request has a `Range` header. When the request
     ///    has a `Range` header the caller is expected to decide which part of the resource to use.
+    /// 4. It is not the answer that a range could not be satisfied (416): that was about the
+    ///    range of another request.
     fn can_be_used_to_answer(&self, request: &Request) -> bool {
         if self.aborted.load(Ordering::Acquire) {
             return false;
@@ -173,7 +173,7 @@ impl CachedResource {
         if !self.vary_header_matches(&request.headers) {
             return false;
         }
-        if request.headers.typed_get::<Range>().is_some() {
+        if request.headers.contains_key(header::RANGE) {
             return true;
         }
 
@@ -188,9 +188,9 @@ impl CachedResource {
         //
         // TODO: Combining partial content to fulfill a non-Range request
         // See <https://httpwg.org/specs/rfc9111.html#combining.responses>.
-        self.status
-            .try_code()
-            .is_some_and(|code| code != StatusCode::PARTIAL_CONTENT)
+        self.status.try_code().is_some_and(|code| {
+            code != StatusCode::PARTIAL_CONTENT && code != StatusCode::RANGE_NOT_SATISFIABLE
+        })
     }
 
     /// Whether the given request headers match the cached resource's request headers
@@ -769,177 +769,133 @@ fn create_cached_part(
     create_cached_response(request, &part, &headers, done_chan)
 }
 
-/// Support for range requests <https://tools.ietf.org/html/rfc7233>.
+/// The one byte range that a request asks for.
+/// <https://httpwg.org/specs/rfc9110.html#range.specifiers>
+#[derive(Clone, Copy)]
+enum ByteRange {
+    /// `first-` or `first-last`.
+    From { first: u64, last: Option<u64> },
+    /// `-length`: that many bytes, counted from the end.
+    Suffix { length: u64 },
+}
+
+impl ByteRange {
+    /// Reads the `Range` header. `None` for what the cache leaves to the server: several ranges,
+    /// another unit than bytes, or a value that is not well formed.
+    fn requested(headers: &HeaderMap) -> Option<Self> {
+        let mut values = headers.get_all(header::RANGE).iter();
+        let value = values.next()?.to_str().ok()?;
+        if values.next().is_some() {
+            return None;
+        }
+        let (unit, set) = value.split_once('=')?;
+        if !unit.eq_ignore_ascii_case("bytes") {
+            return None;
+        }
+        // Empty elements of a list are to be ignored.
+        let mut specs = set
+            .split(',')
+            .map(|spec| spec.trim_matches([' ', '\t']))
+            .filter(|spec| !spec.is_empty());
+        let spec = specs.next()?;
+        if specs.next().is_some() {
+            return None;
+        }
+
+        let (first, last) = spec.split_once('-')?;
+        if first.is_empty() {
+            return Some(Self::Suffix {
+                length: byte_position(last)?,
+            });
+        }
+        let first = byte_position(first)?;
+        let last = if last.is_empty() {
+            None
+        } else {
+            Some(byte_position(last)?)
+        };
+        if last.is_some_and(|last| last < first) {
+            return None;
+        }
+        Some(Self::From { first, last })
+    }
+
+    /// The first and the last byte of the range in a representation of `total` bytes,
+    /// or `None` if it cannot be satisfied.
+    fn within(self, total: u64) -> Option<(u64, u64)> {
+        let end = total.checked_sub(1)?;
+        match self {
+            Self::From { first, last } => {
+                (first <= end).then(|| (first, last.map_or(end, |last| last.min(end))))
+            },
+            Self::Suffix { length } => (length > 0).then(|| (total - length.min(total), end)),
+        }
+    }
+}
+
+/// `1*DIGIT`. A number too large to hold is beyond the end of anything, as `u64::MAX` is.
+fn byte_position(digits: &str) -> Option<u64> {
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse().unwrap_or(u64::MAX))
+}
+
+/// Support for range requests <https://httpwg.org/specs/rfc9110.html#range.requests>.
+///
+/// `None` means that the server is asked: for what [`ByteRange::requested`] leaves to it, for
+/// a range that cannot be satisfied, and for one that the stored bytes do not hold.
 fn handle_range_request(
     request: &Request,
     candidates: &[&CachedResource],
-    range_spec: &Range,
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
-    let mut complete_cached_resources = candidates
+    let range = ByteRange::requested(&request.headers)?;
+
+    if let Some(complete_resource) = candidates
         .iter()
-        .filter(|resource| resource.status == StatusCode::OK);
-    let partial_cached_resources = candidates
-        .iter()
-        .filter(|resource| resource.status == StatusCode::PARTIAL_CONTENT);
-    if let Some(complete_resource) = complete_cached_resources.next() {
-        // TODO: take the full range spec into account.
-        // If we have a complete resource, take the request range from the body.
-        // When there isn't a complete resource available, we loop over cached partials,
-        // and see if any individual partial response can fulfill the current request for a bytes range.
-        // TODO: combine partials that in combination could satisfy the requested range?
-        // see <https://tools.ietf.org/html/rfc7233#section-4.3>.
+        .find(|resource| resource.status == StatusCode::OK)
+    {
         // TODO: add support for complete and partial resources,
         // whose body is in the ResponseBody::Receiving state.
-        let body_len = match *complete_resource.body.lock() {
-            ResponseBody::Done(ref body) => body.len(),
-            _ => 0,
+        let body = complete_resource.body.lock();
+        let ResponseBody::Done(ref body) = *body else {
+            return None;
         };
-        let bound = range_spec
-            .satisfiable_ranges(body_len.try_into().unwrap())
-            .next()
-            .unwrap();
-        match bound {
-            (Bound::Included(beginning), Bound::Included(end)) => {
-                if let ResponseBody::Done(ref body) = *complete_resource.body.lock() {
-                    if end == u64::MAX {
-                        // Prevent overflow on the addition below.
-                        return None;
-                    }
-                    let b = beginning as usize;
-                    let e = end as usize + 1;
-                    let requested = body.get(b..e);
-                    if let Some(bytes) = requested {
-                        let cached_response = create_cached_part(
-                            request,
-                            bytes,
-                            complete_resource,
-                            beginning,
-                            body.len() as u64,
-                            done_chan,
-                        );
-                        if let Some(cached_response) = cached_response {
-                            return Some(cached_response);
-                        }
-                    }
-                }
-            },
-            (Bound::Included(beginning), Bound::Unbounded) => {
-                if let ResponseBody::Done(ref body) = *complete_resource.body.lock() {
-                    let b = beginning as usize;
-                    let requested = body.get(b..);
-                    if let Some(bytes) = requested {
-                        let cached_response = create_cached_part(
-                            request,
-                            bytes,
-                            complete_resource,
-                            beginning,
-                            body.len() as u64,
-                            done_chan,
-                        );
-                        if let Some(cached_response) = cached_response {
-                            return Some(cached_response);
-                        }
-                    }
-                }
-            },
-            _ => return None,
-        }
-    } else {
-        for partial_resource in partial_cached_resources {
+        let total = body.len() as u64;
+        let (first, last) = range.within(total)?;
+        let bytes = body.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
+        return create_cached_part(request, bytes, complete_resource, first, total, done_chan);
+    }
+
+    // When there isn't a complete resource available, we loop over cached partials,
+    // and see if any individual partial response can fulfill the current request for a bytes range.
+    // TODO: combine partials that in combination could satisfy the requested range?
+    // see <https://httpwg.org/specs/rfc9110.html#combining.byte.ranges>.
+    candidates
+        .iter()
+        .filter(|resource| resource.status == StatusCode::PARTIAL_CONTENT)
+        .find_map(|partial_resource| {
             let content_range = partial_resource
                 .metadata
                 .headers
                 .read()
-                .typed_get::<ContentRange>();
-
-            let Some(body_len) = content_range.as_ref().and_then(|range| range.bytes_len()) else {
-                continue;
-            };
-            let total = body_len;
-            match range_spec.satisfiable_ranges(body_len - 1).next().unwrap() {
-                (Bound::Included(beginning), Bound::Included(end)) => {
-                    let (res_beginning, res_end) = match content_range {
-                        Some(range) => {
-                            if let Some(bytes_range) = range.bytes_range() {
-                                bytes_range
-                            } else {
-                                continue;
-                            }
-                        },
-                        _ => continue,
-                    };
-                    if res_beginning <= beginning && res_end >= end {
-                        let resource_body = &*partial_resource.body.lock();
-                        let requested = match resource_body {
-                            ResponseBody::Done(body) => {
-                                let b = beginning as usize - res_beginning as usize;
-                                let e = end as usize - res_beginning as usize + 1;
-                                body.get(b..e)
-                            },
-                            _ => continue,
-                        };
-                        if let Some(bytes) = requested {
-                            let cached_response = create_cached_part(
-                                request,
-                                bytes,
-                                partial_resource,
-                                beginning,
-                                total,
-                                done_chan,
-                            );
-                            if let Some(cached_response) = cached_response {
-                                return Some(cached_response);
-                            }
-                        }
-                    }
-                },
-
-                (Bound::Included(beginning), Bound::Unbounded) => {
-                    let Some((res_beginning, res_end)) =
-                        content_range.and_then(|range| range.bytes_range())
-                    else {
-                        continue;
-                    };
-                    if total == 0 {
-                        // Prevent overflow in the below operations from occuring.
-                        continue;
-                    };
-                    if res_beginning <= beginning && res_end == total - 1 {
-                        let resource_body = &*partial_resource.body.lock();
-                        let requested = match resource_body {
-                            ResponseBody::Done(body) => {
-                                let from_byte = beginning as usize - res_beginning as usize;
-                                body.get(from_byte..)
-                            },
-                            _ => continue,
-                        };
-                        if let Some(bytes) = requested {
-                            if bytes.len() as u64 + beginning < total - 1 {
-                                // Requested range goes beyond the available range.
-                                continue;
-                            }
-                            let cached_response = create_cached_part(
-                                request,
-                                bytes,
-                                partial_resource,
-                                beginning,
-                                total,
-                                done_chan,
-                            );
-                            if let Some(cached_response) = cached_response {
-                                return Some(cached_response);
-                            }
-                        }
-                    }
-                },
-
-                _ => continue,
+                .typed_get::<ContentRange>()?;
+            let (stored_first, stored_last) = content_range.bytes_range()?;
+            let total = content_range.bytes_len()?;
+            let (first, last) = range.within(total)?;
+            if first < stored_first || last > stored_last {
+                return None;
             }
-        }
-    }
-
-    None
+            let body = partial_resource.body.lock();
+            let ResponseBody::Done(ref body) = *body else {
+                return None;
+            };
+            let from = usize::try_from(first - stored_first).ok()?;
+            let to = usize::try_from(last - stored_first).ok()?;
+            let bytes = body.get(from..=to)?;
+            create_cached_part(request, bytes, partial_resource, first, total, done_chan)
+        })
 }
 
 /// Constructing Responses from Caches.
@@ -967,8 +923,8 @@ pub(crate) fn construct_response(
         .collect();
 
     // Support for range requests
-    if let Some(range_spec) = request.headers.typed_get::<Range>() {
-        return handle_range_request(request, candidates.as_slice(), &range_spec, done_chan);
+    if request.headers.contains_key(header::RANGE) {
+        return handle_range_request(request, candidates.as_slice(), done_chan);
     }
 
     while let Some(cached_resource) = candidates.pop() {
@@ -1004,12 +960,12 @@ pub fn refresh(
         .iter()
         .rposition(|resource| resource.can_be_used_to_answer(request))?;
 
-    let mut constructed_response = if let Some(range_spec) = request.headers.typed_get::<Range>() {
+    let mut constructed_response = if request.headers.contains_key(header::RANGE) {
         let cached_resources: Vec<_> = cached_resources
             .iter()
             .filter(|resource| resource.can_be_used_to_answer(request))
             .collect();
-        handle_range_request(request, &cached_resources, &range_spec, done_chan)
+        handle_range_request(request, &cached_resources, done_chan)
             .map(|cached_response| cached_response.response)
     } else {
         // done_chan will have been set to Some(..) by http_network_fetch.
@@ -1061,7 +1017,7 @@ pub fn refresh(
             stored_headers.extend(response.headers);
             let mut headers = stored_headers.clone().into_inner();
             // What was cut out of a stored response keeps the headers that say what it holds.
-            if request.headers.typed_get::<Range>().is_some() {
+            if request.headers.contains_key(header::RANGE) {
                 for name in [header::CONTENT_RANGE, header::CONTENT_LENGTH] {
                     if let Some(value) = constructed_response.headers.get(&name) {
                         headers.insert(name, value.clone());
