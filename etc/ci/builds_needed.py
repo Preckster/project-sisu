@@ -399,7 +399,7 @@ def self_test() -> int:
     expect("a draft into main", short(base="main"), False)
     expect("a push, whatever it says", short(event="push"), False)
 
-    tree = {
+    sample_tree = {
         "components/plain/Cargo.toml": '[dependencies]\nlog = "1"\n',
         "components/plain/src/lib.rs": "#[cfg(test)]\nmod tests;\n",
         "components/plain/src/system.rs": "#[cfg(windows)]\nfn f() {}\n",
@@ -412,7 +412,7 @@ def self_test() -> int:
     }
 
     def texts_of(path: str) -> list[str]:
-        return [tree[path]] if path in tree else []
+        return [sample_tree[path]] if path in sample_tree else []
 
     for path, wanted in (
         ("components/plain/src/lib.rs", False),
@@ -435,7 +435,7 @@ def self_test() -> int:
         expect(f"concerns Windows: {path}", concerns_windows(path, texts_of), wanted)
     for line in (
         "#[cfg(unix)]",
-        "#[cfg(any(\n    target_vendor = \"a\",\n    windows\n))]",
+        '#[cfg(any(\n    target_vendor = "a",\n    windows\n))]',
         "#[cfg_attr(not(windows), allow(x))]",
         'if cfg!(target_os = "linux") {',
         '#[cfg(target_family = "x")]',

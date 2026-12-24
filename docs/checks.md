@@ -292,6 +292,8 @@ The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts, t
 
 **The whole.** Marking the pull request ready runs everything on the same head (`ready_for_review`). A draft gets the whole with the label `full-checks`: adding it starts the builds again (`labeled`), and every later push runs the whole while the label is there. From a command line: `gh api repos/preck-dev/project-sisu/issues/<number>/labels -f 'labels[]=full-checks'`. GitHub cannot start a workflow for one label only, so adding any other label to a pull request starts its two build workflows again too (and cancels the runs in progress). Taking the label off starts nothing.
 
+A short run that is cancelled this way before it ended, by marking the draft ready or by a label, leaves failed or cancelled checks on the head, some under the unevaluated text of their job's `name:` (`needs.changes…`, `Windows part ${{ matrix.title }}`). None of them is a required name; the checks of the new run are the ones that count.
+
 Pushes to `dev` and `main` and pull requests into `main` run everything.
 
 ### The parts of the two build jobs
