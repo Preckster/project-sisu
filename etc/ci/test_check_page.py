@@ -25,9 +25,12 @@ STEP = "      - name: Build servoshell on Boa (./mach build --features boa), and
 # It writes the same PNG for every page, but another one for the runs whose outputs are named in FAKE_DIFFERS, and
 # writes one line for each run into FAKE_RUNS. It says the line that the `ban` mode wants of a content process.
 SERVOSHELL = r"""#!/usr/bin/env bash
+all="${*}"
 while [[ "${1}" != --output ]]; do shift; done
 output="${2}"
 echo "${output##*/}" >>"${FAKE_RUNS}"
+# No run may find what an earlier one stored (issue #1288).
+[[ " ${all} " == *" --temporary-storage "* ]] || { echo "a run with the storage of the user" >&2; exit 3; }
 echo "[content 7] preck-lockdown: content process 7: open, socket and exec are refused (a test), new machine code is banned"
 echo "log of the run that wrote ${output##*/}"
 printf '\x89PNG\r\n\x1a\n' >"${output}"
@@ -133,30 +136,6 @@ class Step(unittest.TestCase):
             [name for name in kept if not name.endswith(".server.log")],
             ["stubs-expected.png", "stubs-expected.png.log", "stubs-plain.png", "stubs-plain.png.log"],
         )
-
-    def test_the_stubs_page_under_the_ban_is_taken_up_to_three_times(self):
-        _, once, _ = self.run_step("")
-        after = once.index("stubs-ban.png") + 1
-
-        for differs, more in (
-            ("stubs-ban.png", ["stubs-ban-2.png"]),
-            ("stubs-ban.png stubs-ban-2.png", ["stubs-ban-2.png", "stubs-ban-3.png"]),
-        ):
-            green, runs, kept = self.run_step(differs)
-            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
-            self.assertEqual(runs, once[:after] + more + once[after:], green.stdout + green.stderr)
-            for name in differs.split():
-                self.assertIn("log of the run that wrote " + name, green.stderr)
-                self.assertIn(name, kept)
-
-        red, runs, kept = self.run_step("stubs-ban.png stubs-ban-2.png stubs-ban-3.png")
-        self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
-        self.assertEqual(
-            runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:], red.stdout + red.stderr
-        )
-        self.assertIn("Failed: check-page.sh same ", red.stdout)
-        for name in ("stubs-ban.png", "stubs-ban-2.png", "stubs-ban-3.png"):
-            self.assertIn(name, kept)
 
 
 if __name__ == "__main__":

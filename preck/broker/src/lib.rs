@@ -31,6 +31,7 @@ mod gpu;
 mod ids;
 mod images;
 mod lifeline;
+mod page;
 mod record;
 
 pub mod answers;
@@ -69,16 +70,18 @@ pub use crate::gpu::{
     MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
 };
 pub use crate::lifeline::{
-    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
-    watch_reading as watch_lifeline_reading, what_was_read,
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, wait_within_thread_limit,
+    watch as watch_lifeline, watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::media::admit as admit_media_process;
+pub use crate::page::PageAddress;
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
-    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_LOGGED, MOST_REPORTERS,
-    MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate, PASTE_WINDOW, ProcessRecord, READ_WINDOW,
-    RELEASED_GRACE, Refusal, Shown, UserInput, WRITE_WINDOW,
+    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_IN_WINDOW,
+    MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate,
+    PASTE_WINDOW, ProcessRecord, READ_WINDOW, REFUSAL_WINDOW, RELEASED_GRACE, Refusal, Shown,
+    UserInput, WRITE_WINDOW,
 };
 pub use crate::webgl::admit as admit_webgl;
 pub use crate::webxr::{
@@ -92,10 +95,33 @@ pub struct Refused {
     /// The variant of the message.
     pub message: &'static str,
     pub reason: String,
+    /// Whether it is one of the refusals that end a process (check 50). Not one that the engine
+    /// itself runs into for what a page's script asks: a page must not be able to end the
+    /// process that it shares with other pages.
+    pub counts: bool,
 }
 
 impl Refused {
     pub fn new(message: &'static str, reason: String) -> Refused {
-        Refused { message, reason }
+        Refused {
+            message,
+            reason,
+            counts: true,
+        }
+    }
+
+    /// As [`new`](Refused::new), for what an honest engine sends for a page that asks too much:
+    /// a limit of the first process, or an address that the page may not have.
+    pub(crate) fn asked_by_a_page(message: &'static str, reason: String) -> Refused {
+        Refused {
+            counts: false,
+            ..Refused::new(message, reason)
+        }
+    }
+
+    /// As [`asked_by_a_page`](Refused::asked_by_a_page) if `asked`.
+    pub(crate) fn asked_by_a_page_if(mut self, asked: bool) -> Refused {
+        self.counts &= !asked;
+        self
     }
 }

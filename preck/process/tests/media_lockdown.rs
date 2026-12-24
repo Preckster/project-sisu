@@ -21,8 +21,8 @@
 mod media_probe;
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
-use std::os::fd::AsRawFd;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixListener};
@@ -48,6 +48,10 @@ struct ForTest {
 }
 
 impl Lockdown for ForTest {
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        self.lockdown.thread_limit(kind)
+    }
+
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.standard_error)?));
         command.env(BEFORE_VARIABLE, &self.before);
@@ -181,6 +185,7 @@ fn start_then(
     let root = File::open("/").unwrap();
     // SAFETY: `root` is open; 101 is a number that nothing else here uses.
     assert_eq!(unsafe { libc::dup2(root.as_raw_fd(), 101) }, 101);
+    let told_threads = lockdown.thread_limit(ChildKind::Media);
     let started = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
         .lockdown(Some(Arc::new(ForTest {
@@ -194,6 +199,7 @@ fn start_then(
         Ok(process) => process,
         Err(error) => return Err((error, log())),
     };
+    assert_eq!(process.thread_limit(), told_threads);
     locked_down();
     let report = replies.recv();
     let status = process.wait().expect("the child's end can be read");
@@ -658,6 +664,37 @@ fn a_system_call_that_is_not_listed_is_refused() {
         run.says("openat2", "Function not implemented (os error 38)");
         run.logged("system call ");
     });
+}
+
+/// The media process has one way to the first process that is not a channel: the writing end of
+/// the sound's pipe, which its lockdown keeps. The launcher's copy goes with the launcher, so the
+/// pipe ends with the child.
+#[test]
+fn the_pipe_of_the_sound_is_kept_and_ends_with_the_child() {
+    for (rule, name) in rules() {
+        eprintln!("under {name}");
+        let place = Place::new();
+        let run = start(&place, place.lockdown(rule), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "none");
+
+        let mut ends = [0; 2];
+        // SAFETY: `pipe2` writes two numbers into the array.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: both descriptors are new and have no other owner.
+        let (read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let run = start(&place, place.lockdown(rule).sound(write), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "ok");
+        let mut heard = String::new();
+        // It ends: nobody else holds the writing end.
+        File::from(read).read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "sound");
+    }
 }
 
 /// The media process has no way to be started without its lockdown.

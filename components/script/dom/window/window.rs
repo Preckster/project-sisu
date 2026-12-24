@@ -1028,10 +1028,7 @@ impl Window {
         document.notify_constellation_that_load_finished(true /* aborted */);
 
         if self.is_top_level() && was_loading {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Stopped,
-            ));
+            document.report_load_status(LoadStatus::Stopped);
         }
     }
 
@@ -3178,9 +3175,12 @@ impl Window {
             return;
         }
         let document = self.Document();
-        if !document.is_render_blocked() && document.update_the_rendering(cx).0.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        if !document.is_render_blocked() {
+            if document.update_the_rendering(cx).0.needs_frame() {
+                self.paint_api()
+                    .generate_frame(vec![self.webview_id().into()]);
+            }
+            document.send_rendering_epoch();
         }
     }
 

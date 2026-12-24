@@ -244,6 +244,9 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
+        // Set when the frame asked from another event loop: the number to send back
+        // (`IFrameLoadInfo::frame_request`). The `LoadData` then says nothing of the load.
+        Option<u64>,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -332,9 +335,6 @@ pub enum ScriptThreadMessage {
     Reload(PipelineId),
     /// Stop loading the given page, because the person asked to.
     Stop(PipelineId),
-    /// A page that was given up by stopping is gone: the page that stayed says once more that
-    /// it was stopped.
-    SayStopped(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
     /// Notifies the media session about a user requested media session action.
@@ -384,6 +384,11 @@ pub enum ScriptThreadMessage {
     /// may be split across multiple script threads, and the pipelines in a script thread may belong
     /// to multiple webviews. So the simplest approach is to activate it for one pipeline at a time.
     SetAccessibilityActive(PipelineId, bool, Epoch),
+    /// The page has become the page of its web view: it says its load status, which a page
+    /// that was kept in the history would otherwise not say again (issue #1245). It is sent
+    /// after the first process has been told of the change, which until then drops what the
+    /// page says of the tab.
+    ReportLoadStatus(PipelineId),
     /// Forward the given [`accesskit::ActionRequest`] to the given pipeline.
     ForwardAccessibilityAction(PipelineId, ActionRequest),
     /// Force a garbage collection in this script thread.

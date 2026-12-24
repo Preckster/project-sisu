@@ -18,7 +18,8 @@
 //! * **System calls** are an allow list (seccomp). A call that is not on it gets `EPERM` and a
 //!   line in the log, and nothing is killed.
 //! * **Sockets:** none can be made or connected. The sound server is no exception: a client of
-//!   it can do far more than play, so decoded sound leaves this process over its channel.
+//!   it can do far more than play, so decoded sound leaves this process through a pipe
+//!   ([`MediaLockdown::sound`]).
 //! * No new machine code, and no file mapped as code once the lockdown is on: whoever needs a
 //!   library loads it before. A limit on the address space and, where the kernel counts them by
 //!   themselves, on the number of threads, no
@@ -31,11 +32,13 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::{fs, io};
 
 use libc::{c_int, c_long};
@@ -49,6 +52,19 @@ const READ_VARIABLE: &str = "PRECK_MEDIA_READ";
 const PATH_RULE_VARIABLE: &str = "PRECK_MEDIA_PATH_RULE";
 const ADDRESS_SPACE_VARIABLE: &str = "PRECK_MEDIA_MAX_ADDRESS_SPACE";
 const THREADS_VARIABLE: &str = "PRECK_MEDIA_MAX_THREADS";
+/// The number of the writing end of the sound's pipe in the child.
+const SOUND_VARIABLE: &str = "PRECK_MEDIA_SOUND";
+
+/// The writing end of the sound's pipe, once the lockdown has kept it; -1 is none.
+static SOUND: AtomicI32 = AtomicI32::new(-1);
+
+/// In a media process that has locked itself down: the writing end of the pipe that its sound
+/// goes through ([`MediaLockdown::sound`]). There is one, and it is given once.
+pub fn media_sound_pipe() -> Option<OwnedFd> {
+    let descriptor = SOUND.swap(-1, Ordering::SeqCst);
+    // SAFETY: the number was kept open by `enter` for this caller, and is given out once.
+    (descriptor >= 0).then(|| unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
 
 /// Room for the engine, the library's plug-ins and the frames of a large video. The limit is on
 /// addresses, not on memory in use.
@@ -81,6 +97,8 @@ pub enum PathRule {
 pub struct MediaLockdown {
     read: Vec<PathBuf>,
     registry: Option<PathBuf>,
+    /// Held until the launcher that has this lockdown is dropped.
+    sound: Option<Arc<OwnedFd>>,
     path_rule: PathRule,
     max_address_space: u64,
     max_threads: u64,
@@ -111,6 +129,7 @@ impl MediaLockdown {
         MediaLockdown {
             read,
             registry: None,
+            sound: None,
             path_rule: PathRule::default(),
             max_address_space: DEFAULT_ADDRESS_SPACE,
             max_threads: DEFAULT_THREADS,
@@ -130,6 +149,14 @@ impl MediaLockdown {
         self
     }
 
+    /// The writing end of the pipe that the sound goes through. The child is the only process
+    /// that is given it: whoever starts the child drops the launcher after the start, and with it
+    /// this copy.
+    pub fn sound(mut self, pipe: OwnedFd) -> MediaLockdown {
+        self.sound = Some(Arc::new(pipe));
+        self
+    }
+
     pub fn path_rule(mut self, rule: PathRule) -> MediaLockdown {
         self.path_rule = rule;
         self
@@ -141,9 +168,11 @@ impl MediaLockdown {
         self
     }
 
-    /// The limit on the process's threads. It is set only where the kernel counts them by
-    /// themselves: in a user namespace of its own, from Linux 5.14. The kernel does not apply it
-    /// to the user `root`.
+    /// The limit on the process's threads. The kernel holds the process to it only where it
+    /// counts its threads by themselves: in a user namespace of its own, from Linux 5.14, and
+    /// not for the user `root`. Everywhere the first process looks at the number from time to
+    /// time and ends a process that is over it
+    /// ([`ChildProcess::threads_over_limit`](crate::ChildProcess::threads_over_limit)).
     pub fn max_threads(mut self, threads: u64) -> MediaLockdown {
         self.max_threads = threads;
         self
@@ -167,6 +196,7 @@ impl MediaLockdown {
         Ok(MediaLockdown {
             read: std::env::split_paths(&variable(READ_VARIABLE)?).collect(),
             registry: None,
+            sound: None,
             path_rule: match std::env::var_os(PATH_RULE_VARIABLE) {
                 Some(rule) if rule == "landlock" => PathRule::Landlock,
                 _ => PathRule::MountNamespaceElseLandlock,
@@ -203,6 +233,10 @@ fn check_listed_path(path: &Path) -> io::Result<()> {
 }
 
 impl Lockdown for MediaLockdown {
+    fn thread_limit(&self, _: ChildKind) -> Option<u64> {
+        Some(self.max_threads)
+    }
+
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         only_media(kind)?;
         let list = self.checked_list()?;
@@ -211,6 +245,7 @@ impl Lockdown for MediaLockdown {
         // What the user's environment says does not widen the list, nor name a display.
         for name in [
             PATH_RULE_VARIABLE,
+            SOUND_VARIABLE,
             "DISPLAY",
             "WAYLAND_DISPLAY",
             "XAUTHORITY",
@@ -237,21 +272,30 @@ impl Lockdown for MediaLockdown {
         if self.path_rule == PathRule::Landlock {
             command.env(PATH_RULE_VARIABLE, "landlock");
         }
-        // Nothing that is open in this process is left open in the child's program.
-        // SAFETY: the closure runs between `fork` and `exec` and makes one system call.
+        // Nothing that is open in this process is left open in the child's program, but the
+        // sound's pipe.
+        let sound: Option<RawFd> = self.sound.as_ref().map(|pipe| pipe.as_raw_fd());
+        if let Some(sound) = sound {
+            command.env(SOUND_VARIABLE, sound.to_string());
+        }
+        // SAFETY: the closure runs between `fork` and `exec` and makes two system calls.
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 let marked = libc::syscall(
                     libc::SYS_close_range,
                     3 as libc::c_uint,
                     libc::c_uint::MAX,
                     libc::CLOSE_RANGE_CLOEXEC,
                 );
-                if marked == 0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::last_os_error())
+                if marked != 0 {
+                    return Err(io::Error::last_os_error());
                 }
+                if let Some(sound) = sound &&
+                    libc::fcntl(sound, libc::F_SETFD, 0) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
             });
         }
         Ok(())
@@ -412,8 +456,12 @@ pub(crate) fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Resu
 
 /// Put `/dev/null` in the place of every descriptor that is not one of the two outputs or one of
 /// the channels to the launcher (`ipc-channel` makes those as `SOCK_SEQPACKET` sockets). The
-/// numbers stay taken, so that whoever holds one does not come to hold something else.
+/// numbers stay taken, so that whoever holds one does not come to hold something else. In a media
+/// process the writing end of the sound's pipe stays too.
 fn drop_descriptors() -> io::Result<()> {
+    let sound: Option<c_int> = std::env::var(SOUND_VARIABLE)
+        .ok()
+        .and_then(|number| number.parse().ok());
     let null = fs::File::open("/dev/null")?;
     let open: Vec<c_int> = fs::read_dir("/proc/self/fd")?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
@@ -437,9 +485,16 @@ fn drop_descriptors() -> io::Result<()> {
             ) == 0 &&
                 socket_type == libc::SOCK_SEQPACKET;
             let directory = status.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            let pipe = status.st_mode & libc::S_IFMT == libc::S_IFIFO;
             let kept = match descriptor {
                 0 => false,
                 1 | 2 => !directory,
+                _ if Some(descriptor) == sound => {
+                    if pipe {
+                        SOUND.store(descriptor, Ordering::SeqCst);
+                    }
+                    pipe
+                },
                 _ => channel,
             };
             if !kept {

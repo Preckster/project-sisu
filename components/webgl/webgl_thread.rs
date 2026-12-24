@@ -9,14 +9,16 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use std::{slice, thread};
 
 use bitflags::bitflags;
 use byteorder::{ByteOrder, NativeEndian, WriteBytesExt};
-use euclid::default::Size2D;
+use euclid::default::{Box2D, Point2D, Size2D};
 use glow::{
-    self as gl, ActiveTransformFeedback, Context as Gl, HasContext, NativeFence,
-    NativeTransformFeedback, NativeUniformLocation, PixelUnpackData, ShaderPrecisionFormat,
+    self as gl, ActiveTransformFeedback, CompressedPixelUnpackData, Context as Gl, HasContext,
+    NativeFence, NativeFramebuffer, NativeTexture, NativeTransformFeedback, NativeUniformLocation,
+    PixelUnpackData, ShaderPrecisionFormat,
 };
 use half::f16;
 use itertools::Itertools;
@@ -27,7 +29,7 @@ use paint_api::{
 };
 use parking_lot::RwLock;
 use pixels::{self, PixelFormat, SnapshotAlphaMode, unmultiply_inplace};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericReceiver, GenericSender, GenericSharedMemory, RoutedReceiver,
@@ -115,6 +117,103 @@ impl Syncs {
     }
 }
 
+/// How long the thread fills new textures of one context with zeros, at most, before the context
+/// has to wait ([`FillingBudget`]). The thread is every page's, and draws for none of them
+/// meanwhile. A texture that takes longer is not filled, and so not used.
+const MOST_FILLING_TIME: Duration = Duration::from_secs(1);
+
+/// A context gets back one part in so many of the time that passes, for later textures.
+const FILLING_SHARE: u32 = 4;
+
+/// The time that a context has left for the filling of new textures. A page asks for a filling
+/// with a few bytes, so many textures one after another would otherwise keep the thread busy as
+/// long as the page likes.
+#[derive(Debug)]
+struct FillingBudget {
+    left: Duration,
+    /// Up to when the passing time has been given back.
+    counted: Instant,
+}
+
+impl FillingBudget {
+    /// For the tests: a budget that gets no time back.
+    #[cfg(all(test, target_os = "linux"))]
+    fn fixed(left: Duration) -> FillingBudget {
+        FillingBudget {
+            left,
+            counted: Instant::now() + Duration::from_secs(3600),
+        }
+    }
+
+    fn new(now: Instant) -> FillingBudget {
+        FillingBudget {
+            left: MOST_FILLING_TIME,
+            counted: now,
+        }
+    }
+
+    /// How long the next texture may take.
+    fn left(&mut self, now: Instant) -> Duration {
+        let passed = now.saturating_duration_since(self.counted);
+        self.left = (self.left + passed / FILLING_SHARE).min(MOST_FILLING_TIME);
+        self.counted = self.counted.max(now);
+        self.left
+    }
+
+    /// The filling of a texture took so long, whether it was filled or not.
+    fn spend(&mut self, time: Duration) {
+        self.left = self.left.saturating_sub(time);
+    }
+}
+
+/// How the data of a texture is laid out that is uploaded to fill it.
+#[derive(Clone, Copy, Debug)]
+struct TexelLayout {
+    /// The format that GL is called with.
+    format: u32,
+    /// The type that GL is called with. A compressed format has none.
+    data_type: Option<u32>,
+    /// A block has so many texels on each side: 1 if the format is not compressed.
+    side: u32,
+    /// The bytes of a block.
+    bytes: usize,
+}
+
+impl TexelLayout {
+    /// `None` for a format that has no upload in parts, and so cannot be filled.
+    fn of(internal_format: TexFormat) -> Option<TexelLayout> {
+        if internal_format.is_compressed() {
+            return Some(TexelLayout {
+                format: internal_format.as_gl_constant(),
+                data_type: None,
+                side: 4,
+                bytes: internal_format.compressed_block_bytes()?,
+            });
+        }
+        let data_type = *internal_format.compatible_data_types().first()?;
+        let format = internal_format.to_unsized();
+        Some(TexelLayout {
+            format: format.as_gl_constant(),
+            // The constant of `HalfFloat` is that of the extension of WebGL 1.
+            data_type: Some(match data_type {
+                TexDataType::HalfFloat => gl::HALF_FLOAT,
+                _ => data_type.as_gl_constant(),
+            }),
+            side: 1,
+            bytes: bytes_per_pixel(format, data_type) as usize,
+        })
+    }
+}
+
+/// Why a texture is not filled.
+#[derive(Debug, PartialEq)]
+enum FillError {
+    /// It took longer than it may.
+    TooLong,
+    /// The driver reported this error.
+    Driver(u32),
+}
+
 #[derive(Debug)]
 pub struct GLState {
     webgl_version: WebGLVersion,
@@ -142,12 +241,24 @@ pub struct GLState {
     syncs: Syncs,
     /// What a draw reads, to check it before GL sees it.
     draws: DrawState,
+    /// The framebuffers of the page that have been bound, so that they can have attachments.
+    framebuffers: FxHashSet<NativeFramebuffer>,
+    /// Textures that could not be filled with zeros ([`WebGLImpl::withdraw_texture`]).
+    withdrawn_textures: FxHashSet<NativeTexture>,
+    /// The time that is left for the filling of new textures.
+    filling: FillingBudget,
     /// For the tests: the first error that `WebGLImpl::apply` read, and so cleared, at its end.
     #[cfg(test)]
     first_error: Option<u32>,
 }
 
 impl GLState {
+    /// The texture that a command names, or none if it must not be used.
+    fn usable_texture(&self, id: Option<WebGLTextureId>) -> Option<NativeTexture> {
+        id.map(WebGLTextureId::glow)
+            .filter(|texture| !self.withdrawn_textures.contains(texture))
+    }
+
     // Are we faking having no alpha / depth / stencil?
     fn fake_no_alpha(&self) -> bool {
         self.drawing_to_default_framebuffer &
@@ -255,6 +366,9 @@ impl Default for GLState {
             depth_clear_value: 1.,
             syncs: Syncs::default(),
             draws: DrawState::default(),
+            framebuffers: Default::default(),
+            withdrawn_textures: Default::default(),
+            filling: FillingBudget::new(Instant::now()),
             drawing_to_default_framebuffer: true,
             #[cfg(test)]
             first_error: None,
@@ -1313,7 +1427,7 @@ impl WebGLImpl {
                         target,
                         attachment,
                         textarget,
-                        texture.map(WebGLTextureId::glow),
+                        state.usable_texture(texture),
                         level,
                     )
                 };
@@ -1332,13 +1446,7 @@ impl WebGLImpl {
                 state.draws.enable_attribute(gl, attrib_id, true)
             },
             WebGLCommand::Hint(name, val) => unsafe { gl.hint(name, val) },
-            WebGLCommand::LineWidth(width) => {
-                unsafe { gl.line_width(width) };
-                // In OpenGL Core Profile >3.2, any non-1.0 value will generate INVALID_VALUE.
-                if width != 1.0 {
-                    let _ = unsafe { gl.get_error() };
-                }
-            },
+            WebGLCommand::LineWidth(width) => Self::line_width(gl, width),
             WebGLCommand::PixelStorei(name, val) => unsafe { gl.pixel_store_i32(name, val) },
             WebGLCommand::PolygonOffset(factor, units) => unsafe {
                 gl.polygon_offset(factor, units)
@@ -1551,9 +1659,15 @@ impl WebGLImpl {
                 Self::create_shader(gl, shader_type, chan)
             },
             WebGLCommand::DeleteBuffer(id) => state.draws.delete_buffer(gl, id),
-            WebGLCommand::DeleteFramebuffer(id) => unsafe { gl.delete_framebuffer(id.glow()) },
+            WebGLCommand::DeleteFramebuffer(id) => {
+                state.framebuffers.remove(&id.glow());
+                unsafe { gl.delete_framebuffer(id.glow()) }
+            },
             WebGLCommand::DeleteRenderbuffer(id) => unsafe { gl.delete_renderbuffer(id.glow()) },
-            WebGLCommand::DeleteTexture(id) => unsafe { gl.delete_texture(id.glow()) },
+            WebGLCommand::DeleteTexture(id) => {
+                state.withdrawn_textures.remove(&id.glow());
+                unsafe { gl.delete_texture(id.glow()) }
+            },
             WebGLCommand::DeleteProgram(id) => unsafe { gl.delete_program(id.glow()) },
             WebGLCommand::DeleteShader(id) => unsafe { gl.delete_shader(id.glow()) },
             WebGLCommand::BindBuffer(target, id) => state.draws.bind_buffer(gl, target, id),
@@ -1564,7 +1678,7 @@ impl WebGLImpl {
                 gl.bind_renderbuffer(target, id.map(WebGLRenderbufferId::glow))
             },
             WebGLCommand::BindTexture(target, id) => unsafe {
-                gl.bind_texture(target, id.map(WebGLTextureId::glow))
+                gl.bind_texture(target, state.usable_texture(id))
             },
             WebGLCommand::BlitFrameBuffer(
                 src_x0,
@@ -1577,11 +1691,16 @@ impl WebGLImpl {
                 dst_y1,
                 mask,
                 filter,
-            ) => unsafe {
-                gl.blit_framebuffer(
-                    src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1, mask, filter,
-                );
-            },
+                only,
+            ) => Self::blit_framebuffer(
+                gl,
+                state,
+                [src_x0, src_y0, src_x1, src_y1],
+                [dst_x0, dst_y0, dst_x1, dst_y1],
+                mask,
+                filter,
+                only,
+            ),
             WebGLCommand::Uniform1f(uniform_id, v) => unsafe {
                 gl.uniform_1_f32(native_uniform_location(uniform_id).as_ref(), v)
             },
@@ -2041,17 +2160,12 @@ impl WebGLImpl {
                 Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
             },
             WebGLCommand::TexStorage2D(target, levels, internal_format, width, height) => {
-                Self::tex_storage(gl, 2, target, levels, internal_format, (width, height, 1))
+                let size = (width, height, 1);
+                Self::tex_storage(gl, state, 2, target, levels, internal_format, size)
             },
             WebGLCommand::TexStorage3D(target, levels, internal_format, width, height, depth) => {
-                Self::tex_storage(
-                    gl,
-                    3,
-                    target,
-                    levels,
-                    internal_format,
-                    (width, height, depth),
-                )
+                let size = (width, height, depth);
+                Self::tex_storage(gl, state, 3, target, levels, internal_format, size)
             },
             WebGLCommand::DrawingBufferWidth(ref sender) => {
                 let size = device
@@ -2493,10 +2607,13 @@ impl WebGLImpl {
                 .draws
                 .bind_uniform_block(gl, program_id, block_idx, block_binding),
             WebGLCommand::InitializeFramebuffer {
-                color,
+                ref colors,
                 depth,
                 stencil,
-            } => Self::initialize_framebuffer(gl, state, color, depth, stencil),
+                ref cleared,
+            } => cleared.send_or_warn(Self::initialize_framebuffer(
+                gl, state, colors, depth, stencil,
+            )),
             WebGLCommand::BeginQuery(target, query_id) => {
                 unsafe { gl.begin_query(target, query_id.glow()) };
             },
@@ -2588,7 +2705,7 @@ impl WebGLImpl {
                 gl.invalidate_sub_framebuffer(target, attachments, x, y, w, h)
             },
             WebGLCommand::FramebufferTextureLayer(target, attachment, tex_id, level, layer) => {
-                let tex_id = tex_id.map(WebGLTextureId::glow);
+                let tex_id = state.usable_texture(tex_id);
                 let attach = |attachment| unsafe {
                     gl.framebuffer_texture_layer(target, attachment, tex_id, level, layer)
                 };
@@ -2845,28 +2962,52 @@ impl WebGLImpl {
         Some(pixels)
     }
 
+    fn line_width(gl: &Gl, width: f32) {
+        // In OpenGL Core Profile >3.2, any non-1.0 value will generate INVALID_VALUE. That one is
+        // expected, and an older error is not.
+        if width == 1.0 {
+            unsafe { gl.line_width(width) };
+            return;
+        }
+        Self::clear_errors(gl, "LineWidth");
+        unsafe { gl.line_width(width) };
+        let error = unsafe { gl.get_error() };
+        if !matches!(error, gl::NO_ERROR | gl::INVALID_VALUE) {
+            warn!("LineWidth: discarding the GL error {error:#x}");
+        }
+    }
+
     /// `TexStorage2D` (`dimensions` is 2) or `TexStorage3D` (3): makes the texture and fills it
     /// with zeros. The numbers are the process's to write, and the zeros are uploaded for as many
     /// levels, images and rows as they name, on the thread that every page shares. So they are
     /// held against what GL takes before, and nothing is filled if GL has made no texture.
+    ///
+    /// A texture that could not be filled holds what was in the memory before, so no page gets to
+    /// use it ([`Self::withdraw_texture`]).
     fn tex_storage(
         gl: &Gl,
+        state: &mut GLState,
         dimensions: u8,
         target: u32,
         levels: u32,
         internal_format: TexFormat,
-        (width, height, depth): (u32, u32, u32),
+        size: (u32, u32, u32),
     ) {
+        let (width, height, depth) = size;
         let allowed = webgl::tex_storage_is_sound(dimensions, target, levels, width, height, depth) &&
             Self::a_texture_may_be_as_large(gl, target, width, height, depth);
         // An error that is older, or of a limit that this GL does not know, is not the texture's.
-        Self::clear_errors(gl);
+        Self::clear_errors(gl, "TexStorage");
         if !allowed {
             warn!(
                 "TexStorage{dimensions}D: refused {width} by {height} by {depth}, {levels} levels"
             );
             return;
         }
+        let Some(layout) = TexelLayout::of(internal_format) else {
+            warn!("TexStorage{dimensions}D: refused {internal_format:?}, which cannot be filled");
+            return;
+        };
         let format = internal_format.as_gl_constant();
         let (gl_levels, gl_width, gl_height) = (levels as i32, width as i32, height as i32);
         unsafe {
@@ -2881,8 +3022,17 @@ impl WebGLImpl {
             warn!("TexStorage{dimensions}D: GL made no texture ({error:#x})");
             return;
         }
-        // Zero-initialize the texture for security
-        Self::zero_initialize_texture(gl, target, internal_format, width, height, depth, levels);
+        let started = Instant::now();
+        let most_time = state.filling.left(started);
+        let filled = Self::fill_texture(gl, target, layout, size, levels, 0, most_time);
+        state.filling.spend(started.elapsed());
+        if let Err(error) = filled {
+            warn!(
+                "TexStorage{dimensions}D: {internal_format:?}, {width} by {height} by {depth}, \
+                 is not used, because it could not be filled with zeros: {error:?}"
+            );
+            Self::withdraw_texture(gl, state, target);
+        }
     }
 
     /// Whether GL's limits allow a texture of this size for `target`.
@@ -2909,133 +3059,297 @@ impl WebGLImpl {
         width <= size && height <= size && depth <= layers
     }
 
-    /// Forget GL's errors. The number is bounded, because a context that is lost can answer with
-    /// an error for ever.
-    fn clear_errors(gl: &Gl) {
+    /// Forget GL's errors, and write each to the log: `before` is what must not take them for its
+    /// own. The number is bounded, because a context that is lost can answer with an error for
+    /// ever.
+    fn clear_errors(gl: &Gl, before: &str) {
         for _ in 0..16 {
-            if unsafe { gl.get_error() } == gl::NO_ERROR {
+            let error = unsafe { gl.get_error() };
+            if error == gl::NO_ERROR {
                 return;
             }
+            warn!("Discarding an older GL error {error:#x} before {before}");
         }
     }
 
-    /// Zero-initializes a texture after texStorage allocation using tex_sub_image_2d or tex_sub_image_3d.
-    /// This is required by WebGL for security to prevent information leakage
-    /// from uninitialized GPU memory without causing state corruption or format incompatibility.
-    fn zero_initialize_texture(
+    /// Fill every level and image of the texture that is bound to `target` with `byte`, which is 0
+    /// but in the tests. WebGL requires the zeros of a texture that is made without data: a page
+    /// would otherwise read what the memory held before.
+    ///
+    /// The zeros go up in bands of rows, of at most 1 MiB or one row each. The thread is every
+    /// page's, so no band is begun once `most_time` is over, and the texture is then not filled.
+    fn fill_texture(
         gl: &Gl,
         target: u32,
-        internal_format: TexFormat,
-        width: u32,
-        height: u32,
-        depth: u32,
+        layout: TexelLayout,
+        size: (u32, u32, u32),
         levels: u32,
-    ) {
-        // TODO: Zero-initialize compressed formats with compressedTexSubImage2D/3D.
-        if internal_format.is_compressed() {
-            return;
-        }
-        let Some(&data_type) = internal_format.compatible_data_types().first() else {
-            return;
-        };
-        let unsized_format = internal_format.to_unsized();
-        let bpp = bytes_per_pixel(unsized_format, data_type) as usize;
-
-        let gl_type = if data_type == TexDataType::HalfFloat {
-            gl::HALF_FLOAT
-        } else {
-            data_type.as_gl_constant()
-        };
-
+        byte: u8,
+        most_time: Duration,
+    ) -> Result<(), FillError> {
         // Temporarily unbind PIXEL_UNPACK_BUFFER if bound.
         let bound = Self::unbind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER);
         unsafe {
             gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, 1);
             Self::reset_unpack_layout(gl);
         }
+        let filled = Self::fill_levels(gl, target, layout, size, levels, byte, most_time);
+        Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
+        let error = unsafe { gl.get_error() };
+        if error != gl::NO_ERROR {
+            Self::clear_errors(gl, "the next command");
+            return Err(FillError::Driver(error));
+        }
+        filled
+    }
 
-        // Upload in bands of rows using a buffer capped to at most 1 MiB to avoid OOM crashes on huge textures.
-        const MAX_CHUNK_BYTES: usize = 1024 * 1024;
-        let mut zeros = Vec::new();
-
-        let is_3d_target = target == gl::TEXTURE_3D || target == gl::TEXTURE_2D_ARRAY;
-
+    fn fill_levels(
+        gl: &Gl,
+        target: u32,
+        layout: TexelLayout,
+        (width, height, depth): (u32, u32, u32),
+        levels: u32,
+        byte: u8,
+        most_time: Duration,
+    ) -> Result<(), FillError> {
+        const MOST_BAND_BYTES: usize = 1024 * 1024;
+        let started = Instant::now();
+        let mut band = Vec::new();
         for level in 0..levels {
             let level_width = (width >> level).max(1);
             let level_height = (height >> level).max(1);
-            let row_bytes = level_width as usize * bpp;
-            let rows_per_chunk = (MAX_CHUNK_BYTES / row_bytes).clamp(1, level_height as usize);
-            let chunk_bytes = rows_per_chunk * row_bytes;
-
-            if zeros.len() < chunk_bytes {
-                zeros.resize(chunk_bytes, 0);
+            let images = match target {
+                gl::TEXTURE_CUBE_MAP => 6,
+                gl::TEXTURE_3D => (depth >> level).max(1),
+                _ => depth,
+            };
+            // A row of a compressed format is a row of blocks.
+            let row_bytes = level_width.div_ceil(layout.side) as usize * layout.bytes;
+            let rows = level_height.div_ceil(layout.side);
+            let rows_in_band = (MOST_BAND_BYTES / row_bytes).clamp(1, rows as usize);
+            if band.len() < rows_in_band * row_bytes {
+                band.resize(rows_in_band * row_bytes, byte);
             }
-
-            let level_depth = if target == gl::TEXTURE_3D {
-                (depth >> level).max(1)
-            } else {
-                depth
-            };
-
-            let num_images = if target == gl::TEXTURE_CUBE_MAP {
-                6
-            } else {
-                level_depth
-            };
-
-            for img in 0..num_images {
-                let mut y = 0;
-                while y < level_height {
-                    let rows = (level_height - y).min(rows_per_chunk as u32);
-                    let upload_bytes = rows as usize * row_bytes;
-                    let slice = &zeros[..upload_bytes];
-
-                    unsafe {
-                        if is_3d_target {
-                            gl.tex_sub_image_3d(
-                                target,
-                                level as i32,
-                                0,
-                                y as i32,
-                                img as i32,
-                                level_width as i32,
-                                rows as i32,
-                                1,
-                                unsized_format.as_gl_constant(),
-                                gl_type,
-                                PixelUnpackData::Slice(Some(slice)),
-                            );
-                        } else {
-                            let img_target = if target == gl::TEXTURE_CUBE_MAP {
-                                gl::TEXTURE_CUBE_MAP_POSITIVE_X + img
-                            } else {
-                                target
-                            };
-                            gl.tex_sub_image_2d(
-                                img_target,
-                                level as i32,
-                                0,
-                                y as i32,
-                                level_width as i32,
-                                rows as i32,
-                                unsized_format.as_gl_constant(),
-                                gl_type,
-                                PixelUnpackData::Slice(Some(slice)),
-                            );
-                        }
+            for image in 0..images {
+                for row in (0..rows).step_by(rows_in_band) {
+                    if started.elapsed() >= most_time {
+                        return Err(FillError::TooLong);
                     }
-
-                    y += rows;
+                    let rows = (rows - row).min(rows_in_band as u32);
+                    let y = row * layout.side;
+                    let height = (rows * layout.side).min(level_height - y);
+                    Self::upload_band(
+                        gl,
+                        target,
+                        layout,
+                        (level, image, y),
+                        Size2D::new(level_width, height),
+                        &band[..rows as usize * row_bytes],
+                    );
                 }
             }
         }
-
-        Self::rebind_pixel_buffer(gl, gl::PIXEL_UNPACK_BUFFER, bound);
+        Ok(())
     }
 
-    fn initialize_framebuffer(gl: &Gl, state: &GLState, color: bool, depth: bool, stencil: bool) {
+    /// One band of [`Self::fill_levels`]: `size` texels of an image of a level, from the row `y`
+    /// on.
+    fn upload_band(
+        gl: &Gl,
+        target: u32,
+        layout: TexelLayout,
+        (level, image, y): (u32, u32, u32),
+        size: Size2D<u32>,
+        data: &[u8],
+    ) {
+        let flat_target = if target == gl::TEXTURE_CUBE_MAP {
+            gl::TEXTURE_CUBE_MAP_POSITIVE_X + image
+        } else {
+            target
+        };
+        let is_deep = matches!(target, gl::TEXTURE_3D | gl::TEXTURE_2D_ARRAY);
+        let (level, image, y) = (level as i32, image as i32, y as i32);
+        let (width, height, format) = (size.width as i32, size.height as i32, layout.format);
+        unsafe {
+            match (layout.data_type, is_deep) {
+                (Some(data_type), true) => gl.tex_sub_image_3d(
+                    target,
+                    level,
+                    0,
+                    y,
+                    image,
+                    width,
+                    height,
+                    1,
+                    format,
+                    data_type,
+                    PixelUnpackData::Slice(Some(data)),
+                ),
+                (Some(data_type), false) => gl.tex_sub_image_2d(
+                    flat_target,
+                    level,
+                    0,
+                    y,
+                    width,
+                    height,
+                    format,
+                    data_type,
+                    PixelUnpackData::Slice(Some(data)),
+                ),
+                (None, true) => gl.compressed_tex_sub_image_3d(
+                    target,
+                    level,
+                    0,
+                    y,
+                    image,
+                    width,
+                    height,
+                    1,
+                    format,
+                    CompressedPixelUnpackData::Slice(data),
+                ),
+                (None, false) => gl.compressed_tex_sub_image_2d(
+                    flat_target,
+                    level,
+                    0,
+                    y,
+                    width,
+                    height,
+                    format,
+                    CompressedPixelUnpackData::Slice(data),
+                ),
+            }
+        }
+    }
+
+    /// Take the texture that is bound to `target` away from the page, because it was not filled.
+    /// It is unbound from every texture unit and taken out of every framebuffer, and
+    /// [`GLState::usable_texture`] gives it to no later command. It is not deleted here: GL could
+    /// then give its name to another texture, while the page still has this one.
+    fn withdraw_texture(gl: &Gl, state: &mut GLState, target: u32) {
+        let binding = match target {
+            gl::TEXTURE_2D => gl::TEXTURE_BINDING_2D,
+            gl::TEXTURE_CUBE_MAP => gl::TEXTURE_BINDING_CUBE_MAP,
+            gl::TEXTURE_3D => gl::TEXTURE_BINDING_3D,
+            _ => gl::TEXTURE_BINDING_2D_ARRAY,
+        };
+        unsafe {
+            let Some(texture) = gl.get_parameter_texture(binding) else {
+                return;
+            };
+            state.withdrawn_textures.insert(texture);
+
+            let active_unit = gl.get_parameter_i32(gl::ACTIVE_TEXTURE) as u32;
+            for unit in 0..gl.get_parameter_i32(gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS) as u32 {
+                gl.active_texture(gl::TEXTURE0 + unit);
+                if gl.get_parameter_texture(binding) == Some(texture) {
+                    gl.bind_texture(target, None);
+                }
+            }
+            gl.active_texture(active_unit);
+
+            let bound = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
+            let colors = gl.get_parameter_i32(gl::MAX_COLOR_ATTACHMENTS) as u32;
+            for framebuffer in &state.framebuffers {
+                gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, Some(*framebuffer));
+                for attachment in (0..colors)
+                    .map(|color| gl::COLOR_ATTACHMENT0 + color)
+                    .chain([gl::DEPTH_ATTACHMENT, gl::STENCIL_ATTACHMENT])
+                {
+                    let parameter = |name| {
+                        gl.get_framebuffer_attachment_parameter_i32(
+                            gl::DRAW_FRAMEBUFFER,
+                            attachment,
+                            name,
+                        ) as u32
+                    };
+                    if parameter(gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) == gl::TEXTURE &&
+                        parameter(gl::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) == texture.0.get()
+                    {
+                        gl.framebuffer_texture_2d(
+                            gl::DRAW_FRAMEBUFFER,
+                            attachment,
+                            gl::TEXTURE_2D,
+                            None,
+                            0,
+                        );
+                    }
+                }
+            }
+            gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, bound);
+        }
+        Self::clear_errors(gl, "the next command");
+    }
+
+    /// Blit, and write the pixels in `only` and no others. The page's own scissor still counts.
+    fn blit_framebuffer(
+        gl: &Gl,
+        state: &GLState,
+        [src_x0, src_y0, src_x1, src_y1]: [i32; 4],
+        [dst_x0, dst_y0, dst_x1, dst_y1]: [i32; 4],
+        mask: u32,
+        filter: u32,
+        only: Option<Box2D<i32>>,
+    ) {
+        let blit = || unsafe {
+            gl.blit_framebuffer(
+                src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1, mask, filter,
+            )
+        };
+        let Some(mut pixels) = only else {
+            return blit();
+        };
+        let mut page = [0; 4];
+        unsafe { gl.get_parameter_i32_slice(gl::SCISSOR_BOX, &mut page) };
+        let [x, y, width, height] = page;
+        if state.scissor_test_enabled {
+            let end = Point2D::new(x.saturating_add(width), y.saturating_add(height));
+            pixels = pixels.intersection_unchecked(&Box2D::new(Point2D::new(x, y), end));
+        }
+        if pixels.is_empty() {
+            return;
+        }
+        let (min, max) = (pixels.min, pixels.max);
+        unsafe {
+            gl.enable(gl::SCISSOR_TEST);
+            gl.scissor(
+                min.x,
+                min.y,
+                max.x.saturating_sub(min.x),
+                max.y.saturating_sub(min.y),
+            );
+            blit();
+            gl.scissor(x, y, width, height);
+        }
+        state.restore_scissor_invariant(gl);
+    }
+
+    /// Clear attachments of the framebuffer that is bound for drawing, which were never written:
+    /// the color attachments with these indices, the depth and the stencil. They are cleared
+    /// whatever the page has set, and what it has set stays.
+    ///
+    /// Whether all of them are cleared now. If not, they may hold what was in the memory before.
+    fn initialize_framebuffer(
+        gl: &Gl,
+        state: &GLState,
+        colors: &[u32],
+        depth: bool,
+        stencil: bool,
+    ) -> bool {
+        // GL clears nothing in a framebuffer that is not complete, and only GL knows whether its
+        // own is.
+        let status = unsafe { gl.check_framebuffer_status(gl::FRAMEBUFFER) };
+        if state.drawing_to_default_framebuffer || status != gl::FRAMEBUFFER_COMPLETE {
+            warn!("InitializeFramebuffer: nothing is cleared, the status is {status:#x}");
+            return false;
+        }
+        Self::clear_errors(gl, "InitializeFramebuffer");
+
+        // WebGL 1 has one color attachment, which is always drawn to and never of integers, and
+        // no `RASTERIZER_DISCARD`. Its context may not have the calls for the others.
+        let is_webgl1 = state.webgl_version == WebGLVersion::WebGL1;
         let bits = [
-            (color, gl::COLOR_BUFFER_BIT),
+            (is_webgl1 && !colors.is_empty(), gl::COLOR_BUFFER_BIT),
             (depth, gl::DEPTH_BUFFER_BIT),
             (stencil, gl::STENCIL_BUFFER_BIT),
         ]
@@ -3053,10 +3367,70 @@ impl WebGLImpl {
             gl.stencil_mask_separate(gl::FRONT, 0xFFFFFFFF);
             gl.stencil_mask_separate(gl::BACK, 0xFFFFFFFF);
             gl.clear_stencil(0);
-            gl.clear(bits);
         }
-
+        let colors_are_cleared = if is_webgl1 {
+            unsafe { gl.clear(bits) };
+            true
+        } else {
+            unsafe {
+                let discards = gl.is_enabled(gl::RASTERIZER_DISCARD);
+                gl.disable(gl::RASTERIZER_DISCARD);
+                gl.clear(bits);
+                let colors_are_cleared = Self::clear_color_attachments(gl, colors);
+                if discards {
+                    gl.enable(gl::RASTERIZER_DISCARD);
+                }
+                colors_are_cleared
+            }
+        };
         state.restore_invariant(gl);
+
+        let error = unsafe { gl.get_error() };
+        if error != gl::NO_ERROR {
+            warn!("InitializeFramebuffer: GL reports {error:#x}");
+            Self::clear_errors(gl, "the next command");
+        }
+        colors_are_cleared && error == gl::NO_ERROR
+    }
+
+    /// Clear the color attachments with these indices to 0, also those that the page does not
+    /// draw to. `glClear` would leave them out, and it is undefined for integers. Whether GL can
+    /// draw to each of them.
+    fn clear_color_attachments(gl: &Gl, colors: &[u32]) -> bool {
+        if colors.is_empty() {
+            return true;
+        }
+        let parameter = |name| unsafe { gl.get_parameter_i32(name) } as u32;
+        let count = parameter(gl::MAX_DRAW_BUFFERS);
+        if colors.iter().any(|color| *color >= count) {
+            return false;
+        }
+        let of_the_page: Vec<u32> = (0..count)
+            .map(|index| parameter(gl::DRAW_BUFFER0 + index))
+            .collect();
+        let cleared: Vec<u32> = (0..count)
+            .map(|index| match colors.contains(&index) {
+                true => gl::COLOR_ATTACHMENT0 + index,
+                false => gl::NONE,
+            })
+            .collect();
+        unsafe {
+            gl.draw_buffers(&cleared);
+            for index in (0..count).filter(|index| colors.contains(index)) {
+                let component_type = gl.get_framebuffer_attachment_parameter_i32(
+                    gl::FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT0 + index,
+                    gl::FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE,
+                ) as u32;
+                match component_type {
+                    gl::INT => gl.clear_buffer_i32_slice(gl::COLOR, index, &[0; 4]),
+                    gl::UNSIGNED_INT => gl.clear_buffer_u32_slice(gl::COLOR, index, &[0; 4]),
+                    _ => gl.clear_buffer_f32_slice(gl::COLOR, index, &[0.; 4]),
+                }
+            }
+            gl.draw_buffers(&of_the_page);
+        }
+        true
     }
 
     fn link_program(gl: &Gl, program: WebGLProgramId) -> ProgramLinkInfo {
@@ -3319,6 +3693,9 @@ impl WebGLImpl {
         };
 
         debug!("WebGLImpl::bind_framebuffer: {:?}", id);
+        if let WebGLFramebufferBindingRequest::Explicit(id) = request {
+            state.framebuffers.insert(id.glow());
+        }
         unsafe { gl.bind_framebuffer(target, id) };
 
         if (target == gl::FRAMEBUFFER) || (target == gl::DRAW_FRAMEBUFFER) {
@@ -4134,6 +4511,73 @@ mod tests {
     use webrender_api::IdNamespace;
 
     use super::*;
+
+    /// A context has one second of filling at once, and then a quarter of the time that passes.
+    #[test]
+    fn the_budget_for_new_textures_comes_back_with_the_time() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut budget = FillingBudget::new(start);
+        assert_eq!(budget.left(at(0)), Duration::from_millis(1000));
+        budget.spend(Duration::from_millis(900));
+        assert_eq!(budget.left(at(0)), Duration::from_millis(100));
+        budget.spend(Duration::from_millis(300));
+        assert_eq!(budget.left(at(0)), Duration::ZERO);
+        assert_eq!(budget.left(at(400)), Duration::from_millis(100));
+        assert_eq!(budget.left(at(400)), Duration::from_millis(100), "once");
+        assert_eq!(budget.left(at(800)), Duration::from_millis(200));
+        assert_eq!(
+            budget.left(at(60_000)),
+            MOST_FILLING_TIME,
+            "no more is saved"
+        );
+    }
+
+    /// Each pixel is looked at by itself, for all small rectangles in one direction.
+    #[test]
+    fn a_blit_leaves_the_pixels_out_that_have_no_source() {
+        let size = 3;
+        let ends = || (-3..=6).flat_map(|from| (-3..=6).map(move |to| (from, to)));
+        for (source, destination) in ends().cartesian_product(ends()) {
+            let (source_len, len) = (source.1 - source.0, destination.1 - destination.0);
+            if source_len == 0 || len == 0 {
+                continue;
+            }
+            let has_a_source = |pixel: i32| {
+                let along = (f64::from(pixel - destination.0) + 0.5) / f64::from(len);
+                // The numbers are small, so this is exact enough to be rounded to 1/1000.
+                let from = f64::from(source.0) + along * f64::from(source_len);
+                let from = (from * 1000.).round() / 1000.;
+                from >= 0. && from < f64::from(size)
+            };
+            let all = destination.0.min(destination.1)..destination.0.max(destination.1);
+            let expected: Vec<i32> = all.clone().filter(|pixel| has_a_source(*pixel)).collect();
+            // The other direction is wholly inside.
+            let only = webgl::blit_pixels_with_a_source(
+                [source.0, 0, source.1, 3],
+                [destination.0, 0, destination.1, 3],
+                (size, size),
+            );
+            let (left, right) = only.map_or((all.start, all.end), |only| (only.min.x, only.max.x));
+            let found: Vec<i32> = (left..right).collect();
+            assert_eq!(found, expected, "{source:?} to {destination:?}");
+            assert_eq!(only.is_none(), expected.len() == all.len());
+
+            let turned = webgl::blit_pixels_with_a_source(
+                [0, source.0, 3, source.1],
+                [0, destination.0, 3, destination.1],
+                (size, size),
+            );
+            let turned = turned.map(|only| (only.min.y, only.max.y));
+            assert_eq!(turned, only.map(|only| (only.min.x, only.max.x)));
+        }
+        // The largest numbers do not overflow.
+        let (min, max) = (i32::MIN, i32::MAX);
+        let only = webgl::blit_pixels_with_a_source([min, 0, max, 8], [0, 0, 8, 8], (8, 8));
+        assert!(only.is_some_and(|only| only.is_empty()));
+        let only = webgl::blit_pixels_with_a_source([0, 0, max, 8], [min, 0, max, 8], (8, 8));
+        assert_eq!(only.map(|only| only.max.x - only.min.x), Some(16));
+    }
 
     /// A context that is given a second image key gets an image for it, because the next swap of
     /// buffers updates that image, and WebRender panics for one that it does not have (#953).
@@ -6960,6 +7404,770 @@ mod tests {
             let storage = WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 1, TexFormat::RGBA8, 4, 4);
             context.apply(storage);
             assert!(is_made(&context, gl::TEXTURE_2D), "a target of WebGL");
+        }
+
+        // -----------------------------------------------------------------------------------
+        // A texture that is made without data (#1142).
+
+        /// Every format that `texStorage2D` and `texStorage3D` can be asked for by a page.
+        const STORAGE_FORMATS: &[TexFormat] = &[
+            TexFormat::Alpha32f,
+            TexFormat::Alpha16f,
+            TexFormat::Luminance32f,
+            TexFormat::Luminance16f,
+            TexFormat::LuminanceAlpha32f,
+            TexFormat::LuminanceAlpha16f,
+            TexFormat::CompressedRgbS3tcDxt1,
+            TexFormat::CompressedRgbaS3tcDxt1,
+            TexFormat::CompressedRgbaS3tcDxt3,
+            TexFormat::CompressedRgbaS3tcDxt5,
+            TexFormat::R8,
+            TexFormat::R8SNorm,
+            TexFormat::R16f,
+            TexFormat::R32f,
+            TexFormat::R8ui,
+            TexFormat::R8i,
+            TexFormat::R16ui,
+            TexFormat::R16i,
+            TexFormat::R32ui,
+            TexFormat::R32i,
+            TexFormat::RG8,
+            TexFormat::RG8SNorm,
+            TexFormat::RG16f,
+            TexFormat::RG32f,
+            TexFormat::RG8ui,
+            TexFormat::RG8i,
+            TexFormat::RG16ui,
+            TexFormat::RG16i,
+            TexFormat::RG32ui,
+            TexFormat::RG32i,
+            TexFormat::RGB8,
+            TexFormat::SRGB8,
+            TexFormat::RGB565,
+            TexFormat::RGB8SNorm,
+            TexFormat::R11fG11fB10f,
+            TexFormat::RGB9E5,
+            TexFormat::RGB16f,
+            TexFormat::RGB32f,
+            TexFormat::RGB8ui,
+            TexFormat::RGB8i,
+            TexFormat::RGB16ui,
+            TexFormat::RGB16i,
+            TexFormat::RGB32ui,
+            TexFormat::RGB32i,
+            TexFormat::RGBA8,
+            TexFormat::SRGB8Alpha8,
+            TexFormat::RGBA8SNorm,
+            TexFormat::RGB5A1,
+            TexFormat::RGBA4,
+            TexFormat::RGB10A2,
+            TexFormat::RGBA16f,
+            TexFormat::RGBA32f,
+            TexFormat::RGBA8ui,
+            TexFormat::RGBA8i,
+            TexFormat::RGB10A2ui,
+            TexFormat::RGBA16ui,
+            TexFormat::RGBA16i,
+            TexFormat::RGBA32i,
+            TexFormat::RGBA32ui,
+            TexFormat::DepthComponent16,
+            TexFormat::DepthComponent24,
+            TexFormat::DepthComponent32f,
+            TexFormat::Depth24Stencil8,
+            TexFormat::Depth32fStencil8,
+        ];
+
+        /// How many bytes of `level` of the bound texture are not 0, for each of its images: the
+        /// sides of a cube map, the layers of an array, the slices of a 3D texture. For a
+        /// compressed format these are the colors of the texels, as GL unpacks them: the alpha of
+        /// a block of zeros can be 1.
+        fn bytes_that_are_not_zero(
+            context: &SoftwareContext,
+            target: u32,
+            layout: TexelLayout,
+            level: i32,
+        ) -> Vec<usize> {
+            let (format, data_type, texel_bytes) = match layout.data_type {
+                Some(data_type) => (layout.format, data_type, layout.bytes),
+                None => (gl::RGBA, gl::UNSIGNED_BYTE, 4),
+            };
+            let images = if target == gl::TEXTURE_CUBE_MAP {
+                gl::TEXTURE_CUBE_MAP_POSITIVE_X..gl::TEXTURE_CUBE_MAP_POSITIVE_X + 6
+            } else {
+                target..target + 1
+            };
+            // The largest level is 12 by 12, with 4 layers or slices.
+            let side = (12_usize >> level).max(1);
+            let slices = match target {
+                gl::TEXTURE_2D_ARRAY => 4,
+                gl::TEXTURE_3D => (4_usize >> level).max(1),
+                _ => 1,
+            };
+            let slice_bytes = side * side * texel_bytes;
+            let mut found = Vec::new();
+            for image in images {
+                let mut bytes = vec![0u8; slices * slice_bytes];
+                unsafe {
+                    context.gl.pixel_store_i32(gl::PACK_ALIGNMENT, 1);
+                    context.gl.get_tex_image(
+                        image,
+                        level,
+                        format,
+                        data_type,
+                        glow::PixelPackData::Slice(Some(&mut bytes)),
+                    );
+                }
+                found.extend(bytes.chunks_exact(slice_bytes).map(|slice| {
+                    slice
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, byte)| {
+                            **byte != 0 && (layout.data_type.is_some() || index % 4 != 3)
+                        })
+                        .count()
+                }));
+            }
+            found
+        }
+
+        /// A software renderer clears the memory of a new texture itself, so this does not look at
+        /// a new one: the texture is filled with something else first, by the same function, and
+        /// that is seen in every level and image. Then it is filled with zeros.
+        #[test]
+        fn a_texture_is_filled_with_zeros_in_every_format() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let long = Duration::from_secs(20);
+            for &format in STORAGE_FORMATS {
+                let layout = TexelLayout::of(format).expect("a layout");
+                let id = format.as_gl_constant();
+                let mut made = 0;
+                for target in [
+                    gl::TEXTURE_2D,
+                    gl::TEXTURE_CUBE_MAP,
+                    gl::TEXTURE_2D_ARRAY,
+                    gl::TEXTURE_3D,
+                ] {
+                    texture(&mut context, target);
+                    let is_deep = matches!(target, gl::TEXTURE_2D_ARRAY | gl::TEXTURE_3D);
+                    let size = (12, 12, if is_deep { 4 } else { 1 });
+                    unsafe {
+                        if is_deep {
+                            context.gl.tex_storage_3d(target, 4, id, 12, 12, 4);
+                        } else {
+                            context.gl.tex_storage_2d(target, 4, id, 12, 12);
+                        }
+                    }
+                    if context.error() != gl::NO_ERROR {
+                        continue;
+                    }
+                    made += 1;
+                    for (byte, is_zero) in [(0x55, false), (0, true)] {
+                        let filled = WebGLImpl::fill_texture(
+                            &context.gl,
+                            target,
+                            layout,
+                            size,
+                            4,
+                            byte,
+                            long,
+                        );
+                        assert_eq!(filled, Ok(()), "{format:?}, target {target:#x}");
+                        for level in 0..4 {
+                            let found = bytes_that_are_not_zero(&context, target, layout, level);
+                            assert!(
+                                found.iter().all(|found| (*found == 0) == is_zero),
+                                "{format:?}, target {target:#x}, level {level}, filled with \
+                                 {byte}: in each image {found:?} bytes are not 0"
+                            );
+                        }
+                        assert_eq!(context.error(), gl::NO_ERROR, "{format:?}, {target:#x}");
+                    }
+                }
+                // GL has these only in a compatibility context, and refuses them in others.
+                let is_old = matches!(
+                    format.to_unsized(),
+                    TexFormat::Alpha | TexFormat::Luminance | TexFormat::LuminanceAlpha
+                );
+                assert!(is_old || made >= 3, "{format:?}: GL made {made} textures");
+            }
+        }
+
+        /// No row and no image is left out of a texture that needs more than one band.
+        #[test]
+        fn a_texture_of_many_bands_is_filled_to_its_end() {
+            let context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let (width, height) = (1022, 1030);
+            for format in [TexFormat::RGBA8, TexFormat::CompressedRgbaS3tcDxt5] {
+                let layout = TexelLayout::of(format).expect("a layout");
+                let mut bytes = vec![0u8; width * height * 4];
+                unsafe {
+                    let gl = &context.gl;
+                    let made = gl.create_texture().expect("a texture");
+                    gl.bind_texture(gl::TEXTURE_2D, Some(made));
+                    let (gl_width, gl_height) = (width as i32, height as i32);
+                    let id = format.as_gl_constant();
+                    gl.tex_storage_2d(gl::TEXTURE_2D, 1, id, gl_width, gl_height);
+                    let size = (width as u32, height as u32, 1);
+                    let long = Duration::from_secs(20);
+                    let filled =
+                        WebGLImpl::fill_texture(gl, gl::TEXTURE_2D, layout, size, 1, 0x55, long);
+                    assert_eq!(filled, Ok(()));
+                    gl.pixel_store_i32(gl::PACK_ALIGNMENT, 1);
+                    gl.get_tex_image(
+                        gl::TEXTURE_2D,
+                        0,
+                        gl::RGBA,
+                        gl::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut bytes)),
+                    );
+                }
+                // The alpha of a block of these bytes is 0 in some texels, and the colors never.
+                let is_filled = |texel: &[u8]| texel[..3].iter().all(|byte| *byte != 0);
+                assert!(bytes.chunks_exact(4).all(is_filled), "{format:?}");
+            }
+        }
+
+        /// What the driver says of a filling is not passed over: here a level is filled that the
+        /// texture does not have.
+        #[test]
+        fn a_filling_that_the_driver_refuses_is_noticed() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            texture(&mut context, gl::TEXTURE_2D);
+            unsafe {
+                context
+                    .gl
+                    .tex_storage_2d(gl::TEXTURE_2D, 1, gl::RGBA8, 4, 4)
+            };
+            let layout = TexelLayout::of(TexFormat::RGBA8).expect("a layout");
+            let fill = |levels| {
+                let long = Duration::from_secs(20);
+                let size = (4, 4, 1);
+                WebGLImpl::fill_texture(&context.gl, gl::TEXTURE_2D, layout, size, levels, 0, long)
+            };
+            assert_eq!(fill(1), Ok(()), "the control");
+            assert!(matches!(fill(2), Err(FillError::Driver(_))));
+            assert_eq!(
+                context.error(),
+                gl::NO_ERROR,
+                "no later command gets the error"
+            );
+        }
+
+        /// A page cannot use a texture that was not filled: here the time for it is over at once.
+        /// The page has the texture on two units and in two framebuffers, one of them not bound.
+        #[test]
+        fn a_texture_that_was_not_filled_is_not_used() {
+            for (most_time, is_used) in [(Duration::ZERO, false), (MOST_FILLING_TIME, true)] {
+                let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+                context.state.filling = FillingBudget::fixed(most_time);
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateTexture(sender));
+                let id = receiver.recv().expect("an answer").expect("a texture");
+                for unit in [gl::TEXTURE3, gl::TEXTURE0] {
+                    context.apply(WebGLCommand::ActiveTexture(unit));
+                    context.apply(WebGLCommand::BindTexture(gl::TEXTURE_2D, Some(id)));
+                }
+                let attach = |context: &mut SoftwareContext| {
+                    context.apply(WebGLCommand::FramebufferTexture2D(
+                        gl::FRAMEBUFFER,
+                        gl::COLOR_ATTACHMENT1,
+                        gl::TEXTURE_2D,
+                        Some(id),
+                        0,
+                    ));
+                };
+                let bind = |context: &mut SoftwareContext, framebuffer| {
+                    context.apply(WebGLCommand::BindFramebuffer(
+                        gl::FRAMEBUFFER,
+                        WebGLFramebufferBindingRequest::Explicit(framebuffer),
+                    ));
+                };
+                let framebuffers = [(); 2].map(|_| {
+                    let (sender, receiver) = channel().expect("a channel");
+                    context.apply(WebGLCommand::CreateFramebuffer(sender));
+                    let framebuffer = receiver.recv().expect("an answer").expect("a framebuffer");
+                    bind(&mut context, framebuffer);
+                    attach(&mut context);
+                    framebuffer
+                });
+                let is_attached = |context: &SoftwareContext| unsafe {
+                    context.gl.get_framebuffer_attachment_parameter_i32(
+                        gl::FRAMEBUFFER,
+                        gl::COLOR_ATTACHMENT1,
+                        gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+                    ) as u32 ==
+                        gl::TEXTURE
+                };
+                let is_bound = |context: &SoftwareContext| unsafe {
+                    context
+                        .gl
+                        .get_parameter_texture(gl::TEXTURE_BINDING_2D)
+                        .is_some()
+                };
+                assert!(is_attached(&context) && is_bound(&context), "the control");
+
+                let storage = WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 1, TexFormat::RGBA8, 4, 4);
+                context.apply(storage);
+                assert_eq!(is_bound(&context), is_used, "the unit that is active");
+                let active = unsafe { context.gl.get_parameter_i32(gl::ACTIVE_TEXTURE) } as u32;
+                assert_eq!(active, gl::TEXTURE0);
+                context.apply(WebGLCommand::ActiveTexture(gl::TEXTURE3));
+                assert_eq!(is_bound(&context), is_used, "another unit");
+                let bound = unsafe {
+                    context
+                        .gl
+                        .get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING)
+                };
+                assert_eq!(bound, Some(framebuffers[1].glow()), "it is bound as before");
+                for framebuffer in framebuffers {
+                    bind(&mut context, framebuffer);
+                    assert_eq!(is_attached(&context), is_used, "{framebuffer:?}");
+                }
+
+                // Nor by a later command.
+                context.apply(WebGLCommand::BindTexture(gl::TEXTURE_2D, Some(id)));
+                assert_eq!(is_bound(&context), is_used, "BindTexture");
+                attach(&mut context);
+                assert_eq!(is_attached(&context), is_used, "FramebufferTexture2D");
+                let layer = |id| {
+                    let (target, attachment) = (gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT1);
+                    WebGLCommand::FramebufferTextureLayer(target, attachment, Some(id), 0, 0)
+                };
+                assert_eq!(context.error(), gl::NO_ERROR);
+
+                // The same for a texture with layers, which has another command.
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateTexture(sender));
+                let deep = receiver.recv().expect("an answer").expect("a texture");
+                context.apply(WebGLCommand::BindTexture(gl::TEXTURE_2D_ARRAY, Some(deep)));
+                context.apply(WebGLCommand::TexStorage3D(
+                    gl::TEXTURE_2D_ARRAY,
+                    1,
+                    TexFormat::RGBA8,
+                    4,
+                    4,
+                    2,
+                ));
+                context.apply(layer(deep));
+                assert_eq!(is_attached(&context), is_used, "FramebufferTextureLayer");
+
+                // GL may give the name of a deleted texture to the next, which is a new one.
+                context.apply(WebGLCommand::DeleteTexture(id));
+                context.apply(WebGLCommand::DeleteTexture(deep));
+                assert!(context.state.withdrawn_textures.is_empty());
+                assert_eq!(context.error(), gl::NO_ERROR);
+            }
+        }
+
+        /// ETC1 can be uploaded only as a whole image, so such a texture could not be filled.
+        #[test]
+        fn a_texture_of_a_format_that_cannot_be_filled_is_not_made() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            for format in [TexFormat::CompressedRgbEtc1, TexFormat::RedInteger] {
+                assert!(TexelLayout::of(format).is_none(), "{format:?}");
+                texture(&mut context, gl::TEXTURE_2D);
+                let storage = WebGLCommand::TexStorage2D(gl::TEXTURE_2D, 1, format, 4, 4);
+                context.apply(storage);
+                assert_eq!(context.error(), gl::NO_ERROR, "GL was not asked");
+            }
+        }
+
+        /// The warnings of the thread that runs a test. The other tests of this program run beside
+        /// it in threads of their own.
+        mod warnings {
+            use std::cell::RefCell;
+            use std::sync::Once;
+
+            use log::{LevelFilter, Log, Metadata, Record};
+
+            thread_local!(static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(vec![]) });
+
+            struct Logger;
+
+            impl Log for Logger {
+                fn enabled(&self, _: &Metadata) -> bool {
+                    true
+                }
+
+                fn log(&self, record: &Record) {
+                    WARNINGS.with_borrow_mut(|warnings| warnings.push(record.args().to_string()));
+                }
+
+                fn flush(&self) {}
+            }
+
+            pub(super) fn start() {
+                static LOGGER: Once = Once::new();
+                LOGGER.call_once(|| {
+                    log::set_logger(&Logger).expect("the only logger of these tests");
+                    log::set_max_level(LevelFilter::Warn);
+                });
+                WARNINGS.take();
+            }
+
+            pub(super) fn take() -> Vec<String> {
+                WARNINGS.take()
+            }
+        }
+
+        /// An error of the driver that a command clears before it calls GL is in the log. The
+        /// commands are called past `WebGLImpl::apply`, which allows no error at its start.
+        #[test]
+        fn an_error_that_is_cleared_on_the_way_is_logged() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            texture(&mut context, gl::TEXTURE_2D);
+            let line_width =
+                |context: &mut SoftwareContext| WebGLImpl::line_width(&context.gl, 2.0);
+            let tex_storage = |context: &mut SoftwareContext| {
+                WebGLImpl::tex_storage(
+                    &context.gl,
+                    &mut context.state,
+                    2,
+                    gl::TEXTURE_2D,
+                    1,
+                    TexFormat::RGBA8,
+                    (4, 4, 1),
+                )
+            };
+            let commands: [(&str, &dyn Fn(&mut SoftwareContext)); 2] =
+                [("LineWidth", &line_width), ("TexStorage", &tex_storage)];
+            for (name, command) in commands {
+                warnings::start();
+                unsafe { context.gl.enable(0x1234) };
+                command(&mut context);
+                let said = warnings::take();
+                assert_eq!(said.len(), 1, "{said:?}");
+                // Not the command's own message, which would take the error for its own.
+                let older = format!("older GL error 0x500 before {name}");
+                assert!(said[0].contains(&older), "{said:?}");
+                assert_eq!(context.error(), gl::NO_ERROR, "there is no error left");
+            }
+
+            // A filling that failed is there as well, with the texture that is not used.
+            texture(&mut context, gl::TEXTURE_2D);
+            context.state.filling = FillingBudget::fixed(Duration::ZERO);
+            context.apply(WebGLCommand::TexStorage2D(
+                gl::TEXTURE_2D,
+                1,
+                TexFormat::RGBA8,
+                4,
+                4,
+            ));
+            let said = warnings::take();
+            assert!(
+                said.iter().any(|warning| warning.contains("TooLong")),
+                "{said:?}"
+            );
+        }
+
+        // -----------------------------------------------------------------------------------
+        // #1158: the budget for new textures, blits, and attachments that were never written.
+
+        /// The filling of one texture takes from the time for the next one, and each context has
+        /// a time of its own.
+        #[test]
+        fn many_textures_of_a_context_share_the_time_for_the_filling() {
+            fn is_used(context: &mut SoftwareContext, side: u32) -> bool {
+                texture(context, gl::TEXTURE_2D);
+                let format = TexFormat::RGBA8;
+                context.apply(WebGLCommand::TexStorage2D(
+                    gl::TEXTURE_2D,
+                    1,
+                    format,
+                    side,
+                    side,
+                ));
+                assert_eq!(context.error(), gl::NO_ERROR);
+                let bound = unsafe { context.gl.get_parameter_texture(gl::TEXTURE_BINDING_2D) };
+                bound.is_some()
+            }
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            context.state.filling = FillingBudget::fixed(MOST_FILLING_TIME);
+            assert!(is_used(&mut context, 1024));
+            let after_one = context.state.filling.left;
+            assert!(after_one < MOST_FILLING_TIME);
+            assert!(is_used(&mut context, 1024));
+            assert!(context.state.filling.left < after_one);
+
+            context.state.filling = FillingBudget::fixed(Duration::ZERO);
+            assert!(!is_used(&mut context, 4), "there is no time left");
+            context.state.filling.counted = Instant::now() - Duration::from_secs(1);
+            assert!(is_used(&mut context, 4), "some of it came back");
+
+            context.state.filling = FillingBudget::fixed(Duration::ZERO);
+            let mut other = SoftwareContext::new(WebGLVersion::WebGL2);
+            assert!(is_used(&mut other, 4), "another context");
+        }
+
+        /// A framebuffer of the page, bound, with a new texture of 8 by 8 texels.
+        fn framebuffer_with_a_texture(context: &SoftwareContext, byte: u8) -> NativeFramebuffer {
+            let gl = &context.gl;
+            unsafe {
+                let made = gl.create_texture().expect("a texture");
+                gl.bind_texture(gl::TEXTURE_2D, Some(made));
+                gl.tex_image_2d(
+                    gl::TEXTURE_2D,
+                    0,
+                    gl::RGBA8 as i32,
+                    8,
+                    8,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    PixelUnpackData::Slice(Some(&[byte; 8 * 8 * 4])),
+                );
+                let framebuffer = gl.create_framebuffer().expect("a framebuffer");
+                gl.bind_framebuffer(gl::FRAMEBUFFER, Some(framebuffer));
+                gl.framebuffer_texture_2d(
+                    gl::FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D,
+                    Some(made),
+                    0,
+                );
+                framebuffer
+            }
+        }
+
+        /// Only the pixels that the command names are written, and of these only what the page's
+        /// own scissor lets through. The scissor is the page's again afterwards.
+        #[test]
+        fn a_blit_writes_only_the_pixels_that_it_may() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let part = |min: (i32, i32), max: (i32, i32)| {
+                Box2D::new(Point2D::new(min.0, min.1), Point2D::new(max.0, max.1))
+            };
+            let all = part((0, 0), (8, 8));
+            for (only, scissor, written) in [
+                (None, None, all),
+                (Some(part((2, 1), (5, 7))), None, part((2, 1), (5, 7))),
+                (
+                    Some(part((2, 1), (5, 7))),
+                    Some([3, 0, 5, 4]),
+                    part((3, 1), (5, 4)),
+                ),
+                (None, Some([3, 0, 5, 4]), part((3, 0), (8, 4))),
+                (Some(part((2, 1), (2, 7))), None, part((0, 0), (0, 0))),
+                (
+                    Some(part((0, 0), (3, 3))),
+                    Some([4, 4, 4, 4]),
+                    part((0, 0), (0, 0)),
+                ),
+                (
+                    Some(part((-1000, -1000), (1000, 4))),
+                    None,
+                    part((0, 0), (8, 4)),
+                ),
+            ] {
+                let source = framebuffer_with_a_texture(&context, 0xFF);
+                let destination = framebuffer_with_a_texture(&context, 0x55);
+                let page = scissor.unwrap_or([1, 2, 3, 4]);
+                let [x, y, width, height] = page;
+                unsafe {
+                    context
+                        .gl
+                        .bind_framebuffer(gl::READ_FRAMEBUFFER, Some(source));
+                }
+                context.apply(WebGLCommand::Scissor(x, y, width as u32, height as u32));
+                context.apply(match scissor {
+                    Some(_) => WebGLCommand::Enable(gl::SCISSOR_TEST),
+                    None => WebGLCommand::Disable(gl::SCISSOR_TEST),
+                });
+                context.apply(WebGLCommand::BlitFrameBuffer(
+                    0,
+                    0,
+                    8,
+                    8,
+                    0,
+                    0,
+                    8,
+                    8,
+                    gl::COLOR_BUFFER_BIT,
+                    gl::NEAREST,
+                    only,
+                ));
+                let case = format!("{only:?}, scissor {scissor:?}");
+                assert_eq!(context.error(), gl::NO_ERROR, "{case}");
+                let mut now = [0; 4];
+                let mut bytes = [0u8; 8 * 8 * 4];
+                unsafe {
+                    let gl = &context.gl;
+                    gl.get_parameter_i32_slice(gl::SCISSOR_BOX, &mut now);
+                    assert_eq!(gl.is_enabled(gl::SCISSOR_TEST), scissor.is_some(), "{case}");
+                    gl.bind_framebuffer(gl::READ_FRAMEBUFFER, Some(destination));
+                    gl.read_pixels(
+                        0,
+                        0,
+                        8,
+                        8,
+                        gl::RGBA,
+                        gl::UNSIGNED_BYTE,
+                        glow::PixelPackData::Slice(Some(&mut bytes)),
+                    );
+                }
+                assert_eq!(now, page, "{case}");
+                for (index, texel) in (0..).zip(bytes.chunks_exact(4)) {
+                    let pixel = Point2D::new(index % 8, index / 8);
+                    let expected = if written.contains(pixel) { 0xFF } else { 0x55 };
+                    assert_eq!(texel, [expected; 4], "{case}, {pixel:?}");
+                }
+            }
+        }
+
+        /// A renderbuffer of 4 by 4 pixels at a color attachment of the framebuffer that is bound,
+        /// with 1 in every channel.
+        fn attach_ones(context: &SoftwareContext, index: u32, format: u32) {
+            let gl = &context.gl;
+            let attachment = gl::COLOR_ATTACHMENT0 + index;
+            unsafe {
+                let made = gl.create_renderbuffer().expect("a renderbuffer");
+                gl.bind_renderbuffer(gl::RENDERBUFFER, Some(made));
+                gl.renderbuffer_storage(gl::RENDERBUFFER, format, 4, 4);
+                gl.framebuffer_renderbuffer(
+                    gl::FRAMEBUFFER,
+                    attachment,
+                    gl::RENDERBUFFER,
+                    Some(made),
+                );
+                let mut buffers = vec![gl::NONE; index as usize];
+                buffers.push(attachment);
+                gl.draw_buffers(&buffers);
+                match format {
+                    gl::RGBA8UI => gl.clear_buffer_u32_slice(gl::COLOR, index, &[1; 4]),
+                    gl::RGBA8I => gl.clear_buffer_i32_slice(gl::COLOR, index, &[1; 4]),
+                    _ => gl.clear_buffer_f32_slice(gl::COLOR, index, &[1.; 4]),
+                }
+            }
+        }
+
+        /// The sum of all channels of a color attachment, where 1 is a full channel.
+        fn sum_of(context: &SoftwareContext, index: u32, format: u32) -> u32 {
+            let (format, data_type) = match format {
+                gl::RGBA8UI => (gl::RGBA_INTEGER, gl::UNSIGNED_INT),
+                gl::RGBA8I => (gl::RGBA_INTEGER, gl::INT),
+                _ => (gl::RGBA, gl::UNSIGNED_BYTE),
+            };
+            let is_bytes = data_type == gl::UNSIGNED_BYTE;
+            let mut bytes = vec![0u8; if is_bytes { 64 } else { 256 }];
+            unsafe {
+                context.gl.read_buffer(gl::COLOR_ATTACHMENT0 + index);
+                context.gl.read_pixels(
+                    0,
+                    0,
+                    4,
+                    4,
+                    format,
+                    data_type,
+                    glow::PixelPackData::Slice(Some(&mut bytes)),
+                );
+            }
+            let sum: u32 = bytes.iter().map(|byte| u32::from(*byte)).sum();
+            if is_bytes { sum / 255 } else { sum }
+        }
+
+        fn new_framebuffer(context: &mut SoftwareContext) {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::CreateFramebuffer(sender));
+            let id = receiver.recv().expect("an answer").expect("a framebuffer");
+            context.apply(WebGLCommand::BindFramebuffer(
+                gl::FRAMEBUFFER,
+                WebGLFramebufferBindingRequest::Explicit(id),
+            ));
+        }
+
+        fn initialize(context: &mut SoftwareContext, colors: &[u32]) -> bool {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::InitializeFramebuffer {
+                colors: colors.to_vec(),
+                depth: false,
+                stencil: false,
+                cleared: sender,
+            });
+            assert_eq!(context.error(), gl::NO_ERROR);
+            receiver.recv().expect("an answer")
+        }
+
+        /// The attachments that the script names are cleared, whatever the page has set, the
+        /// others keep what they hold, and what the page has set stays. New memory is often 0
+        /// anyway, so each attachment holds something else before.
+        #[test]
+        fn an_attachment_is_cleared_whatever_the_page_has_set() {
+            for format in [gl::RGBA8, gl::RGBA8UI, gl::RGBA8I] {
+                for draw_buffers in [
+                    [gl::NONE, gl::NONE],
+                    [gl::COLOR_ATTACHMENT0, gl::NONE],
+                    [gl::NONE, gl::COLOR_ATTACHMENT1],
+                ] {
+                    for discards in [false, true] {
+                        let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+                        new_framebuffer(&mut context);
+                        attach_ones(&context, 0, format);
+                        attach_ones(&context, 1, format);
+                        assert_eq!(sum_of(&context, 0, format), 64, "the control");
+                        assert_eq!(sum_of(&context, 1, format), 64, "the control");
+
+                        context.apply(WebGLCommand::DrawBuffers(draw_buffers.to_vec()));
+                        context.apply(WebGLCommand::Scissor(0, 0, 1, 1));
+                        context.apply(WebGLCommand::Enable(gl::SCISSOR_TEST));
+                        context.apply(WebGLCommand::ColorMask(false, true, true, true));
+                        if discards {
+                            context.apply(WebGLCommand::Enable(gl::RASTERIZER_DISCARD));
+                        }
+                        let case = format!("{format:#x}, {draw_buffers:?}, discards: {discards}");
+                        assert!(initialize(&mut context, &[1]), "{case}");
+                        assert_eq!(sum_of(&context, 1, format), 0, "{case}");
+                        assert_eq!(sum_of(&context, 0, format), 64, "{case}: another one");
+                        assert!(initialize(&mut context, &[0]), "{case}");
+                        assert_eq!(sum_of(&context, 0, format), 0, "{case}");
+
+                        unsafe {
+                            let gl = &context.gl;
+                            let now = [gl::DRAW_BUFFER0, gl::DRAW_BUFFER0 + 1]
+                                .map(|name| gl.get_parameter_i32(name) as u32);
+                            assert_eq!(now, draw_buffers, "{case}");
+                            assert_eq!(gl.is_enabled(gl::RASTERIZER_DISCARD), discards, "{case}");
+                            assert!(gl.is_enabled(gl::SCISSOR_TEST), "{case}");
+                        }
+                    }
+                }
+            }
+        }
+
+        /// In WebGL 1 as well.
+        #[test]
+        fn an_attachment_is_cleared_in_webgl_1() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL1);
+            new_framebuffer(&mut context);
+            attach_ones(&context, 0, gl::RGBA8);
+            assert_eq!(sum_of(&context, 0, gl::RGBA8), 64, "the control");
+            assert!(initialize(&mut context, &[0]));
+            assert_eq!(sum_of(&context, 0, gl::RGBA8), 0);
+        }
+
+        /// The script is told when nothing could be cleared: GL finds the framebuffer incomplete,
+        /// it has no such attachment, or it is the canvas.
+        #[test]
+        fn what_was_not_cleared_is_not_said_to_be() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            assert!(!initialize(&mut context, &[0]), "the canvas");
+            new_framebuffer(&mut context);
+            assert!(!initialize(&mut context, &[0]), "no attachment at all");
+            attach_ones(&context, 0, gl::RGBA8);
+            assert!(initialize(&mut context, &[0]), "the control");
+            assert!(!initialize(&mut context, &[0, 1000]), "no such attachment");
+            unsafe {
+                let gl = &context.gl;
+                let other = gl.create_renderbuffer().expect("a renderbuffer");
+                gl.bind_renderbuffer(gl::RENDERBUFFER, Some(other));
+                gl.renderbuffer_storage_multisample(gl::RENDERBUFFER, 4, gl::RGBA8, 4, 4);
+                gl.framebuffer_renderbuffer(
+                    gl::FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT1,
+                    gl::RENDERBUFFER,
+                    Some(other),
+                );
+            }
+            assert!(!initialize(&mut context, &[0]), "two numbers of samples");
         }
 
         // -----------------------------------------------------------------------------------

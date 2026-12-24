@@ -21,14 +21,15 @@ use std::time::{Duration, Instant};
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
-    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, KeyboardEvent, LoadStatus,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Notification,
-    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
-    ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TouchEvent,
-    TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
+    InputEventId, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
+    PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister,
+    SimpleDialogRequest, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
+use preck_broker::embedder::Timing;
 use preck_broker::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
     UserInput, WRITE_WINDOW, embedder,
@@ -43,6 +44,31 @@ use servo_default_resources as _;
 use servo_url::ServoUrl;
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+/// Check 50: what a page's script asks of the window without the person, or too often.
+#[test]
+fn check_50_a_page_that_asks_the_window_too_much_does_not_end_its_process() {
+    let world = world();
+    let refused_for_ever = |name: &str| {
+        never_ends::never_ends(&world.record, || {
+            let asked = message(name, world.webview, world.page);
+            assert!(embedder::rule(&world.record, asked).is_none(), "{name}");
+        });
+    };
+    refused_for_ever("SetClipboardText");
+    refused_for_ever("RequestGeolocationPosition");
+
+    // Questions that the window has not answered.
+    let asked = || message("RequestPermission", world.webview, world.page);
+    let open: Vec<_> = (0..MOST_OPEN_QUESTIONS)
+        .map(|_| embedder::rule(&world.record, asked()).expect("a question within the bound"))
+        .collect();
+    refused_for_ever("RequestPermission");
+    drop(open);
+}
 
 /// How long a test waits for an answer that must come.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -250,6 +276,19 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::SetCursor(webview, Cursor::default()),
         ),
         (
+            "UnusedMiddlePress",
+            EmbedderMsg::UnusedMiddlePress(webview, press()),
+        ),
+        (
+            "MiddleClickedLink",
+            EmbedderMsg::MiddleClickedLink(
+                webview,
+                page,
+                url("http://www.own.example/next.html").into_url(),
+                url("http://www.own.example/page.html").into_url(),
+            ),
+        ),
+        (
             "SetFavicon",
             EmbedderMsg::SetFavicon(webview, Some(image())),
         ),
@@ -271,7 +310,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         ),
         (
             "NotifyLoadStatusChanged",
-            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started),
+            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
         ),
         (
             "GetSelectedBluetoothDevice",
@@ -407,6 +446,11 @@ fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
     }
 }
 
+/// The number of an input event, as a press of the middle button is named.
+fn press() -> InputEventId {
+    InputEventAndId::from(InputEvent::EditingAction(ClipboardAction::Copy)).id
+}
+
 fn click() -> UserInput {
     UserInput {
         activation: true,
@@ -432,6 +476,7 @@ const WINDOW_ONLY: &[&str] = &[
     "AllowUnload",
     "RegisterCursor",
     "SetCursor",
+    "UnusedMiddlePress",
     "SetFavicon",
     "ClearCursors",
     "GetWindowRect",
@@ -463,9 +508,10 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "StartGeolocationWatch",
     "ShowNotification",
     "AccessibilityTreeUpdate",
+    "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (31 of the 33
+/// The list is of every kind of message that the engine builds without the gamepad (33 of the 35
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -473,8 +519,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 31);
-    assert_eq!(unique.len(), 31, "{names:?}");
+    assert_eq!(names.len(), 33);
+    assert_eq!(unique.len(), 33, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -491,8 +537,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 }
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
-/// listed, the two that were checked, and the two that the list left out (the cursors), 33 in all,
-/// and 31 of them built here (the other two, the gamepad's, only with its feature).
+/// listed, the two that were checked, the two that the list left out (the cursors), and the two
+/// of the middle button, 35 in all, and 33 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -517,8 +563,8 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        33,
-        "29 listed by F3, 2 checked, 2 cursors: {row_names:?}"
+        35,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -626,6 +672,83 @@ fn check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of() 
     let last = refusals.last().expect("a refusal");
     assert_eq!(last.channel, "embedder");
     assert_eq!(last.message, "SetCursor");
+}
+
+/// A command of the window is no click on the page, and a link to a file is only said by a
+/// process that holds a page of a file. Neither is counted, and neither uses an act up.
+#[test]
+fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    world.record.note_input(
+        world.page,
+        UserInput {
+            command: true,
+            ..Default::default()
+        },
+    );
+    let fate =
+        |link: &EmbedderMsg| embedder::check(&world.record, link).map_err(|refused| refused.reason);
+    assert_eq!(fate(&link), Ok(Timing::TooLate));
+
+    world.record.note_input(world.page, click());
+    let to_a_file = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("http://www.own.example/page.html").into_url(),
+    );
+    assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
+    assert_eq!(fate(&link), Ok(Timing::InTime));
+}
+
+/// A link that was clicked with the middle button opens a tab, so the message is passed on only
+/// after an act of the person (issue #1227). Without one it is dropped and not counted.
+#[test]
+fn a_middle_clicked_link_takes_an_act_of_the_person() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+}
+
+/// One act of the person opens at most one tab. Two clicks that a busy page says afterwards
+/// open two, and a link leaves the page its read of the clipboard.
+#[test]
+fn one_act_of_the_person_passes_one_middle_clicked_link() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    assert!(
+        world
+            .record
+            .use_activation(world.page, world.webview, WRITE_WINDOW)
+    );
+
+    world.record.note_input(world.page, click());
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+}
+
+/// A document is believed to be a file only at an address that it was put at.
+#[test]
+fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("file:///tmp/page.html").into_url(),
+    );
+    assert!(embedder::check(&world.record, &link).is_err());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.

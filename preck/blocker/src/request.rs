@@ -124,18 +124,30 @@ pub const UNKNOWN_PAGE: &str = "https://unknown-page.invalid/";
 /// address only for a request that no document made. The tab's address is the last that the
 /// window was told, and it names the previous page until the move to a new one is reported
 /// (issue #389): a switch that is off for the previous page must not decide for a request of the
-/// new one, nor a switch that is on. `question_page` (see [`page_for`]) is what is left when
-/// neither is known.
-pub fn tab_page_for<'a>(
-    page: Option<&'a str>,
-    tab: Option<&'a str>,
-    question_page: &'a str,
-) -> &'a str {
+/// new one, nor a switch that is on. When neither is known, it is [`UNKNOWN_PAGE`], for which
+/// no switch is off: never the referrer, which the process that asks writes, so that a process
+/// that has been taken over could name a site for which the person switched blocking off.
+pub fn tab_page_for<'a>(page: Option<&'a str>, tab: Option<&'a str>) -> &'a str {
     [page, tab]
         .into_iter()
         .flatten()
         .find(|address| !address.is_empty())
-        .unwrap_or(question_page)
+        .unwrap_or(UNKNOWN_PAGE)
+}
+
+/// `question`, unless blocking is off (`off`) for the page of the tab that causes the request
+/// ([`tab_page_for`]): then the blocker is not asked (rule SE4). `question.page` is for the
+/// blocker's own third-party test and has no say here.
+pub fn unless_off(
+    question: Question,
+    page: Option<&str>,
+    tab: Option<&str>,
+    off: Option<&dyn Fn(&str) -> bool>,
+) -> Option<Question> {
+    if off.is_some_and(|off| off(tab_page_for(page, tab))) {
+        return None;
+    }
+    Some(question)
 }
 
 /// The first two answers of the site button's rule SE2. A blocker that gives only these "is
@@ -167,6 +179,7 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Blocker;
 
     #[test]
     fn the_page_is_the_referrer_then_the_documents_page_then_the_tab_then_none() {
@@ -194,19 +207,31 @@ mod tests {
     fn the_switch_follows_the_page_of_the_request_and_not_the_tab_that_lags() {
         let old = Some("https://old.example/previous");
         let new = Some("https://new.example/story");
-        let question_page = "https://new.example/story?page=2";
         // The tab still names the previous page: the document's page decides.
-        assert_eq!(
-            tab_page_for(new, old, question_page),
-            "https://new.example/story"
+        assert_eq!(tab_page_for(new, old), "https://new.example/story");
+        // No document made the request: the tab's address, then no page at all.
+        assert_eq!(tab_page_for(None, old), "https://old.example/previous");
+        assert_eq!(tab_page_for(None, None), UNKNOWN_PAGE);
+        assert_eq!(tab_page_for(Some(""), None), UNKNOWN_PAGE);
+    }
+
+    #[test]
+    fn the_switch_does_not_go_by_the_referrer_when_no_page_is_known() {
+        let off = |page: &str| page.starts_with("https://off.example/");
+        let referrer = Some("https://off.example/");
+        let question = Question::new(
+            "https://tracker.example/t.js",
+            RequestKind::Script,
+            page_for(referrer, None, None),
         );
-        // No document made the request: the tab's address, then the question's page.
-        assert_eq!(
-            tab_page_for(None, old, question_page),
-            "https://old.example/previous"
-        );
-        assert_eq!(tab_page_for(None, None, question_page), question_page);
-        assert_eq!(tab_page_for(Some(""), None, question_page), question_page);
+        let asked =
+            unless_off(question.clone(), None, None, Some(&off)).expect("the blocker is asked");
+        let blocker = Blocker::from_list_texts(&["||tracker.example^\n"]);
+        assert_eq!(blocker.ask(&asked), Answer::Stop);
+        // With the page or the tab known to be of that site, the switch is off.
+        for (page, tab) in [(referrer, None), (None, referrer)] {
+            assert_eq!(unless_off(question.clone(), page, tab, Some(&off)), None);
+        }
     }
 
     #[test]

@@ -65,6 +65,11 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame navigates itself (issue #843): the page, a frame around the
+/// frame, and the frame, whose text holds how it was asked for.
+const SELF_NAVIGATION_PAGE: &str = include_str!("../tests/broker/self-navigation.html");
+const SELF_MIDDLE_PAGE: &str = include_str!("../tests/broker/self-middle.html");
+const SELF_FRAME_PAGE: &str = include_str!("../tests/broker/self-frame.html");
 /// The pages of the check that a frame of another site hears that it came into view (issue #711).
 const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
 const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
@@ -461,11 +466,48 @@ fn serve(
             &body,
         );
     }
+    // It answers a `GET` and a `POST`, and says which it got, and the body.
+    if path == "/self-frame.html" {
+        let sent = if body.is_empty() {
+            "-".to_owned()
+        } else {
+            // A form of letters only: nothing in it can end the script's string.
+            String::from_utf8_lossy(&body)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '=')
+                .collect()
+        };
+        let page = SELF_FRAME_PAGE
+            .replace("{{METHOD}}", if method == "POST" { "POST" } else { "GET" })
+            .replace("{{BODY}}", &sent);
+        thread::sleep(pause);
+        return respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            page.as_bytes(),
+        );
+    }
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
     thread::sleep(pause);
+    // `?held`: not before the page that holds the frame has been left.
+    if asks(target, "held") {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    }
     match path.as_str() {
+        "/left-release" => {
+            LEFT_SCRIPTS_RELEASE.store(true, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"released",
+            )
+        },
         "/isolation.html" | "/redirected.html" => respond(
             &mut stream,
             200,
@@ -613,6 +655,20 @@ fn serve(
                 )
                 .as_bytes(),
         ),
+        "/self-navigation.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_NAVIGATION_PAGE.as_bytes(),
+        ),
+        "/self-middle.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_MIDDLE_PAGE.as_bytes(),
+        ),
         "/unasked-frame.html" => respond(
             &mut stream,
             200,
@@ -689,13 +745,16 @@ fn serve(
             &[("Cache-Control", "no-store")],
             LEVELS_PAGE.as_bytes(),
         ),
-        "/left-scripts.html" => respond(
-            &mut stream,
-            200,
-            "text/html; charset=utf-8",
-            &[("Cache-Control", "no-store")],
-            LEFT_SCRIPTS_PAGE.as_bytes(),
-        ),
+        "/left-scripts.html" => {
+            LEFT_SCRIPTS_RELEASE.store(false, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                LEFT_SCRIPTS_PAGE.as_bytes(),
+            )
+        },
         "/left-big.html" => respond(
             &mut stream,
             200,
@@ -710,7 +769,9 @@ fn serve(
             &[("Cache-Control", "no-store")],
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
-        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-split.html" => {
+            respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME, asks(target, "held-rest"))
+        },
         "/left-scripts-big.html" => respond_left_big(&mut stream),
         "/left-big-dropped" => {
             // The page that the left page went to asks for this. It says that the left page is
@@ -924,8 +985,11 @@ static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// the connection of the frame's response.
 static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
 static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+/// Whether the page that the check of the scripts of frames went to has said that the answers
+/// held back for that check may be sent.
+static LEFT_SCRIPTS_RELEASE: AtomicBool = AtomicBool::new(false);
 
-/// The longest the check of a large frame waits for either of the two.
+/// The longest the checks of frames of a left page wait for any of these.
 const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
 
 /// Waits until `flag` is set, and says whether it was set in time.
@@ -984,8 +1048,8 @@ fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 /// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
-/// second and a half.
-fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+/// second and a half, or, with `held_rest`, once the page that holds the frame has been left.
+fn respond_in_two(stream: &mut TcpStream, page: &str, held_rest: bool) -> std::io::Result<()> {
     let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
     // The engine reads this much of a response before it parses any of it.
     let padding = " ".repeat(2000);
@@ -996,9 +1060,20 @@ fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
          Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
     )?;
     stream.flush()?;
-    thread::sleep(Duration::from_millis(1500));
+    if held_rest {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    } else {
+        thread::sleep(Duration::from_millis(1500));
+    }
     stream.write_all(rest.as_bytes())?;
     stream.flush()
+}
+
+/// Whether the query of a request's address holds the word `word`.
+fn asks(target: &str, word: &str) -> bool {
+    target
+        .split_once('?')
+        .is_some_and(|(_, query)| query.split('&').any(|part| part == word))
 }
 
 /// The longest pause a request may ask for with `?delay=`.

@@ -1273,6 +1273,7 @@ impl ScriptThread {
         // queue resize events on a child and have those run in the same call to this method, so
         // that needs to be sorted out to fix this.
         let mut painters_generating_frames = FxHashSet::default();
+        let mut updated_documents = Vec::new();
         for pipeline_id in documents_in_order.iter() {
             let Some(document) = self.documents.borrow().find_document(*pipeline_id) else {
                 continue;
@@ -1412,6 +1413,7 @@ impl ScriptThread {
             if document.update_the_rendering(cx).0.needs_frame() {
                 painters_generating_frames.insert(document.webview_id().into());
             }
+            updated_documents.push(DomRoot::from_ref(&*document));
 
             // > 23. For each doc of docs, process top layer removals given doc.
             document.overlay_handler().process_top_layer_removals(cx);
@@ -1421,6 +1423,10 @@ impl ScriptThread {
         if should_generate_frame {
             self.paint_api
                 .generate_frame(painters_generating_frames.into_iter().collect());
+        }
+        // Only now, after the frame is asked for.
+        for document in updated_documents {
+            document.send_rendering_epoch();
         }
 
         // Perform a microtask checkpoint as the specifications says that *update the rendering*
@@ -1749,8 +1755,7 @@ impl ScriptThread {
     /// that loads the document again, for one that is shown before that is heard or that cannot
     /// be discarded.
     fn load_again_when_shown(&self, pipeline_id: PipelineId) {
-        // A frame of another site cannot be loaded again by itself: the whole page is asked
-        // for again.
+        // The whole page is asked for again, not only this document.
         if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
         }
@@ -2127,12 +2132,14 @@ impl ScriptThread {
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ) => self.handle_navigate_iframe(
                 cx,
                 parent_pipeline_id,
                 browsing_context_id,
                 load_data,
                 history_handling,
+                frame_request,
             ),
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
@@ -2260,7 +2267,6 @@ impl ScriptThread {
             },
             ScriptThreadMessage::Reload(pipeline_id) => self.handle_reload(cx, pipeline_id),
             ScriptThreadMessage::Stop(pipeline_id) => self.handle_stop(cx, pipeline_id),
-            ScriptThreadMessage::SayStopped(pipeline_id) => self.say_stopped(pipeline_id),
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
@@ -2369,6 +2375,11 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
+            },
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
+                    document.report_load_status_again();
+                }
             },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
@@ -4316,10 +4327,7 @@ impl ScriptThread {
         // "complete" for the page before. The document is only initialized once enough of the
         // body has come, so say here already that a load is under way (issue #1112).
         if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders
@@ -4496,6 +4504,7 @@ impl ScriptThread {
         browsing_context_id: BrowsingContextId,
         load_data: LoadData,
         history_handling: NavigationHistoryBehavior,
+        frame_request: Option<u64>,
     ) {
         let iframe = self
             .documents
@@ -4506,6 +4515,7 @@ impl ScriptThread {
                 cx,
                 load_data,
                 history_handling,
+                frame_request,
             );
         }
     }
@@ -4650,13 +4660,18 @@ impl ScriptThread {
         };
 
         let url_str = incomplete.load_data.url.as_str();
-        if url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some() {
+        // The page shown for a crash is fetched, whatever the page that crashed was made of:
+        // what is parsed here and now is that page's own content.
+        let is_crash_page = incomplete.load_data.crash.is_some();
+        if !is_crash_page &&
+            (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if url_str == "about:srcdoc" {
+        if !is_crash_page && url_str == "about:srcdoc" {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
@@ -5064,24 +5079,11 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        // A reload that was stopped before its document arrived leaves a page that was loaded
-        // long ago, so `stop_loading` says nothing.
-        self.say_stopped(pipeline_id);
+        // A page that was to take this one's place may have said that it loads just before it
+        // was told to exit, after the embedder asked to stop. So this page says its own status
+        // once more, or the tab would load for good (issue #1245).
+        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
-    }
-
-    /// Tells the embedder that the page's load was stopped. The embedder ignores this for a
-    /// page that it already takes to be complete. A frame says nothing of the page's load.
-    fn say_stopped(&self, pipeline_id: PipelineId) {
-        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
-            return;
-        };
-        if window.is_top_level() {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                window.webview_id(),
-                LoadStatus::Stopped,
-            ));
-        }
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {

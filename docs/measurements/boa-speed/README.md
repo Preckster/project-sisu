@@ -29,11 +29,15 @@ The tools of [`docs/design/boa-speed.md`](../../design/boa-speed.md) (issue #561
 | `step5-reading-counted.tsv` | Two small topics for reading scripts, counted in the same way on a newer state of the fork: `dev` is before them, `recheck` has `regexp-check`, `names` has `name-lists`, `two` has both |
 | `step5-reads-counted.tsv` | Reads without a property descriptor, counted in the same way on a newer state of the fork: `dev` is before it, `plain` has `plain-get`, `all` has `plain-get` and `lean-calls` |
 | `distance-20261224.tsv` | Where the goal stood on 24 December 2026: all 99 sites and the hot loops, three runs in turns. `before` is `a15823b0`, `late` has steps 1 to 3, `now` has all finished topics and the settings of the release |
+| `distance-20261224-counted.tsv` | The instructions of a first visit with the same three builds, one run |
+| `check-elsewhere-clock.tsv`, `clock.py` | The check of the syntax on another thread, in milliseconds on the clock, and the program that adds the file up. `config`: `off` is without it, `on` with it, `on-50k` with it for scripts from 50,000 bytes. The program that loaded the pages needs the recording and is not here |
 | `profile.py` | Adds up Callgrind's files: by phase, by kind of work, by function |
 | `overlap.py` | How much script is the same file on several sites, on another day, or in a public package |
 | `function-overlap/` | The same for single functions, with and without the names a minifier chose. `--library` takes the functions that every second site shares and looks for them on the other heavy sites. `--skim` holds a search for the ends of functions without a grammar (`skim.rs`) against the parser. `--check` does it with a check of the whole syntax that makes no tree (`check.rs`), on the scripts as they are and with one token changed, and `--test262` runs that check on Test262. It has a workspace of its own, so the browser's build does not see it |
 | `reads.js`, `reads.py` | Which scripts read something that can change between two visits: the time, a random number, storage, the size of the window |
 | `path.js`, `path.py` | Whether a start-up runs the same instructions with another clock and other random numbers. Needs a Boa from the fork's branch `probe/path-hash`, which is for measuring only |
+| `visit.js`, `visits.py`, `visits.tsv` | The same for the next visit: with what the visit before stored, another size of the window, and all together. In the table 1 stands for the same path with that change. Measured with the branch `probe/path-hash-2`, the same probe on a newer Boa |
+| `next_day.py` | How much of the time comes before the first script whose text changed between the two recordings, from the two frozen lists and `visits.tsv` |
 
 A site is named by its position in [`compatibility-target-sites.csv`](../compatibility-target-sites.csv).
 

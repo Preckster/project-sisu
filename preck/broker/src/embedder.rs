@@ -33,6 +33,7 @@ use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
+use servo_url::ServoUrl;
 
 use crate::Refused;
 use crate::record::{
@@ -330,7 +331,7 @@ fn written(
     if record.user_acted_on_webview(webview, WRITE_WINDOW) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it wrote to the clipboard, and the user has done nothing to a page of {webview:?} in the last {} s",
@@ -363,7 +364,7 @@ fn read_of_the_clipboard(
             if record.use_paste(webview, PASTE_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "it asked for the clipboard for the person, and no paste command has been given to a page of {webview:?} in the last {} s that an earlier read has not used",
@@ -381,7 +382,7 @@ fn read_of_the_clipboard(
             if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
                 return Ok(Timing::InTime);
             }
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "GetClipboardText",
                 format!(
                     "the page {:?} asked for the clipboard, and the user has done nothing to that page in the last {} s that an earlier read has not used",
@@ -473,7 +474,7 @@ fn allowed(
     if record.was_allowed(webview, what) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(Refused::asked_by_a_page(
         message,
         format!(
             "it asked for {words} for the window {webview:?}, and the window has not allowed it to a page of the process"
@@ -499,8 +500,47 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::AllowProtocolHandlerRequest(webview, ..) |
         EmbedderMsg::AllowUnload(webview, _) |
         EmbedderMsg::SetCursor(webview, _) |
+        EmbedderMsg::UnusedMiddlePress(webview, _) |
         EmbedderMsg::NotifyFullscreenStateChanged(webview, true) => {
             return window_shows_it(record, name, *webview);
+        },
+        // The window opens a tab for this one, so it takes an activation by the person, as new
+        // as a write to the clipboard needs, and uses it up: one act opens at most one tab.
+        // Without one it is dropped like a late message: an honest page that was busy for longer
+        // says it late too. The window opens a file only from a file, so a document that says it
+        // is one must have been put at that address.
+        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document) => {
+            if window_shows_it(record, name, *webview)? == Timing::TooLate {
+                return Ok(Timing::TooLate);
+            }
+            if !record.holds_pipeline_of(*pipeline, *webview) {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it named the page {pipeline:?}, which is not a page of its own in the window {webview:?}"
+                    ),
+                ));
+            }
+            if document.scheme() == "file" {
+                // A page that was closed lately is not known any more: its link is dropped.
+                if record.is_frame(*pipeline).is_none() {
+                    return Ok(Timing::TooLate);
+                }
+                let document = ServoUrl::from_url(document.clone());
+                if !record.may_navigate_to_fragment_of(*pipeline, &document) {
+                    return Err(Refused::asked_by_a_page(
+                        name,
+                        format!("the page {pipeline:?} said it is a file that it was not put at"),
+                    ));
+                }
+            }
+            // Only a process that holds a page of a file has a link to a file to say.
+            if link.scheme() == "file" && !record.holds_file_page() {
+                return Ok(Timing::TooLate);
+            }
+            if !record.use_link_act(*webview, WRITE_WINDOW) {
+                return Ok(Timing::TooLate);
+            }
         },
         EmbedderMsg::NotifyFullscreenStateChanged(webview, false) => {
             return window_shows_it_or_did(record, name, *webview);
@@ -517,7 +557,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // the load status of the tab (check 26).
         EmbedderMsg::ChangePageTitle(webview, _) |
         EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+        EmbedderMsg::NotifyLoadStatusChanged(webview, ..) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
         },
@@ -574,7 +614,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     format!(
                         "it has {MOST_OPEN_QUESTIONS} questions open that the window has not answered"
@@ -622,7 +662,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 None => record.was_allowed_anywhere(Allowed::Notifications),
             };
             if !allowed_here {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     name,
                     "it showed a notification, and the window has not allowed notifications to a page of the process".to_owned(),
                 ));
@@ -754,7 +794,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
             other => other,
         }),
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason.clone());
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message, &refused.reason);
             None
         },

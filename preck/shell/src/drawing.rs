@@ -1,0 +1,238 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What draws the window: the graphics card (Iced's `wgpu` renderer), or else the processor
+//! (its `tiny-skia` renderer). Issue #1221.
+//!
+//! Iced tries the first and takes the second by itself when the first cannot start. It reads
+//! what it is to try from the environment, which is set here before the window starts. A value
+//! that a person has set there already is left as it is.
+
+/// What the system's graphics settings say about this program on a computer with two cards.
+/// Only Windows is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preference {
+    /// Nothing is said: the card that saves power.
+    #[default]
+    NotSaid,
+    /// The card that saves power.
+    PowerSaving,
+    /// The card that is fast.
+    HighPerformance,
+}
+
+/// Reads the text that Windows keeps for a program under
+/// `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, such as `GpuPreference=2;`.
+pub fn preference_of(text: &str) -> Preference {
+    text.split(';')
+        .find_map(|part| match part.trim() {
+            "GpuPreference=1" => Some(Preference::PowerSaving),
+            "GpuPreference=2" => Some(Preference::HighPerformance),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The variables to set, with their values. `software` is `--software`, `windows` says which
+/// system this is, and `is_set` whether a variable already has a value.
+pub fn variables(
+    software: bool,
+    windows: bool,
+    preference: Preference,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    // `--software` is the person's choice of today, and counts over the environment.
+    if software {
+        return vec![("ICED_BACKEND", "tiny-skia")];
+    }
+    let backends = if windows { "dx12" } else { "vulkan,gl" };
+    let power = match preference {
+        Preference::HighPerformance => "high",
+        Preference::NotSaid | Preference::PowerSaving => "low",
+    };
+    [("WGPU_BACKEND", backends), ("WGPU_POWER_PREF", power)]
+        .into_iter()
+        .filter(|(name, _)| !is_set(name))
+        .collect()
+}
+
+/// Sets the environment for the window that is about to start.
+///
+/// # Safety
+///
+/// No other thread may be running: this changes the environment of the process.
+#[cfg(feature = "window")]
+pub unsafe fn choose(software: bool) {
+    let variables = variables(software, cfg!(windows), system_preference(), |name| {
+        std::env::var_os(name).is_some()
+    });
+    for (name, value) in variables {
+        // SAFETY: the caller says that no other thread is running.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
+#[cfg(all(feature = "window", not(windows)))]
+fn system_preference() -> Preference {
+    Preference::NotSaid
+}
+
+#[cfg(all(feature = "window", windows))]
+fn system_preference() -> Preference {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{PCWSTR, w};
+
+    let Ok(program) = std::env::current_exe() else {
+        return Preference::NotSaid;
+    };
+    let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    let mut value = [0_u16; 128];
+    let mut size = std::mem::size_of_val(&value) as u32;
+    // SAFETY: `name` ends in a zero, `value` has `size` bytes, and both outlive the call.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if result.is_err() {
+        return Preference::NotSaid;
+    }
+    preference_of(&String::from_utf16_lossy(&value[..size as usize / 2]).replace('\0', ""))
+}
+
+/// Which of Iced's two renderers a renderer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawer {
+    /// `wgpu`: a graphics card, or the system's own stand-in for one.
+    Card,
+    /// `tiny-skia`, on the processor.
+    Processor,
+}
+
+impl Drawer {
+    /// The line that the window writes once on standard error, which the checks read.
+    pub fn line(self) -> &'static str {
+        match self {
+            Drawer::Card => "preck-shell: the window is drawn with wgpu",
+            Drawer::Processor => "preck-shell: the window is drawn by the processor (tiny-skia)",
+        }
+    }
+}
+
+/// A renderer that can say which it is.
+#[cfg(feature = "window")]
+pub trait Draws {
+    fn drawer(&self) -> Drawer;
+}
+
+#[cfg(feature = "window")]
+impl Draws for iced::Renderer {
+    fn drawer(&self) -> Drawer {
+        match self {
+            iced_renderer::fallback::Renderer::Primary(_) => Drawer::Card,
+            iced_renderer::fallback::Renderer::Secondary(_) => Drawer::Processor,
+        }
+    }
+}
+
+/// Writes which renderer draws the window, the first time it is called.
+#[cfg(feature = "window")]
+pub fn say(drawer: Drawer) {
+    SAID.get_or_init(|| {
+        eprintln!("{}", drawer.line());
+        drawer
+    });
+}
+
+#[cfg(feature = "window")]
+static SAID: std::sync::OnceLock<Drawer> = std::sync::OnceLock::new();
+
+/// Which renderer draws the window, once the window has drawn the page.
+#[cfg(feature = "window")]
+pub fn said() -> Option<Drawer> {
+    SAID.get().copied()
+}
+
+/// The processor's renderer, for the tests that lay out and draw widgets with no window.
+#[cfg(feature = "window")]
+pub fn processor_renderer(font: iced::Font, size: iced::Pixels) -> iced::Renderer {
+    iced_renderer::fallback::Renderer::Secondary(iced_tiny_skia::Renderer::new(font, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: fn(&str) -> bool = |_| false;
+
+    #[test]
+    fn software_asks_for_the_processor_whatever_else_is_said() {
+        for windows in [false, true] {
+            assert_eq!(
+                variables(true, windows, Preference::HighPerformance, |_| true),
+                [("ICED_BACKEND", "tiny-skia")]
+            );
+        }
+    }
+
+    #[test]
+    fn windows_draws_with_direct3d_12_and_linux_with_vulkan_or_gl() {
+        assert_eq!(
+            variables(false, true, Preference::NotSaid, NONE),
+            [("WGPU_BACKEND", "dx12"), ("WGPU_POWER_PREF", "low")]
+        );
+        assert_eq!(
+            variables(false, false, Preference::NotSaid, NONE),
+            [("WGPU_BACKEND", "vulkan,gl"), ("WGPU_POWER_PREF", "low")]
+        );
+    }
+
+    #[test]
+    fn the_card_that_saves_power_unless_the_system_says_otherwise() {
+        for (preference, power) in [
+            (Preference::NotSaid, "low"),
+            (Preference::PowerSaving, "low"),
+            (Preference::HighPerformance, "high"),
+        ] {
+            let set = variables(false, true, preference, NONE);
+            assert!(set.contains(&("WGPU_POWER_PREF", power)), "{preference:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_person_has_set_is_left_alone() {
+        assert_eq!(
+            variables(false, true, Preference::NotSaid, |name| name ==
+                "WGPU_BACKEND"),
+            [("WGPU_POWER_PREF", "low")]
+        );
+        assert_eq!(variables(false, true, Preference::NotSaid, |_| true), []);
+    }
+
+    #[test]
+    fn the_windows_setting_is_read() {
+        for (text, preference) in [
+            ("GpuPreference=2;", Preference::HighPerformance),
+            ("GpuPreference=1;", Preference::PowerSaving),
+            ("GpuPreference=0;", Preference::NotSaid),
+            (
+                "SwapEffectUpgradeEnable=1;GpuPreference=2;",
+                Preference::HighPerformance,
+            ),
+            ("", Preference::NotSaid),
+        ] {
+            assert_eq!(preference_of(text), preference, "{text}");
+        }
+    }
+}

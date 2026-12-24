@@ -29,7 +29,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 
 | Message | Asked before | Asks now | In the 10 seconds |
 | --- | --- | --- | --- |
-| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect` | a page of the tab (26) | the tab shows a page of the process | dropped |
+| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect`, `UnusedMiddlePress`, `MiddleClickedLink` | a page of the tab (26) | the tab shows a page of the process | dropped |
 | `NotifyFullscreenStateChanged` | a page of the tab (26) | the same | into fullscreen: dropped. **Out of it: passed on.** A page leaves fullscreen while it is unloaded, and the window would stay in it |
 | `AllowProtocolHandlerRequest`, `AllowUnload` | a page of the tab (26) | the same | dropped: "deny", and "allow" the unloading |
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |
@@ -63,7 +63,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 - `GetWindowRect`, `GetScreenMetrics`, `ShowConsoleApiMessage`: nothing appears in the tab.
 - `RequestSession` of WebXR, inline: it shows nothing in a window (38). An immersive session that was granted while the page was shown is not ended when the page is left: it is a channel of its own (F42).
 - `AcquireWakeLock`: it shows nothing. **A page in the session history can keep the screen on.**
-- `DiscardLeftPage` (#736): it is only for a frame in a page that was left, and the constellation looks at that itself (`left_page.rs`).
+- `DiscardLeftPage` (#736, #795): it is only for a page that was left, sent by that page itself or by a frame in it, and the constellation looks at that itself (`left_page.rs`).
 - `ShowNotification`, `RequestGeolocationPosition`, `StartGeolocationWatch`: they follow an "allow" that was given (29), and show nothing in the tab. **A page in the session history can still be told where the person is, if the tab allowed it.** The same for `SetClipboardText`, `ClearClipboard` and a paste, which need an act of the person in the last 5 seconds (5, 28).
 - `PushHistoryState`, `ReplaceHistoryState`, `NavigatedToFragment`: they change the page's own entries. **The first and the last add one to the tab's list, also for a page that was left.** The address that the window shows is the shown page's.
 
