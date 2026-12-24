@@ -20,6 +20,7 @@ use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use http::HeaderMap;
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
@@ -42,6 +43,7 @@ use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
 use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
+use crate::page::PageAddress;
 use crate::trail::{Step, Told};
 use crate::{Refused, resource};
 
@@ -398,6 +400,7 @@ struct Released {
     webview_id: WebViewId,
     is_frame: bool,
     in_tab: InTab,
+    page: Option<PageAddress>,
     at: Instant,
 }
 
@@ -412,6 +415,9 @@ struct HeldPipeline {
     is_frame: bool,
     /// Where the page stands in its web view (check 26): `Frame` for an iframe.
     standing: Standing,
+    /// The address of the page at the top of the tab that this one is, or is a frame of
+    /// (check 45).
+    page: Option<PageAddress>,
     /// Whether the constellation has asked the process to close the page (check 50).
     closing: bool,
     /// The address that the constellation put the page at ([`navigation_key`]).
@@ -502,7 +508,14 @@ struct Inputs {
     activation: Option<Stamp>,
     paste: Option<Stamp>,
     command: Option<Instant>,
+    /// The activations that no middle-clicked link has used, oldest first. Kept apart from
+    /// `activation`: a link must not take the page's read of the clipboard, nor the reverse, and
+    /// a busy page says two links after both clicks.
+    link_acts: VecDeque<Instant>,
 }
+
+/// How many activations of one page are kept for middle-clicked links.
+const MOST_LINK_ACTS: usize = 8;
 
 /// What the constellation says the user did to a page: the kinds of act that one input event is.
 /// One event can be several (Ctrl+V is a key going down and a paste).
@@ -546,6 +559,16 @@ struct Name {
 struct Initiator {
     pipeline: PipelineId,
     origin: ImmutableOrigin,
+}
+
+/// What the constellation said of the load of a page that it put into the process (checks 52 and
+/// 46).
+struct Load {
+    pipeline: PipelineId,
+    /// The headers that the load has: those of a form, or those that the window gave it.
+    headers: HeaderMap,
+    /// Whether the person's act led to it.
+    by_the_person: bool,
 }
 
 /// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
@@ -726,6 +749,9 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// What the constellation said of the loads of the pages that it put into this process. It
+    /// is not used up: the redirects of a navigation have the same headers and the same act.
+    loads: VecDeque<Load>,
     /// The iframes that the constellation has asked this process to make a new page for, because
     /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
     /// been answered. One entry for each iframe, however often its frame asks.
@@ -1064,6 +1090,23 @@ impl ProcessRecord {
         held.forgot_a_name |= keep_newest(&mut held.initiators, MOST_NAMED_PAGES, initiator);
     }
 
+    /// The constellation says what the load of `pipeline`'s page has, when it puts the page into
+    /// this process: the `headers` that its navigation may have (check 52) and whether the
+    /// person's act led to it (check 46).
+    pub fn note_load(&self, pipeline: PipelineId, headers: &HeaderMap, by_the_person: bool) {
+        let mut held = self.held();
+        held.loads.retain(|load| load.pipeline != pipeline);
+        keep_newest(
+            &mut held.loads,
+            MOST_NAMED_PAGES,
+            Load {
+                pipeline,
+                headers: headers.clone(),
+                by_the_person,
+            },
+        );
+    }
+
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
     /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
     /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
@@ -1114,6 +1157,86 @@ impl ProcessRecord {
                 report: body.unreadable_report(),
             },
         );
+    }
+
+    /// The headers of the load of `pipeline`'s page, as the constellation said them.
+    pub(crate) fn headers_of_load(&self, pipeline: PipelineId) -> HeaderMap {
+        self.held()
+            .loads
+            .iter()
+            .find(|load| load.pipeline == pipeline)
+            .map(|load| load.headers.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the person's act led to the load of `pipeline`'s page.
+    pub fn is_load_by_the_person(&self, pipeline: PipelineId) -> bool {
+        self.held()
+            .loads
+            .iter()
+            .any(|load| load.pipeline == pipeline && load.by_the_person)
+    }
+
+    /// Whether the person activated any page of the process within `window` before now (check
+    /// 46). A read of the clipboard that used the act up does not take it away: the person did
+    /// act.
+    pub fn person_activated(&self, window: Duration) -> bool {
+        let now = Instant::now();
+        self.held().inputs.values().any(|inputs| {
+            inputs
+                .activation
+                .is_some_and(|stamp| stamp.is_within(window, now))
+        })
+    }
+
+    /// The constellation says which address is that of the tab that `pipeline` is in (check 45).
+    /// It must be said before the pipeline is sent to the process.
+    pub fn set_page_of(&self, pipeline: PipelineId, page: PageAddress) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.page = Some(page);
+        }
+    }
+
+    /// The address of the page by which a request is judged (check 45): that of the tab that
+    /// `pipeline` is in, or was in when it was closed a moment ago. A request whose pipeline the
+    /// constellation does not know (a frame that the process has only just made a number for)
+    /// has that of a page that `webview` shows. `None` if the first process knows none.
+    pub fn page_of_request(
+        &self,
+        pipeline: Option<PipelineId>,
+        webview: Option<WebViewId>,
+    ) -> Option<ServoUrl> {
+        let held = self.held();
+        let of_pipeline = pipeline.and_then(|pipeline| match held.pipelines.get(&pipeline) {
+            Some(info) => info.page.as_ref(),
+            None => Self::released_within_grace(&held)
+                .find(|gone| gone.pipeline == pipeline)
+                .and_then(|gone| gone.page.as_ref()),
+        });
+        of_pipeline
+            .or_else(|| {
+                held.pipelines
+                    .iter()
+                    .filter(|(_, info)| {
+                        Some(info.webview_id) == webview && info.in_tab == InTab::Yes
+                    })
+                    .min_by_key(|(id, _)| **id)
+                    .and_then(|(_, info)| info.page.as_ref())
+            })
+            .map(PageAddress::get)
+    }
+
+    /// The network answered the navigation of `pipeline` from `url`, with no redirect: a page at
+    /// the top of a tab is at that address from now on. It is written here, before the answer
+    /// reaches the process, so that the page's first requests are not judged by the address that
+    /// led to it.
+    pub(crate) fn page_answered(&self, pipeline: PipelineId, url: &ServoUrl) {
+        if let Some(info) = self.held().pipelines.get(&pipeline) &&
+            !info.is_frame &&
+            let Some(page) = &info.page
+        {
+            page.set(url);
+        }
     }
 
     /// Write into the body of a load that the process sent who wrote it: whoever the
@@ -1247,6 +1370,7 @@ impl ProcessRecord {
                 } else {
                     Standing::Waiting
                 },
+                page: None,
                 closing: false,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
@@ -1296,6 +1420,7 @@ impl ProcessRecord {
                 webview_id: gone.webview_id,
                 is_frame: gone.is_frame,
                 in_tab: gone.in_tab,
+                page: gone.page,
                 at: when,
             });
             held.left_webviews.retain(|left| *left != gone.webview_id);
@@ -2264,6 +2389,7 @@ impl ProcessRecord {
         // A new act is a new activation: one that a read used up is not used up again.
         if input.activation {
             inputs.activation = Some(Stamp::new(when));
+            keep_newest(&mut inputs.link_acts, MOST_LINK_ACTS, when);
         }
         if input.paste {
             inputs.paste = Some(Stamp::new(when));
@@ -2312,6 +2438,30 @@ impl ProcessRecord {
                     .activation
                     .is_some_and(|stamp| stamp.is_within(window, now))
             })
+    }
+
+    /// A link clicked with the middle button: whether a page of `webview` that the process holds
+    /// was activated within `window` before now by an act that no link has used yet, and then
+    /// uses that act up, the oldest one first (issue #1227).
+    pub fn use_link_act(&self, webview: WebViewId, window: Duration) -> bool {
+        let mut held = self.held();
+        let now = Instant::now();
+        let Held {
+            pipelines, inputs, ..
+        } = &mut *held;
+        for inputs in inputs.values_mut() {
+            inputs
+                .link_acts
+                .retain(|at| now.saturating_duration_since(*at) <= window);
+        }
+        let oldest = pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview)
+            .filter_map(|(id, _)| Some((*id, *inputs.get(id)?.link_acts.front()?)))
+            .min_by_key(|(_, at)| *at);
+        oldest
+            .and_then(|(id, _)| inputs.get_mut(&id)?.link_acts.pop_front())
+            .is_some()
     }
 
     /// A page's read of the clipboard: whether `pipeline`, a page of `webview` that the process

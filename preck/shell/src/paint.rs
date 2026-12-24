@@ -214,6 +214,19 @@ impl Paint {
         }
     }
 
+    /// The mark of a colour in the group's menu, beside its name. In high contrast there is no
+    /// colour: the name alone tells it (rule GR12).
+    pub fn group_swatch(self, colour: Colour) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style::default();
+            if !self.colours.high_contrast() {
+                style.background = Some(Background::Color(self.group_colour(colour, 0)));
+                style.border.radius = look::BUTTON_RADIUS.into();
+            }
+            style
+        }
+    }
+
     fn group_colour(&self, colour: Colour, which: usize) -> Color {
         let [red, green, blue, opaque] = self.colours.group(colour as usize)[which];
         Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
@@ -465,6 +478,15 @@ impl Paint {
     pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             background: Some(Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
+    /// The line under the toolbar: a band on the surface, with no edge of its own (sketch 12).
+    pub fn line_band(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Panel))),
             ..container::Style::default()
         }
     }
