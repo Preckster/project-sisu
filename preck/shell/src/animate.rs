@@ -440,7 +440,11 @@ impl<'a, Message> Switch<'a, Message> {
     /// How far the colours are on their way to those of "on", with the knob at `at`. Where
     /// colours do not fade they are those of the end at once (rule 4 of `motion.md`).
     fn shade(&self, at: f32) -> f32 {
-        if self.paint.fades() { at } else { self.end()[0] }
+        if self.paint.fades() {
+            at
+        } else {
+            self.end()[0]
+        }
     }
 }
 
@@ -945,6 +949,9 @@ struct SlotsState<K> {
     moving: bool,
 }
 
+/// A face left where something was: its colour, its corner, and which things leave one.
+type Ghost<K> = (Color, f32, fn(&K) -> bool);
+
 /// Things that stand beside each other and slide to their new places: the row of tabs. Each is
 /// laid out where it ends, so that presses and the accessibility tree find it there at once, and
 /// drawn where it has come to.
@@ -958,7 +965,7 @@ pub struct Slots<'a, K, Message> {
     motion: bool,
     /// The face that is left where something was, while the others close over it, its corner,
     /// and which things leave one.
-    ghost: Option<(Color, f32, fn(&K) -> bool)>,
+    ghost: Option<Ghost<K>>,
     /// How far from the left edge of what is seen a thing on its way is still drawn.
     reach: f32,
 }

@@ -217,6 +217,7 @@ pub fn divider<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
 
 /// The sidebar of Bookmarks, History and Downloads as a column beside the page, in a wide
 /// window. On Settings the page draws it itself, with its categories.
+#[allow(clippy::too_many_arguments)]
 pub fn beside<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,

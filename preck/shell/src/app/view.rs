@@ -466,7 +466,10 @@ impl App {
             hung.extend(come(Layer::Downloads, Surface::Downloads(screen)));
         }
         if let Some(panel) = &self.suggestions {
-            hung.extend(come(Layer::Suggestions, Surface::Suggestions(panel.clone())));
+            hung.extend(come(
+                Layer::Suggestions,
+                Surface::Suggestions(panel.clone()),
+            ));
         }
         if let Some(open) = &state.panel {
             hung.push((Layer::PanelOutside, outside_of(Message::ClosePanel)));

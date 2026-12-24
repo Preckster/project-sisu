@@ -302,7 +302,11 @@ mod tests {
     }
 
     fn over_a_page(hung: Vec<(Layer, Element<'static, u32>)>) -> Element<'static, u32> {
-        layered(Stack::new().push(Space::new().width(Fill).height(Fill)), hung).into()
+        layered(
+            Stack::new().push(Space::new().width(Fill).height(Fill)),
+            hung,
+        )
+        .into()
     }
 
     /// When the widget in this place started, the page being under all of them.
