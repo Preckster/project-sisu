@@ -392,7 +392,11 @@ jobs:
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
         timeout-minutes: 10
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png" 2>&1 | tee "$RUNNER_TEMP/preck-shell-check.log"
+          # The runner has no graphics card: Mesa's software adapter stands in (issue #1221).
+          grep -q 'the window is drawn with wgpu' "$RUNNER_TEMP/preck-shell-check.log"
 
       # Issue #1221: the graphics card draws the window, and the processor where it cannot.
       # No adapter of Metal exists on Linux, so the GPU renderer cannot start.
