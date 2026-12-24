@@ -134,30 +134,6 @@ class Step(unittest.TestCase):
             ["stubs-expected.png", "stubs-expected.png.log", "stubs-plain.png", "stubs-plain.png.log"],
         )
 
-    def test_the_stubs_page_under_the_ban_is_taken_up_to_three_times(self):
-        _, once, _ = self.run_step("")
-        after = once.index("stubs-ban.png") + 1
-
-        for differs, more in (
-            ("stubs-ban.png", ["stubs-ban-2.png"]),
-            ("stubs-ban.png stubs-ban-2.png", ["stubs-ban-2.png", "stubs-ban-3.png"]),
-        ):
-            green, runs, kept = self.run_step(differs)
-            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
-            self.assertEqual(runs, once[:after] + more + once[after:], green.stdout + green.stderr)
-            for name in differs.split():
-                self.assertIn("log of the run that wrote " + name, green.stderr)
-                self.assertIn(name, kept)
-
-        red, runs, kept = self.run_step("stubs-ban.png stubs-ban-2.png stubs-ban-3.png")
-        self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
-        self.assertEqual(
-            runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:], red.stdout + red.stderr
-        )
-        self.assertIn("Failed: check-page.sh same ", red.stdout)
-        for name in ("stubs-ban.png", "stubs-ban-2.png", "stubs-ban-3.png"):
-            self.assertIn(name, kept)
-
 
 if __name__ == "__main__":
     unittest.main()

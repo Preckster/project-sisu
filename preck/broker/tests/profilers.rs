@@ -840,7 +840,31 @@ fn check_31_hang_alerts_are_few_and_reach_the_constellation_through_the_gate() {
     assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
     // One for another process's page and ten past the limit.
     assert_eq!(record.refused(), 11);
+    never_ends::never_ends(&record, || {
+        assert!(preck_broker::profilers::hang_rule(&record, alert(own, false)).is_none());
+    });
 }
+
+/// Check 50: bottles.
+#[test]
+fn check_50_a_page_that_asks_for_too_many_bottles_does_not_end_its_process() {
+    let _alone = BOTTLE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+    let record = running(ScriptEventLoopId::new());
+    let ask = || {
+        let (message, receiver) = obtain_bottle();
+        let passed = preck_broker::storage::client_storage_rule(&record, message);
+        (passed, receiver)
+    };
+    // Kept unanswered: each holds one of the first process's threads.
+    let unanswered: Vec<_> = (0..preck_broker::MOST_PENDING_BOTTLE_REQUESTS)
+        .map(|_| ask())
+        .collect();
+    never_ends::never_ends(&record, || assert!(ask().0.is_none()));
+    drop(unanswered);
+}
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
 
 // ---------------------------------------------------------------------------------------------
 // Check 31: the request for a pipeline namespace.

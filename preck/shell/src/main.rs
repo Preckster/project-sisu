@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command};
-use preck_shell::{content_process, licences, limit};
+use preck_shell::{content_process, drawing, licences, limit};
 
 fn main() -> ExitCode {
     // Before anything else: a program that was started to run pages for another one opens no
@@ -34,6 +34,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         },
     };
+
+    // What draws the window, which Iced reads from the environment.
+    // SAFETY: the program has started no thread yet.
+    unsafe { drawing::choose(options.software) };
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
