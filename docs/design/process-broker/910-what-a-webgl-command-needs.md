@@ -61,7 +61,7 @@ Read in `webgl_thread.rs` and in `glow` 0.17, command by command. "The driver" m
 | `GetActiveUniformBlockParameter` | The address of room, with no length | The one name with several values gets the room that the driver says it needs; GL has one value for the others |
 | `GetActiveUniformBlockName`, `GetTransformFeedbackVarying`, `GetShaderInfoLog`, `GetProgramInfoLog`, `LinkProgram` | The address of room for a name or a log, and its length | The length is that of the room |
 | `InvalidateFramebuffer`, `InvalidateSubFramebuffer`, `DrawBuffers`, `TransformFeedbackVaryings` | The address of a list and its length | Address and length come from one list |
-| `CompileShader` | The address of the source and its length | Address and length come from one string |
+| `CompileShader` | The address of the source and its length | Address and length come from one string; only the versions of WebGL are taken ([#1158](1158-shader-languages.md)) |
 | `BindAttribLocation`, `GetFragDataLocation`, `GetUniformLocation`, `GetUniformBlockIndex` | The address of a name | `glow` ends the name with a zero |
 | `IsSync`, `ClientWaitSync`, `WaitSync`, `GetSyncParameter`, `DeleteSync` | The address of a sync | [Section 4.1y](../process-broker.md): only an address that the driver itself made (#858) |
 

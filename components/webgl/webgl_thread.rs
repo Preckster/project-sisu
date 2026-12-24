@@ -56,7 +56,8 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
-use crate::draws::{DrawState, Vertices};
+use crate::draws::{DrawState, SetRestartIndex, Vertices};
+use crate::shaders::is_webgl_source;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
 use crate::webxr::{WebXRBridge, WebXRBridgeInit};
@@ -732,7 +733,13 @@ impl WebGLThread {
             _gl_version: gl_version,
             webgl_version,
             requested_flags,
-            draws: DrawState::new(&gl, webgl_version, &limits, default_vao),
+            draws: DrawState::new(
+                &gl,
+                webgl_version,
+                &limits,
+                default_vao,
+                set_restart_index(&device, &ctx),
+            ),
             ..Default::default()
         };
         debug!("Created state {:?}", state);
@@ -1531,7 +1538,7 @@ impl WebGLImpl {
                 Self::program_info_log(gl, program_id, chan)
             },
             WebGLCommand::CompileShader(shader_id, ref source) => {
-                Self::compile_shader(gl, shader_id, source)
+                Self::compile_shader(gl, state.webgl_version, shader_id, source)
             },
             WebGLCommand::CreateBuffer(ref chan) => {
                 chan.send_or_warn(state.draws.create_buffer(gl))
@@ -3332,7 +3339,16 @@ impl WebGLImpl {
     }
 
     #[inline]
-    fn compile_shader(gl: &Gl, shader_id: WebGLShaderId, source: &str) {
+    fn compile_shader(
+        gl: &Gl,
+        webgl_version: WebGLVersion,
+        shader_id: WebGLShaderId,
+        source: &str,
+    ) {
+        if !is_webgl_source(source, webgl_version, gl.version().is_embedded) {
+            warn!("CompileShader: the source is in no shader language of WebGL");
+            return;
+        }
         unsafe {
             gl.shader_source(shader_id.glow(), source);
             gl.compile_shader(shader_id.glow());
@@ -3855,6 +3871,13 @@ fn flip_pixels_y<'a>(
             Cow::Owned(flipped)
         },
     })
+}
+
+/// `glPrimitiveRestartIndex` of `context`, if its GL has it. Desktop GL does since 3.1.
+fn set_restart_index(device: &Device, context: &Context) -> Option<SetRestartIndex> {
+    let address = device.get_proc_address(context, "glPrimitiveRestartIndex");
+    // An address of null is `None`, and GL's function of this name has this type.
+    unsafe { std::mem::transmute::<*const std::ffi::c_void, Option<SetRestartIndex>>(address) }
 }
 
 // Clamp a size to the current GL context's max viewport
@@ -4856,7 +4879,13 @@ mod tests {
                     vao.glow()
                 });
                 let limits = GLLimits::detect(&gl, webgl_version);
-                let draws = DrawState::new(&gl, webgl_version, &limits, default_vao);
+                let draws = DrawState::new(
+                    &gl,
+                    webgl_version,
+                    &limits,
+                    default_vao,
+                    set_restart_index(&device, &context),
+                );
                 SoftwareContext {
                     device,
                     context,
@@ -5821,6 +5850,121 @@ mod tests {
             let mut context = with_a_triangle(WebGLVersion::WebGL1);
             context.buffer(gl::ELEMENT_ARRAY_BUFFER, &indices);
             assert!(!draws(&mut context, draw()));
+        }
+
+        /// The same on a desktop GL older than 4.3, which is told the number to restart at. That is
+        /// the number of the type of each draw's indices, and no draw without it is cut.
+        #[test]
+        fn check_34_an_older_desktop_gl_starts_a_new_primitive_too() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            let set_index = set_restart_index(&context.device, &context.context);
+            let set_index = set_index.expect("glPrimitiveRestartIndex");
+            context
+                .state
+                .draws
+                .restart_by_number(&context.gl, set_index);
+            // Two corners, and the third one for every other index of 8 and of 16 bits.
+            let corners = [-1.0f32, -1.0, 1.0, -1.0].into_iter();
+            let vertices: Vec<f32> = corners
+                .chain([0.0, 1.0].into_iter().cycle().take(2 * 65_534))
+                .collect();
+            let array = bytes_of(&vertices, f32::to_ne_bytes);
+            buffer_data(&mut context, gl::ARRAY_BUFFER, &array);
+
+            let shorts = |values: &[u16]| bytes_of(values, u16::to_ne_bytes);
+            let ints = |values: &[u32]| bytes_of(values, u32::to_ne_bytes);
+            // Three indices of a triangle in the first place; is it drawn?
+            for (what, type_, indices, is_drawn) in [
+                ("8 bits", gl::UNSIGNED_BYTE, vec![0, 1, 2], true),
+                (
+                    "8 bits, restart",
+                    gl::UNSIGNED_BYTE,
+                    vec![0, 1, u8::MAX],
+                    false,
+                ),
+                (
+                    "16 bits, 255",
+                    gl::UNSIGNED_SHORT,
+                    shorts(&[0, 1, 255]),
+                    true,
+                ),
+                (
+                    "16 bits, restart",
+                    gl::UNSIGNED_SHORT,
+                    shorts(&[0, 1, u16::MAX]),
+                    false,
+                ),
+                (
+                    "32 bits, 65535",
+                    gl::UNSIGNED_INT,
+                    ints(&[0, 1, 65_535]),
+                    true,
+                ),
+                (
+                    "32 bits, restart",
+                    gl::UNSIGNED_INT,
+                    ints(&[0, 1, u32::MAX]),
+                    false,
+                ),
+            ] {
+                context.buffer(gl::ELEMENT_ARRAY_BUFFER, &indices);
+                context.clear();
+                assert!(draws(&mut context, draw_elements(3, type_, 0)), "{what}");
+                assert_eq!(context.drawn(), is_drawn, "{what}");
+            }
+
+            // A triangle after the restart, and a vertex beside it that is not there.
+            context.buffer(
+                gl::ELEMENT_ARRAY_BUFFER,
+                &ints(&[0, u32::MAX, 0, 1, 2, u32::MAX, 65_536]),
+            );
+            context.clear();
+            assert!(draws(&mut context, draw_elements(5, gl::UNSIGNED_INT, 0)));
+            assert!(context.drawn());
+            assert!(!draws(&mut context, draw_elements(7, gl::UNSIGNED_INT, 0)));
+
+            // Restart is off for a draw without indices.
+            assert!(draws(&mut context, draw_elements(5, gl::UNSIGNED_INT, 0)));
+            assert!(unsafe { context.gl.is_enabled(gl::PRIMITIVE_RESTART) });
+            assert!(draws(
+                &mut context,
+                WebGLCommand::DrawArrays {
+                    mode: gl::TRIANGLES,
+                    first: 0,
+                    count: 3,
+                }
+            ));
+            assert!(!unsafe { context.gl.is_enabled(gl::PRIMITIVE_RESTART) });
+        }
+
+        /// The driver has GLSL 4.30, but the thread hands it no such source. A shader that was
+        /// refused is not compiled.
+        #[test]
+        fn check_34_only_the_shader_languages_of_webgl_reach_gl() {
+            let compiles = |webgl_version, source: &str| {
+                let mut context = SoftwareContext::new(webgl_version);
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateShader(gl::VERTEX_SHADER, sender));
+                let id = receiver.recv().expect("an answer").expect("a shader");
+                context.apply(WebGLCommand::CompileShader(id, source.to_owned()));
+                let by_the_thread = unsafe { context.gl.get_shader_compile_status(id.glow()) };
+                let by_gl = unsafe {
+                    context.gl.shader_source(id.glow(), source);
+                    context.gl.compile_shader(id.glow());
+                    context.gl.get_shader_compile_status(id.glow())
+                };
+                (by_the_thread, by_gl)
+            };
+            let body = "void main() { gl_Position = vec4(1.0); }\n";
+            let of_version = |version: u32| format!("#version {version}\n{body}");
+            assert_eq!(compiles(WebGLVersion::WebGL1, body), (true, true));
+            for (version, expected) in [(150, true), (330, true), (430, false)] {
+                assert_eq!(
+                    compiles(WebGLVersion::WebGL2, &of_version(version)),
+                    (expected, true),
+                    "{version}"
+                );
+            }
         }
 
         /// Also where no array is enabled, so that no buffer is too short for the index.
