@@ -4211,7 +4211,11 @@ fn test_a_redirect_of_a_navigation_that_cannot_be_followed_is_ended() {
         .url(Url::parse(&url).unwrap())
         .build();
     wait_for_signal(&servo_test, &was_asked, "the request");
-    wait_for_signal(&servo_test, &has_ended, "the end of the redirect's connection");
+    wait_for_signal(
+        &servo_test,
+        &has_ended,
+        "the end of the redirect's connection",
+    );
 }
 
 /// A dedicated worker that a shared worker started lives on for the other pages of the shared
