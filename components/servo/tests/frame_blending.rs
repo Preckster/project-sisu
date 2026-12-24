@@ -115,12 +115,7 @@ fn test_a_transparent_frame() {
 fn test_with_the_background_of_the_page_in_the_frame() {
     // rgb(100, 100, 200), which the body gives to the canvas, multiplied with the second box.
     let page = format!("<body style='background: rgb(100, 100, 200)'>{TWO_BOXES}");
-    let expected = [
-        [78, 78, 39],
-        [39, 78, 157],
-        [200, 100, 50],
-        [100, 100, 200],
-    ];
+    let expected = [[78, 78, 39], [39, 78, 157], [200, 100, 50], [100, 100, 200]];
     check_in_frames(&page, expected);
 }
 
