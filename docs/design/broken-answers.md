@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # An answer that breaks off (issue #1359)
 
 An answer breaks off when the connection or the HTTP/2 stream ends before the body does: before its `Content-Length`, its last chunk or the end of its stream. The engine reports it as a network error. A body with neither a length nor chunks over HTTP/1.1 says nothing about its end and is taken as far as it came.
