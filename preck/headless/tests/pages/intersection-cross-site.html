@@ -92,6 +92,9 @@
     frame.style.transform = "scale(0.5)";
     scrollTo(0, frameTop() - 100);
     await report("frame at half size", { "middle whole": whole });
+    // Nothing of a frame that is seen edge-on can be seen, its edge included.
+    frame.style.transform = "rotateX(90deg)";
+    await report("frame edge-on", { "middle whole": none });
     document.getElementById("out").textContent += "done\n";
   })();
 </script>

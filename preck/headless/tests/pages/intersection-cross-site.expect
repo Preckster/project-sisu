@@ -23,3 +23,4 @@ contains: frame made low: middle whole: intersecting true, rootBounds null, 300x
 contains: frame made low: inner text: intersecting false, rootBounds given, 0x0 at 0,0
 contains: frame made high: inner text: intersecting true, rootBounds given, 100x20 at 0,0
 contains: frame at half size: middle whole: intersecting true, rootBounds null, 300x400 at 0,0
+contains: frame edge-on: middle whole: intersecting false, rootBounds null, 0x0 at 0,0

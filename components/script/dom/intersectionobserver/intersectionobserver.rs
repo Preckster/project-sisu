@@ -1062,6 +1062,11 @@ pub(crate) fn visible_part_of_iframe(
     let content_box =
         node.owner_window()
             .box_area_query_without_reflow(node, BoxAreaType::Content, false)?;
+    // A transform can turn a frame so that it is seen edge-on, with no area left of it. Its
+    // edge must not count as seen, or everything that reaches the edge would intersect.
+    if content_box.size.is_empty() && !viewport_size.is_empty() {
+        return None;
+    }
     let local_root = highest_local_document(&iframe.owner_document());
     let window = local_root.window();
     let bounds = if window.is_top_level() {
