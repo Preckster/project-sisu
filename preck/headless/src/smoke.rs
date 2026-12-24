@@ -160,7 +160,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_windows_pieces(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
-                report(check_text_under_the_first_shape(&server, page, options));
+                report(check_text_under_the_proposed_shape(&server, page, options));
             }
         }
     }
@@ -1949,7 +1949,7 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
         WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
-        windows_level_under, windows_policies_under,
+        loaded_libraries, window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -1990,6 +1990,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
         let mut content = Vec::new();
         for pid in run.content_processes()? {
             content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+            result
+                .problems
+                .extend(window_system_in(pid, &loaded_libraries(pid)?));
         }
         Ok((engine_level, content))
     });
@@ -2054,22 +2057,23 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
 }
 
 /// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
-/// the first shape of the lockdown that is proposed, in which the content process can open no
+/// the shape of the lockdown that is proposed, in which the content process can open no
 /// file and load no library (issue #943). The page's rules must hold in both runs, so that two
 /// empty pictures do not pass, and each content process of the second run must be at untrusted
 /// integrity, so that two runs without the shape do not pass either.
 #[cfg(windows)]
-fn check_text_under_the_first_shape(
+fn check_text_under_the_proposed_shape(
     server: &Server,
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
     use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_VARIABLE, WINDOWS_PROPOSED_SHAPE, integrity_level,
+        loaded_libraries, window_system_in,
     };
 
     let mut result = CheckResult {
-        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        name: format!("lockdown: {name}.html is drawn the same under the proposed shape"),
         problems: Vec::new(),
     };
     let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
@@ -2098,28 +2102,31 @@ fn check_text_under_the_first_shape(
         })
         .and_then(|page| {
             let mut levels = Vec::new();
+            let mut windows = Vec::new();
             for pid in run.content_processes()? {
                 levels.push(integrity_level(pid)?);
+                windows.extend(window_system_in(pid, &loaded_libraries(pid)?));
             }
-            Ok((page, levels))
+            Ok((page, levels, windows))
         });
         run.finish();
         read
     };
-    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
-        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+    let (turned_on, proposed_shape) = match (load(None), load(Some(WINDOWS_PROPOSED_SHAPE))) {
+        (Ok((turned_on, ..)), Ok((proposed_shape, levels, windows))) => {
+            result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
                 result.problems.push(format!(
-                    "the content processes of the second run are not under the first shape: \
+                    "the content processes of the second run are not under the proposed shape: \
                      integrity levels {levels:x?}"
                 ));
             }
-            (turned_on, first_shape)
+            (turned_on, proposed_shape)
         },
-        (turned_on, first_shape) => {
+        (turned_on, proposed_shape) => {
             for (which, run) in [
                 ("with the pieces that are turned on", turned_on),
-                ("under the first shape", first_shape),
+                ("under the proposed shape", proposed_shape),
             ] {
                 if let Err(error) = run {
                     result
@@ -2132,23 +2139,23 @@ fn check_text_under_the_first_shape(
     };
     if let Some(out_dir) = &options.out_dir {
         let _ = fs::write(
-            out_dir.join(format!("{name}-first-shape.png")),
-            &first_shape.screenshot_png,
+            out_dir.join(format!("{name}-proposed-shape.png")),
+            &proposed_shape.screenshot_png,
         );
     }
-    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+    for problem in expectation.check(&proposed_shape.text, &proposed_shape.screenshot_png) {
         result
             .problems
-            .push(format!("under the first shape: {problem}"));
+            .push(format!("under the proposed shape: {problem}"));
     }
-    if first_shape.text != turned_on.text {
+    if proposed_shape.text != turned_on.text {
         result.problems.push(format!(
-            "the text differs: {:?} under the first shape, {:?} without it",
-            shortened(&first_shape.text),
+            "the text differs: {:?} under the proposed shape, {:?} without it",
+            shortened(&proposed_shape.text),
             shortened(&turned_on.text)
         ));
     }
-    if first_shape.screenshot_png != turned_on.screenshot_png {
+    if proposed_shape.screenshot_png != turned_on.screenshot_png {
         result
             .problems
             .push("the picture differs from the one without the shape".to_owned());
