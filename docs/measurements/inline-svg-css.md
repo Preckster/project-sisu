@@ -28,7 +28,7 @@ After each layout in which something in an inline SVG was styled anew, the compu
 
 - **It inherits from the `<use>`**: custom properties, `color`, `fill`, `stroke` and the font. So `fill: var(--icon-color)` in a symbol follows the `<svg>` that uses it. Two `<use>` elements that pass different styles on show two copies.
 - **Selectors see the copy alone.** `.dark .icon` with the `.dark` outside of the symbol does not match, and a rule that begins at the `<symbol>` does. This holds for a symbol of the same SVG too. A symbol in something with `display: none` has its styles now.
-- **`:hover`**: neither `use:hover` nor `.icon:hover` in a symbol matches. The engine finds only the `<svg>` under the pointer and never something in it (see [what is still missing](#what-is-still-missing)), and only that `<svg>` and the elements around it get the state. SVG 2 matches both when the pointer is over that part of the copy. What works is `svg:hover`, or `:hover` on an element around it, with a color or a custom property that the icon inherits.
+- **`:hover`**: neither `use:hover` nor `.icon:hover` in a symbol matches. The engine finds only the `<svg>` under the pointer and never something in it (see [what is still missing](#what-is-still-missing)), and only that `<svg>` and the elements around it get the state. SVG 2 matches both when the pointer is over that part of the copy, and so does Firefox 162.0.2. What works is `svg:hover`, or `:hover` on an element around it, with a color or a custom property that the icon inherits.
 - **Animations** of the original, from CSS or a script, show in the copies at the same time. A copy has no transitions of its own, because it is made anew for each picture. A transition of the original shows in it only if it ends at the value that the copy has too, as with a change of the theme. A transition of the `<use>`, or of an element around it, is passed on. An original in something with `display: none` has neither animations nor transitions, so its copies have none.
 - **Another file**: its elements inherit from the `<use>` and keep the `style` attributes of the file, with `var()`. The rules of the page do not reach them.
 - **In a shadow tree**, an id is first looked for in the SVG itself, and its symbols get the rules of that shadow tree.
@@ -36,7 +36,7 @@ After each layout in which something in an inline SVG was styled anew, the compu
 - **Clip paths and the like**: a `<use>` in a `<clipPath>`, `<mask>`, `<pattern>` or `<marker>` works also where nothing is shown: in a `<symbol>`, or in something with `display: none`. There it inherits from the nearest element that has a style, which is the one with `display: none`.
 - **Ids in a symbol**: only the first copy of a symbol in a picture keeps them. So a gradient in a symbol with `stop-color="currentColor"` has the color of the first `<use>` in all copies of that picture.
 
-**Circles.** Of symbols that use themselves or each other, only the `<use>` that closes the circle shows nothing, as in Firefox (issue #714). For an inline SVG the copies are already made that way: a `<use>` that refers to an element which it is in, or whose copy it is in, gets none. The same holds for an SVG file in an `<img>`, and for clip paths and the like that a symbol of another file needs. There the parser of the picture finds only the shortest circles and gives up the whole drawing in others, so it gets a source without them (`components/net/svg_circles.rs`): each `<use>` in a circle has a copy of what it refers to, made for the way that led there. A drawing without circles is only looked through once.
+**Circles.** Of symbols that use themselves or each other, only the `<use>` that closes the circle shows nothing (issue #714; Firefox differs in one case, see [beside Firefox](#beside-firefox)). For an inline SVG the copies are already made that way: a `<use>` that refers to an element which it is in, or whose copy it is in, gets none. The same holds for an SVG file in an `<img>`, and for clip paths and the like that a symbol of another file needs. There the parser of the picture finds only the shortest circles and gives up the whole drawing in others, so it gets a source without them (`components/net/svg_circles.rs`): each `<use>` in a circle has a copy of what it refers to, made for the way that led there. A drawing without circles is only looked through once.
 
 There is an end at 16 MB for the whole source without circles, and at a million elements around the `<use>` elements of circles. Beyond that the drawing is taken as it is, and one with a longer circle is missing, because the count of its work goes round in the circle until it is too deep. A drawing below these limits is missing too if its symbols use each other in so many ways that the source without circles is more work than a picture may be ([`svg-image-limits.md`](svg-image-limits.md#what-a-picture-grows-to)).
 
@@ -95,6 +95,16 @@ Other work ran on the same machine, and the milliseconds are wall time, so their
 ## Beside Firefox
 
 The page [`site-looks/pages/svg-page-css.html`](site-looks/pages/svg-page-css.html) shows four green squares, as in Firefox 162.0.2. Before, it showed four black ones and a red one that should be hidden.
+
+Twelve test pages for the copies (`use-*.html` in `tests/wpt/mozilla/tests/mozilla/svg`, issue #863) were compared with Firefox 162.0.2 too. `use-many-styles.html` was left out, because its 2^40 copies are there only for a limit of ours. Eight look the same in Firefox. In three, Firefox differs from SVG 2 in one point each, and we follow SVG 2:
+
+- **Another file** (`use-file-styles.html`): in Firefox the rules of the page reach the elements of another file. SVG 2 gives them only the style sheets of that file.
+- **Animations of a script** (`use-script-animations.html`): Firefox does not show them in the copies. SVG 2 wants all animations of the original there.
+- **Circles** (`use-circle-styles.html`): where two symbols use each other and pass other styles on, Firefox shows one copy more before it stops. In SVG 2 the `<use>` that would close the circle shows nothing.
+
+The fourth, `use-too-large.html`, is about a limit that Firefox does not have.
+
+With the pointer over the squares of [`inline-svg-css/hover.html`](inline-svg-css/hover.html), Firefox turns the first four green, one at a time. Here only the third turns green, the one with `svg:hover`.
 
 ## What is still missing
 
