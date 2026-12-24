@@ -40,10 +40,7 @@ pub const LIST: &str = concat!(
 /// Whether the public list exists, so that the report page can offer to open it.
 pub const LIST_EXISTS: bool = false;
 /// The private form that `SECURITY.md` names, for a security problem (NW5).
-pub const PRIVATE_FORM: &str = concat!(
-    env!("CARGO_PKG_REPOSITORY"),
-    "/security/advisories/new"
-);
+pub const PRIVATE_FORM: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/security/advisories/new");
 
 /// The address that "Open the public form" loads. Whatever it is handed, the report included, is
 /// not used (NW3).
