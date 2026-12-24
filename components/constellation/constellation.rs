@@ -102,6 +102,7 @@ use std::{process, thread};
 use accesskit::{ActionRequest, TreeId};
 use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert,
+    MonitoredComponentId, MonitoredComponentType,
 };
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -198,11 +199,10 @@ use webgpu_traits::{WebGPU, WebGPURequest};
 use super::embedder::ConstellationToEmbedderMsg;
 use crate::broadcastchannel::BroadcastChannels;
 use crate::browsingcontext::{
-    AllBrowsingContextsIterator, BrowsingContext, FullyActiveBrowsingContextsIterator,
-    NewBrowsingContextInfo,
+    BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
-use crate::event_loop::EventLoop;
+use crate::event_loop::{EventLoop, place_page};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
@@ -216,7 +216,7 @@ use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
-use crate::webdriver_cookies;
+use crate::{frame_load, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     load_data: LoadData,
@@ -1206,6 +1206,14 @@ where
             },
         };
 
+        // The parent's display lists may embed the page. Which page is the parent is what the
+        // constellation knows of the frame, not what the message that started the load says.
+        let parent = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id);
+        self.place_page(parent, new_pipeline_id, webview_id);
+
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
         // is already allowed (docs/design/process-broker.md).
@@ -1252,6 +1260,16 @@ where
         self.pipelines.insert(new_pipeline_id, pipeline);
     }
 
+    /// The page `page` is made in `webview_id`, in a frame of `parent` if there is one: tell the
+    /// processes, before any of them holds `page` (docs/design/process-broker.md, check 18).
+    fn place_page(&self, parent: Option<PipelineId>, page: PipelineId, webview_id: WebViewId) {
+        let parent = parent
+            .and_then(|parent| self.pipelines.get(&parent))
+            .filter(|parent| parent.webview_id == webview_id)
+            .map(|parent| (&*parent.event_loop, parent.id));
+        place_page(&self.event_loops(), parent, page);
+    }
+
     /// Get an iterator for the fully active browsing contexts in a subtree.
     fn fully_active_descendant_browsing_contexts_iter(
         &self,
@@ -1270,18 +1288,6 @@ where
         webview_id: WebViewId,
     ) -> FullyActiveBrowsingContextsIterator<'_> {
         self.fully_active_descendant_browsing_contexts_iter(BrowsingContextId::from(webview_id))
-    }
-
-    /// Get an iterator for the browsing contexts in a subtree.
-    fn all_descendant_browsing_contexts_iter(
-        &self,
-        browsing_context_id: BrowsingContextId,
-    ) -> AllBrowsingContextsIterator<'_> {
-        AllBrowsingContextsIterator {
-            stack: vec![browsing_context_id],
-            pipelines: &self.pipelines,
-            browsing_contexts: &self.browsing_contexts,
-        }
     }
 
     /// Enumerate the specified browsing context's ancestor pipelines up to
@@ -1687,6 +1693,7 @@ where
             },
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
+                self.stop_event_loops_of_closing_webview(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
@@ -2271,9 +2278,8 @@ where
                 );
             },
             ScriptToConstellationMessage::RemoveIFrame(browsing_context_id, response_sender) => {
-                let removed_pipeline_ids =
-                    self.handle_remove_iframe_msg(webview_id, browsing_context_id);
-                if let Err(e) = response_sender.send(removed_pipeline_ids) {
+                self.close_browsing_context(webview_id, browsing_context_id);
+                if let Err(e) = response_sender.send(()) {
                     warn!("Error replying to remove iframe ({})", e);
                 }
             },
@@ -4428,6 +4434,50 @@ where
             .prefetch_font_keys_for_painter(PainterId::from(webview_id));
     }
 
+    /// Ends the script threads that only hold pages of a web view that the embedder closes, also one that
+    /// runs a script that never ends (issue #855): such a thread would never read that its pages are gone. The
+    /// hang monitor waits a few seconds first, so that the last handlers of a healthy page run. A
+    /// thread that also holds a page of another web view goes on. A page that closes itself with
+    /// `window.close()` does not come here, because its script is to run on to its end.
+    fn stop_event_loops_of_closing_webview(&mut self, webview_id: WebViewId) {
+        if !self.webviews.contains_key(&webview_id) {
+            return;
+        }
+        let mut event_loops: FxHashMap<ScriptEventLoopId, Rc<EventLoop>> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| (pipeline.event_loop.id(), pipeline.event_loop.clone()))
+            .collect();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id != webview_id {
+                event_loops.remove(&pipeline.event_loop.id());
+            }
+        }
+
+        let browsing_context_group = self.browsing_context_group_for_webview_id(&webview_id);
+        for (id, event_loop) in event_loops {
+            // No new page may go to a thread that is exiting.
+            if let Some(group) = &browsing_context_group {
+                group
+                    .borrow_mut()
+                    .event_loops
+                    .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
+            }
+            let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
+                id,
+                MonitoredComponentType::Script,
+            ));
+            // The monitor of this process, or the one of the event loop's own process.
+            if let Some(sender) = &self.background_monitor_control_sender &&
+                let Err(error) = sender.send(message.clone())
+            {
+                error!("Could not send message ({message:?}) to BHM: {error}");
+            }
+            event_loop.send_message_to_background_hang_monitor(&message);
+        }
+    }
+
     #[servo_tracing::instrument(skip_all)]
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -4713,33 +4763,11 @@ where
             browsing_context_id,
             webview_id,
             new_pipeline_id,
-            mut history_handling,
+            history_handling,
             target_snapshot_params,
             name,
             ..
         } = load_info.info;
-
-        // If no url is specified, reload.
-        let old_pipeline = load_info
-            .old_pipeline_id
-            .and_then(|id| self.pipelines.get(&id));
-
-        // Replacement enabled also takes into account whether the document is "completely loaded",
-        // see https://html.spec.whatwg.org/multipage/#the-iframe-element:completely-loaded
-        if let Some(old_pipeline) = old_pipeline {
-            if !old_pipeline.completely_loaded {
-                history_handling = NavigationHistoryBehavior::Replace;
-            }
-            debug!(
-                "{:?}: Old pipeline is {}completely loaded",
-                load_info.old_pipeline_id,
-                if old_pipeline.completely_loaded {
-                    ""
-                } else {
-                    "not "
-                }
-            );
-        }
 
         // A frame has the kind of its parent, whatever the parent's process says.
         let is_private = {
@@ -4770,6 +4798,13 @@ where
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
             );
         };
+
+        // The page that the frame shows is the constellation's to say, not the process's
+        // (docs/design/process-broker.md, check 17).
+        let history_handling =
+            frame_load::history_handling(history_handling, browsing_context.pipeline_id, |page| {
+                Some(self.pipelines.get(&page)?.completely_loaded)
+            });
 
         let replace = if history_handling == NavigationHistoryBehavior::Replace {
             Some(NeedsToReload::No(browsing_context.pipeline_id))
@@ -4865,6 +4900,7 @@ where
             .webviews
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
+        self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
         let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
@@ -6889,20 +6925,6 @@ where
         for (pipeline_id, error) in send_errors {
             self.handle_send_error(pipeline_id, error);
         }
-    }
-
-    #[servo_tracing::instrument(skip_all)]
-    fn handle_remove_iframe_msg(
-        &mut self,
-        webview_id: WebViewId,
-        browsing_context_id: BrowsingContextId,
-    ) -> Vec<PipelineId> {
-        let result = self
-            .all_descendant_browsing_contexts_iter(browsing_context_id)
-            .flat_map(|browsing_context| browsing_context.pipelines.iter().cloned())
-            .collect();
-        self.close_browsing_context(webview_id, browsing_context_id);
-        result
     }
 
     #[servo_tracing::instrument(skip_all)]

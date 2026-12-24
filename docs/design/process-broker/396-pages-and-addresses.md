@@ -18,7 +18,6 @@ Each piece was taken out alone (a script in the build container changes one plac
 | 13: every number is the process's own (`made_by_process`) | `check_13_…`, both `check_14_…`, `check_18_…`, `asks` |
 | 13: the placeholder web view of a worker's global is not accepted for its page | `check_13_…` |
 | 13: the placeholder web view is accepted for any pipeline | `check_13_…` |
-| 13: a page's question about its parent in another process is not made the process's own (`about_a_page_of_another_process`) | `check_13_a_page_asks_about_its_parent_…` (found by the smoke test: without it, a frame of another site crashes, see 4.3) |
 | 13: a number that the constellation put into another process stays the maker's (`give_away_pipeline` does nothing) | `check_13_a_number_that_the_constellation_put_into_another_process_…` |
 | 13: the constellation does not tell the other processes (`pipeline_is_of_one_process` is not called) | **no test shows it**: `Constellation` is not built in a test. An iframe of another site loads in several processes since #408, so the smoke test now has a page of another process whose number the parent made, but it does not try to speak for it. The record's half is the test above; the call is one line in `Constellation::new_pipeline` and is on the list of what the reviewer should look at |
 | 14: `own_pipeline` always allows | both `check_14_…` |
@@ -40,7 +39,7 @@ Each piece was taken out alone (a script in the build container changes one plac
 | 16: the answers are not noted for the page, in the record or by the gate (`note_answer`) | the `check_16_…` that need an answer |
 | 16: an answer is noted for any page of the process, not the one that the request names | `check_16_an_answer_to_a_navigation_of_another_page_…` |
 | 17: `check_named` never refuses | `check_17_…` |
-| 17: a pipeline named by a message, the target of a `PostMessage`, the iframe that is removed, the closing of a web view, the old page of an iframe: each | `check_17_…` |
+| 17: the target of a `PostMessage`, the iframe that is removed, the closing of a web view: each | `check_17_…` |
 | 17: `check_named` does not look at the sender (`Pages::knows_page`) | `check_17_a_page_that_is_closed_or_that_nobody_put_anywhere_…` |
 | 17: the gate does not look at the sender of a message that names a page (`holds_live_pipeline`, `made_and_not_given_away`) | `check_17_a_page_that_is_closed_or_that_nobody_put_anywhere_…` |
 | 17: a sender that the constellation does not know is not looked for in the processes (`named_pages_are_the_senders`) | **no test shows it** (`Constellation` is not built in a test, and the smoke test's pages are known while they speak); `check_named` with a sender that the constellation does not know (`Stranger`) is the test of the rule that this function applies |

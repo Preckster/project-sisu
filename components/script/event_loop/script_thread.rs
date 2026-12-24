@@ -502,16 +502,9 @@ unsafe extern "C" fn interrupt_callback(_cx: *mut UnsafeJSContext) -> bool {
     res
 }
 
-/// The interrupt callback on Boa: **a stub, milestone 7's** (the fork's topic `interrupt`, section 5 of
-/// `docs/design/boa-swap/milestone-4.md`). It is not registered with the engine, which has no hook for it yet:
-/// `ThreadSafeJSContext::request_interrupt_callback` records the request (`js::rust`), and nothing that runs
-/// script reads it until script runs. When the interrupt is written this is what it calls, with the same body as
-/// SpiderMonkey's.
-#[cfg(not(feature = "spidermonkey"))]
-#[allow(dead_code)]
-fn interrupt_callback() -> bool {
-    js::boa_stub!("the interrupt callback of the script thread", "7")
-}
+// On Boa there is no callback: the request itself ends the script, and every script after it, because nothing
+// takes the flag back (`js::rust::ThreadSafeJSContext`). `signal_to_exit` sets `closing` before it asks, so
+// the thread runs no more tasks, which is what the callback of SpiderMonkey cancels them for.
 
 /// In the event of thread panic, all data on the stack runs its destructor. However, there
 /// are no reachable, owning pointers to the DOM memory, so it never gets freed by default
@@ -935,7 +928,7 @@ impl ScriptThread {
 
         // SpiderMonkey's: its `WindowProxy` is a proxy of a class of its own, and the engine calls back to ask
         // whether to interrupt script. On Boa the `WindowProxy` is a plain object (issue 6 of milestone 4) and
-        // the interrupt is milestone 7's: `interrupt_callback` above.
+        // an interrupt ends the script without asking (see above).
         #[cfg(feature = "spidermonkey")]
         unsafe {
             SetWindowProxyClass(&cx, GetWindowProxyClass());
@@ -4214,14 +4207,17 @@ impl ScriptThread {
                     incomplete.pipeline_id,
                     UpdatePipelineIdReason::Navigation,
                 );
-            } else if parent_is_fully_active == Some(true) {
+            } else if parent_is_fully_active == Some(true) &&
+                let Some(parent) = window_proxy.parent()
+            {
                 // For any cross-origin iframe, the parent proxy has to know the parent's
                 // pipeline during initial document creation, so that it can be queried for
                 // information such as document origin and document ancestor origin location.
-                window_proxy
-                    .parent()
-                    .expect("Must either have a frame element or remote proxy")
-                    .set_pipeline_id(parent_pipeline);
+                //
+                // There is no parent if the iframe was removed, or the tab closed, after the
+                // constellation was asked for the parent's activity above: it then says that
+                // nothing is above this page, which is about to be told to exit.
+                parent.set_pipeline_id(parent_pipeline);
             }
         }
 
