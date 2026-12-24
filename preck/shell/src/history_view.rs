@@ -15,7 +15,7 @@ use iced::widget::{button, checkbox, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
-use crate::bookmarks::describe::Kind;
+use crate::bookmarks::describe::{Kind, is_said};
 use crate::history::describe::{Item, has_keyboard};
 use crate::history::page::{Page, Stop};
 use crate::icons::Icon;
@@ -329,7 +329,7 @@ pub fn page<'a, M: Clone + 'static>(
                     ),
                 ));
             },
-            (Kind::Status, _) if state.line.as_ref() == Some(&item.name) => {
+            (kind, _) if is_said(kind, &item.name, state.line.as_deref()) => {
                 said = Some(draw.words(index, look::TEXT));
             },
             (Kind::Group, _) => {

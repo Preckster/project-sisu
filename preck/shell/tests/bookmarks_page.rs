@@ -228,8 +228,6 @@ const CHROME_FILE: &str = concat!(
     "/tests/data/bookmarks-chrome.html"
 );
 
-/// What a person does: presses the button, types the place of the file, presses Enter. The
-/// window does what the page asked for after each key, as `transfer::run` does here.
 /// "Edit" and "Delete" are in the menu of the row's dots.
 fn choose(page: &mut Page, stop: Stop) {
     if let Stop::Edit(path) | Stop::Delete(path) = &stop {
@@ -238,6 +236,8 @@ fn choose(page: &mut Page, stop: Stop) {
     page.click(stop);
 }
 
+/// What a person does: presses the button, types the place of the file, presses Enter. The
+/// window does what the page asked for after each key, as `transfer::run` does here.
 fn through_the_form(page: &mut Page, button: Stop, file: &str) {
     page.click(button);
     assert_eq!(page.focus, Stop::File);

@@ -85,6 +85,12 @@ impl Item {
     }
 }
 
+/// Whether an item is the page's own line, which is said in the bar under the page. The reason
+/// under a form and that the file cannot be read are lines too, and stand in the page.
+pub fn is_said(kind: Kind, name: &str, line: Option<&str>) -> bool {
+    kind == Kind::Status && line == Some(name)
+}
+
 /// The list for the page as it is now.
 pub fn describe(page: &Page) -> Vec<Item> {
     let mut items = vec![
@@ -446,6 +452,24 @@ mod tests {
             page.text(&c.to_string());
         }
         assert_eq!(describe(&page).last().unwrap().name, words::NO_MATCH);
+    }
+
+    #[test]
+    fn only_the_pages_own_line_stands_in_the_bar_and_the_reason_under_a_form_scrolls() {
+        let mut page = page();
+        choose(&mut page, Stop::Delete(vec![0]));
+        page.start_edit(&[0]);
+        for _ in 0..40 {
+            page.backspace();
+        }
+        page.press(Key::Enter);
+        let said: Vec<String> = describe(&page)
+            .into_iter()
+            .filter(|item| is_said(item.kind, &item.name, page.line.as_deref()))
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(said, ["Deleted: The Rust Book"]);
+        assert!(names(&describe(&page)).contains(&words::NO_NAME.to_owned()));
     }
 
     #[test]

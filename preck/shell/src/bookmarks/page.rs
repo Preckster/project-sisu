@@ -259,7 +259,7 @@ impl Page {
         let Some(path) = self.bookmarks.add_link(&[], &name, address, now) else {
             return Kept::Refused;
         };
-        self.line = Some(words::kept(&name));
+        self.say(Some(words::kept(&name)));
         self.changed = true;
         Kept::New(path)
     }
@@ -611,6 +611,22 @@ impl Page {
         }
     }
 
+    /// Puts other words in the line under the page, or takes it away. "Undo" stands beside
+    /// the line of a deletion and is drawn only with it, so it goes too.
+    fn say(&mut self, line: Option<String>) {
+        self.line = line;
+        self.removed = None;
+    }
+
+    /// Opens the folders round an item.
+    fn open_round(&mut self, path: &[usize]) {
+        for end in 1..path.len() {
+            if let Some(Item::Folder(folder)) = self.bookmarks.get(&path[..end]) {
+                self.closed.remove(&(folder.added, folder.name.clone()));
+            }
+        }
+    }
+
     /// Opens the form of an item (rule BK6).
     pub fn start_edit(&mut self, path: &[usize]) {
         let Some(item) = self.bookmarks.get(path) else {
@@ -620,12 +636,8 @@ impl Page {
             Item::Link(link) => (link.title.clone(), link.url.clone()),
             Item::Folder(folder) => (folder.name.clone(), String::new()),
         };
-        // The folders round it are opened, so that the form is seen.
-        for end in 1..path.len() {
-            if let Some(Item::Folder(folder)) = self.bookmarks.get(&path[..end]) {
-                self.closed.remove(&(folder.added, folder.name.clone()));
-            }
-        }
+        // So that the form is seen.
+        self.open_round(path);
         self.transfer = None;
         self.menu = None;
         self.editing = Some(Editing {
@@ -655,7 +667,7 @@ impl Page {
         };
         if let Some(why) = refused {
             self.transfer = None;
-            self.line = Some(why.to_owned());
+            self.say(Some(why.to_owned()));
             return;
         }
         let file = match mode {
@@ -664,7 +676,7 @@ impl Page {
         };
         self.editing = None;
         self.menu = None;
-        self.line = None;
+        self.say(None);
         self.transfer = Some(Transfer {
             mode,
             file,
@@ -719,7 +731,7 @@ impl Page {
     /// The bookmarks were written to a file.
     pub fn exported(&mut self, place: &str) {
         self.transfer = None;
-        self.line = Some(words::exported(self.bookmarks.count(), place));
+        self.say(Some(words::exported(self.bookmarks.count(), place)));
         self.go_to(Stop::Export);
     }
 
@@ -732,8 +744,7 @@ impl Page {
         };
         self.search.clear();
         self.changed = true;
-        self.removed = None;
-        self.line = None;
+        self.say(None);
         self.start_edit(&path);
     }
 
@@ -761,6 +772,7 @@ impl Page {
         self.line = None;
         self.menu = None;
         self.changed = true;
+        self.open_round(&path);
         // With a search going, the item may not be among the results: the keyboard is then on
         // the search field.
         self.go_to(Stop::More(path));
@@ -851,8 +863,10 @@ impl Page {
             path = moved;
         }
         self.editing = None;
-        self.line = None;
+        self.say(None);
         self.changed = true;
+        // The row is shown, also where its folder was closed.
+        self.open_round(&path);
         self.go_to(Stop::More(path));
     }
 }
@@ -1231,6 +1245,62 @@ mod tests {
         page.press(Key::Enter);
         assert!(page.rows().iter().all(|row| !row.bar));
         assert_eq!(page.bookmarks.count(), 2);
+    }
+
+    #[test]
+    fn undo_goes_with_the_line_of_the_deletion() {
+        // Each way to take the line away or to put other words there, after a deletion.
+        let ways: [(&str, fn(&mut Page)); 6] = [
+            ("import", |page| page.click(Stop::Import)),
+            ("export", |page| page.click(Stop::Export)),
+            ("save", |page| {
+                choose(page, Stop::Edit(vec![0]));
+                page.click(Stop::Save);
+            }),
+            ("exported", |page| page.exported("/tmp/bookmarks.html")),
+            ("kept", |page| {
+                page.keep(Some("New"), "https://example.net/", 4);
+            }),
+            ("new folder", |page| page.click(Stop::NewFolder)),
+        ];
+        for (name, way) in ways {
+            let mut page = page();
+            choose(&mut page, Stop::Delete(vec![1, 0]));
+            assert!(page.stops().contains(&Stop::Undo), "{name}");
+            way(&mut page);
+            assert!(!page.stops().contains(&Stop::Undo), "{name}");
+        }
+        // The refusals of import and of export say why in the same line.
+        let mut unreadable = Page::new(page().bookmarks, Some("it is damaged".to_owned()));
+        choose(&mut unreadable, Stop::Delete(vec![0]));
+        unreadable.click(Stop::Import);
+        assert_eq!(unreadable.line.as_deref(), Some(words::CANNOT_IMPORT));
+        assert!(!unreadable.stops().contains(&Stop::Undo));
+        let mut emptied = page();
+        choose(&mut emptied, Stop::Delete(vec![1]));
+        choose(&mut emptied, Stop::Delete(vec![0]));
+        emptied.click(Stop::Export);
+        assert_eq!(emptied.line.as_deref(), Some(words::NOTHING_TO_EXPORT));
+        assert!(!emptied.stops().contains(&Stop::Undo));
+    }
+
+    #[test]
+    fn saving_into_a_closed_folder_and_undo_in_one_show_the_row() {
+        let mut page = page();
+        choose(&mut page, Stop::Delete(vec![1, 0]));
+        page.click(Stop::Open(vec![1]));
+        page.click(Stop::Undo);
+        assert!(page.is_open(&[1]));
+        assert_eq!(page.focus, Stop::More(vec![1, 0]));
+        page.click(Stop::Open(vec![1]));
+        choose(&mut page, Stop::Edit(vec![0]));
+        tab_to(&mut page, Stop::Folder);
+        // The top, the bar, then "Reading".
+        page.press(Key::Enter);
+        page.press(Key::Enter);
+        page.click(Stop::Save);
+        assert!(page.is_open(&[0]));
+        assert_eq!(page.focus, Stop::More(vec![0, 1]));
     }
 
     #[test]

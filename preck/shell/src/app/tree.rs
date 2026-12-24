@@ -150,7 +150,8 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.kind != crate::bookmarks::describe::Kind::Status &&
+                let line = self.bookmarks.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
                     item.stop != Some(crate::bookmarks::page::Stop::Undo)
             })
             .map(|(index, _)| index);
@@ -159,7 +160,8 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.kind != crate::bookmarks::describe::Kind::Status &&
+                let line = self.history.line.as_deref();
+                !crate::bookmarks::describe::is_said(item.kind, &item.name, line) &&
                     item.stop != Some(crate::history::page::Stop::Undo)
             })
             .map(|(index, _)| index);
