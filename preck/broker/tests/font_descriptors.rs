@@ -380,7 +380,7 @@ fn stalled_service() {
     // the request is not answered, the service is behind).
     let (reply, answers) = channel().expect("a channel");
     let (peak, flood) = flood_peak(before, {
-        let gated: GenericSender<SystemFontServiceMessage> = gated.clone();
+        let gated: GenericSender<SystemFontServiceMessage> = gated;
         move || {
             for _ in 0..FLOOD {
                 if gated

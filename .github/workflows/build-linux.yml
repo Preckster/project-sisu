@@ -602,6 +602,11 @@ jobs:
           LANG: en-US
         run: ./mach test-unit --nextest-profile ci
 
+      # A retry keeps a run green, so the tests that needed one are named (issue #879).
+      - name: Name the tests that passed only on a retry (etc/ci/flaky_tests.py)
+        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        run: python3 etc/ci/flaky_tests.py target/nextest/ci/junit.xml
+
       # One step for each `cargo test` command, in alphabetical order of the command (the
       # arguments after `--locked`), so that a new one lands in a place of its own and does not
       # touch its neighbours. docs/checks.md has one row for each, in the same order, and

@@ -243,11 +243,13 @@ fn usage(message: &str) -> Error {
 }
 
 fn load_options(args: &mut Args) -> Result<LoadOptions> {
-    let mut options = LoadOptions::default();
-    options.shell = ShellOptions {
-        servoshell: args.value("--servoshell")?.map(PathBuf::from),
-        profile_dir: args.value("--profile-dir")?.map(PathBuf::from),
-        ..ShellOptions::default()
+    let mut options = LoadOptions {
+        shell: ShellOptions {
+            servoshell: args.value("--servoshell")?.map(PathBuf::from),
+            profile_dir: args.value("--profile-dir")?.map(PathBuf::from),
+            ..ShellOptions::default()
+        },
+        ..LoadOptions::default()
     };
     // Several processes are the default; `--multiprocess` only says so again.
     let multiprocess = args.flag("--multiprocess");
