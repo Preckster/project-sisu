@@ -3395,6 +3395,24 @@ impl Document {
     ) {
         *self.internal_ancestor_origin_objects_list.borrow_mut() =
             Some(internal_ancestor_origin_objects_list);
+        self.tell_constellation_origin_details();
+    }
+
+    /// Tell the constellation what pages below this one need to know of it. It answers them from
+    /// this, so that their script threads do not wait for this one (#1260). Only for the
+    /// document of a pipeline, not for one that a script makes.
+    pub(crate) fn tell_constellation_origin_details(&self) {
+        let ancestor_origins = self
+            .internal_ancestor_origin_objects_list
+            .borrow()
+            .clone()
+            .unwrap_or_default();
+        self.window().send_to_constellation(
+            ScriptToConstellationMessage::SetDocumentOriginDetails(
+                self.origin().snapshot(),
+                ancestor_origins,
+            ),
+        );
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-document-internal-ancestor-origin-objects-list>

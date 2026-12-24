@@ -1,0 +1,30 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# No script thread waits for another one (#1260)
+
+A frame needs the origin of the page above it, and that page's internal ancestor origin objects list, for `location.ancestorOrigins` and `frame-ancestors`. The constellation used to pass the question (`GetDocumentOriginDetails`) on to the script thread of that page, and the asking thread stood still until the answer came. Two script threads that asked each other at the same moment waited for good: pages of two sites that hold frames of each other could stop answering, in one process and in several.
+
+**Now** a script thread tells the constellation both when it makes the document of a page (`SetDocumentOriginDetails`), and the constellation answers from its own records (`Pipeline::document_origin_details`). `GetDocumentOrigin` is answered from the same record. The two messages that carried the questions to a script thread are gone. A page is told of before any frame below it can exist: its script thread sends the record before the messages that make the frame, on the same channel.
+
+`SetDocumentOriginDetails` is about the sender's own page, and what it says is the process's word, as the answer of its script thread was (check 17 of [the broker](../process-broker.md) still says who may ask).
+
+The smoke test's check "frames: two sites that hold frames of each other answer" loads `each-other.html` 25 times, in one process and in several.
+
+## The places where a script thread waits
+
+Read from the code for #1260: every blocking receive in `components/script`, and every message of `ScriptThreadMessage` that carries a sender for an answer. None of those messages is left, so no script thread answers another one's question.
+
+| Who is waited for | Where (examples) | Why no circle of script threads can form |
+| --- | --- | --- |
+| Another script thread | none | |
+| The constellation, which answers from its own records | a page's origin, a browsing context and its frames, whether a page is fully active, the length of the session history, the removal of a frame | It asks no script thread before it answers |
+| The constellation, which asks the embedder first | `window.open` | It waits for the embedder, not for a script thread |
+| The embedder | `alert`, `confirm`, `prompt`, the clipboard, the window's size and the screen | It is the person or the program around the engine, not a page |
+| A service of the first process or its own thread | network, cookies, history states, storage, files, canvas, WebGL, WebGPU, fonts, images, media, Bluetooth, parsing | They ask no script thread |
+| The developer tools | a paused debugger, an object's actor | Not a script thread |
+| A worker or worklet thread of its own | the start and end of a worker or service worker, a paint worklet (with a time limit), the test worklet | A new worker sends what is waited for before it asks its parent for anything, and no worker waits for an answer from the thread that made it |
+| A shared worker's thread waits to be resumed | `sharedworker_host.rs` | Whoever resumes it does not wait for it |

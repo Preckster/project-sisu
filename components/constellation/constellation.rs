@@ -2368,22 +2368,36 @@ where
                     warn!("Sending reply to get document activity failed ({error:?}).");
                 }
             },
+            ScriptToConstellationMessage::SetDocumentOriginDetails(origin, ancestor_origins) => {
+                // A page that has been closed meanwhile is gone, and has nothing below it.
+                if let Some(pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    pipeline.document_origin_details = Some((origin, ancestor_origins));
+                }
+            },
+            // The two questions about a page's origin are answered from the constellation's own
+            // records. Asked of the script thread that has the page, two script threads that ask
+            // each other wait for good (#1260).
             ScriptToConstellationMessage::GetDocumentOrigin(pipeline_id, response_sender) => {
-                self.send_message_to_pipeline(
-                    pipeline_id,
-                    ScriptThreadMessage::GetDocumentOrigin(pipeline_id, response_sender),
-                    "Document origin retrieval after closure",
-                );
+                let origin = self
+                    .pipelines
+                    .get(&pipeline_id)
+                    .and_then(|pipeline| pipeline.document_origin_details.as_ref())
+                    .map(|(origin, _)| origin.clone());
+                if let Err(error) = response_sender.send(origin) {
+                    warn!("Sending reply to get the origin of a document failed ({error:?}).");
+                }
             },
             ScriptToConstellationMessage::GetDocumentOriginDetails(
                 pipeline_id,
                 response_sender,
             ) => {
-                self.send_message_to_pipeline(
-                    pipeline_id,
-                    ScriptThreadMessage::GetDocumentOriginDetails(pipeline_id, response_sender),
-                    "Document ancestor origin details retrieval after closure",
-                );
+                let details = self
+                    .pipelines
+                    .get(&pipeline_id)
+                    .and_then(|pipeline| pipeline.document_origin_details.clone());
+                if let Err(error) = response_sender.send(details) {
+                    warn!("Sending reply to get the origin details of a document failed ({error:?}).");
+                }
             },
             ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id) => {
                 self.handle_service_worker_state_update_done(worker_id, pipeline_id);
