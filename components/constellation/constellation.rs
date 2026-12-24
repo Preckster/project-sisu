@@ -178,11 +178,11 @@ use servo_constellation_traits::{
     NavigationHistoryBehavior, NavigationRequestNumber, PaintMetricEvent, PortMessageTask,
     PortTransferInfo, RemoteFocusOperation, SWManagerSenders, SavedHistoryState,
     ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
-    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg,
-    ServiceWorkerMsg, SessionHistoryTraversalRequest, SharedWorkerClientMessage,
-    SharedWorkerConnect, SharedWorkerManagerMessage, SharedWorkerManagerSenders,
-    StructuredSerializedData, TargetSnapshotParams, TraversalDirection, UserContentManagerAction,
-    WindowSizeType, WorkerAnimationFrameTick,
+    ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
+    ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
+    SharedWorkerClientMessage, SharedWorkerConnect, SharedWorkerManagerMessage,
+    SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
+    UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
 };
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
@@ -6138,10 +6138,8 @@ where
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
-                                    pipeline_changes.insert(
-                                        pipeline_id,
-                                        (old_history_state, old_url.clone()),
-                                    );
+                                    pipeline_changes
+                                        .insert(pipeline_id, (old_history_state, old_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(
@@ -6648,9 +6646,9 @@ where
 
     /// Whether the process of `pipeline_id` is the one that saved `state` (check 21).
     fn can_read_history_state(&self, pipeline_id: PipelineId, state: &SavedHistoryState) -> bool {
-        self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-            state.content_process == pipeline.event_loop.content_process()
-        })
+        self.pipelines
+            .get(&pipeline_id)
+            .is_some_and(|pipeline| state.content_process == pipeline.event_loop.content_process())
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -6693,26 +6691,24 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        let (webview_id, history_state, old_state, old_url) = match self
-            .pipelines
-            .get_mut(&pipeline_id)
-        {
-            Some(pipeline) => {
-                let history_state = SavedHistoryState {
-                    id: history_state_id,
-                    content_process: pipeline.event_loop.content_process(),
-                };
-                let old_state = pipeline.history_state.replace(history_state);
-                let old_url = replace(&mut pipeline.url, url.clone());
-                (pipeline.webview_id, history_state, old_state, old_url)
-            },
-            None => {
-                return warn!(
-                    "{}: Push history state {} for closed pipeline",
-                    pipeline_id, history_state_id,
-                );
-            },
-        };
+        let (webview_id, history_state, old_state, old_url) =
+            match self.pipelines.get_mut(&pipeline_id) {
+                Some(pipeline) => {
+                    let history_state = SavedHistoryState {
+                        id: history_state_id,
+                        content_process: pipeline.event_loop.content_process(),
+                    };
+                    let old_state = pipeline.history_state.replace(history_state);
+                    let old_url = replace(&mut pipeline.url, url.clone());
+                    (pipeline.webview_id, history_state, old_state, old_url)
+                },
+                None => {
+                    return warn!(
+                        "{}: Push history state {} for closed pipeline",
+                        pipeline_id, history_state_id,
+                    );
+                },
+            };
 
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
