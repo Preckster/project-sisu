@@ -1002,7 +1002,7 @@ fn stamp_bodies(
 }
 
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<Message> {
+pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
     match check(record, &message) {
         Ok(()) if too_late(record, &message) => {
