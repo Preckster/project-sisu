@@ -13,7 +13,7 @@
 **In short.**
 
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
-- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. **The browser has nearly all of it since that evening:** its pinned Boa (`dd43ee7f`, pull request 1228) parses functions at their first call and has `lean-calls`; `plain-get` and `plain-add` follow with pull request 1299. Each saves about 1% of the instructions of nine of the 99 sites. The browser itself was not measured.
+- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. **The browser has all of it since that evening:** its pinned Boa parses functions at their first call and has `lean-calls` (pull request 1228), `plain-get` and `plain-add` (pull request 1299). Each of the last two saves about 1% of the instructions of nine of the 99 sites. The browser itself was not measured. **The figures are with the allocator jemalloc, which the published browser does not have** (section 1, "The allocator").
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
 - **Parsing a script, with its check, is 27% of a first visit in that build**, and was 56% in the baseline of the same run. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
@@ -62,9 +62,20 @@ python3 docs/measurements/boa-speed/bench.py report results/NAME.tsv results/bas
 
 These rules were settled before the first baseline was taken.
 
-### The allocator: a correction to the older figures
+### The allocator: not the one of the published browser
 
-The browser allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** The browser had that speed all along, so it went into the program before the baseline was taken. On Windows the browser uses the system's allocator; that is not measured here.
+**`preck-js-measure` allocates with jemalloc, and the published browser does not.** Of our programs only `servoshell` and `preck-js-measure` switch jemalloc on. `preck-shell`, the program that people get, has the system's allocator ([`licences-native.md`](../licences-native.md), section 2.2), and it is published for Windows only, where jemalloc is not built. The next paragraph, from 22 December, took `servoshell` for the browser.
+
+What that means for the figures: two builds are compared fairly, because both have the same allocator. The times are not those of `preck-shell`, and a change that allocates less may bring more there than here. Measured on 24 December 2026 on Linux, the same program with jemalloc and with the C library's allocator in turns, first visit, all 99 sites, three runs, on a machine that did other work:
+
+| | jemalloc | The C library's |
+| --- | ---: | ---: |
+| Processor time in milliseconds, median (smallest to largest) | 60,082 (56,699 to 64,125) | 67,153 (62,488 to 70,011) |
+| Sum of the sites' peaks of memory | 9.5 GB | 8.8 GB |
+
+So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the single runs) and 7% less memory. In instructions, on nine heavy sites, it is only 1.7% more. **The heap of Windows is another one again and is not measured yet.** The files are `allocator-times.tsv`, `allocator-peaks.tsv` and `allocator-counted.tsv`.
+
+**From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
 ## 2. The baseline
 
@@ -606,6 +617,17 @@ The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `rechec
 
 Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. `lean-calls` was merged on 24 December 2026, and `plain-get` was still in review that day. The file is `step5-reads-counted.tsv`.
 
+### Less copying while a script is loaded
+
+**`less-copying`** was chosen by a count over all 99 sites (the profile of 24 December below). The largest waste that was left was not in running but in copying and growing while a script is read:
+
+- The interner keeps the engine's text of a name. The compiler had made it new at every use of a name, 14 million times.
+- ASCII is changed between UTF-8 and UTF-16 in blocks, and the lexer takes the memory for a source text once.
+- The check of the syntax finds a name of one letter by the letter. That is four of ten names.
+- Nobody looks through a finished tree for a `{ a = 1 }` that is no pattern if the parser has not met one.
+
+Instructions of a first visit, all 99 sites, one counted run with the settings of the release: 358,955 million before (`preck-0.22` with `plain-get` and `plain-add`) and 348,046 million after, **3.0% fewer**. The mean of the sites is 3.7%, from 0.6% to 15.2%; no site takes more. Test262 gives the same but for one test of `Atomics.notify` that fails now and then. The file is `step5-copies-counted.tsv`.
+
 ### A step back that the counts did not show: the stack of a worker
 
 The fork's topic `stack-depth` lets the parser go deep without a crash. For that it looks at the stack that is left before it parses a text, compiles a function late or drops a syntax tree, and asks for 2 MiB in a release build. A thread that has only 2 MiB can never give that, so each time a piece of 8 MiB is mapped and unmapped.
@@ -689,6 +711,7 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
   | 2 | 1.08 (1.00 to 1.19) | 0.95 (0.93 to 1.09) | 0.96 (0.92 to 1.11) |
 
   The rule was set before: with 8 cores shorter by more than the runs differ, and with 2 cores not longer. The runs without it took 51 to 84 s with 8 cores, so 5% is far inside that, and with 2 cores the first paint is later. It is no better with only scripts from 50,000 bytes on. The run began with 24 sites; position 009 gave no times and is left out. The pages do not have the elements of the real ones, the machine did other work, and two runs without it were not compared with each other. Not tried: only `async` and `defer` scripts. The branch `topic/check-elsewhere` of the fork keeps it (fork pull request 101), but only the half of the engine. The other half, in the browser, is not in the repository. It had a fault when a page is stopped (`window.stop()`, `document.open()`) while a script is checked: the task that ends the check must be cancelled with the load, or it takes a script from an empty list. The mend, with the task on the networking task source, was written and never tested. The files are `check-elsewhere-clock.tsv` and `clock.py`.
+- **A shorter `realloc` in jemalloc: 1.2% fewer instructions on the 99 sites, dropped.** jemalloc's own takes 530 instructions for a small block, and vectors that grow call it 19 million times; a new block, a copy and a free take about 130. But the published browser does not have jemalloc (section 1), so nobody would have gained by it.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan
