@@ -187,6 +187,12 @@ required-features = ["window"]
 name = "blocker_no_tab"
 required-features = ["window"]
 
+# The page test of a lost content process (issue #934): the process of one tab is ended, the tab
+# shows that it crashed, the other goes on, and "reload" brings the page back.
+[[test]]
+name = "crash_page"
+required-features = ["window"]
+
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
 # turns blocking off for the site and reloads the page, the list of such sites, and the switch
 # again.
