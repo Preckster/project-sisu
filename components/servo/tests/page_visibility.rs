@@ -56,6 +56,8 @@ const FRAME: &str = r#"<!DOCTYPE html><script>
 const tell = (kind) => parent.postMessage(
   `${location.search.slice(1)} ${kind} ${document.visibilityState} ${document.hidden}`, '*');
 document.addEventListener('visibilitychange', () => tell('change'));
+// What a frame says while its page is left does not reach that page.
+addEventListener('pageshow', (event) => event.persisted && tell('back'));
 tell('start');
 </script>"#;
 
@@ -323,8 +325,13 @@ fn frames_taken_out_of_the_history_into_a_hidden_tab_are_hidden() {
     settle(&servo_test);
     assert_eq!(tab.state(), "hidden true");
     assert_eq!(
-        tab.string(FRAME_CHANGES),
-        "other hidden true, same hidden true"
+        tab.string("frameStates.same + frameStates.other"),
+        "hiddenhidden"
+    );
+    // The frames were hidden when the page was left and have not been shown since.
+    assert_eq!(
+        tab.string("String(log.some(line => line.includes('visible')))"),
+        "false"
     );
 }
 
