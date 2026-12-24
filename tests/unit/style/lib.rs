@@ -22,6 +22,7 @@ extern crate url;
 
 mod animated_properties;
 mod attr;
+mod bad_url;
 mod logical_geometry;
 mod parsing;
 mod properties;

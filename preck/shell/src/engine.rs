@@ -935,6 +935,9 @@ impl Engine {
             "dom_async_clipboard_enabled",
             // Sites stay empty without it (issue #656). `preck-headless` switches it on too.
             "dom_intersection_observer_enabled",
+            // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
+            // without them (issue #663). `preck-headless` switches it on too.
+            "dom_web_animations_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -1221,6 +1224,11 @@ impl Engine {
     /// What the engine knows about the page now.
     pub fn page(&self) -> PageState {
         self.view().page()
+    }
+
+    /// Whether the page in front asks for rendering updates, as for an animation that moves.
+    pub fn animating(&self) -> bool {
+        self.view().webview.animating()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.

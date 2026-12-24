@@ -9,8 +9,9 @@
 Usage: python3 etc/ci/check_build_cache.py [--self-test] [root of the checkout]
 
 The Linux and Windows build jobs keep compiled crates between runs with GitHub's own `actions/cache`, and the Boa
-part on Linux with a store of its own, an artifact (issue #592). Six rules keep that safe, and this script reads the
-workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step, when one is broken:
+parts and the Linux build part with a store of their own, an artifact (issue #592). Six rules keep that safe, and
+this script reads the workflows as text (no YAML library, no Rust, no build) and fails, naming the file and the step,
+when one is broken:
 
 1. Every `uses:` of every workflow names a full commit (40 hexadecimal digits), so that no action can change under
    us. (A tag such as `@v4` or a branch can be moved; a commit cannot.)
@@ -32,7 +33,7 @@ workflows as text (no YAML library, no Rust, no build) and fails, naming the fil
    takes an artifact of another run itself; `etc/ci/build_store.py` does, and it chooses only a run of the build
    workflow for a push to `dev` of this repository (this script runs that choice on made-up runs).
 
-`--self-test` changes the workflows and that script in memory in thirty-one ways and fails unless the check fails
+`--self-test` changes the workflows and that script in memory in thirty-four ways and fails unless the check fails
 each time.
 """
 
@@ -119,13 +120,7 @@ def check_save_condition(where: str, step: str) -> list[str]:
 def check_store_script(source: str) -> list[str]:
     """Rule 6, the reading side: run the script's choice of a store against made-up runs. Only the store of a push
     to dev of this repository, made by the build workflow itself, may be chosen."""
-    good = {
-        "id": 1,
-        "event": "push",
-        "head_branch": "dev",
-        "head_repository": {"full_name": "o/r"},
-        "path": ".github/workflows/build-linux.yml",
-    }
+    good = {"id": 1, "event": "push", "head_branch": "dev", "head_repository": {"full_name": "o/r"}}
     wrong = {
         "a run of a pull request": {"event": "pull_request"},
         "a run of another branch": {"head_branch": "x"},
@@ -135,22 +130,24 @@ def check_store_script(source: str) -> list[str]:
     script: dict = {"__name__": "build_store"}
     exec(compile(source, STORE_SCRIPT, "exec"), script)
 
-    def chosen(run: dict) -> bool:
+    def chosen(store: str, run: dict) -> bool:
         def api(arguments):
             if "/workflows/" in arguments[-1]:
                 return 0, json.dumps({"workflow_runs": [run]}), ""
-            artifact = {"id": 2, "name": "sccache-store-linux-boa", "expired": False}
+            artifact = {"id": 2, "name": f"sccache-store-{store}", "expired": False}
             # Only a list of one run's artifacts is answered: a list by name would hold a pull request's.
             return 0, json.dumps({"artifacts": [artifact] if "/runs/1/artifacts" in arguments[-1] else []}), ""
 
-        return script["newest"]("linux-boa", "o/r", api) is not None
+        return script["newest"](store, "o/r", api) is not None
 
     problems = []
-    if not chosen(good):
-        problems.append(f"{STORE_SCRIPT}: the store of a push to dev is not chosen")
-    for what, change in wrong.items():
-        if chosen({**good, **change}):
-            problems.append(f"{STORE_SCRIPT}: the store of {what} would be unpacked")
+    for store, workflow in script["STORES"].items():
+        made = {**good, "path": f".github/workflows/{workflow}"}
+        if not chosen(store, made):
+            problems.append(f"{STORE_SCRIPT}: the {store} store of a push to dev is not chosen")
+        for what, change in wrong.items():
+            if chosen(store, {**made, **change}):
+                problems.append(f"{STORE_SCRIPT}: the {store} store of {what} would be unpacked")
     return problems
 
 
@@ -334,6 +331,16 @@ def self_test(files: dict[str, str]) -> list[str]:
         ("a store uploaded also for a pull request", " }}", " || github.event_name == 'pull_request' }}"),
     ):
         mutations[what] = {"build-linux.yml": linux.replace(upload.group(0), upload.group(0).replace(old, new))}
+    windows_upload = re.search(r"if: \$\{\{ [^\n]*steps\.pack\.outcome == 'success' \}\}", windows)
+    if not windows_upload:
+        return ["the self-test cannot find the condition of the store's upload in build-windows.yml"]
+    for what, old, new in (
+        ("a Windows store uploaded with no test of the event", "github.event_name == 'push' && ", ""),
+        ("a Windows store uploaded with no test of the branch", " && github.ref == 'refs/heads/dev'", ""),
+        ("a Windows store uploaded also for a pull request", " }}", " || github.event_name == 'pull_request' }}"),
+    ):
+        broken = windows_upload.group(0).replace(old, new)
+        mutations[what] = {"build-windows.yml": windows.replace(windows_upload.group(0), broken)}
     for what, step in (
         ("an artifact of a run by its number", "      - with:\n          run-id: 1"),
         ("an artifact of a run with `gh`", "      - run: gh run download 1"),
