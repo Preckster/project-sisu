@@ -393,13 +393,13 @@ impl DrawState {
         let Some(id) = id else {
             return Some(None);
         };
-        match self.buffers.get_mut(&id) {
-            Some(buffer) if buffer.may_be_bound_to(target) => Some(Some(buffer.native)),
-            _ => {
-                warn!("{id:?} is no buffer that can be bound to {target:#x}");
-                None
-            },
+        if let Some(buffer) = self.buffers.get_mut(&id) &&
+            buffer.may_be_bound_to(target)
+        {
+            return Some(Some(buffer.native));
         }
+        warn!("{id:?} is no buffer that can be bound to {target:#x}");
+        None
     }
 
     pub(crate) fn bind_buffer(&mut self, gl: &Gl, target: u32, id: Option<WebGLBufferId>) {

@@ -16,8 +16,7 @@ use byteorder::{ByteOrder, NativeEndian, WriteBytesExt};
 use euclid::default::Size2D;
 use glow::{
     self as gl, ActiveTransformFeedback, Context as Gl, HasContext, NativeFence,
-    NativeTransformFeedback, NativeUniformLocation, NativeVertexArray, PixelUnpackData,
-    ShaderPrecisionFormat,
+    NativeTransformFeedback, NativeUniformLocation, PixelUnpackData, ShaderPrecisionFormat,
 };
 use half::f16;
 use itertools::Itertools;
@@ -40,12 +39,11 @@ use servo_canvas_traits::webgl::WebXRCommand;
 use servo_canvas_traits::webgl::{
     ActiveAttribInfo, ActiveUniformBlockInfo, ActiveUniformInfo, AlphaTreatment,
     GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, MAX_CLIENT_WAIT_TIMEOUT_WEBGL,
-    ProgramLinkInfo, TexDataType, TexFormat, WebGLBufferId, WebGLChan, WebGLCommand,
-    WebGLCommandBacktrace, WebGLContextId, WebGLCreateContextResult,
-    WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg, WebGLMsgSender, WebGLProgramId,
-    WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion, WebGLSamplerId, WebGLShaderId, WebGLSyncId,
-    WebGLTextureId, WebGLVersion, WebGLVertexArrayId, YAxisTreatment, bytes_per_pixel,
-    tex_upload_len,
+    ProgramLinkInfo, TexDataType, TexFormat, WebGLChan, WebGLCommand, WebGLCommandBacktrace,
+    WebGLContextId, WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId,
+    WebGLMsg, WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
+    WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
+    YAxisTreatment, bytes_per_pixel, tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -4636,7 +4634,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod on_a_context {
         use servo_base::generic_channel::{GenericSharedMemory, channel};
-        use servo_canvas_traits::webgl::WebGLCommandBacktrace;
+        use servo_canvas_traits::webgl::{WebGLBufferId, WebGLCommandBacktrace};
         use surfman::Connection;
 
         use super::*;
@@ -5513,7 +5511,7 @@ mod tests {
         fn check_34_a_buffer_holds_indices_or_other_data() {
             let mut context = with_a_triangle(WebGLVersion::WebGL2);
             let bound = |context: &SoftwareContext, name| {
-                unsafe { context.gl.get_parameter_i32(name) } != 0
+                unsafe { context.gl.get_parameter_i32(name) != 0 }
             };
             let indices = create_buffer(&mut context);
             let other = create_buffer(&mut context);

@@ -100,7 +100,7 @@ const CREATE_SCENES: &str = r#"
 
 /// A WebGL 2 context `gl`, and what the draws below need. Each check pushes what is not as it
 /// should be onto `wrong`.
-const DRAW_HELPERS: &str = r#"
+const DRAW_HELPERS: &str = r##"
   const gl = document.createElement("canvas").getContext("webgl2", { antialias: false });
   const wrong = [];
   const names = { 0: "no error", 0x500: "INVALID_ENUM", 0x501: "INVALID_VALUE", 0x502: "INVALID_OPERATION" };
@@ -140,7 +140,7 @@ const DRAW_HELPERS: &str = r#"
   }
   const corners = new Float32Array([-1, -1, 3, -1, -1, 3]);
   const elements = (count, offset = 0) => () => gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, offset);
-"#;
+"##;
 
 /// Run `script` after [`DRAW_HELPERS`]; nothing may be `wrong`.
 fn assert_draws(script: &str) {

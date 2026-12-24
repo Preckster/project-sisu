@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use euclid::default::{Rect, Size2D};
 use glow::{
-    self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer,
-    NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer, NativeSampler,
+    NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
