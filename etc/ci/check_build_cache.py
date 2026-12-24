@@ -106,12 +106,15 @@ def check_save_condition(where: str, step: str) -> list[str]:
     condition = next((x for x in step.split("\n") if re.match(r"^\s+if:", x)), "")
     if "github.event_name == 'push'" not in condition or "github.ref == 'refs/heads/dev'" not in condition:
         problems.append(
-            f"{where}: an upload of a store must run only for `github.event_name == 'push'` and `github.ref == 'refs/heads/dev'`"
+            f"{where}: an upload of a store must run only for `github.event_name == 'push'` and "
+            "`github.ref == 'refs/heads/dev'`"
         )
     if "pull_request" in condition:
         problems.append(f"{where}: the condition of a store's upload must not name a pull request")
     if "||" in condition or "always()" in condition:
-        problems.append(f"{where}: the condition of a store's upload must be a plain `&&` of its tests (no `||`, no `always()`)")
+        problems.append(
+            f"{where}: the condition of a store's upload must be a plain `&&` of its tests (no `||`, no `always()`)"
+        )
     return problems
 
 
@@ -305,7 +308,8 @@ def self_test(files: dict[str, str]) -> list[str]:
         },
         "a store uploaded by the job started by hand": {
             "job.yml": job
-            + "\n      - name: Upload\n        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}\n"
+            + "\n      - name: Upload\n"
+            + "        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}\n"
             + "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
             + "        with:\n          name: sccache-store-linux-unit\n"
         },
@@ -348,7 +352,12 @@ def self_test(files: dict[str, str]) -> list[str]:
             "(etc/ci/build_store.py)\n",
             "(etc/ci/build_store.py)\n        if: ${{ matrix.group == 'boa' }}\n",
         ),
-        ("a store under one name for all", "build-linux.yml", "sccache-store-linux-${{ matrix.group }}", "sccache-store-linux-boa"),
+        (
+            "a store under one name for all",
+            "build-linux.yml",
+            "sccache-store-linux-${{ matrix.group }}",
+            "sccache-store-linux-boa",
+        ),
     ):
         mutations[what] = {name: files[name].replace(old, new, 1)}
     store = files[STORE_SCRIPT]
@@ -398,8 +407,8 @@ def main() -> int:
         print("\n".join(f"  {p}" for p in problems))
         return 1
     print(
-        "The build cache rules hold: pinned actions, a store uploaded only by a push to dev, no cache in the release build, "
-        "a store for every part."
+        "The build cache rules hold: pinned actions, a store uploaded only by a push to dev, "
+        "no cache in the release build, a store for every part."
     )
     return 0
 

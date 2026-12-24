@@ -13,7 +13,8 @@ Usage: python3 etc/ci/build_store.py fetch <system>-<part>, one of STORES
 
 A push to `dev` uploads the folder of sccache as `store.tar` in the artifact `sccache-store-<store>`. `fetch`
 unpacks the newest one into SCCACHE_DIR and writes `found=true` to GITHUB_OUTPUT. It never fails the job: without a
-store the part builds without it. A download that fails is tried once more. A pull request can upload an artifact of any name from its own run, so the
+store the part builds without it. A download that fails is tried once more. A pull request can upload an artifact of
+any name from its own run, so the
 artifact is never looked up by its name alone: only the runs that `trusted` accepts are asked for it.
 
 `prune` deletes every store of a system that is older than the newest trusted one. It needs `actions: write`.
