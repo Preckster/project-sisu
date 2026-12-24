@@ -167,14 +167,16 @@ impl SystemFontService {
                         log::warn!("SystemFontService: an instance of a font that it never named");
                         continue;
                     }
-                    let _ = result.send(self.get_font_instance(
+                    if let Some(key) = self.get_font_instance(
                         painter_id,
                         identifier,
                         pt_size,
                         font_instance_options,
                         font_instance_platform_options,
                         variations,
-                    ));
+                    ) {
+                        let _ = result.send(key);
+                    }
                 },
                 SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
                     // Not a font that this service named: there is no file of it to read.
@@ -315,7 +317,13 @@ impl SystemFontService {
         self.local_font_data
             .entry(identifier)
             .or_insert_with_key(|identifier| {
-                let data_and_index = identifier.font_data_and_index()?;
+                let Some(data_and_index) = identifier.font_data_and_index() else {
+                    log::warn!(
+                        "SystemFontService: a font file cannot be opened or read, so the font \
+                         is passed over: {identifier:?}"
+                    );
+                    return None;
+                };
                 // With one process the memory map is shared as it is. With more, a map of the
                 // file cannot cross the boundary, so the bytes are copied once into shared
                 // memory, which every later request and every process maps.
@@ -341,24 +349,38 @@ impl SystemFontService {
         font_instance_options: FontInstanceOptions,
         font_instance_platform_options: FontInstancePlatformOptions,
         variations: Vec<FontVariation>,
-    ) -> FontInstanceKey {
+    ) -> Option<FontInstanceKey> {
         self.fetch_font_keys_if_needed(painter_id);
+
+        // How WebRender is to get the font: from its file, or, if the file cannot be opened
+        // any more, from the bytes that were read while it could.
+        let font_map_key = (FontIdentifier::Local(identifier.clone()), painter_id);
+        let mut source = None;
+        if !self.webrender_fonts.contains_key(&font_map_key) {
+            source = Some(match identifier.native_font_handle() {
+                Some(handle) => Ok(handle),
+                None => Err(self.get_font_data(identifier)?),
+            });
+        }
 
         let paint_api = &self.paint_api;
         let webrender_fonts = &mut self.webrender_fonts;
 
-        let font_key = *webrender_fonts
-            .entry((FontIdentifier::Local(identifier.clone()), painter_id))
-            .or_insert_with(|| {
-                let font_key = self
-                    .free_font_keys
-                    .get_mut(&painter_id)
-                    .expect("We just filled the keys")
-                    .pop()
-                    .unwrap();
-                paint_api.add_system_font(font_key, identifier.native_font_handle());
-                font_key
-            });
+        let font_key = *webrender_fonts.entry(font_map_key).or_insert_with(|| {
+            let font_key = self
+                .free_font_keys
+                .get_mut(&painter_id)
+                .expect("We just filled the keys")
+                .pop()
+                .unwrap();
+            match source.expect("Found above for a font that WebRender does not have") {
+                Ok(handle) => paint_api.add_system_font(font_key, handle),
+                Err(font) => {
+                    paint_api.add_font(font_key, font.data.as_ipc_shared_memory(), font.index)
+                },
+            }
+            font_key
+        });
 
         let entry_key = FontInstancesMapKey {
             font_key,
@@ -368,7 +390,7 @@ impl SystemFontService {
             font_instance_options,
             font_instance_platform_options,
         };
-        *self.font_instances.entry(entry_key).or_insert_with(|| {
+        Some(*self.font_instances.entry(entry_key).or_insert_with(|| {
             let font_instance_key = self
                 .free_font_instance_keys
                 .get_mut(&painter_id)
@@ -384,7 +406,7 @@ impl SystemFontService {
                 variations,
             );
             font_instance_key
-        })
+        }))
     }
 
     pub(crate) fn family_name_for_single_font_family(
