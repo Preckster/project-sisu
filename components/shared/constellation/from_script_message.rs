@@ -561,8 +561,6 @@ pub struct IFrameLoadInfoWithData {
     pub info: IFrameLoadInfo,
     /// Load data containing the url to load
     pub load_data: LoadData,
-    /// The old pipeline ID for this iframe, if a page was previously loaded.
-    pub old_pipeline_id: Option<PipelineId>,
     /// The initial viewport size for this iframe.
     pub viewport_details: ViewportDetails,
 }
@@ -594,6 +592,9 @@ pub struct WorkerGlobalScopeInit {
     pub animation_frame_provider_supported: bool,
     /// The pipeline id
     pub pipeline_id: PipelineId,
+    /// Whether the chain of those who started the worker ends at a window. If it does not (a
+    /// worker of a shared worker), the worker can outlive the page of `pipeline_id`.
+    pub owned_by_a_page: bool,
     /// The address of the tab's page that the worker was started for, for the requests of the
     /// worker (`RequestClient::top_level_url`).
     pub top_level_url: Option<ServoUrl>,
@@ -855,9 +856,9 @@ pub enum ScriptToConstellationMessage {
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.
     JointSessionHistoryLength(GenericSender<u32>),
-    /// Notification that this iframe should be removed.
-    /// Returns a list of pipelines which were closed.
-    RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
+    /// Notification that this iframe should be removed. The answer says that it was, and no more:
+    /// the pages in it and below it may be of other processes.
+    RemoveIFrame(BrowsingContextId, GenericSender<()>),
     /// A load has been requested in an IFrame.
     ScriptLoadedURLInIFrame(IFrameLoadInfoWithData),
     /// The `sandbox` or `referrerpolicy` attribute of an iframe changed. The constellation keeps

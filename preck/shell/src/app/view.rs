@@ -11,8 +11,8 @@ use iced::widget::{center, column};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
-use crate::resting;
 use crate::resting_view::RestingText;
+use crate::{group_row, resting};
 
 impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
@@ -48,6 +48,8 @@ impl App {
         // The row of tabs. It is its own part of the layout, so that moving it into the title bar
         // later is a change to this one row.
         let focus = state.focus;
+        // Made now: what the page shows takes parts of the state with it.
+        let tab_menu = self.tab_menu_layer(&state);
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
@@ -72,6 +74,7 @@ impl App {
                     scale: self.pixel_scale(),
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
+                    hints: tab_menu.is_none(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),
@@ -89,6 +92,7 @@ impl App {
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
                     context: Message::Chrome(ChromeMessage::RightPressOnControl),
+                    tab_context: Message::TabsContext,
                 },
             ),
             outside.clone(),
@@ -486,6 +490,7 @@ impl App {
                     question,
                     focus,
                     Message::QuestionAnswer,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ))
                 .padding(look::GAP)
                 .align_left(Fill)
@@ -624,6 +629,7 @@ impl App {
                         _ => None,
                     },
                     Message::LinePressed,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ),
                 close_menu.clone(),
             );
@@ -647,7 +653,60 @@ impl App {
         } else {
             window
         };
-        self.with_edges(window)
+        let mut layers = Stack::new().push(window).width(Fill).height(Fill);
+        if let Some(menu) = tab_menu {
+            layers = layers.push(menu);
+        }
+        self.with_edges(layers.into())
+    }
+
+    /// The menu of a tab over the whole window, below the row and where its tab is. A click
+    /// outside it closes it and does nothing else. The window is in a stack also while no menu
+    /// is open, so that its widgets keep their state when one opens.
+    fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
+        let menu = state.tab_menu.as_ref()?;
+        let edge = self.window_edge();
+        let margin = look::GAP + edge;
+        let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
+        let place = self.tabs.place_of(menu.tab)?;
+        let left = self
+            .strip_now()
+            .items
+            .iter()
+            .find(|placed| {
+                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            })
+            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
+        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
+            .on_press(Message::CloseTabMenu)
+            .on_right_press(Message::CloseTabMenu);
+        let card = container(crate::tab_menu_view::menu(
+            self.paint,
+            menu,
+            match state.focus {
+                Focus::TabMenu(stop) => stop,
+                _ => None,
+            },
+            width,
+            Message::TabMenuPressed,
+            Message::InMenu,
+        ))
+        .padding(iced::Padding {
+            top: below,
+            left,
+            bottom: margin,
+            right: 0.0,
+        });
+        Some(
+            Stack::new()
+                .push(outside)
+                .push(card)
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        )
     }
 }
 
@@ -662,7 +721,7 @@ fn bar_rule(paint: Paint) -> Element<'static, Message> {
 
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
-fn icon_button(
+pub(super) fn icon_button(
     paint: Paint,
     command: Command,
     icon: Picture,
