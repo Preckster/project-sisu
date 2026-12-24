@@ -194,6 +194,7 @@ Issue [#937](https://github.com/preck-dev/project-sisu/issues/937). `preck/proce
 | `prlimit64` that sets the process's own limit on descriptors | `raise_file_handle_limit` in `components/script/engine/init.rs` |
 | `sched_setaffinity` of the calling thread | Servo's thread booster, on machines with small and large cores |
 
+- **Sockets that there are** (in the common base, so the media process too): the six calls that send and receive are refused with `MSG_OOB` (out-of-band data, which nothing here uses). `getsockopt` reads only `SO_SNDBUF` of `SOL_SOCKET`, which `ipc-channel` asks for. `setsockopt` is not listed: `ipc-channel` sets `SO_LINGER` only after `accept`, which is not listed either.
 - **A call that is not listed** is answered with a trap, so it gets `EPERM` and a line in the log, and nothing is killed. **One exception:** a trapped call that a thread makes while it blocks `SIGSYS` ends the process.
 - **A call with a number above 469** (`file_setattr`, Linux 6.17) gets `ENOSYS`, so that a newer C library falls back. The number is raised when the list is read against a newer table of the kernel.
 - **No new process.** `clone` is for a thread of the same process, with no new namespace; any other gets `EPERM` and no line, because the C library blocks every signal while it starts a program. So an attempt to start a program that begins with a new process is refused without a line; `execve` itself is still trapped and named.

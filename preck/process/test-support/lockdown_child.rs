@@ -528,6 +528,81 @@ mod linux {
                 "socketpair",
                 libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()).into(),
             ));
+            let byte = c"x".as_ptr().cast();
+            report.push(call(
+                "send",
+                libc::send(pair[0], byte, 1, 0) as libc::c_long,
+            ));
+            report.push(call(
+                "send MSG_OOB",
+                libc::send(pair[0], byte, 1, libc::MSG_OOB) as libc::c_long,
+            ));
+            // The other five, with nothing to send or to receive into: the kernel alone
+            // answers with an error of its own, or with no message at all.
+            let out_of_band = (libc::MSG_OOB | libc::MSG_DONTWAIT) as libc::c_long;
+            let none: libc::c_long = 0;
+            for (name, number) in [
+                ("sendmsg", libc::SYS_sendmsg),
+                ("recvmsg", libc::SYS_recvmsg),
+            ] {
+                report.push(call(
+                    &format!("{name} MSG_OOB"),
+                    libc::syscall(number, pair[0], none, out_of_band),
+                ));
+            }
+            for (name, number) in [
+                ("sendmmsg", libc::SYS_sendmmsg),
+                ("recvfrom", libc::SYS_recvfrom),
+                ("recvmmsg", libc::SYS_recvmmsg),
+            ] {
+                report.push(call(
+                    &format!("{name} MSG_OOB"),
+                    libc::syscall(number, pair[0], none, none, out_of_band, none, none),
+                ));
+            }
+
+            let mut value: libc::c_int = 0;
+            let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+            for (name, level, option) in [
+                ("getsockopt SO_SNDBUF", libc::SOL_SOCKET, libc::SO_SNDBUF),
+                ("getsockopt SO_TYPE", libc::SOL_SOCKET, libc::SO_TYPE),
+                ("getsockopt at another level", libc::IPPROTO_IP, libc::SO_SNDBUF),
+            ] {
+                report.push(call(
+                    name,
+                    libc::getsockopt(
+                        pair[0],
+                        level,
+                        option,
+                        (&raw mut value).cast(),
+                        &mut length,
+                    )
+                    .into(),
+                ));
+            }
+            // A socket filter that lets everything through.
+            let mut accept = libc::sock_filter {
+                code: (libc::BPF_RET | libc::BPF_K) as u16,
+                jt: 0,
+                jf: 0,
+                k: u32::MAX,
+            };
+            let program = libc::sock_fprog {
+                len: 1,
+                filter: &mut accept,
+            };
+            report.push(call(
+                "setsockopt SO_ATTACH_FILTER",
+                libc::setsockopt(
+                    pair[0],
+                    libc::SOL_SOCKET,
+                    libc::SO_ATTACH_FILTER,
+                    (&raw const program).cast(),
+                    size_of::<libc::sock_fprog>() as libc::socklen_t,
+                )
+                .into(),
+            ));
+
             let mut waiting: libc::c_int = 0;
             report.push(call(
                 "ioctl FIONREAD",

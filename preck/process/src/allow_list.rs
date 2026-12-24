@@ -124,17 +124,9 @@ fn common_calls() -> Vec<c_long> {
         libc::SYS_getrandom,
         libc::SYS_getrusage,
         libc::SYS_getcpu,
-        // `ipc-channel`: sockets that there are (none can be made or connected; `socketpair`
-        // has its own rule).
-        libc::SYS_sendto,
-        libc::SYS_sendmsg,
-        libc::SYS_sendmmsg,
-        libc::SYS_recvfrom,
-        libc::SYS_recvmsg,
-        libc::SYS_recvmmsg,
+        // `ipc-channel`: sockets that there are (none can be made or connected; `socketpair`,
+        // the calls that send and receive and `getsockopt` have rules of their own).
         libc::SYS_shutdown,
-        libc::SYS_getsockopt,
-        libc::SYS_setsockopt,
         libc::SYS_getsockname,
         libc::SYS_getpeername,
         // glibc's `pthread_create`. Which `clone` is let through is for the filter of
@@ -238,6 +230,30 @@ pub(crate) fn common_rules() -> std::io::Result<Rules> {
             (libc::MFD_NOEXEC_SEAL | libc::MFD_EXEC) as u64,
             libc::MFD_NOEXEC_SEAL as u64,
         )?])?],
+    );
+    // `ipc-channel`: sending and receiving on those sockets, never out-of-band data. Each call
+    // is given with the place of its flags.
+    for (call, flags) in [
+        (libc::SYS_sendto, 3),
+        (libc::SYS_sendmsg, 2),
+        (libc::SYS_sendmmsg, 3),
+        (libc::SYS_recvfrom, 3),
+        (libc::SYS_recvmsg, 2),
+        (libc::SYS_recvmmsg, 3),
+    ] {
+        rules.insert(
+            call,
+            vec![rule(vec![masked(flags, libc::MSG_OOB as u64, 0)?])?],
+        );
+    }
+    // `ipc-channel`: the size of a socket's send buffer, and no other option. No option is
+    // set.
+    rules.insert(
+        libc::SYS_getsockopt,
+        vec![rule(vec![
+            equals(1, libc::SOL_SOCKET as u64)?,
+            equals(2, libc::SO_SNDBUF as u64)?,
+        ])?],
     );
     // `ipc-channel`: a connected pair, of the two types that cannot be sent to another address.
     let mut pairs = Vec::new();
