@@ -29,8 +29,8 @@ use std::{env, io, thread};
 use libc::{c_int, c_long, c_uint};
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 
-use crate::kind::ChildKind;
 use crate::allow_list::{self, Rules};
+use crate::kind::ChildKind;
 use crate::{call_names, linux};
 
 /// Set in the environment of the first process, with `--sandbox`: `unlisted` or `all`.
@@ -459,7 +459,10 @@ fn filter(calls: LogCalls, listed: Rules, channel: RawFd) -> io::Result<BpfProgr
         // Only the message that brings the listener to its reader, which cannot be asked about.
         LogCalls::All => BTreeMap::from([(
             libc::SYS_sendmsg,
-            vec![allow_list::rule(vec![allow_list::equals(0, channel as u64)?])?],
+            vec![allow_list::rule(vec![allow_list::equals(
+                0,
+                channel as u64,
+            )?])?],
         )]),
     };
     // `seccompiler` has no "ask" answer: `Trace` stands for it and is replaced.

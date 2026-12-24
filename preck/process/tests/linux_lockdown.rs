@@ -129,6 +129,7 @@ fn start_with(
         program: "/bin/true".to_owned(),
         look,
         unlisted: false,
+        signals_blocked: false,
         allow_list,
     };
     let mut process = Launcher::new()
@@ -266,7 +267,15 @@ fn making_sockets_and_starting_programs_are_errors_and_the_log_names_them() {
 /// The tries of `try_the_allow_list` in a child that was started with `rule` (`none` for no
 /// lockdown).
 fn try_the_allow_list(directory: &Path, rule: &'static str, forbid_new_machine_code: bool) -> Run {
-    start_with(directory, "", forbid_new_machine_code, false, rule, None, true)
+    start_with(
+        directory,
+        "",
+        forbid_new_machine_code,
+        false,
+        rule,
+        None,
+        true,
+    )
 }
 
 /// Issue #937: what is not on the list is refused and named, and what the list gives works.

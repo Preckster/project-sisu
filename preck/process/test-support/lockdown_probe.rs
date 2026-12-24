@@ -33,6 +33,9 @@ pub struct Tries {
     /// Make calls that an allow list would and would not let through (issue #935), instead of
     /// the other tries.
     pub unlisted: bool,
+    /// With `unlisted`: also make a call with every signal blocked. Only where the calls are
+    /// written down, because a trap would then end the process.
+    pub signals_blocked: bool,
     /// Make the calls that the allow list of issue #937 refuses, and some that it gives,
     /// instead of the other tries.
     pub allow_list: bool,

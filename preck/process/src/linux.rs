@@ -73,11 +73,11 @@ use seccompiler::{
 };
 
 use crate::kind::ChildKind;
-use crate::{allow_list, call_names};
 use crate::lockdown::Lockdown;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use crate::lockdown_log::{self, LogCalls};
 use crate::media_lockdown::{self, MediaLockdown, PathRule};
+use crate::{allow_list, call_names};
 
 /// `prctl` options from `linux/prctl.h` (Linux 6.3). The `libc` crate does not have them.
 const PR_SET_MDWE: c_int = 65;
@@ -587,11 +587,7 @@ fn refused_calls() -> Vec<c_long> {
 /// calls down, only the calls of [`refused_calls`] are refused.
 fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgram>> {
     let mut programs = Vec::new();
-    if let Some(makes_machine_code) = enforced {
-        programs.push(allow_list::filter(allow_list::content_rules(
-            root,
-            makes_machine_code,
-        )?)?);
+    if enforced.is_some() {
         programs.push(allow_list::threads_only()?);
     } else {
         // The refused calls, which trap, so that the handler can say what was asked for.
@@ -613,14 +609,26 @@ fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgr
         ])
         .map_err(invalid)?;
         rules.insert(libc::SYS_openat, vec![not_the_root]);
-        let refusing =
-            SeccompFilter::new(rules, SeccompAction::Allow, SeccompAction::Trap, ARCHITECTURE)
-                .map_err(invalid)?;
+        let refusing = SeccompFilter::new(
+            rules,
+            SeccompAction::Allow,
+            SeccompAction::Trap,
+            ARCHITECTURE,
+        )
+        .map_err(invalid)?;
         programs.push(BpfProgram::try_from(refusing).map_err(invalid)?);
     }
     #[cfg(target_arch = "x86_64")]
     programs.push(trap_x32_calls());
     programs.extend(keep_the_handler_and_hide_clone3()?);
+    // Last: once the list is on, no further filter can be installed, because neither the call
+    // that does it nor the `prctl` before it is on the list.
+    if let Some(makes_machine_code) = enforced {
+        programs.push(allow_list::filter(allow_list::content_rules(
+            root,
+            makes_machine_code,
+        )?)?);
+    }
     Ok(programs)
 }
 
@@ -1066,9 +1074,8 @@ fn describe(line: &mut Line, call: &Registers) {
                 line.text(b"open_by_handle_at()");
             } else if number == libc::SYS_io_uring_setup {
                 line.text(b"io_uring_setup()");
-            } else if let Some(&(_, name)) = call_names::NAMES
-                .iter()
-                .find(|known| known.0 == number)
+            } else if let Some(&(_, name)) =
+                call_names::NAMES.iter().find(|known| known.0 == number)
             {
                 line.text(name.as_bytes());
                 line.text(b"()");

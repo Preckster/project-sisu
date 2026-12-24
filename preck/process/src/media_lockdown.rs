@@ -41,8 +41,8 @@ use libc::{c_int, c_long};
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter_all_threads};
 
 use crate::kind::ChildKind;
-use crate::{allow_list, linux};
 use crate::lockdown::Lockdown;
+use crate::{allow_list, linux};
 
 const READ_VARIABLE: &str = "PRECK_MEDIA_READ";
 const PATH_RULE_VARIABLE: &str = "PRECK_MEDIA_PATH_RULE";

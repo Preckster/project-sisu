@@ -481,16 +481,13 @@ mod linux {
             let memory = libc::memfd_create(c"probe".as_ptr(), libc::MFD_NOEXEC_SEAL);
             report.push(call("memfd_create", memory.into()));
             report.push(call("ftruncate", libc::ftruncate(memory, 4096).into()));
-            report.push(call("fallocate", libc::fallocate(memory, 0, 0, 8192).into()));
+            report.push(call(
+                "fallocate",
+                libc::fallocate(memory, 0, 0, 8192).into(),
+            ));
             let map = |protection, flags, descriptor| {
-                let address = libc::mmap(
-                    std::ptr::null_mut(),
-                    4096,
-                    protection,
-                    flags,
-                    descriptor,
-                    0,
-                );
+                let address =
+                    libc::mmap(std::ptr::null_mut(), 4096, protection, flags, descriptor, 0);
                 if address == libc::MAP_FAILED {
                     return -1;
                 }
@@ -524,13 +521,19 @@ mod linux {
             // An abstract name (it begins with a NUL), with the process's number in it.
             let mut address: libc::sockaddr_un = std::mem::zeroed();
             address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-            for (place, byte) in address.sun_path[1..].iter_mut().zip(own.to_string().bytes()) {
+            for (place, byte) in address.sun_path[1..]
+                .iter_mut()
+                .zip(own.to_string().bytes())
+            {
                 *place = byte as libc::c_char;
             }
             let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
             let address = (&raw const address).cast::<libc::sockaddr>();
             report.push(call("bind", libc::bind(pair[0], address, length).into()));
-            report.push(call("connect", libc::connect(pair[1], address, length).into()));
+            report.push(call(
+                "connect",
+                libc::connect(pair[1], address, length).into(),
+            ));
 
             report.push(call("getpgid", libc::getpgid(0).into()));
             report.push(call("a call of the future", libc::syscall(500)));
@@ -624,8 +627,7 @@ mod linux {
         let tries = bootstrap.started().expect("the launcher is still there");
 
         if tries.unlisted {
-            let logging = std::env::var_os("PRECK_LOCKDOWN_LOG_CHANNEL").is_some();
-            let report = make_unlisted_calls(&tries.path, logging);
+            let report = make_unlisted_calls(&tries.path, tries.signals_blocked);
             tries.reply.send(report).expect("the test is still there");
             return;
         }

@@ -361,11 +361,7 @@ pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::R
         // memory, is never mapped as code.
         mappings.push(rule(vec![
             masked(2, libc::PROT_WRITE as u64, 0)?,
-            masked(
-                3,
-                libc::MAP_ANONYMOUS as u64,
-                libc::MAP_ANONYMOUS as u64,
-            )?,
+            masked(3, libc::MAP_ANONYMOUS as u64, libc::MAP_ANONYMOUS as u64)?,
         ])?);
     }
     rules.insert(libc::SYS_mmap, mappings);
@@ -378,7 +374,10 @@ pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::R
     }
     // `pin_thread_to_medium_or_large_cpus` in `components/shared/base/threadboost.rs`, on a
     // machine with small and large cores.
-    rules.insert(libc::SYS_sched_setaffinity, vec![rule(vec![equals(0, 0)?])?]);
+    rules.insert(
+        libc::SYS_sched_setaffinity,
+        vec![rule(vec![equals(0, 0)?])?],
+    );
     Ok(rules)
 }
 

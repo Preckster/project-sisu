@@ -86,6 +86,7 @@ fn run(lockdown: ToFiles, written_down: bool) {
                 program: "/bin/true".to_owned(),
                 look: None,
                 unlisted: true,
+                signals_blocked: written_down,
                 allow_list: false,
             },
         )
@@ -230,6 +231,7 @@ fn a_child_with_a_second_thread_is_not_started() {
                 program: "/bin/true".to_owned(),
                 look: None,
                 unlisted: true,
+                signals_blocked: false,
                 allow_list: false,
             },
         );
