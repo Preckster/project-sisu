@@ -198,7 +198,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_windows_pieces(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
-                report(check_text_under_the_first_shape(&server, page, options));
+                report(check_text_under_the_lockdown(&server, page, options));
             }
         }
     }
@@ -2160,8 +2160,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, policies_that_are_on,
-        windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
+        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2202,6 +2202,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
         let mut content = Vec::new();
         for pid in run.content_processes()? {
             content.push((pid, integrity_level(pid)?, policies_that_are_on(pid)?));
+            result
+                .problems
+                .extend(window_system_in(pid, &loaded_libraries(pid)?));
         }
         Ok((engine_level, content))
     });
@@ -2265,23 +2268,24 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, with the pieces that are turned on and under
-/// the first shape of the lockdown that is proposed, in which the content process can open no
-/// file and load no library (issue #943). The page's rules must hold in both runs, so that two
-/// empty pictures do not pass, and each content process of the second run must be at untrusted
-/// integrity, so that two runs without the shape do not pass either.
+/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// that are turned on, in which the content process can open no file and load no library
+/// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
+/// do not pass, and each content process of the second run must be at untrusted integrity, so
+/// that two runs without the lockdown do not pass either.
 #[cfg(windows)]
-fn check_text_under_the_first_shape(
+fn check_text_under_the_lockdown(
     server: &Server,
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
     use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_FIRST_SHAPE, WINDOWS_PIECES_VARIABLE, integrity_level,
+        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
+        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
     };
 
     let mut result = CheckResult {
-        name: format!("lockdown: {name}.html is drawn the same under the first shape of the token"),
+        name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
         problems: Vec::new(),
     };
     let expectation = match fs::read_to_string(options.pages_dir.join(format!("{name}.expect")))
@@ -2310,28 +2314,34 @@ fn check_text_under_the_first_shape(
         })
         .and_then(|page| {
             let mut levels = Vec::new();
+            let mut windows = Vec::new();
             for pid in run.content_processes()? {
                 levels.push(integrity_level(pid)?);
+                windows.extend(window_system_in(pid, &loaded_libraries(pid)?));
             }
-            Ok((page, levels))
+            Ok((page, levels, windows))
         });
         run.finish();
         read
     };
-    let (turned_on, first_shape) = match (load(None), load(Some(WINDOWS_FIRST_SHAPE))) {
-        (Ok((turned_on, _)), Ok((first_shape, levels))) => {
+    // Without the variable the second run has what the engine itself turns on. A variable that a
+    // person has set, to try other pieces, must not decide what this check compares with.
+    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
+    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+        (Ok((plain, ..)), Ok((locked, levels, windows))) => {
+            result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
                 result.problems.push(format!(
-                    "the content processes of the second run are not under the first shape: \
+                    "the content processes of the second run are not under the lockdown: \
                      integrity levels {levels:x?}"
                 ));
             }
-            (turned_on, first_shape)
+            (plain, locked)
         },
-        (turned_on, first_shape) => {
+        (plain, locked) => {
             for (which, run) in [
-                ("with the pieces that are turned on", turned_on),
-                ("under the first shape", first_shape),
+                ("without the lockdown", plain),
+                ("under the lockdown", locked),
             ] {
                 if let Err(error) = run {
                     result
@@ -2344,26 +2354,26 @@ fn check_text_under_the_first_shape(
     };
     if let Some(out_dir) = &options.out_dir {
         let _ = fs::write(
-            out_dir.join(format!("{name}-first-shape.png")),
-            &first_shape.screenshot_png,
+            out_dir.join(format!("{name}-lockdown.png")),
+            &locked.screenshot_png,
         );
     }
-    for problem in expectation.check(&first_shape.text, &first_shape.screenshot_png) {
+    for problem in expectation.check(&locked.text, &locked.screenshot_png) {
         result
             .problems
-            .push(format!("under the first shape: {problem}"));
+            .push(format!("under the lockdown: {problem}"));
     }
-    if first_shape.text != turned_on.text {
+    if locked.text != plain.text {
         result.problems.push(format!(
-            "the text differs: {:?} under the first shape, {:?} without it",
-            shortened(&first_shape.text),
-            shortened(&turned_on.text)
+            "the text differs: {:?} under the lockdown, {:?} without it",
+            shortened(&locked.text),
+            shortened(&plain.text)
         ));
     }
-    if first_shape.screenshot_png != turned_on.screenshot_png {
+    if locked.screenshot_png != plain.screenshot_png {
         result
             .problems
-            .push("the picture differs from the one without the shape".to_owned());
+            .push("the picture differs from the one without the lockdown".to_owned());
     }
     result
 }

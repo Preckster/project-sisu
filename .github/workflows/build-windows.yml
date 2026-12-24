@@ -314,12 +314,12 @@ jobs:
       # is the only place where the multi-process mode is tried on Windows.
       # `--single-process` is the same test with every page in the servoshell process.
       # `--sandbox` is the same test with the content processes under the pieces of the Windows
-      # lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md): at low
-      # integrity, where a process cannot open servoshell, each in a job of its own, and under the
-      # mitigation policies that today's engine runs under. Every handle that a page needs then
-      # reaches its content process through servoshell, and the test asks Windows from outside for
-      # the integrity level and the policies of each content process. The three runs are side by
-      # side (issue #592); each one's output is printed as one block.
+      # lockdown that are turned on (issue #945, docs/design/process-lockdown-windows.md, section
+      # 5.15): under a restricted token at untrusted integrity, without the window system, each in
+      # a job of its own and under mitigation policies. Every handle that a page needs then reaches
+      # its content process through servoshell, and the test asks Windows from outside for the
+      # integrity level, the policies and the loaded libraries of each content process. The three
+      # runs are side by side (issue #592); each one's output is printed as one block.
       - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
         timeout-minutes: 25
@@ -542,7 +542,7 @@ jobs:
       # tabs are opened on three pages with the keys that Firefox and Chrome share, switched,
       # one is closed and opened again in its place, and one is moved; the program is then started
       # again on the same profile folder, with "the tabs from last time" on, and must find all
-      # three, in the order they were left. The two pictures are kept with the others.
+      # three, in the order they were left. The pictures are kept by the step after this one.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
@@ -550,10 +550,21 @@ jobs:
           $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
           target\debug\preck-shell.exe --check-tabs --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs failed' }
+          # The window wrote what websites keep when it closed (issue #1126).
+          if (-not (Test-Path (Join-Path $profile 'websites\cookie_jar.json'))) { throw 'the window did not write its cookie file when it closed' }
           target\debug\preck-shell.exe --check-tabs-again --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-again.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
           target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
+
+      - name: Keep the pictures of the page test of the tabs (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-tabs-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-tabs*.png
+          retention-days: 14
+          if-no-files-found: warn
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -680,6 +691,8 @@ jobs:
           function Read-Window([string]$Label, [string[]]$Address, [string[]]$Commands, [string[]]$Keys = @(), [string[]]$Then = @()) {
             $log = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.out"
             $err = Join-Path $env:RUNNER_TEMP "uia-shell-$Label.err"
+            # A window that is not given a folder keeps nothing: no read touches the account's.
+            if ($Address -notcontains '--profile') { $Address = @('--no-profile') + $Address }
             $shell = Start-Process -FilePath "$PWD\target\debug\preck-shell.exe" `
               -ArgumentList $Address `
               -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
@@ -1045,7 +1058,9 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          Read-Window 'page' $census @(
+          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
+          # a request to put the keyboard on the link is sometimes lost.
+          Read-Window 'page' @('--software', $census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',
@@ -1402,10 +1417,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
-        timeout-minutes: 45
+        timeout-minutes: 60
+        # Issue #945: the tests run twice, without the Windows lockdown and with the content
+        # processes under it, so that a failure says whose it is.
         run: |
-          cargo test --locked -p preck-shell --tests --no-fail-fast
-          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed' }
+          $failed = @()
+          foreach ($lockdown in 'without', 'under') {
+            if ($lockdown -eq 'under') { $env:PRECK_SHELL_TEST_SANDBOX = '1' }
+            else { Remove-Item Env:PRECK_SHELL_TEST_SANDBOX -ErrorAction SilentlyContinue }
+            "::group::The page tests $lockdown the lockdown"
+            cargo test --locked -p preck-shell --tests --no-fail-fast
+            if ($LASTEXITCODE -ne 0) { $failed += "$lockdown the lockdown" }
+            '::endgroup::'
+          }
+          if ($failed) { throw "the page tests of preck-shell failed $($failed -join ' and ')" }
 
       # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
       # ordinary code, and is tested as such: the file of expected controls is read, and a
