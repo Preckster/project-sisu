@@ -946,6 +946,8 @@ mod tests {
     use std::io::Read as _;
     use std::net::TcpListener;
 
+    use tokio::net::TcpSocket;
+
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -1001,7 +1003,21 @@ mod tests {
     #[tokio::test]
     async fn test_a_closed_gate_throws_away_what_was_not_sent() {
         let gate = Gate::default();
-        let (stream, mut server) = connection().await;
+        // A large send buffer and a small receive buffer, so that what is written waits on the
+        // sending side. With the buffers as the system sets them, Windows takes so little that
+        // all of it can be at the server already.
+        let listening = TcpSocket::new_v4().unwrap();
+        listening.set_recv_buffer_size(16 * 1024).unwrap();
+        listening.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listening.listen(1).unwrap();
+        let connecting = TcpSocket::new_v4().unwrap();
+        connecting.set_send_buffer_size(4 * 1024 * 1024).unwrap();
+        let stream = connecting
+            .connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut server = listener.accept().await.unwrap().0.into_std().unwrap();
+        server.set_nonblocking(false).unwrap();
         let mut guarded = gate.guard(stream).unwrap();
         // Fill the connection, to a server that does not read, until it takes no more.
         let bytes = [0; 64 * 1024];
