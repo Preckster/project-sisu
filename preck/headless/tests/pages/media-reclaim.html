@@ -110,6 +110,25 @@
     clear();
   }
 
+  async function allAtOnce(source) {
+    step = "nine in view that load at once";
+    var videos = [];
+    var loaded = 0;
+    var errors = 0;
+    for (var i = 0; i < VIDEOS + 1; i++) {
+      var element = video(source);
+      element.style.width = element.style.height = "20px";
+      element.addEventListener("loadeddata", function () { loaded++; });
+      element.addEventListener("error", function () { errors++; });
+      videos.push(element);
+      document.body.appendChild(element);
+    }
+    // The ninth finds every place held by one that still loads: it waits and is not refused.
+    await until("each of them loads or fails", function () { return loaded + errors === videos.length; });
+    expect("errors", errors, 0);
+    clear();
+  }
+
   async function givenUp(source) {
     step = "a blob address that was given up";
     var gone = URL.createObjectURL(await (await fetch(source)).blob());
@@ -147,5 +166,5 @@
     clear();
   }
 
-  run("media reclaim", [seeks, onlyWhenAllPlay, givenUp]);
+  run("media reclaim", [seeks, onlyWhenAllPlay, allAtOnce, givenUp]);
 </script>
