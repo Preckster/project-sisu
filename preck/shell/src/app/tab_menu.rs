@@ -40,9 +40,7 @@ impl App {
     pub(super) fn tab_menu_data(&self) -> Option<TabMenu> {
         let open = self.tab_menu?;
         match open.about {
-            About::Tab(tab) if open.shown == self.tabs.active().id => {
-                TabMenu::new(&self.tabs, tab)
-            },
+            About::Tab(tab) if open.shown == self.tabs.active().id => TabMenu::new(&self.tabs, tab),
             _ => None,
         }
     }

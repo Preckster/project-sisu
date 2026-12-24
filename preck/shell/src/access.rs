@@ -73,6 +73,7 @@ use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;
 mod find;
+mod group_menu;
 mod menu;
 mod notice;
 mod pages;
@@ -82,12 +83,13 @@ mod report;
 mod settings;
 mod sidebar;
 mod suggestions;
-mod group_menu;
 mod tab_menu;
 
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
+use self::group_menu::group_menu_nodes;
+pub use self::group_menu::{group_menu_stop_node, group_menu_stop_of};
 use self::menu::{menu_button_node, menu_nodes};
 pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
@@ -109,8 +111,6 @@ use self::sidebar::sidebar_nodes;
 pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};
-use self::group_menu::group_menu_nodes;
-pub use self::group_menu::{group_menu_stop_node, group_menu_stop_of};
 use self::tab_menu::tab_menu_nodes;
 pub use self::tab_menu::{tab_menu_stop_node, tab_menu_stop_of};
 

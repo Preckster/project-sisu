@@ -22,6 +22,7 @@ mod controls;
 mod downloads;
 mod failure_pages;
 mod find;
+mod group_menu;
 mod keyboard;
 mod menu;
 mod notification;
@@ -33,7 +34,6 @@ mod settings;
 mod sidebar;
 mod site_panel;
 mod suggestions;
-mod group_menu;
 mod tab_menu;
 
 struct NoChanges;

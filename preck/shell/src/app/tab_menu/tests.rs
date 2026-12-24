@@ -128,6 +128,10 @@ fn gr3_the_menu_key_opens_the_menu_and_an_entry_makes_a_group() {
     assert!(app.tab_menu_data().is_none());
     assert!(app.tabs.get(1).and_then(|tab| tab.group).is_some());
     assert_eq!(app.tabs_said.as_deref(), Some("Tab group Blue made."));
+    // The new group opens its menu; closing that one gives the keyboard back to the tab.
+    assert_eq!(app.focus, Focus::GroupMenu(Some(crate::group_menu::Stop::Name)));
+    key(&mut app, false, false, Key::Enter);
+    assert!(app.group_menu_data().is_none());
     assert_eq!(app.focus, Focus::Tab(1));
 }
 

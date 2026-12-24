@@ -20,13 +20,13 @@
 
 use crate::access::{BUTTONS, State};
 use crate::commands::Command;
+use crate::group_menu::Stop as GroupMenuStop;
 use crate::menu::{Move as MenuMove, Stop as MenuStop};
 use crate::panel::Control;
 use crate::permission::Answer;
 use crate::permission::question::next_answer;
 use crate::sidebar::Entry;
 use crate::tab::group::GroupId;
-use crate::group_menu::Stop as GroupMenuStop;
 use crate::tab_menu::Stop as TabMenuStop;
 use crate::title_bar::WindowButton;
 

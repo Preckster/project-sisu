@@ -110,6 +110,9 @@ pub mod find;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;
+pub mod group_menu;
+#[cfg(feature = "window")]
+pub mod group_menu_view;
 pub mod group_row;
 pub mod history;
 pub mod icons;
@@ -141,8 +144,6 @@ pub mod suggest;
 pub mod suggest_view;
 pub mod switch;
 pub mod tab;
-pub mod group_menu;
-pub mod group_menu_view;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;

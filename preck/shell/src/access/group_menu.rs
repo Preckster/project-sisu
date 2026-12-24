@@ -41,11 +41,7 @@ pub fn group_menu_stop_of(node: NodeId) -> Option<Stop> {
 }
 
 /// The open menu: the field of the name, a radio item for each colour, and the entries.
-pub(super) fn group_menu_nodes(
-    menu: &GroupMenu,
-    layout: &Layout,
-    nodes: &mut Vec<(NodeId, Node)>,
-) {
+pub(super) fn group_menu_nodes(menu: &GroupMenu, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
     let mut children = Vec::new();
     for stop in menu.stops() {
         let (role, label) = match stop {
