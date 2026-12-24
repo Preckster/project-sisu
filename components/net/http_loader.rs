@@ -86,7 +86,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
-use crate::connections;
+use crate::connections::{self, ASKER, Asker};
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
     Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
@@ -759,7 +759,10 @@ async fn obtain_response(
 
     let gate = road.gate.clone();
     let captured = capture_connection(&mut request);
-    let client_future = connections::track(road.client.request(request), captured)
+    let asker = Asker::of(&fetch_params.request, context.cancellation_listener.clone());
+    let response = connections::track(road.client.request(request), captured, asker.clone());
+    let client_future = ASKER
+        .scope(asker, response)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]

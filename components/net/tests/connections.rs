@@ -18,12 +18,20 @@ use ipc_channel::ipc;
 use net::connections::ConnectionLimits;
 use net::connector::{CACertificates, Road, verifier_for};
 use net::door::ProxyConfig;
-use net::fetch::methods::CancellationListener;
+use net::fetch::methods::{CancellationListener, WebSocketChannel};
 use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{BodySource, Referrer, RequestBody, RequestBuilder, RequestMode};
+use net_traits::request::{
+    BodySource, Destination, Referrer, RequestBody, RequestBuilder, RequestMode,
+};
 use net_traits::response::{Response, ResponseBody};
-use parking_lot::RwLock;
+use net_traits::{CoreResourceMsg, WebSocketDomAction, WebSocketNetworkEvent};
+use parking_lot::{Mutex, RwLock};
+use profile_traits::generic_callback::GenericCallback;
+use servo_base::generic_channel::lazy_callback;
+use servo_base::id::{
+    BrowsingContextId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+};
 use servo_url::ServoUrl;
 
 use crate::{fetch_with_context, mock_origin, new_fetch_context};
@@ -37,8 +45,14 @@ fn client_through(
     total: usize,
     per_site: usize,
 ) -> (Arc<Road>, Arc<ConnectionLimits>) {
+    client_with(proxy, ConnectionLimits::new(total, per_site))
+}
+
+fn client_with(
+    proxy: ProxyConfig,
+    limits: Arc<ConnectionLimits>,
+) -> (Arc<Road>, Arc<ConnectionLimits>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let limits = ConnectionLimits::new(total, per_site);
     let verifier = verifier_for(&proxy);
     let road = Road::with_limits(
         Arc::new(proxy),
@@ -628,4 +642,304 @@ fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
     asked
         .recv_timeout(WAIT)
         .expect("the request after the preflight waits for good");
+}
+
+/// Two tabs and a page, of ids that no other test has.
+fn tabs() -> [WebViewId; 3] {
+    PipelineNamespace::install(PipelineNamespaceId(4321));
+    std::array::from_fn(|_| WebViewId::mock_for_testing(BrowsingContextId::new()))
+}
+
+/// A fetch of `url` for `tab`, of its own page if `own_page`, else of an image in it.
+fn fetch_for(
+    client: &Arc<Road>,
+    url: &str,
+    tab: WebViewId,
+    own_page: bool,
+    pipeline: Option<PipelineId>,
+) -> (Arc<CancellationListener>, Receiver<Response>) {
+    let client = client.clone();
+    let mut context = new_fetch_context(None, None, None);
+    Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
+    let cancellation = context.cancellation_listener.clone();
+    let (destination, mode) = if own_page {
+        (Destination::Document, RequestMode::Navigate)
+    } else {
+        (Destination::Image, RequestMode::NoCors)
+    };
+    let request = RequestBuilder::new(
+        Some(tab),
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(url).unwrap()),
+        Referrer::NoReferrer,
+    )
+    .destination(destination)
+    .mode(mode)
+    .pipeline_id(pipeline)
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    let (report, response) = channel();
+    std::thread::spawn(move || {
+        let _ = report.send(fetch_with_context(request, &mut context));
+    });
+    (cancellation, response)
+}
+
+/// Wait until so many connections have a place and so many wait for one.
+fn wait_for(limits: &ConnectionLimits, held: (usize, usize)) {
+    let started = Instant::now();
+    while (limits.open(), limits.waiting()) != held {
+        assert!(
+            started.elapsed() < WAIT,
+            "{} open, {} waiting",
+            limits.open(),
+            limits.waiting()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_answered(response: &Receiver<Response>) {
+    let response = response.recv_timeout(WAIT).expect("no answer");
+    assert_eq!(response.get_network_error(), None);
+}
+
+fn assert_cancelled(response: &Receiver<Response>) {
+    let response = response.recv_timeout(WAIT).expect("it was not closed");
+    assert_eq!(
+        response.get_network_error(),
+        Some(&NetworkError::LoadCancelled)
+    );
+}
+
+/// A server on an address of its own, which is a site of its own, that never answers.
+fn silent_site(number: u8) -> String {
+    let listener = TcpListener::bind(format!("127.0.0.{number}:0")).unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().collect();
+        drop(held);
+    });
+    url
+}
+
+#[test]
+fn test_ten_domains_that_never_answer_leave_room_for_another_tab() {
+    let [first_tab, second_tab, _] = tabs();
+    let (client, limits) = client_with(
+        ProxyConfig::direct(),
+        ConnectionLimits::with_shares(16, 4, 8, 2),
+    );
+    let held: Vec<_> = (2..12)
+        .flat_map(|number| {
+            let url = silent_site(number);
+            [
+                fetch_for(&client, &url, first_tab, false, None),
+                fetch_for(&client, &url, first_tab, false, None),
+            ]
+        })
+        .collect();
+    wait_for(&limits, (8, 12));
+    let servers = servers(1);
+    let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, false, None);
+    assert_answered(&response);
+    held.iter().for_each(|(cancellation, _)| cancellation.cancel());
+}
+
+#[test]
+fn test_the_page_of_a_tab_gets_a_place_when_all_are_taken() {
+    let [first_tab, second_tab, third_tab] = tabs();
+    let (client, limits) = client_with(
+        ProxyConfig::direct(),
+        ConnectionLimits::with_shares(3, 3, 3, 1),
+    );
+    let (url, asked) = silent_server("");
+    let (_, first) = fetch_for(&client, &url, first_tab, false, None);
+    asked.recv_timeout(WAIT).unwrap();
+    let (_, second) = fetch_for(&client, &url, first_tab, false, None);
+    asked.recv_timeout(WAIT).unwrap();
+    // The place that is kept.
+    let (_, other_page) = fetch_for(&client, &url, second_tab, true, None);
+    asked.recv_timeout(WAIT).unwrap();
+    wait_for(&limits, (3, 0));
+
+    // None is left: the oldest that is no page goes, and its fetch ends.
+    let servers = servers(1);
+    let (_, response) = fetch_for(&client, &servers.urls[0], third_tab, true, None);
+    assert_answered(&response);
+    assert_cancelled(&first);
+    assert!(second.try_recv().is_err());
+    assert!(other_page.try_recv().is_err());
+}
+
+/// A navigation that hangs holds its place only until another tab is asked for a page.
+#[test]
+fn test_a_page_closes_an_older_page_when_there_is_nothing_else() {
+    let [first_tab, second_tab, _] = tabs();
+    let (client, _) = client_with(
+        ProxyConfig::direct(),
+        ConnectionLimits::with_shares(1, 1, 1, 0),
+    );
+    let (url, asked) = silent_server("");
+    let (_, first) = fetch_for(&client, &url, first_tab, true, None);
+    asked.recv_timeout(WAIT).unwrap();
+    let servers = servers(1);
+    let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, true, None);
+    assert_answered(&response);
+    assert_cancelled(&first);
+}
+
+#[test]
+fn test_the_request_of_a_gone_page_gives_way_after_a_while() {
+    let [first_tab, second_tab, _] = tabs();
+    let (client, limits) = client(1, 1);
+    let pipeline = PipelineId::new();
+    let (url, asked) = silent_server("");
+    let (_, first) = fetch_for(&client, &url, first_tab, false, Some(pipeline));
+    asked.recv_timeout(WAIT).unwrap();
+    let servers = servers(1);
+    let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, false, None);
+    wait_for(&limits, (1, 1));
+    limits.page_gone(pipeline);
+    // Time for a beacon to arrive.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(first.try_recv().is_err());
+    assert_answered(&response);
+    assert_cancelled(&first);
+}
+
+#[test]
+fn test_the_network_thread_tells_the_bounds_which_pages_are_gone() {
+    PipelineNamespace::install(PipelineNamespaceId(4322));
+    let pipeline = PipelineId::new();
+    let directory = tempfile::TempDir::new().unwrap();
+    let network = crate::websocket_ends::network(&directory);
+    let limits = ConnectionLimits::of_the_process();
+    assert!(!limits.is_gone(pipeline));
+    network
+        .send(CoreResourceMsg::ForgetPreloadsOfPage(pipeline))
+        .unwrap();
+    let started = Instant::now();
+    while !limits.is_gone(pipeline) {
+        assert!(started.elapsed() < WAIT, "the page is not known to be gone");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A server that reads what it is sent and says nothing: no TLS handshake ever ends.
+fn mute_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().collect();
+        drop(held);
+    });
+    address
+}
+
+fn short_setup() -> ProxyConfig {
+    ProxyConfig::direct().with_handshake_limit(Duration::from_millis(300))
+}
+
+#[test]
+fn test_a_silent_tls_handshake_gives_its_place_back() {
+    let (client, limits) = client_through(short_setup(), 1, 1);
+    let url = format!("https://{}/", mute_server());
+    let (_, response) = cancellable(&client, &url, None);
+    assert!(response.recv_timeout(WAIT).unwrap().is_network_error());
+    assert_nothing_is_held(&limits);
+}
+
+/// Neither the wait for a place nor the wait for the answer is part of setting up.
+#[test]
+fn test_the_time_to_set_up_counts_only_the_setting_up() {
+    let (client, limits) = client_through(short_setup(), 1, 1);
+    let (slow, step, was_asked) = slow_server();
+    let first = get(&client, slow);
+    was_asked.recv_timeout(WAIT).unwrap();
+    let servers = servers(1);
+    let second = get(&client, servers.urls[0].clone());
+    wait_for(&limits, (1, 1));
+    std::thread::sleep(Duration::from_millis(1500));
+    step.send(()).unwrap();
+    step.send(()).unwrap();
+    assert_eq!(first.join().unwrap(), "first, then the rest");
+    assert_eq!(second.join().unwrap(), "here");
+}
+
+/// The second try after a cut off handshake is made for the same tab.
+#[test]
+fn test_the_second_try_of_a_handshake_counts_for_its_tab() {
+    let [tab, ..] = tabs();
+    let (client, limits) = client_with(
+        ProxyConfig::direct(),
+        ConnectionLimits::with_shares(8, 8, 1, 0),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let (report, tried_again) = channel();
+    std::thread::spawn(move || {
+        // Cut off after the first bytes of the handshake.
+        let (mut first, _) = listener.accept().unwrap();
+        let _ = first.read(&mut [0; 16]);
+        drop(first);
+        let (_second, _) = listener.accept().unwrap();
+        let _ = report.send(());
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let (one, _) = fetch_for(&client, &url, tab, false, None);
+    tried_again.recv_timeout(WAIT).unwrap();
+    let (other, _) = fetch_for(&client, &silent_site(2), tab, false, None);
+    wait_for(&limits, (1, 1));
+    one.cancel();
+    other.cancel();
+}
+
+/// Fetch a WebSocket to `address` for `tab`.
+fn websocket(client: &Arc<Road>, address: &str, tab: WebViewId) -> Receiver<Response> {
+    let mut context = new_fetch_context(None, None, None);
+    Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client.clone());
+    let events =
+        GenericCallback::new(|_: Result<WebSocketNetworkEvent, _>| {}).expect("no callback");
+    let (actions, receiver) = lazy_callback::<WebSocketDomAction>();
+    context.websocket_chan = Some(Arc::new(Mutex::new(WebSocketChannel::new(
+        events,
+        Some(receiver),
+    ))));
+    let url = ServoUrl::parse(&format!("http://{address}/")).unwrap();
+    let request = RequestBuilder::new(
+        Some(tab),
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .mode(RequestMode::WebSocket {
+        protocols: Vec::new(),
+        original_url: url,
+    })
+    .build();
+    let (report, response) = channel();
+    std::thread::spawn(move || {
+        let response = fetch_with_context(request, &mut context);
+        drop(actions);
+        let _ = report.send(response);
+    });
+    response
+}
+
+#[test]
+fn test_a_websocket_counts_for_its_tab_and_has_a_time_to_set_up() {
+    let [tab, ..] = tabs();
+    let (client, limits) = client_with(
+        short_setup().with_handshake_limit(Duration::from_secs(2)),
+        ConnectionLimits::with_shares(8, 8, 1, 0),
+    );
+    let address = mute_server();
+    let first = websocket(&client, &address, tab);
+    let second = websocket(&client, &address, tab);
+    wait_for(&limits, (1, 1));
+    assert!(first.recv_timeout(WAIT).unwrap().is_network_error());
+    assert!(second.recv_timeout(WAIT).unwrap().is_network_error());
+    assert_nothing_is_held(&limits);
 }

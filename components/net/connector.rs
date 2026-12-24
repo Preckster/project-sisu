@@ -9,6 +9,7 @@ use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use std::{fmt, io, iter};
 
 use futures::Future;
@@ -31,10 +32,11 @@ use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use servo_config::pref;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use tokio::sync::Notify;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::connections::ConnectionLimits;
+use crate::connections::{ASKER, Asker, ConnectionLimits};
 use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
@@ -49,17 +51,34 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone)]
 pub struct InstrumentedConnector<T> {
     inner: HyperRustlsHttpsConnector<T>,
+    /// How long setting up one connection may take, from when it has its place.
+    setup_limit: Duration,
 }
 
 impl<T> InstrumentedConnector<T> {
-    fn new(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self { inner }
+    fn new(inner: HyperRustlsHttpsConnector<T>, setup_limit: Duration) -> Self {
+        Self { inner, setup_limit }
     }
 }
 
-impl<T> From<HyperRustlsHttpsConnector<T>> for InstrumentedConnector<T> {
-    fn from(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self::new(inner)
+/// `connecting`, which fails when it is not done `limit` after `admitted` says that the
+/// connection has its place. A server that says nothing would keep that place for good.
+pub(crate) async fn within_setup_limit<T, E: From<io::Error>>(
+    limit: Duration,
+    admitted: Arc<Notify>,
+    connecting: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let too_long = async {
+        admitted.notified().await;
+        tokio::time::sleep(limit).await;
+    };
+    tokio::select! {
+        result = connecting => result,
+        () = too_long => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "setting up the connection took too long",
+        )
+        .into()),
     }
 }
 
@@ -236,8 +255,11 @@ where
 
     fn call(&mut self, dst: Destination) -> Self::Future {
         let mut again = self.inner.clone();
-        let future = self.inner.call(dst.clone());
-        Box::pin(async move {
+        let admitted = Arc::new(Notify::new());
+        let mut asker = Asker::current();
+        asker.admitted = Some(admitted.clone());
+        let future = ASKER.sync_scope(asker.clone(), || self.inner.call(dst.clone()));
+        let connecting = ASKER.scope(asker, async move {
             let stream = match future.await {
                 // One more try, on a new connection, when the first one was cut off during the
                 // TLS handshake. No byte of any request has been sent yet, so this is safe for
@@ -255,7 +277,8 @@ where
                 result => result,
             }?;
             Ok(InstrumentedStream::from_maybe_https_stream(stream))
-        })
+        });
+        Box::pin(within_setup_limit(self.setup_limit, admitted, connecting))
     }
 }
 
@@ -1115,6 +1138,7 @@ pub struct Road {
     pub verifier: VerifierChoice,
     pub(crate) client: ServoClient,
     pub(crate) gate: Gate,
+    pub(crate) limits: Arc<ConnectionLimits>,
 }
 
 impl Road {
@@ -1178,7 +1202,8 @@ impl Road {
     ) -> Self {
         let gate = Gate::default();
         Self {
-            client: create_http_client(tls_config, proxy.clone(), gate.clone(), limits),
+            client: create_http_client(tls_config, proxy.clone(), gate.clone(), limits.clone()),
+            limits,
             proxy,
             verifier,
             gate,
@@ -1197,7 +1222,7 @@ fn create_http_client(
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::with_limits(proxy, gate, limits));
+        .wrap_connector(Door::with_limits(proxy.clone(), gate, limits));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)
@@ -1212,5 +1237,5 @@ fn create_http_client(
         // limit controls the maximum idle connections per host, which we still don't want to grow
         // without bound.
         .pool_max_idle_per_host(6)
-        .build(InstrumentedConnector::from(connector))
+        .build(InstrumentedConnector::new(connector, proxy.setup_limit()))
 }
