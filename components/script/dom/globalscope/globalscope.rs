@@ -1794,11 +1794,9 @@ impl GlobalScope {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => match f.get_cache() {
                 Some(bytes) => BlobResult::Bytes(bytes.to_vec()),
-                None => BlobResult::File(
-                    f.get_id(),
-                    RelativePos::full_range(),
-                    f.get_size() as usize,
-                ),
+                None => {
+                    BlobResult::File(f.get_id(), RelativePos::full_range(), f.get_size() as usize)
+                },
             },
             BlobData::Memory(ref s) => BlobResult::Bytes(s.to_vec()),
             BlobData::Sliced(_, _) => panic!("This blob doesn't have a parent."),
@@ -1893,12 +1891,8 @@ impl GlobalScope {
             self.time_profiler_chan().clone(),
         ) {
             Some(new_id) => {
-                *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
-                    new_id,
-                    None,
-                    None,
-                    size,
-                ));
+                *blob_info.blob_impl.blob_data_mut() =
+                    BlobData::File(FileBlob::new(new_id, None, None, size));
 
                 // Return the indirect id reference
                 new_id
