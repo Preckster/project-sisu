@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use layout_api::ScriptThreadFactory;
-use preck_broker::constellation::{CHANNEL, Message, Pages, answer_refusal, check_named};
+use preck_broker::constellation::{Message, Pages, rule_named};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
 
@@ -67,6 +67,16 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
     fn knows_page(&self, pipeline: PipelineId) -> bool {
         self.pipelines.contains_key(&pipeline)
     }
+
+    // `close_browsing_context` takes the context away at once, and those below it. The page stays
+    // until its process says that it has exited.
+    fn is_being_closed(&self, pipeline: PipelineId) -> bool {
+        self.pipelines.get(&pipeline).is_some_and(|page| {
+            !self
+                .browsing_contexts
+                .contains_key(&page.browsing_context_id)
+        })
+    }
 }
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<STF, SWF> {
@@ -101,14 +111,8 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
     /// the message is still of a content process when the number is one that some process made
     /// itself: it is refused if it names other pages (fail closed, check 17).
     ///
-    /// A page that a process has just made an iframe for asks before the constellation has heard
-    /// of the iframe (its first message comes before the one that introduces it, on the same
-    /// channel). It is judged as a page of the process that the constellation does know, in the
-    /// web view that the message is for, which the gate has checked is one of the process's: it may
-    /// name what that page may, and no more. If the web view that it names is none that the
-    /// process holds, any web view that it holds will do; a process that holds no page is
-    /// refused.
-    pub(crate) fn named_pages_are_the_senders(&self, mut message: Message) -> Option<Message> {
+    /// The judgement is [`rule_named`].
+    pub(crate) fn named_pages_are_the_senders(&self, message: Message) -> Option<Message> {
         let sender = message.1;
         let record = match self.pipelines.get(&sender) {
             Some(pipeline) => pipeline.event_loop.process_record().cloned(),
@@ -119,39 +123,9 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
                     .cloned()
             }),
         };
-        let Some(record) = record else {
-            return Some(message);
-        };
-        // The page that a number that the constellation does not know is judged as: one of the
-        // process's, in the web view that the message names, or, if that is none that it holds,
-        // in any web view that it holds: the message may name what a page of the process may.
-        let candidates = if self.pipelines.contains_key(&sender) {
-            vec![sender]
-        } else {
-            match record.a_pipeline_of(message.0) {
-                Some(held) => vec![held],
-                None => record.a_pipeline_of_each_webview(),
-            }
-        };
-        let mut verdict = check_named(self, &message);
-        if !self.pipelines.contains_key(&sender) {
-            verdict = candidates
-                .iter()
-                .map(|candidate| {
-                    message.1 = *candidate;
-                    check_named(self, &message)
-                })
-                .find(Result::is_ok)
-                .unwrap_or(verdict);
-        }
-        message.1 = sender;
-        match verdict {
-            Ok(()) => Some(message),
-            Err(refused) => {
-                record.refuse(CHANNEL, refused.message, refused.reason);
-                answer_refusal(message.2);
-                None
-            },
+        match record {
+            Some(record) => rule_named(&record, self, message),
+            None => Some(message),
         }
     }
 }
