@@ -21,7 +21,7 @@ mod linux {
 
     use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
+    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, THREAD_VARIABLE, Tries};
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -445,6 +445,14 @@ mod linux {
         } else {
             &lockdown
         };
+        if std::env::var_os(THREAD_VARIABLE).is_some() {
+            // It lives as long as the process.
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::park();
+                }
+            });
+        }
         let bootstrap = match enter_with::<Tries>(token, Some(lockdown)) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {

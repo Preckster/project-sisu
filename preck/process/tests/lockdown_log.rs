@@ -28,6 +28,8 @@ use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 #[cfg(debug_assertions)]
 use preck_process::{LinuxLockdown, LogCalls};
 
+#[cfg(debug_assertions)]
+use crate::lockdown_probe::THREAD_VARIABLE;
 use crate::lockdown_probe::{FORBID_VARIABLE, Tries};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-lockdown-child");
@@ -40,12 +42,19 @@ struct ToFiles {
     child: std::path::PathBuf,
     #[cfg(debug_assertions)]
     calls: Option<(LogCalls, std::path::PathBuf)>,
+    /// The child starts a thread before it enters the lockdown.
+    #[cfg(debug_assertions)]
+    second_thread: bool,
 }
 
 impl Lockdown for ToFiles {
     fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.child)?));
         command.env(FORBID_VARIABLE, "0");
+        #[cfg(debug_assertions)]
+        if self.second_thread {
+            command.env(THREAD_VARIABLE, "1");
+        }
         #[cfg(debug_assertions)]
         if let Some((calls, path)) = &self.calls {
             LinuxLockdown::new()
@@ -103,6 +112,7 @@ fn logged(calls: LogCalls) -> (String, String) {
     run(ToFiles {
         child: child.clone(),
         calls: Some((calls, log.clone())),
+        second_thread: false,
     });
     // The thread that writes ends when the child has; it has written each line before it let the
     // call go on, so what the child did is there.
@@ -175,6 +185,43 @@ fn the_second_setting_writes_every_call() {
             "{call}: {log}"
         );
     }
+    // The child made a thread. The lockdown answers `clone3` with an error code before this
+    // mode sees it, and the C library then calls `clone`.
+    assert!(
+        !calls.iter().any(|line| line.starts_with("clone3(")),
+        "{log}"
+    );
+}
+
+/// The filter of the mode is put on one thread. A process that has a second one does not start.
+#[cfg(debug_assertions)]
+#[test]
+fn a_child_with_a_second_thread_is_not_started() {
+    let directory = tempfile::tempdir().unwrap();
+    let (reply, _replies) = ipc::channel().unwrap();
+    let lockdown = ToFiles {
+        child: directory.path().join("child"),
+        calls: Some((LogCalls::All, directory.path().join("calls"))),
+        second_thread: true,
+    };
+    let started = Launcher::new()
+        .program(Some(CHILD.into()))
+        .lockdown(Some(Arc::new(lockdown)))
+        .spawn(
+            ChildKind::Content,
+            Confinement::LockedDown,
+            Tries {
+                reply,
+                path: "/etc/passwd".to_owned(),
+                program: "/bin/true".to_owned(),
+                look: None,
+                unlisted: true,
+            },
+        );
+    let Err(error) = started else {
+        panic!("the child started");
+    };
+    assert!(error.to_string().contains("has 2 threads"), "{error}");
 }
 
 /// Without the setting the child is as before: no line about calls.
@@ -186,6 +233,7 @@ fn without_the_setting_nothing_is_written() {
     run(ToFiles {
         child: child.clone(),
         calls: None,
+        second_thread: false,
     });
     let log = fs::read_to_string(child).unwrap();
     assert!(!log.contains(MARKERS[0]), "{log}");

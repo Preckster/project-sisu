@@ -333,7 +333,7 @@ fn arguments_that_matter(number: i64, arguments: &[u64; 6], own: u32) -> String 
         libc::SYS_open => &[("flags", 1)],
         libc::SYS_kill => &[("pid", 0), ("signal", 1)],
         libc::SYS_tgkill => &[("pid", 0), ("signal", 2)],
-        libc::SYS_prlimit64 => &[("pid", 0), ("resource", 1)],
+        libc::SYS_prlimit64 => &[("pid", 0), ("resource", 1), ("new", 2)],
         libc::SYS_process_vm_readv | libc::SYS_process_vm_writev => &[("pid", 0)],
         _ => &[],
     };
@@ -346,6 +346,9 @@ fn arguments_that_matter(number: i64, arguments: &[u64; 6], own: u32) -> String 
                 "pid" if value as u32 == own => "pid=own".to_owned(),
                 "pid" if value as u32 == 0 => "pid=0".to_owned(),
                 "pid" => "pid=other".to_owned(),
+                // An address: what counts is whether there is one, so whether a limit is set.
+                "new" if value == 0 => "new=none".to_owned(),
+                "new" => "new=set".to_owned(),
                 // The kernel reads these as 32 bits; the rest of the register is anything.
                 "family" | "type" | "protocol" | "level" | "name" | "request" | "command" |
                 "option" | "operation" | "signal" | "resource" => {
@@ -399,7 +402,9 @@ impl Channel {
     }
 
     /// Install the filter and send its listener to the launcher. To be called when every other
-    /// filter is on, by the only thread of the process.
+    /// filter is on, by the only thread of the process: the filter is not put on other threads.
+    /// That there is no other is checked earlier in the lockdown, by
+    /// [`media_lockdown::hold_paths`], which fails the start of a process that has one.
     pub(crate) fn start(self) -> io::Result<()> {
         let program = filter(self.calls, self.socket.as_raw_fd())?;
         // The message is made before the filter is installed: from then until the launcher has
@@ -435,8 +440,10 @@ impl Channel {
         };
         if sent < 0 {
             let error = io::Error::last_os_error();
-            // Without a reader every call that the filter asks about would wait for ever;
-            // with the listener closed it fails instead, and the start fails.
+            // Without a reader every call that the filter asks about waits for ever. With the
+            // listener closed it fails instead, and so the start fails. With `all` the `close`
+            // is itself asked about, so the child hangs until it is killed. `sendmsg` fails
+            // here only if the launcher's thread has already gone.
             drop(listener);
             return Err(error);
         }
@@ -537,7 +544,25 @@ fn install(program: &BpfProgram) -> io::Result<OwnedFd> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for};
+    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for, listed};
+
+    /// The lockdown answers `clone3` with an error code before this mode can see it, so no
+    /// log shows it. It stays on the list: without its entry a list that traps would trap it,
+    /// which goes before an error code, and no thread could be made.
+    #[test]
+    fn clone3_is_on_the_list_though_no_log_shows_it() {
+        assert!(listed().unwrap().contains_key(&libc::SYS_clone3));
+    }
+
+    #[test]
+    fn a_new_limit_is_told_from_reading_one_and_its_address_is_not_written() {
+        for (new, said) in [(0, "none"), (0x7fff_0000_1000, "set")] {
+            assert_eq!(
+                arguments_that_matter(libc::SYS_prlimit64, &[0, 7, new, 0x1000, 0, 0], 7),
+                format!("pid=0, resource=0x7, new={said}")
+            );
+        }
+    }
 
     #[test]
     fn a_call_is_written_once_for_each_set_of_arguments_and_not_without_end() {

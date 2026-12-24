@@ -153,7 +153,7 @@ Issue [#935](https://github.com/preck-dev/project-sisu/issues/935). The list of 
 | `all` | every call, listed or not, to find entries of the list that nothing uses |
 | not set | nothing; the lockdown is as before |
 
-Any other value starts no child. A line names the kind of the process, its number, the call and the arguments that matter (flags, commands, families; no address and no path), and goes to the standard error of the first process:
+Any other value starts no child. A line names the kind of the process, its number, the call and the arguments that matter (flags, commands, families; no address and no path; for `prlimit64` also `new=none` or `new=set`, whether a limit is read or set), and goes to the standard error of the first process:
 
 ```
 preck-lockdown-log: content process 4242: prctl(option=0x3) is not on the list
@@ -163,6 +163,14 @@ Each call is written **once for each process and each set of those arguments**, 
 
 **The list** that calls are measured against is that of the media process's lockdown ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
 
+**What the log cannot see.**
+
+- A call that the lockdown's own filters answer first with an error code is never written, not even with `all`: `clone3` (`ENOSYS`, after which the C library calls `clone`) and `rt_sigaction` that sets the action for `SIGSYS`. So an entry of the list that `all` never shows is not necessarily unused. `clone3` in particular stays on the list of [#937](https://github.com/preck-dev/project-sisu/issues/937): a trap goes before an error code, so a list without it would trap the call, and no thread could be made.
+- Calls made before the mode's filter is installed, among them the lockdown's own steps.
+- A process made with `fork` has no lines of its own: its calls are written under the number of the first process, each once for the whole tree, and `pid=own` means that first process.
+
+**One thread.** The mode's filter is put on one thread, the only one: a process that has a second thread does not start, because the lockdown counts the threads before any filter (`media_lockdown::hold_paths`).
+
 **How it works.** After the filters of the lockdown the child installs one more, which answers a call that is to be written with `SECCOMP_RET_USER_NOTIF`, and sends the filter's listener to the process that started it over a socket pair that the launcher made. A thread of the first process, one for each child, reads each notification, writes the line and answers "continue". The kernel takes the strictest answer of all filters, so **what the lockdown refuses stays refused** (and is logged by the handler of 2.2 as before); such a call is not in this log.
 
 **The probe.** `SECCOMP_RET_USER_NOTIF` with "continue" does what is needed: it needs no rights beyond `no_new_privs`, which the child has; the process that started the child can read it; and it sees calls that are made while signals are blocked, where a `SECCOMP_RET_TRAP` would end the process. The tests of `preck/process/tests/lockdown_log.rs` hold these on Linux 7.0 and on the runner of the checks. No other way was needed.
@@ -170,6 +178,7 @@ Each call is written **once for each process and each set of those arguments**, 
 **What it needs and what it does not do.**
 
 - Linux 5.5 for "continue". From 5.19 a signal does not interrupt a call that waits for its answer (`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`); on an older kernel a call can be started again or end with `EINTR` because of it.
+- The first process's thread for a child ends with that child only from Linux 5.8. On 5.5 to 5.7 one thread and one listener stay behind for every child.
 - A process can have one listener. Where something around the browser already has one, the child does not start and says why.
 - It is slow with `all`: each system call waits for the first process. Time limits of a test run may need to be longer.
 - It is no boundary. "Continue" must not be used to decide whether a call is allowed: a second thread can change what an argument points to.
