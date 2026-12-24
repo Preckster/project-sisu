@@ -1084,17 +1084,7 @@ impl WebGLThread {
             return;
         };
 
-        if let Some(old_image_key) = info.image_key.replace(image_key) {
-            self.paint_api.delete_image(old_image_key);
-            return;
-        }
-
-        self.paint_api.add_image(
-            image_key,
-            info.image_descriptor(),
-            external_image_data,
-            false,
-        );
+        info.set_image_key(&self.paint_api, image_key, external_image_data);
     }
 }
 
@@ -1106,6 +1096,20 @@ struct WebGLContextInfo {
 }
 
 impl WebGLContextInfo {
+    /// Give the context an image of its own in WebRender, in place of the one that it has. The
+    /// new one is always added: the next swap of buffers updates it.
+    fn set_image_key(
+        &mut self,
+        paint_api: &CrossProcessPaintApi,
+        image_key: ImageKey,
+        image_data: SerializableImageData,
+    ) {
+        if let Some(old_image_key) = self.image_key.replace(image_key) {
+            paint_api.delete_image(old_image_key);
+        }
+        paint_api.add_image(image_key, self.image_descriptor(), image_data, false);
+    }
+
     /// Helper function to create a `ImageDescriptor`.
     fn image_descriptor(&self) -> ImageDescriptor {
         let mut flags = ImageDescriptorFlags::empty();
@@ -4098,9 +4102,48 @@ fn client_wait_timeout(nanoseconds: u64) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    use paint_api::{ImageUpdate, PaintMessage};
     use servo_canvas_traits::webgl::{TexDataType, TexFormat};
+    use webrender_api::IdNamespace;
 
     use super::*;
+
+    /// A context that is given a second image key gets an image for it, because the next swap of
+    /// buffers updates that image, and WebRender panics for one that it does not have (#953).
+    #[test]
+    fn each_image_key_of_a_context_gets_an_image() {
+        let (sender, updates) = crossbeam_channel::unbounded();
+        let paint_api = CrossProcessPaintApi::dummy_with_callback(Some(Box::new(move |message| {
+            let PaintMessage::UpdateImages(_, updates) = message else {
+                return;
+            };
+            for update in updates {
+                let _ = sender.send(match update {
+                    ImageUpdate::AddImage(key, ..) => ("add", key),
+                    ImageUpdate::DeleteImage(key) => ("delete", key),
+                    _ => unreachable!("neither added nor deleted"),
+                });
+            }
+        })));
+        let mut info = WebGLContextInfo {
+            image_key: None,
+            size: Size2D::new(4, 4),
+            alpha: true,
+        };
+        let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(1), key));
+        for key in [first, second] {
+            let data = SerializableImageData::Raw(GenericSharedMemory::from_byte(0, 64));
+            info.set_image_key(&paint_api, key, data);
+        }
+        let next = || {
+            updates
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("an update")
+        };
+        assert_eq!(next(), ("add", first));
+        assert_eq!(next(), ("delete", first));
+        assert_eq!(next(), ("add", second));
+    }
 
     /// Check 34 (#858): the driver is given the number that the process sent, or none.
     #[test]
