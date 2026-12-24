@@ -725,10 +725,7 @@ impl Node {
     /// Whether CSS and script animations of this node run. The elements inside an inline SVG
     /// have no boxes of their own: they run while the outermost `<svg>` is rendered and none of
     /// them, up to it, is taken out with `display: none`.
-    pub(crate) fn is_rendered_for_animations(
-        &self,
-        pseudo_element: Option<PseudoElement>,
-    ) -> bool {
+    pub(crate) fn is_rendered_for_animations(&self, pseudo_element: Option<PseudoElement>) -> bool {
         if self.is_being_rendered_or_delegates_rendering(pseudo_element) {
             return true;
         }
