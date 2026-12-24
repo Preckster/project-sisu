@@ -463,10 +463,7 @@ pub fn holds(step: &Step, server: &Server, facts: &Facts, waited: u64) -> bool {
         Expect::StoppedOnFailedOnce => stopped && facts.failed && facts.field == server.flaky,
         Expect::NoPage => facts.was_loading && !loading && !facts.said_loaded,
         Expect::StillWaiting => {
-            loading &&
-                facts.field == server.never &&
-                titled(BUSY_GOT_IT) &&
-                waited >= QUIET_REDRAWS
+            loading && facts.field == server.never && titled(BUSY_GOT_IT) && waited >= QUIET_REDRAWS
         },
         Expect::Kept => loading && titled(KEEPER_GOT_IT) && waited >= QUIET_REDRAWS,
     }
