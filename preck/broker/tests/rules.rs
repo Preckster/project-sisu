@@ -403,8 +403,11 @@ fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off(
     PipelineNamespace::install(PipelineNamespaceId(9));
     let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
     let (page, stays) = (pipeline(20), pipeline(21));
+    // An iframe's page: the constellation's gate counts no refusal for a closed page that it
+    // numbered, whatever registered (#1281).
     let process = || {
         let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(page.namespace_id);
         record.hold_url(&own());
         record.hold_pipeline(page, webview, &own());
         record.hold_pipeline(stays, TEST_WEBVIEW_ID, &own());

@@ -207,10 +207,17 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
     let check = |on, iframe, stays_in| {
         let record = process(true, iframe, stays_in);
         never_ends::never_ends(&record, || say(&record, on, iframe, page));
-        assert!(
-            ends(&process(false, iframe, stays_in), on, iframe, page),
-            "channel {on}, iframe {iframe}"
-        );
+        let record = process(false, iframe, stays_in);
+        // The constellation's gate counts no refusal for a closed page that it numbered,
+        // whatever registered (#1281).
+        if on == "constellation" && !iframe {
+            never_ends::never_ends(&record, || say(&record, on, iframe, page));
+        } else {
+            assert!(
+                ends(&record, on, iframe, page),
+                "channel {on}, iframe {iframe}"
+            );
+        }
     };
 
     // The tab of the page has gone with it.
@@ -254,8 +261,13 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
     PipelineNamespace::install(PipelineNamespaceId(9));
     let (window_a, window_b) = (window(3), window(4));
     let (a, b) = (pipeline(20), pipeline(21));
-    let process = || {
+    // For the constellation's gate the two are iframes' pages: it counts no refusal for a
+    // closed page that it numbered, whatever registered (#1281).
+    let process = |iframes: bool| {
         let record = ProcessRecord::quiet("test");
+        if iframes {
+            record.set_own_namespace(a.namespace_id);
+        }
         record.hold_url(&own());
         record.hold_pipeline(a, window_a, &own());
         record.hold_pipeline(b, window_b, &own());
@@ -273,11 +285,12 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
         "fonts",
         "painting",
     ] {
-        let record = process();
+        let iframes = on == "constellation";
+        let record = process(iframes);
         never_ends::never_ends(&record, || {
             say_as_the_worker(&record, on, window_a, false, a)
         });
-        let record = process();
+        let record = process(iframes);
         assert!(
             ends(&record, || say_as_the_worker(
                 &record, on, window_b, false, b

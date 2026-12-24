@@ -29,6 +29,7 @@
 //! `ScriptToConstellationMessage` does not compile here until someone has said which of these it
 //! is. The table is section 5.7 of the design note.
 
+use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
@@ -36,7 +37,7 @@ use servo_constellation_traits::{
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
-use crate::record::{ProcessRecord, Shown};
+use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
 use crate::{Refused, canvas};
 
 /// The channel's name in the log.
@@ -135,6 +136,73 @@ fn origin_of_a_held_site(
     ))
 }
 
+/// The types of a body that the engine's script writes into a load: those of a form
+/// (`components/script/dom/html/form_controls/htmlformelement.rs`). The one of
+/// `multipart/form-data` goes on with the boundary that the form made.
+fn is_type_of_a_form(value: &[u8]) -> bool {
+    value == b"application/x-www-form-urlencoded" ||
+        value == b"text/plain" ||
+        value.starts_with(b"multipart/form-data; boundary=")
+}
+
+/// Besides the types of a form, the engine's script writes one more into a load: the type of the
+/// text that a `javascript:` address gave, which is loaded as the page
+/// (`evaluate_a_javascript_url` in `components/script/event_loop/script_thread.rs`). It goes
+/// only with that text, and such a load is not fetched. [`load_data`] holds its address to a site
+/// of the sender's.
+fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
+    load.headers.iter().all(|(name, value)| {
+        *name == header::CONTENT_TYPE &&
+            (is_type_of_a_form(value.as_bytes()) ||
+                load.js_eval_result.is_some() &&
+                    value.as_bytes() == mime::TEXT_HTML_UTF_8.as_ref().as_bytes())
+    })
+}
+
+/// **Check 52, what a load of a content process holds.** The constellation hands the headers and
+/// the crash report of a load to the process of the new page, which sends the headers to the
+/// server and shows the report in place of the page. The engine's script writes the type of a
+/// form's body, or of what a `javascript:` address gave, and nothing else; only the constellation
+/// writes a crash report, and only the window gives a load other headers.
+fn only_what_the_engine_writes(message: &'static str, load: &LoadData) -> Result<(), Refused> {
+    if load.crash.is_some() {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made a load of {} with a crash report, which only the first process writes",
+                load.url
+            ),
+        ));
+    }
+    if !has_only_the_headers_of_the_engine(load) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made a load of {} with the headers {:?}, and the engine writes only the type \
+                 of a form",
+                load.url,
+                load.headers.keys().collect::<Vec<_>>()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// **Check 46, the person's act.** A load says whether the person's act led to it, which the
+/// server is told (`Sec-Fetch-User`). The process's script says so; the first process takes it
+/// only if it forwarded an activation to a page of this process within the time that the
+/// standard's transient activation lasts.
+fn the_act_is_the_persons(record: &ProcessRecord, message: &mut Message) {
+    use ScriptToConstellationMessage as M;
+    let load = match &mut message.2 {
+        M::LoadUrl(load, ..) => load,
+        M::ScriptLoadedURLInIFrame(iframe) | M::ScriptNewIFrame(iframe) => &mut iframe.load_data,
+        M::CreateAuxiliaryWebView(request) => &mut request.load_data,
+        _ => return,
+    };
+    load.has_transient_activation &= record.person_activated(WRITE_WINDOW);
+}
+
 /// The pipeline that a load names as its creator, if it names one, is the sender's own; and the
 /// origin that it names as its initiator (`LoadOrigin::Script`: the page whose script made the
 /// load) is of a site that the sender holds. The constellation passes that origin on to the process
@@ -146,6 +214,24 @@ fn load_data(
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    only_what_the_engine_writes(message, load)?;
+    // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
+    // address and in the process of that address's site. The engine writes the address of the
+    // document that it replaces, so another site's is the process's own text on that site.
+    // A `file:` address has no site, and the process that runs its page holds a `file:` page
+    // from then on (check 4): only a process that holds one already may give one its text.
+    if load.js_eval_result.is_some() {
+        address_of_a_held_site(record, message, &load.url)?;
+        if load.url.scheme() == "file" && !record.holds_file_page() {
+            return Err(Refused::new(
+                message,
+                format!(
+                    "it gave its own text as the page at {}, and it holds no file: page",
+                    load.url
+                ),
+            ));
+        }
+    }
     if let LoadOrigin::Script(initiator) = &load.load_origin {
         origin_of_a_held_site(record, message, initiator.immutable())?;
     }
@@ -157,8 +243,8 @@ fn load_data(
 
 /// An iframe that a page makes or loads into. The pipeline of the parent is the sender's own, the
 /// web view that the iframe is in is the sender's, and the pipeline of the new page is a number
-/// that the process made (the namespace is the process's own). A new iframe's browsing context is
-/// made by the process as well; an old one's belongs to the constellation's check.
+/// that the process made (the namespace is the process's own) and has not used before. The same
+/// holds for a new iframe's browsing context; an old one's belongs to the constellation's check.
 fn iframe(
     record: &ProcessRecord,
     message: &'static str,
@@ -185,11 +271,29 @@ fn iframe(
             ),
         ));
     }
+    if !record.is_new_frame_page(load.info.new_pipeline_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made the new page {:?}, a number that it has used before",
+                load.info.new_pipeline_id
+            ),
+        ));
+    }
     if new_browsing_context && !record.made_browsing_context(load.info.browsing_context_id) {
         return Err(Refused::new(
             message,
             format!(
                 "it made the new iframe {:?}, which is not a number of its own",
+                load.info.browsing_context_id
+            ),
+        ));
+    }
+    if new_browsing_context && !record.is_new_frame(load.info.browsing_context_id) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it made the new iframe {:?}, a number that it has used before",
                 load.info.browsing_context_id
             ),
         ));
@@ -214,10 +318,13 @@ fn iframe(
 /// constellation then loads what the frame asked for, in the frame's name. So it must be a
 /// question that the constellation asked this process, for that iframe, and has not had an answer
 /// to: otherwise a process could say when a frame of another site loads.
+///
+/// The record keeps the questions of a limited number of iframes, and a page may have more that
+/// all ask at once. So a refusal is not held against the process (check 50).
 fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
     match load.info.frame_request {
         Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "ScriptLoadedURLInIFrame",
                 format!(
                     "it answered for a load of the frame {:?} that nobody asked for",
@@ -314,14 +421,19 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         !placeholder &&
         !record.holds_pipeline_of(pipeline, webview)
     {
+        // Not held against the process if it had the page and the constellation closed it (check
+        // 50), as at painting's gate.
         return Err(Refused::new(
             variant_name(content),
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        // A service worker speaks in the name of the page that registered it (check 50).
-        .asked_by_a_page_if(record.service_worker_outlived(pipeline)));
+        // A service worker speaks in the name of the page that registered it, which may be an
+        // iframe's, with a number of the process's own (check 50).
+        .asked_by_a_page_if(
+            record.has_gone(pipeline) || record.service_worker_outlived(pipeline),
+        ));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -976,7 +1088,7 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> Option<
 /// ([`ProcessRecord::refuse_as`]).
 fn rule_as(
     record: &std::sync::Arc<ProcessRecord>,
-    message: Message,
+    mut message: Message,
     breaks_a_rule: bool,
 ) -> Option<Message> {
     use ScriptToConstellationMessage as M;
@@ -998,11 +1110,22 @@ fn rule_as(
             {
                 record.note_service_worker_registration(message.1, message.0);
             }
+            the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
                 &message
             {
                 record.note_history_address(*pipeline, url);
+            }
+            match &message.2 {
+                M::ScriptNewIFrame(load) => record.note_frame_page(
+                    load.info.new_pipeline_id,
+                    Some(load.info.browsing_context_id),
+                ),
+                M::ScriptLoadedURLInIFrame(load) => {
+                    record.note_frame_page(load.info.new_pipeline_id, None)
+                },
+                _ => {},
             }
             // A question is answered once.
             if let M::ScriptLoadedURLInIFrame(load) = &message.2 &&

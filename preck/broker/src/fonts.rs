@@ -204,16 +204,18 @@ pub fn rule(
     }
 }
 
-/// Ask `service` for what a `message` that [`rule`] passed asks for, if that is a key under which
-/// the process may then add a font or an instance (`GetFontKey`, `GetFontInstanceKey`): the key is
-/// noted on the record **before** the process has it, so that painting's rule knows it when the
-/// process names it (check 18, #1028). Any other message is given back, to be passed on as it is.
+/// Ask `service` for what a `message` that [`rule`] passed asks for, if the answer is a key that
+/// painting's rule asks about (check 18): a key under which the process may then add a font or an
+/// instance (`GetFontKey`, `GetFontInstanceKey`, #1028), or the instance of a system font
+/// (`GetFontInstance`), with which its display lists may then draw text (#1238). The key is noted
+/// on the record **before** the process has it, so that painting's rule knows it when the process
+/// names it. Any other message is given back, to be passed on as it is.
 ///
 /// It waits for the service, on the gate's own thread: the service answers one request at a time
 /// in any case, and a thread for each request would need a bound that an honest page could reach.
 ///
-/// The instance of a system font (`GetFontInstance`) is not noted: the service adds it to
-/// painting itself, and the process adds and deletes nothing under it.
+/// The service adds the instance of a system font to painting itself, so the process is given no
+/// right to add or delete anything under its key.
 pub(crate) fn note_given_key(
     record: &ProcessRecord,
     service: &GenericSender<SystemFontServiceMessage>,
@@ -240,6 +242,33 @@ pub(crate) fn note_given_key(
                 .ok()?;
             let key = receiver.recv().ok()?;
             record.hold_font_instance_key(key);
+            let _ = reply.send(key);
+        },
+        SystemFontServiceMessage::GetFontInstance(
+            painter,
+            identifier,
+            size,
+            options,
+            platform_options,
+            variations,
+            reply,
+        ) => {
+            let (sender, receiver) =
+                generic_channel::channel().expect("a channel for a font instance");
+            service
+                .send(SystemFontServiceMessage::GetFontInstance(
+                    painter,
+                    identifier,
+                    size,
+                    options,
+                    platform_options,
+                    variations,
+                    sender,
+                ))
+                .ok()?;
+            // No answer: the service does not make this instance, and dropping `reply` says so.
+            let key = receiver.recv().ok()?;
+            record.hold_system_font_instance(key);
             let _ = reply.send(key);
         },
         message => return Some(message),
