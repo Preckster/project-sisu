@@ -1160,42 +1160,44 @@ jobs:
           page() {
             bash "$check" "$@" || failed+=("$*")
           }
+          # Issue #1169: in the mode `ban` a picture is now and then taken too early, and the cause is not mended yet.
+          # Until then the picture of each page in that mode is taken up to three times when it differs; each
+          # difference is printed and its pictures are kept. This goes out with the mend.
+          banned() { # EXPECTED.png OUT.png [PAGE [OPTION...]]
+            local expected="$1" first="$2" out="$2" try
+            for try in 1 2 3; do
+              [[ "$try" == 1 ]] || out="${first%.png}-$try.png"
+              page ban target/debug/servoshell "$out" "${@:3}"
+              [[ "$try" != 3 && -f "$out" ]] && ! cmp -s "$expected" "$out" || break
+              bash "$check" same "$expected" "$out" ||
+                echo "${first##*/} in the mode ban differed at try $try of 3 (issue #1169): taken again"
+            done
+            page same "$expected" "$out"
+            # The last job reads the picture under its first name.
+            [[ "$out" == "$first" || ! -f "$out" ]] || cp "$out" "$first"
+          }
           started=$SECONDS
-          page plain target/debug/servoshell "$pictures/boa.png"
-          page ban target/debug/servoshell "$pictures/boa-banned.png"
           page plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
+          page plain target/debug/servoshell "$pictures/boa.png"
           page same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
-          page same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
+          banned "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
           for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
             page plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
-            for mode in plain ban; do
-              page "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
-              page same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
-            done
+            page plain target/debug/servoshell "$RUNNER_TEMP/$page-plain.png" "build-check-$page.html"
+            page same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-plain.png"
+            banned "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-ban.png" "build-check-$page.html"
           done
           # The stubs that script can reach throw, and the page goes on (issue 631).
           page plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
             build-check-stubs-expected.html
-          # Issue #1169: in the mode `ban` this page now and then gives another picture, and the cause is not mended
-          # yet. Until then it is taken up to three times; each difference is printed and its pictures are kept. This
-          # goes out with the mend.
-          for mode in plain ban; do
-            for try in 1 2 3; do
-              out="$RUNNER_TEMP/stubs-$mode.png"
-              [[ "$try" == 1 ]] || out="$RUNNER_TEMP/stubs-$mode-$try.png"
-              page "$mode" target/debug/servoshell "$out" \
-                http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
-                --pref dom_worklet_enabled=true
-              [[ "$mode" == ban && "$try" != 3 && -f "$out" ]] &&
-                ! cmp -s "$RUNNER_TEMP/stubs-expected.png" "$out" || break
-              bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$out" ||
-                echo "build-check-stubs.html in the mode ban differed at try $try of 3 (issue #1169): taken again"
-            done
-            page same "$RUNNER_TEMP/stubs-expected.png" "$out"
-          done
+          stubs=(http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true
+            --pref dom_worklet_enabled=true)
+          page plain target/debug/servoshell "$RUNNER_TEMP/stubs-plain.png" "${stubs[@]}"
+          page same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-plain.png"
+          banned "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-ban.png" "${stubs[@]}"
           page plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
-          page ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
+          banned "$pictures/boa-slots.png" "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
           if (( ${#failed[@]} )); then

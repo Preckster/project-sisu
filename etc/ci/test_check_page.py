@@ -110,12 +110,19 @@ class Step(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+        self.left = {path.name: path.read_bytes() for path in sorted(temp.glob("build-check/*.png"))}
         kept = temp / "differing-pictures"
         return (
             run,
             (temp / "runs").read_text().split(),
             sorted(path.name for path in kept.iterdir()) if kept.exists() else [],
         )
+
+    def pictures(self, differs: str):
+        run, _, _ = self.run_step(differs)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        first = ("boa.png", "boa-banned.png", "boa-slots.png", "boa-slots-banned.png")
+        return {name: self.left[name] for name in first}
 
     def test_it_goes_on_after_a_picture_that_differs_and_fails_at_the_end(self):
         green, all_runs, kept = self.run_step("")
@@ -134,29 +141,46 @@ class Step(unittest.TestCase):
             ["stubs-expected.png", "stubs-expected.png.log", "stubs-plain.png", "stubs-plain.png.log"],
         )
 
-    def test_the_stubs_page_under_the_ban_is_taken_up_to_three_times(self):
+    def test_every_page_under_the_ban_is_taken_up_to_three_times(self):
         _, once, _ = self.run_step("")
-        after = once.index("stubs-ban.png") + 1
+        banned = [name for name in once if name.endswith(("-ban.png", "-banned.png"))]
+        # The build-check page, seven pages beside their expected ones, the stubs and the slots.
+        self.assertEqual(len(banned), 10, once)
 
-        for differs, more in (
-            ("stubs-ban.png", ["stubs-ban-2.png"]),
-            ("stubs-ban.png stubs-ban-2.png", ["stubs-ban-2.png", "stubs-ban-3.png"]),
-        ):
-            green, runs, kept = self.run_step(differs)
-            self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
-            self.assertEqual(runs, once[:after] + more + once[after:], green.stdout + green.stderr)
-            for name in differs.split():
-                self.assertIn("log of the run that wrote " + name, green.stderr)
-                self.assertIn(name, kept)
-
-        red, runs, kept = self.run_step("stubs-ban.png stubs-ban-2.png stubs-ban-3.png")
-        self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
-        self.assertEqual(
-            runs, once[:after] + ["stubs-ban-2.png", "stubs-ban-3.png"] + once[after:], red.stdout + red.stderr
-        )
-        self.assertIn("Failed: check-page.sh same ", red.stdout)
-        for name in ("stubs-ban.png", "stubs-ban-2.png", "stubs-ban-3.png"):
+        # Every page differs at the first and the second try.
+        second = [name.replace(".png", "-2.png") for name in banned]
+        third = [name.replace(".png", "-3.png") for name in banned]
+        green, runs, kept = self.run_step(" ".join(banned + second))
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        expected_runs = []
+        for name in once:
+            expected_runs.append(name)
+            if name in banned:
+                expected_runs += [name.replace(".png", "-2.png"), name.replace(".png", "-3.png")]
+        self.assertEqual(runs, expected_runs, green.stdout + green.stderr)
+        for name in banned + second:
+            self.assertIn("log of the run that wrote " + name, green.stderr)
             self.assertIn(name, kept)
+
+        # One page differs once: it is taken a second time and no more.
+        green, runs, _ = self.run_step("trusted-eval-ban.png")
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        after = once.index("trusted-eval-ban.png") + 1
+        self.assertEqual(runs, once[:after] + ["trusted-eval-ban-2.png"] + once[after:], green.stdout + green.stderr)
+
+        # Every page differs all three times: the step is red and names each.
+        red, runs, kept = self.run_step(" ".join(banned + second + third))
+        self.assertEqual(red.returncode, 1, red.stdout + red.stderr)
+        self.assertEqual(runs, expected_runs, red.stdout + red.stderr)
+        for name in third:
+            self.assertRegex(red.stdout, "Failed: check-page.sh same .*/" + name)
+            self.assertIn(name, kept)
+
+        # The last job reads each picture under its first name: it is the one that passed.
+        self.assertEqual(
+            self.pictures(" ".join(banned)),
+            self.pictures(""),
+        )
 
 
 if __name__ == "__main__":
