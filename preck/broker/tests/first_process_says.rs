@@ -132,6 +132,7 @@ fn iframe(world: &World, load: LoadData, new: bool) -> constellation::Message {
             history_handling: NavigationHistoryBehavior::Push,
             target_snapshot_params: Default::default(),
             name: None,
+            frame_request: None,
         },
         load_data,
         viewport_details: ViewportDetails::default(),

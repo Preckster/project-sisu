@@ -179,6 +179,7 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Blocker;
 
     #[test]
     fn the_page_is_the_referrer_then_the_documents_page_then_the_tab_then_none() {
