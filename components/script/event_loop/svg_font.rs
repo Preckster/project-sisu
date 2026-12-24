@@ -47,6 +47,26 @@ impl SvgFontResolver {
             fallback_cache: Mutex::new(FxHashMap::default()),
         }
     }
+
+    /// The key of a font. A font that is already in the database keeps the key that it has: `usvg`
+    /// tells by the key which fonts it has used, and the data is kept only once.
+    fn key_for(&self, font: &FontDataAndIndex) -> FontKey {
+        let mut database = self.database.lock();
+        let position = database
+            .iter()
+            .position(|known| is_same_font(known, font))
+            .unwrap_or_else(|| {
+                database.push(font.clone());
+                database.len() - 1
+            });
+        FontKey(position as u64)
+    }
+}
+
+fn is_same_font(one: &FontDataAndIndex, other: &FontDataAndIndex) -> bool {
+    let (one_data, other_data) = (one.data.as_ref(), other.data.as_ref());
+    // The bytes are only read if two fonts of the same size are at different places in memory.
+    one.index == other.index && (std::ptr::eq(one_data, other_data) || one_data == other_data)
 }
 
 fn font_to_fontdescriptor(font: &Font) -> FontDescriptor {
@@ -152,9 +172,7 @@ impl resvg::usvg::FontResolver for SvgFontResolver {
                 continue;
             };
 
-            let mut database = self.database.lock();
-            database.push(data_and_index.clone());
-            let font_key = FontKey((database.len() - 1) as u64);
+            let font_key = self.key_for(data_and_index);
             self.font_cache.lock().insert(font.clone(), font_key);
             return Some(font_key);
         }
@@ -204,9 +222,10 @@ impl resvg::usvg::FontResolver for SvgFontResolver {
                     continue;
                 };
 
-                let mut database = self.database.lock();
-                database.push(data_and_index.clone());
-                let font_key = FontKey((database.len() - 1) as u64);
+                let font_key = self.key_for(data_and_index);
+                if used.contains(&font_key) {
+                    continue;
+                }
 
                 let mut fallback_cache = self.fallback_cache.lock();
                 let entry = fallback_cache.entry((character, font.clone())).or_default();
