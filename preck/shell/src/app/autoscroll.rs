@@ -302,7 +302,7 @@ mod tests {
             point,
         });
         let ends = [
-            Message::Unfocused,
+            Message::WindowUnfocused,
             Message::Page(PageEvent::PressedOutside),
             Message::Page(PageEvent::Wheel {
                 delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },

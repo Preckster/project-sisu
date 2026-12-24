@@ -55,7 +55,7 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
-use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk, forget_websites};
 use crate::field::{self, Caret};
 use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
@@ -112,6 +112,8 @@ mod events;
 mod find;
 mod focus_keys;
 mod history_page;
+#[cfg(test)]
+mod kept_tests;
 mod location;
 mod menu;
 mod notices;
@@ -508,6 +510,10 @@ enum Message {
     Scale(f32),
     /// The window was given this width, in logical pixels.
     Width(f32, f32),
+    /// Whether the window is minimised (issue #990).
+    Minimised(bool),
+    /// The window has lost the keyboard: it may have been minimised.
+    WindowUnfocused,
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -562,8 +568,6 @@ enum Message {
     TabsPressed,
     /// The left button was let go over the row of tabs.
     TabsReleased,
-    /// The window no longer has the keyboard.
-    Unfocused,
     /// The middle button was let go over the row of tabs: the tab under it closes.
     TabsMiddle,
     /// The pointer left the row of tabs.
@@ -805,6 +809,9 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
+    /// panel over the page until the next key.
+    kept_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -838,6 +845,19 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     let shared = site.shared();
     let hook = Hook::new(blocker).with_exception(Arc::new(move |page| shared.is_off_for(page)));
     (Some(hook), site, Some(failed))
+}
+
+/// Has the window look when a second start has handed something over (rule DF5): a thread looks
+/// in the folder's inbox a few times a second, and wakes the window only when something is there.
+fn watch_for_second_starts(folder: PathBuf) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if crate::data_folder::has_requests(&folder) {
+                wake();
+            }
+        }
+    });
 }
 
 /// Whether the window draws its own title bar on this system.
@@ -885,6 +905,14 @@ impl App {
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
+    }
+
+    /// Hides the page while the window is minimised, and shows it when it comes back.
+    fn set_minimised(&self, minimised: bool) -> Task<Message> {
+        if let Some(engine) = &self.engine {
+            engine.set_minimised(minimised);
+        }
+        Task::none()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -985,8 +1013,9 @@ impl App {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
+                let second = self.take_second_starts();
                 let pumped = self.pump();
-                Task::batch([pumped, self.pump_middle()])
+                Task::batch([second, pumped, self.pump_middle()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -1035,10 +1064,6 @@ impl App {
             Message::TabsMoved(point) => self.tabs_moved(point),
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsReleased => self.tabs_released(),
-            Message::Unfocused => {
-                self.end_autoscroll();
-                Task::none()
-            },
             Message::TabsMiddle => self.tabs_middle(),
             // The pointer is no longer followed: `follow_pointer` has done that.
             Message::TabsLeft => {
@@ -1109,6 +1134,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.kept_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },
@@ -1269,7 +1295,27 @@ impl App {
                 }
                 Task::none()
             },
+            // Windows reports a minimised window as one of no size (issue #990). The size from
+            // before stays, for the window and for the page.
+            Message::Width(width, height) if width <= 0.0 || height <= 0.0 => {
+                self.set_minimised(true)
+            },
+            Message::Minimised(minimised) => self.set_minimised(minimised),
+            // Linux says nothing of the size: the window is asked when it loses the keyboard.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
+            Message::WindowUnfocused => {
+                self.end_autoscroll();
+                self.window_task(|id| {
+                    window::is_minimized(id).then(|minimised| match minimised {
+                        Some(minimised) => Task::done(Message::Minimised(minimised)),
+                        None => Task::none(),
+                    })
+                })
+            },
             Message::Width(width, height) => {
+                let _ = self.set_minimised(false);
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 self.window_height = height;
@@ -1386,9 +1432,24 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether the setting `site_data.clear_on_close` is in force as "on": "Privacy first"
+    /// turns it on.
+    fn deletes_site_data_on_close(&self) -> bool {
+        self.loaded
+            .profile
+            .in_force(&self.context, "site_data.clear_on_close") ==
+            "on"
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.downloads.stop_all();
+        // The value at the close counts, so that a change during the run works.
+        if let Some(engine) = &self.engine {
+            engine.forget_websites_at_close(self.deletes_site_data_on_close());
+        }
         self.print_stats();
     }
 }

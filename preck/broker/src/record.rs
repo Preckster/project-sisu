@@ -592,6 +592,14 @@ fn take_first<T>(list: &mut VecDeque<T>, is: impl Fn(&T) -> bool) -> bool {
     }
 }
 
+/// The questions about one iframe that have not been answered: every number above `answered`, up
+/// to `asked`.
+struct FrameLoad {
+    context: BrowsingContextId,
+    answered: u64,
+    asked: u64,
+}
+
 /// Keep `most` at the most: the oldest is forgotten first.
 /// Says whether the oldest was forgotten for it.
 fn keep_newest<T>(list: &mut VecDeque<T>, most: usize, new: T) -> bool {
@@ -725,6 +733,10 @@ struct Held {
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
     initiators: VecDeque<Initiator>,
+    /// The iframes that the constellation has asked this process to make a new page for, because
+    /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
+    /// been answered. One entry for each iframe, however often its frame asks.
+    frame_loads: VecDeque<FrameLoad>,
     /// Who wrote the bodies of those navigations (issue #835).
     body_writers: VecDeque<BodyWriter>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
@@ -750,6 +762,10 @@ struct Held {
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
     given_away: VecDeque<PipelineId>,
+    /// The highest numbers of its own that the process has used for the page of a frame, and for a
+    /// new frame (check 14).
+    last_frame_page: Option<PipelineId>,
+    last_frame: Option<BrowsingContextId>,
     /// The pages that the constellation made in the frames of this process's pages (check 18).
     frames: Frames,
     /// How many requests for a bottle have a thread of the first process that waits for the
@@ -969,6 +985,56 @@ impl ProcessRecord {
     /// does that, and what is then refused is not one of the refusals that end it (check 50).
     pub(crate) fn has_forgotten_names(&self) -> bool {
         self.held().forgot_a_name
+    }
+
+    /// The constellation asks the process for a new page for its iframe `browsing_context`,
+    /// whose frame, in another process, asked for a load: an answer with the number `request`
+    /// is the answer to that question. The numbers only grow.
+    ///
+    /// The frame decides how often this happens, also while the parent answers nothing, so the
+    /// questions of one iframe take one entry: they cannot push out those of another.
+    pub fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        let mut held = self.held();
+        let at = held
+            .frame_loads
+            .iter()
+            .position(|load| load.context == browsing_context);
+        let mut load = at
+            .and_then(|at| held.frame_loads.remove(at))
+            .unwrap_or(FrameLoad {
+                context: browsing_context,
+                answered: request.saturating_sub(1),
+                asked: request,
+            });
+        load.asked = request;
+        keep_newest(&mut held.frame_loads, MOST_NAMED_PAGES, load);
+    }
+
+    /// Whether an answer with the number `request` for `browsing_context` is one to a question
+    /// that has not been answered: above the last number answered and not above the newest
+    /// asked. A number in between that was asked about another iframe passes too; the
+    /// constellation drops it, as it does every answer but the one to its newest question.
+    pub fn expects_frame_load(&self, browsing_context: BrowsingContextId, request: u64) -> bool {
+        self.held().frame_loads.iter().any(|load| {
+            load.context == browsing_context && load.answered < request && request <= load.asked
+        })
+    }
+
+    /// The question has been answered, and with it those before it.
+    pub fn use_up_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        let mut held = self.held();
+        let Some(at) = held
+            .frame_loads
+            .iter()
+            .position(|load| load.context == browsing_context)
+        else {
+            return;
+        };
+        if request < held.frame_loads[at].asked {
+            held.frame_loads[at].answered = request;
+        } else {
+            held.frame_loads.remove(at);
+        }
     }
 
     /// The constellation names `origin` as the **initiator** of the navigation of `pipeline`'s
@@ -1502,6 +1568,29 @@ impl ProcessRecord {
     /// namespace. A page of an iframe that the process makes has one.
     pub fn made_pipeline(&self, pipeline: PipelineId) -> bool {
         Self::made_by_process(&self.held(), pipeline)
+    }
+
+    /// Whether the process has never used the number `page`, one of its own, for the page of a
+    /// frame, however long ago (check 14). A process counts its numbers up, and tells of each page
+    /// as soon as it has made the number. So a new one is higher than all before it, and the
+    /// highest is all that has to be kept.
+    pub fn is_new_frame_page(&self, page: PipelineId) -> bool {
+        self.held().last_frame_page < Some(page)
+    }
+
+    /// As [`is_new_frame_page`](ProcessRecord::is_new_frame_page), for the number of a new frame.
+    pub fn is_new_frame(&self, frame: BrowsingContextId) -> bool {
+        self.held().last_frame < Some(frame)
+    }
+
+    /// The process made the page `page` in a frame, and the frame too if `new_frame` names it:
+    /// these numbers are used now.
+    pub fn note_frame_page(&self, page: PipelineId, new_frame: Option<BrowsingContextId>) {
+        let mut held = self.held();
+        held.last_frame_page = Some(page);
+        if new_frame.is_some() {
+            held.last_frame = new_frame;
+        }
     }
 
     /// Whether a number of a counter (a cookie store, a history state) is in a namespace that the

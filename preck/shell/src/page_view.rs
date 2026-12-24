@@ -19,6 +19,7 @@ use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Size, mouse, touch, window};
 
+use crate::drawing::{self, Draws};
 use crate::look;
 
 /// What happened over the page. Points are in logical pixels from the page's top left corner.
@@ -60,6 +61,13 @@ pub struct InputField {
     pub area: Rectangle,
     /// A field that takes a password.
     pub secret: bool,
+}
+
+/// The size to tell the program, if the page area has a new one. A minimised window on Windows
+/// is laid out with no size at all, and that is not told: the page keeps the size it had (issue
+/// #990).
+fn size_to_report(last: Option<Size>, now: Size) -> Option<Size> {
+    (now.width > 0.0 && now.height > 0.0 && last != Some(now)).then_some(now)
 }
 
 /// `bounds`, in logical pixels, with each edge moved to a whole physical pixel of a window of
@@ -128,7 +136,7 @@ struct State {
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for PageView<'_, Message>
 where
-    Renderer: image::Renderer<Handle = Handle>,
+    Renderer: image::Renderer<Handle = Handle> + Draws,
 {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
@@ -162,6 +170,7 @@ where
         _viewport: &Rectangle,
     ) {
         let bounds = on_pixels(layout.bounds(), self.scale);
+        drawing::say(renderer.drawer());
 
         // White, like a page with no background of its own, until the first picture arrives.
         renderer.fill_quad(
@@ -193,6 +202,11 @@ where
                 height: bounds.height - hair,
                 ..bounds
             };
+            // The GPU renderer copies a picture of this size to the card on a thread of its
+            // own, and draws nothing until it has: every new picture of the page would show
+            // white first. So it is copied here, before it is drawn. A picture that cannot be
+            // copied is not drawn, and the next one is tried.
+            let _copied = renderer.load_image(frame);
             renderer.draw_image(image::Image::new(frame.clone()).snap(true), picture, bounds);
         }
 
@@ -236,8 +250,7 @@ where
 
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
-                let size = bounds.size();
-                if state.size != Some(size) {
+                if let Some(size) = size_to_report(state.size, bounds.size()) {
                     state.size = Some(size);
                     shell.publish((self.on_event)(PageEvent::Resized(size)));
                 }
@@ -341,9 +354,24 @@ impl<'a, Message, Theme, Renderer> From<PageView<'a, Message>>
 where
     Message: 'a,
     Theme: 'a,
-    Renderer: image::Renderer<Handle = Handle> + 'a,
+    Renderer: image::Renderer<Handle = Handle> + Draws + 'a,
 {
     fn from(view: PageView<'a, Message>) -> Self {
         Element::new(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_size_is_told_once_and_no_size_is_not_told() {
+        let size = Size::new(800.0, 600.0);
+        assert_eq!(size_to_report(None, size), Some(size));
+        assert_eq!(size_to_report(Some(size), size), None);
+        for (width, height) in [(0.0, 0.0), (800.0, 0.0), (0.0, 600.0)] {
+            assert_eq!(size_to_report(Some(size), Size::new(width, height)), None);
+        }
     }
 }
