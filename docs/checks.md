@@ -377,6 +377,7 @@ The download appears only after all the parts passed. In run 50638499611 the bui
    On Windows the step runs with a root certificate that was made for the tests (`components/net/tests/certificates/root.crt`) in the runner's machine store, installed by the step before it and removed by the step after it, and with `PRECK_TEST_ROOT_INSTALLED` set, so that `servo-net` can see that an installed root is trusted while a proxy is set (rule XP14 of [the proxy design](design/proxy.md), issue #585).
    A second test of `servo-net` then puts certificates made for it into the `Root` and `Disallowed` stores of the machine and the `Disallowed` store of the user, to see that a distrusted one is refused (issue #799), and takes them out again.
    Without the variable those two tests do nothing.
+   Other tests of `servo-net` read Microsoft's downloaded list of distrusted certificates from the runner and trust lists made for them, one of them written below a key of the user's registry that the test deletes again (issue #875).
 7. **Tests of each crate: the `cargo test` commands of the table [Tests of each crate](#tests-of-each-crate)**, one step each, in the order of the table. `./mach test-unit` covers none of them. The table says what each is and which of them run on Linux only.
 8. **Report.** The disk and memory used (see [Runner usage](#runner-usage)).
 

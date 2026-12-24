@@ -10613,6 +10613,7 @@ dependencies = [
  "walkdir",
  "webpki-roots",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
