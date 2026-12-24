@@ -1307,6 +1307,10 @@ impl ProcessRecord {
     /// The process makes the number of a new frame's page itself, and tells the constellation of
     /// it on another channel, so a list can be here first. This waits for the constellation to
     /// hear of such a number, for at most `patience`.
+    ///
+    /// The constellation waits for the record's lock, and a page may have had any number of
+    /// frames. So this does not go through the whole list each time it wakes: it goes on at the
+    /// number that it waited for, and through the whole list once more at the end.
     pub(crate) fn may_embed(
         &self,
         page: (u32, u32),
@@ -1315,8 +1319,16 @@ impl ProcessRecord {
     ) -> Embedding {
         let deadline = Instant::now() + patience;
         let mut held = self.held();
+        let mut place = 0;
         loop {
-            let in_the_end = match Self::embedding(&held, page, embedded) {
+            let began_at = place;
+            let in_the_end = match Self::embedding(&held, page, embedded, &mut place) {
+                // The numbers before that place were looked at before the lock was let go, and
+                // one of them may have been used again since. That is not waited for.
+                Ok(Embedding::Allowed) if began_at > 0 => {
+                    return Self::embedding(&held, page, embedded, &mut 0)
+                        .unwrap_or_else(|in_the_end| in_the_end);
+                },
                 Ok(known) => return known,
                 Err(in_the_end) => in_the_end,
             };
@@ -1332,11 +1344,13 @@ impl ProcessRecord {
     }
 
     /// [`may_embed`](ProcessRecord::may_embed) as things stand. `Err` if the constellation may
-    /// still hear of a page, with the answer if it does not.
+    /// still hear of a page, with the answer if it does not. Looks at `embedded` from `place` on,
+    /// and leaves `place` at the first page that is not known to be allowed.
     fn embedding(
         held: &Held,
         page: (u32, u32),
         embedded: &[(u32, u32)],
+        place: &mut usize,
     ) -> Result<Embedding, Embedding> {
         let number = |(namespace, index): (u32, u32)| ((namespace as u64) << 32) + index as u64;
         let is_made_and_unknown = |named: (u32, u32)| {
@@ -1360,9 +1374,9 @@ impl ProcessRecord {
                 Ok(Embedding::Late)
             };
         };
-        for named in embedded {
+        while let Some(named) = embedded.get(*place) {
             match held.frames.parent_of.get(&number(*named)) {
-                Some(parent) if *parent == number(page) => {},
+                Some(parent) if *parent == number(page) => *place += 1,
                 // The rest is not looked at before this one is known. The search for a number
                 // that is in no frame is slow, the constellation waits for this lock, and the
                 // process says how many numbers there are.
@@ -2883,6 +2897,71 @@ mod tests {
             waiting.join().expect("an answer")
         });
         assert_eq!(answer, Embedding::Refused(1, 2_000_000));
+    }
+
+    /// As above, for the frames that the constellation knows: a page may have had any number of
+    /// them, and a list may name them all before one that is waited for.
+    #[test]
+    fn check_18_a_list_that_embeds_many_known_pages_does_not_hold_up_the_constellation() {
+        let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        let page = pipeline(1);
+        record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+        let mut embedded = Vec::new();
+        for index in 10..1_000_010 {
+            record.hold_frame(page, pipeline(index));
+            embedded.push((1, index));
+        }
+        embedded.push((1, 2_000_000));
+        let answer = std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| record.may_embed((1, 1), &embedded, Duration::from_secs(8)));
+            // Long enough for the one walk over all of them.
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(!waiting.is_finished(), "it waits for the constellation");
+            let start = Instant::now();
+            // Each wakes the thread that waits.
+            for index in 0..20 {
+                record.hold_frame(page, pipeline(3_000_000 + index));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let taken = start.elapsed();
+            assert!(taken < Duration::from_secs(1), "{taken:?}");
+            waiting.join().expect("an answer")
+        });
+        assert_eq!(answer, Embedding::Refused(1, 2_000_000));
+    }
+
+    /// The gate does not look again at each wake at the pages that it knew. One of them can be
+    /// forgotten meanwhile, because its number is used again.
+    #[test]
+    fn check_18_a_page_that_is_forgotten_while_the_gate_waits_for_another_is_refused() {
+        for (is_forgotten, expected) in [
+            (false, Embedding::Allowed),
+            (true, Embedding::Refused(1, 2)),
+        ] {
+            let record = ProcessRecord::quiet("test");
+            record.set_own_namespace(PipelineNamespaceId(1));
+            let page = pipeline(1);
+            record.hold_pipeline(page, TEST_WEBVIEW_ID, &url("http://a.example/"));
+            record.hold_frame(page, pipeline(2));
+            let embedded = [(1, 2), (1, 3)];
+            let answer = std::thread::scope(|scope| {
+                let waiting =
+                    scope.spawn(|| record.may_embed((1, 1), &embedded, Duration::from_secs(30)));
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!waiting.is_finished(), "it waits for the constellation");
+                if is_forgotten {
+                    record.forget_frame(pipeline(2));
+                }
+                let start = Instant::now();
+                record.hold_frame(page, pipeline(3));
+                let answer = waiting.join().expect("an answer");
+                assert!(start.elapsed() < Duration::from_secs(10), "at once");
+                answer
+            });
+            assert_eq!(answer, expected);
+        }
     }
 
     #[test]
