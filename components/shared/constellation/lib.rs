@@ -45,6 +45,11 @@ use strum::IntoStaticStr;
 use webrender_api::units::LayoutVector2D;
 use webrender_api::{ExternalScrollId, ImageKey};
 
+/// Which of its requests to navigate the embedder answers. A page can ask again while the answer
+/// to its earlier request is still to come.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavigationRequestNumber(pub u64);
+
 /// Messages to the Constellation from the embedding layer, whether from `ServoRenderer` or
 /// from `libservo` itself.
 #[derive(IntoStaticStr)]
@@ -52,7 +57,7 @@ pub enum EmbedderToConstellationMessage {
     /// Exit the constellation.
     Exit,
     /// Whether to allow script to navigate.
-    AllowNavigationResponse(PipelineId, bool),
+    AllowNavigationResponse(PipelineId, NavigationRequestNumber, bool),
     /// Request to load a page, with optionally additional data in [`URLRequest`].
     LoadUrl(WebViewId, UrlRequest),
     /// Request to traverse the joint session history of the provided browsing context.

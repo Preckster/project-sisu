@@ -18,7 +18,7 @@ use embedder_traits::{
 use paint_api::rendering_context::RenderingContext;
 use servo_base::generic_channel::{GenericSender, SendError};
 use servo_base::id::{CursorId, PipelineId};
-use servo_constellation_traits::EmbedderToConstellationMessage;
+use servo_constellation_traits::{EmbedderToConstellationMessage, NavigationRequestNumber};
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
 use tokio::sync::oneshot::Sender;
 use url::Url;
@@ -37,6 +37,8 @@ pub struct NavigationRequest {
     /// frames in it.
     pub is_top_level: bool,
     pub(crate) pipeline_id: PipelineId,
+    /// Which request this is: an answer counts for this one only.
+    pub(crate) number: NavigationRequestNumber,
     pub(crate) constellation_proxy: ConstellationProxy,
     pub(crate) response_sent: bool,
 }
@@ -47,6 +49,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 true,
             ));
         self.response_sent = true;
@@ -57,6 +60,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 false,
             ));
         self.response_sent = true;
@@ -69,6 +73,7 @@ impl Drop for NavigationRequest {
             self.constellation_proxy
                 .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                     self.pipeline_id,
+                    self.number,
                     true,
                 ));
         }

@@ -77,6 +77,7 @@ impl App {
             downloads: self.downloads_bar(),
             downloads_page: self.downloads_screen(),
             menu: self.open_menu_data(),
+            tab_menu: self.tab_menu_data(),
             menu_dot: self
                 .menu
                 .update
@@ -125,6 +126,7 @@ impl App {
             self.settings_items.len(),
         );
         wanted.extend(menu_view::wanted(&self.surveyable_state()));
+        wanted.extend(crate::tab_menu_view::wanted(&self.surveyable_state()));
         wanted.extend(self.sidebar().into_iter().flat_map(|side| {
             side.entries()
                 .into_iter()
@@ -403,6 +405,12 @@ impl App {
         {
             eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu");
             return self.menu_press(stop);
+        }
+        if request.action == AccessAction::Click &&
+            let Some(stop) = access::tab_menu_stop_of(request.target_node)
+        {
+            eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu of a tab");
+            return self.tab_menu_press(stop);
         }
         match request.action {
             AccessAction::Click if request.target_node == access::SYSTEM_MENU => {

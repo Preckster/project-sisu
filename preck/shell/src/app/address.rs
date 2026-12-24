@@ -79,8 +79,10 @@ impl App {
     pub(super) fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
         if self.engine.as_ref().is_some_and(Engine::drawing_stopped) {
-            // It stays: nothing that the window does brings the pages back (issue #968).
-            Some(strings::DRAWING_STOPPED.to_string())
+            // It stays: nothing that the window does brings the pages back (issue #968). It says
+            // that the tabs come back only if they were kept (issue #1032).
+            let come_back = self.after_restart.as_ref().is_some_and(|(_, kept)| *kept);
+            Some(strings::drawing_stopped(come_back).to_string())
         } else if self.demo_panel {
             Some(strings::OVERLAY_DEMO.to_string())
         } else if let Some(problem) = &self.problem {
@@ -173,8 +175,7 @@ impl App {
             .enumerate()
             .filter(|(index, tab)| *index != front && tab.content == Content::Web)
             .filter_map(|(_, tab)| {
-                let url = tab.page.url.clone().filter(|url| url != "about:blank")?;
-                let url = crate::address::shown_address(&url);
+                let url = crate::address::shown_address(&tab.open_address()?);
                 Some(OpenTab {
                     id: tab.id,
                     title: tab

@@ -158,6 +158,7 @@ impl App {
         let focus = self.access_state().focus;
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
+        let panel = self.status_text();
         let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let place_facts = self.options.check_place.then(|| self.place_facts());
         let typing_facts = self.options.check_typing.then(|| self.typing_facts());
@@ -178,6 +179,7 @@ impl App {
             script.see_stop(facts);
         }
         script.see_report(report);
+        script.see_panel(panel);
         script.see_tabs(
             tab_facts,
             self.tabs.active_index(),
@@ -276,6 +278,17 @@ impl App {
             },
             Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
             Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
+            Action::EndDrawing => {
+                if let Some(engine) = &self.engine {
+                    engine.break_drawing_for_testing();
+                }
+                // Nothing of the engine draws after this, so the window is woken to look again.
+                Task::batch([1, 3, 10].map(|seconds| {
+                    Task::perform(address::after(Duration::from_secs(seconds)), |()| {
+                        Message::Wake
+                    })
+                }))
+            },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()

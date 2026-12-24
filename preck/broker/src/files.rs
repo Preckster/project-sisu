@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::Refused;
 use crate::gate::gate_late;
-use crate::record::{ProcessRecord, TokenGates};
+use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
 /// tokens (check 24). The messages that come in on the process's main channel to the network are
@@ -142,6 +142,17 @@ fn picker_of_a_page_of_the_process(
             ),
         ));
     }
+    // Check 44: the picker comes up in the window, which may show another site by now.
+    if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for a file picker for {:?}, a page that {:?} does not show now (it was \
+                 left, and is in the session history)",
+                control.pipeline_id, control.webview_id
+            ),
+        ));
+    }
     blob_of_a_held_origin(record, "SelectFiles", &request.origin)?;
     if request.accept_current_paths_for_testing && !record.may_select_files_for_testing() {
         return Err(Refused::new(
@@ -194,6 +205,25 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
              gate that the first process gave for it"
                 .to_owned(),
         )),
+    }
+}
+
+/// Whether `message`, which [`check`] let by, comes too late to be passed on: it asks for a picker
+/// for a page that has just been left, or for a frame that was made in one (check 44). It is
+/// answered as if the person had chosen nothing, and not counted.
+pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -> bool {
+    match message {
+        FileManagerThreadMsg::SelectFiles(control, ..) => {
+            record.shown_page(control.pipeline_id, control.webview_id) != Shown::Now
+        },
+        FileManagerThreadMsg::ReadFile(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::AddSlicedURLEntry(..) |
+        FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::ActivateBlobURL(..) |
+        FileManagerThreadMsg::RevokeBlobURL(..) |
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => false,
     }
 }
 

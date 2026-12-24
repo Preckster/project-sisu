@@ -15,14 +15,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
-use servo_constellation_traits::{ScreenshotReadinessResponse, SessionHistoryTraversalRequest};
+use servo_constellation_traits::{
+    HistoryTraversalSource, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
+};
 use servo_url::ServoUrl;
 
 use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
 use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
-use crate::session_history::{JointSessionHistory, SessionHistoryChange};
+use crate::session_history::{JointSessionHistory, LoadAskedBy, SessionHistoryChange};
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
 /// `Constellation` state for this `WebView`.
@@ -225,6 +227,11 @@ impl ConstellationWebView {
             warn!("Unknown pipeline id {pipeline_id:?} for input event. Ignoring.");
             return false;
         };
+        // Whatever page painting names, the input stays in the web view that it happened in.
+        if pipeline.webview_id != self.webview_id {
+            warn!("Input event for {pipeline_id:?}, a page of another web view. Ignoring.");
+            return false;
+        }
 
         let mut update_hovered_browsing_context =
             |newly_hovered_browsing_context_id, focus_moving_to_another_iframe: bool| {
@@ -341,6 +348,26 @@ impl ConstellationWebView {
                             .contains(&change.new_pipeline_id)
                 })
             })
+    }
+
+    /// Whether something that the person asked for has not arrived yet: a Back or Forward, or a
+    /// load of the tab's page.
+    pub(crate) fn person_navigation_is_pending(&self) -> bool {
+        let top_level = BrowsingContextId::from(self.webview_id);
+        self.ongoing_history_traversal_request
+            .iter()
+            .map(|ongoing| &ongoing.traversal_request)
+            .chain(&self.session_history_traversal_request_queue)
+            .any(|request| request.source == HistoryTraversalSource::Embedder) ||
+            self.pending_changes.iter().any(|change| {
+                change.browsing_context_id == top_level && change.asked_by == LoadAskedBy::Person
+            })
+    }
+
+    /// Drop the traversals that pages asked for and that have not been applied yet.
+    pub(crate) fn drop_history_calls_of_pages(&mut self) {
+        self.session_history_traversal_request_queue
+            .retain(|request| request.source == HistoryTraversalSource::Embedder);
     }
 
     /// Whether the history has an entry `delta` away from the one it is on.
@@ -564,4 +591,114 @@ pub(crate) struct OngoingHistoryTraversalRequest {
     /// `<iframe>`s / browsing contexts. The traversal is only done when all of
     /// the pipelines are ready or have failed to load.
     pub pipelines_awaiting_activation: FxHashSet<PipelineId>,
+}
+
+#[cfg(all(test, feature = "multiprocess"))]
+mod tests {
+    use std::time::Duration;
+
+    use embedder_traits::{EventLoopWaker, MouseMoveEvent, PaintHitTestResult, WebViewPoint};
+    use euclid::Point2D;
+    use paint_api::CrossProcessPaintApi;
+    use preck_broker::ProcessRecord;
+    use servo_base::id::{Index, PipelineNamespaceId, TEST_BROWSING_CONTEXT_ID, TEST_WEBVIEW_ID};
+    use servo_constellation_traits::LoadData;
+    use servo_url::ServoUrl;
+    use webrender_api::ExternalScrollId;
+
+    use super::*;
+    use crate::event_loop::tests::event_loop_of;
+
+    struct NoWaker;
+
+    impl EventLoopWaker for NoWaker {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(NoWaker)
+        }
+
+        fn wake(&self) {}
+    }
+
+    /// Whatever page painting names.
+    #[test]
+    fn input_goes_to_a_page_of_the_web_view_that_it_happened_in_and_to_no_other() {
+        let (event_loop, script_port, _hang_monitor_port) =
+            event_loop_of(ProcessRecord::quiet("input"));
+        let event_loop = Rc::new(event_loop);
+        let paint_proxy = PaintProxy {
+            sender: crossbeam_channel::unbounded().0,
+            cross_process_paint_api: CrossProcessPaintApi::dummy(),
+            event_loop_waker: Box::new(NoWaker),
+        };
+        let page_of = |index, webview_id| {
+            let id = PipelineId {
+                namespace_id: PipelineNamespaceId(1),
+                index: Index::new(index).expect("an index"),
+            };
+            let url = ServoUrl::parse("about:blank").expect("an address");
+            let pipeline = Pipeline::new_already_spawned(
+                id,
+                BrowsingContextId::from(webview_id),
+                webview_id,
+                None,
+                event_loop.clone(),
+                paint_proxy.clone(),
+                false,
+                LoadData::new_for_new_unrelated_webview(url),
+                false,
+                true,
+            );
+            (id, pipeline)
+        };
+        let other_webview = WebViewId::mock_for_testing(BrowsingContextId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(1).expect("an index"),
+        });
+        let (own, own_page) = page_of(1, TEST_WEBVIEW_ID);
+        let (other, other_page) = page_of(2, other_webview);
+        let pipelines = FxHashMap::from_iter([(own, own_page), (other, other_page)]);
+        let mut webview = ConstellationWebView::new(
+            TEST_WEBVIEW_ID,
+            Default::default(),
+            TEST_BROWSING_CONTEXT_ID,
+            None,
+            false,
+        );
+        let mut move_over = |pipeline_id: PipelineId| {
+            let point = Point2D::new(1.0, 1.0);
+            let event = ConstellationInputEvent {
+                hit_test_result: Some(PaintHitTestResult {
+                    pipeline_id,
+                    point_in_viewport: point,
+                    external_scroll_id: ExternalScrollId(0, pipeline_id.into()),
+                }),
+                pressed_mouse_buttons: Default::default(),
+                active_keyboard_modifiers: Default::default(),
+                event: InputEvent::MouseMove(MouseMoveEvent::new(WebViewPoint::Page(point))).into(),
+            };
+            webview.forward_input_event(event, &pipelines, &FxHashMap::default())
+        };
+
+        assert!(!move_over(other));
+        assert!(move_over(own));
+        // Each new page is first told whether its web view is hidden. What the process hears
+        // after that is for the page of this web view.
+        let message = loop {
+            let message = script_port
+                .try_recv_timeout(Duration::from_secs(10))
+                .ok()
+                .expect("the input event");
+            if !matches!(message, ScriptThreadMessage::SetWebViewHidden(..)) {
+                break message;
+            }
+        };
+        assert!(
+            matches!(
+                message,
+                ScriptThreadMessage::SendInputEvent(to_webview, to, _)
+                    if to_webview == TEST_WEBVIEW_ID && to == own
+            ),
+            "{message:?}"
+        );
+    }
 }

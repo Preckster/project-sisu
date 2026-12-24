@@ -212,9 +212,10 @@ impl AnimationManager {
         {
             let rooted_nodes = self.rooted_animation_nodes.borrow();
             for (key, set) in sets.iter_mut() {
-                if rooted_nodes.get(&NoTrace(key.node)).is_some_and(|node| {
-                    !node.is_being_rendered_or_delegates_rendering(key.pseudo_element)
-                }) {
+                if rooted_nodes
+                    .get(&NoTrace(key.node))
+                    .is_some_and(|node| !node.is_rendered_for_animations(key.pseudo_element))
+                {
                     set.cancel_all_animations();
                 }
             }
