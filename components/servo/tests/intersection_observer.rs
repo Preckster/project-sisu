@@ -314,3 +314,52 @@ fn test_transformed_frame_is_placed_by_its_content_box() {
         "true:20,0,80,100 true:0,0,40,100 false:0,0,0,0 true:0,0,100,100"
     );
 }
+
+/// A frame that is turned edge-on shows nothing of its page, also when the line that is left
+/// of it is neither level nor upright, or when it also reaches past the viewer. A frame of
+/// no size is not turned, and its target still counts as seen, at its edge.
+#[test]
+fn test_frame_turned_edge_on_shows_nothing() {
+    let told = told_after(&format!(
+        "{FRAMES} const size = 'left:100px;top:100px;width:100px;height:100px;'; \
+         await seen(await frame(document, size + 'transform:rotateX(90deg)')); \
+         await seen(await frame(document, size + 'transform:rotate(45deg) rotateX(90deg)')); \
+         for (const [distance, left, top] of [[200, 0, 20], [100, 10, 100], [50, 10, 20]]) \
+           await seen(await frame(document, \
+             `left:${{left}}px;top:${{top}}px;width:300px;height:600px;\
+              transform:perspective(${{distance}}px) rotateX(90deg)`)); \
+         await seen(await frame(document, 'left:100px;top:100px;width:0;height:0'));"
+    ));
+    assert_eq!(
+        told,
+        "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 \
+         true:0,0,0,0"
+    );
+}
+
+/// With strong perspective a part of a frame is behind the viewer. What is in front of the
+/// viewer is still seen.
+#[test]
+fn test_frame_that_passes_the_viewer_is_seen_in_front_of_it() {
+    let told = told_after(&format!(
+        "{FRAMES} await seen(await frame(document, \
+           'left:0;top:0;width:200px;height:200px;\
+            transform:perspective(20px) rotateY(30deg)'));"
+    ));
+    // The viewer is passed 40 pixels left of the frame's middle, and the window ends 30
+    // pixels left of it.
+    assert_eq!(told, "true:70,0,30,100");
+}
+
+/// The way back into the frame's page: the bounding box of what is seen of a frame can
+/// reach beyond the horizon of the frame's plane, which no point of the page is projected to.
+#[test]
+fn test_way_back_into_a_frame_with_a_slanted_horizon() {
+    let told = told_after(&format!(
+        "{FRAMES} await seen(await frame(document, \
+           'left:0;top:0;width:200px;height:200px;\
+            transform:rotate(45deg) perspective(20px) rotateY(30deg)'));"
+    ));
+    // What is left of 68 pixels in the frame's page is drawn above or left of the window.
+    assert_eq!(told, "true:68,0,32,100");
+}

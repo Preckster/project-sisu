@@ -74,7 +74,7 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | The count and its window; which pages make a process told to end | the unit tests `check_50_…` of `preck/broker/src/record.rs` |
 | A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_50_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
 | What a page's script can ask for too often is refused and does not end the process, one test for each kind | `check_50_a_page_…` and the tests of the limits (`preck/broker/tests/`), with 2,000 refusals each |
-| In the engine: a removed frame whose script never returns; a closed tab with 2 seconds of `unload`; a page that is refused all the time, whose process is left to run | `test_a_content_process_…`, `test_a_page_that_is_refused_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
+| In the engine: a removed frame whose script never returns; a closed tab with 2 seconds of `unload`; a page that is refused all the time, whose process is left to run | `test_a_content_process_…`, `test_a_page_that_is_refused_…` (`components/servo/tests/multiprocess/process_end.rs`, Linux and Windows) |
 
 ## What is left
 
