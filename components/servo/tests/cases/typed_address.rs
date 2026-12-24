@@ -1,0 +1,368 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Issue #871: an address of another site that comes from the window's own controls
+//! (`WebView::load`) cuts every tie between the tab and the tabs that opened it or that it opened.
+//! A link or a form in the page, and an address of the same site, keep them.
+//!
+//! The two sites are one server under its two names, `localhost` and `127.0.0.1`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use http_body_util::combinators::BoxBody;
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request as HyperRequest, Response as HyperResponse};
+use net::test_util::{Server, make_body, make_server};
+use servo::{
+    CreateNewWebViewRequest, JSValue, RenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+};
+use servo_config::opts;
+use url::Url;
+
+use crate::common::{ServoTest, evaluate_javascript};
+
+/// Keeps the tabs that pages open, which may open tabs of their own.
+struct Tabs {
+    opened: Rc<RefCell<Vec<WebView>>>,
+    rendering_context: Rc<dyn RenderingContext>,
+}
+
+impl WebViewDelegate for Tabs {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        let webview = request
+            .builder(self.rendering_context.clone())
+            .delegate(Rc::new(Tabs {
+                opened: self.opened.clone(),
+                rendering_context: self.rendering_context.clone(),
+            }))
+            .build();
+        self.opened.borrow_mut().push(webview);
+    }
+}
+
+struct Browser {
+    servo_test: ServoTest,
+    opened: Rc<RefCell<Vec<WebView>>>,
+    /// The method and path of every request.
+    requests: Arc<Mutex<Vec<String>>>,
+    _server: Server,
+    /// The server under each of its two names.
+    one: Url,
+    other: Url,
+}
+
+impl Browser {
+    fn new(multiprocess: bool) -> Self {
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = multiprocess;
+            builder.opts(opts)
+        });
+        servo_test.set_deadline(Duration::from_secs(150));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let (server, url) = make_server(
+            move |request: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                let path = request.uri().path().to_owned();
+                seen.lock()
+                    .unwrap()
+                    .push(format!("{} {path}", request.method()));
+                if path == "/slow" {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                *response.body_mut() = make_body(b"<!DOCTYPE html><body>page</body>".to_vec());
+            },
+        );
+        let one = url.url().into_url();
+        let mut other = one.clone();
+        other.set_host(Some("127.0.0.1")).unwrap();
+        Browser {
+            servo_test,
+            opened: Default::default(),
+            requests,
+            _server: server,
+            one,
+            other,
+        }
+    }
+
+    fn one(&self, path: &str) -> Url {
+        self.one.join(path).unwrap()
+    }
+
+    fn other(&self, path: &str) -> Url {
+        self.other.join(path).unwrap()
+    }
+
+    /// A tab that the person opened.
+    fn tab(&self, url: Url) -> WebView {
+        let webview = WebViewBuilder::new(
+            self.servo_test.servo(),
+            self.servo_test.rendering_context.clone(),
+        )
+        .url(url.clone())
+        .delegate(Rc::new(Tabs {
+            opened: self.opened.clone(),
+            rendering_context: self.servo_test.rendering_context.clone(),
+        }))
+        .build();
+        self.shows(&webview, &url);
+        webview
+    }
+
+    /// Run `script` in the page of `webview`, which must give a string or nothing.
+    fn run(&self, webview: &WebView, script: &str) -> String {
+        match evaluate_javascript(
+            &self.servo_test,
+            webview.clone(),
+            format!("{script}; String(window.result)"),
+        ) {
+            Ok(JSValue::String(result)) => result,
+            other => panic!("{script}: {other:?}"),
+        }
+    }
+
+    /// The value of `expression` in the page of `webview`, as a string.
+    fn ask(&self, webview: &WebView, expression: &str) -> String {
+        self.run(webview, &format!("window.result = String({expression})"))
+    }
+
+    fn wait(&self, how_long: Duration) {
+        let start = Instant::now();
+        self.servo_test.spin(|| start.elapsed() < how_long);
+    }
+
+    /// Wait until `expression` is `wanted` in the page of `webview`.
+    fn until(&self, webview: &WebView, expression: &str, wanted: &str) {
+        let start = Instant::now();
+        loop {
+            let answer = evaluate_javascript(
+                &self.servo_test,
+                webview.clone(),
+                format!("String({expression})"),
+            );
+            if answer == Ok(JSValue::String(wanted.into())) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{expression}: {answer:?}, not {wanted}"
+            );
+            self.wait(Duration::from_millis(50));
+        }
+    }
+
+    /// Wait until the tab shows the page of `url`, loaded.
+    fn shows(&self, webview: &WebView, url: &Url) {
+        self.until(
+            webview,
+            "location.href + ' ' + document.readyState",
+            &format!("{url} complete"),
+        );
+    }
+
+    /// The tab that the script, run in `opener`, opens.
+    fn opens(&self, opener: &WebView, script: &str) -> WebView {
+        let before = self.opened.borrow().len();
+        self.run(opener, script);
+        self.servo_test.spin_for(
+            || format!("a tab from {script}"),
+            || self.opened.borrow().len() == before,
+        );
+        self.opened.borrow()[before].clone()
+    }
+
+    /// A pop-up of `opener` with `url` in it, named `name`, held as `window[name]`.
+    fn popup(&self, opener: &WebView, url: &Url, name: &str) -> WebView {
+        let popup = self.opens(opener, &format!("window.{name} = open('{url}', '{name}')"));
+        self.shows(&popup, url);
+        popup
+    }
+
+    /// The person asks for `url` in the tab.
+    fn types(&self, webview: &WebView, url: &Url) {
+        webview.load(url.clone());
+        self.shows(webview, url);
+    }
+
+    /// The page in `popup` has no hold on the page that opened it, and no name.
+    fn has_no_opener(&self, popup: &WebView) {
+        assert_eq!(
+            self.ask(popup, "[window.opener === null, window.name]"),
+            "true,"
+        );
+    }
+
+    /// What `opener` holds as `window[name]` is of no use: it says `closed`, a message through it
+    /// does not arrive, and it cannot send the tab anywhere.
+    fn handle_is_of_no_use(&self, opener: &WebView, name: &str, popup: &WebView) {
+        assert_eq!(self.ask(opener, &format!("{name}.closed")), "true");
+        let shown = self.ask(popup, "location.href");
+        self.run(popup, "window.heard = ''; onmessage = e => heard += e.data");
+        let led_away = self.one("/led-away");
+        self.run(
+            opener,
+            &format!(
+                "{name}.postMessage('hello', '*'); try {{ {name}.location = '{led_away}' }} \
+                 catch (e) {{}}"
+            ),
+        );
+        self.wait(Duration::from_secs(1));
+        assert_eq!(self.ask(popup, "[location.href, heard]"), format!("{shown},"));
+    }
+
+    /// What `opener` holds as `window[name]` works as before.
+    fn handle_works(&self, opener: &WebView, name: &str, popup: &WebView) {
+        assert_eq!(self.ask(popup, "window.opener !== null"), "true");
+        assert_eq!(self.ask(opener, &format!("{name}.closed")), "false");
+        self.run(popup, "window.heard = ''; onmessage = e => heard += e.data");
+        self.run(opener, &format!("{name}.postMessage('hello', '*')"));
+        self.until(popup, "heard", "hello");
+    }
+
+    fn requests(&self, request: &str) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| *seen == request)
+            .count()
+    }
+}
+
+/// Run all of it. `content_processes` counts the content processes started so far.
+pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
+    let browser = Browser::new(multiprocess);
+    let opener = browser.tab(browser.one("/opener"));
+
+    // An address of the same site, and a link and a form in the page, keep the ties.
+    let kept = browser.popup(&opener, &browser.one("/popup"), "kept");
+    browser.types(&kept, &browser.one("/typed-same"));
+    assert_eq!(browser.ask(&kept, "window.name"), "kept");
+    browser.handle_works(&opener, "kept", &kept);
+    let linked = browser.other("/linked");
+    browser.run(
+        &kept,
+        &format!(
+            "const a = document.createElement('a'); a.href = '{linked}'; \
+             document.body.append(a); a.click()"
+        ),
+    );
+    browser.shows(&kept, &linked);
+    assert_eq!(browser.ask(&kept, "window.opener !== null"), "true");
+    assert_eq!(browser.ask(&opener, "kept.closed"), "false");
+    let posted = browser.one("/form");
+    browser.run(
+        &kept,
+        &format!(
+            "const f = document.createElement('form'); f.action = '{posted}'; \
+             f.method = 'post'; document.body.append(f); f.submit()"
+        ),
+    );
+    browser.shows(&kept, &posted);
+    assert_eq!(browser.ask(&kept, "window.opener !== null"), "true");
+    assert_eq!(browser.ask(&opener, "kept.closed"), "false");
+
+    // An address of another site cuts them, in both directions, also for what the tab opened.
+    let cut = browser.popup(&opener, &browser.one("/popup"), "cut");
+    let child = browser.popup(&cut, &browser.one("/child"), "child");
+    browser.types(&cut, &browser.other("/typed"));
+    browser.has_no_opener(&cut);
+    browser.handle_is_of_no_use(&opener, "cut", &cut);
+    assert_eq!(browser.ask(&child, "window.opener === null"), "true");
+    // The name finds nothing, so that a new tab is opened.
+    browser.opens(&opener, &format!("open('{}', 'cut')", browser.one("/by-name")));
+
+    // Reload, and going back to the page before, bring no tie back.
+    cut.reload();
+    browser.wait(Duration::from_secs(1));
+    browser.has_no_opener(&cut);
+    cut.go_back(1);
+    browser.shows(&cut, &browser.one("/popup"));
+    browser.has_no_opener(&cut);
+    browser.handle_is_of_no_use(&opener, "cut", &cut);
+    cut.go_forward(1);
+    browser.shows(&cut, &browser.other("/typed"));
+    browser.has_no_opener(&cut);
+
+    // The person sends the opener away.
+    let second = browser.tab(browser.one("/second"));
+    let left_behind = browser.popup(&second, &browser.one("/popup"), "left");
+    browser.types(&second, &browser.other("/typed"));
+    assert_eq!(browser.ask(&left_behind, "window.opener === null"), "true");
+
+    // An empty pop-up is of the site of the page that made it.
+    let empty = browser.opens(&opener, "window.empty = open('', 'empty')");
+    browser.types(&empty, &browser.one("/from-empty"));
+    browser.handle_works(&opener, "empty", &empty);
+    let empty = browser.opens(&opener, "window.blank = open('', 'blank')");
+    browser.types(&empty, &browser.other("/from-blank"));
+    browser.has_no_opener(&empty);
+    assert_eq!(browser.ask(&opener, "blank.closed"), "true");
+
+    // The address is of the opener's site, and another one than the pop-up shows. The page is
+    // not made in the opener's process.
+    let third = browser.tab(browser.other("/third"));
+    let away = browser.popup(&third, &browser.one("/popup"), "away");
+    let before = content_processes();
+    browser.types(&away, &browser.other("/home"));
+    if multiprocess {
+        assert_eq!(content_processes(), before + 1);
+    }
+    browser.has_no_opener(&away);
+    assert_eq!(browser.ask(&third, "away.closed"), "true");
+
+    // A tab that gets a tie only while the new page is on its way.
+    let late = browser.tab(browser.one("/late"));
+    let slow = browser.other("/slow");
+    late.load(slow.clone());
+    let count = browser.opened.borrow().len();
+    late.evaluate_javascript(
+        format!("window.child = open('{}')", browser.one("/child")),
+        |_| {},
+    );
+    browser.servo_test.spin_for(
+        || "a tab from a page that is being left".to_owned(),
+        || browser.opened.borrow().len() == count,
+    );
+    let child = browser.opened.borrow()[count].clone();
+    browser.shows(&late, &slow);
+    browser.shows(&child, &browser.one("/child"));
+    assert_eq!(browser.ask(&child, "window.opener === null"), "true");
+
+    // What a form sent is not sent again by going back to its answer.
+    let fourth = browser.tab(browser.one("/fourth"));
+    let form = browser.opens(&fourth, "window.form = open('', 'form')");
+    let answer = browser.one("/answer");
+    browser.run(
+        &fourth,
+        &format!(
+            "const f = document.createElement('form'); f.action = '{answer}'; \
+             f.method = 'post'; f.target = 'form'; document.body.append(f); f.submit()"
+        ),
+    );
+    browser.shows(&form, &answer);
+    browser.types(&form, &browser.other("/typed"));
+    form.go_back(1);
+    browser.shows(&form, &answer);
+    assert_eq!(browser.requests("POST /answer"), 1);
+    assert_eq!(browser.requests("GET /answer"), 1);
+
+    // A tab with no ties keeps its pages for going back, as before.
+    let alone = browser.tab(browser.one("/alone"));
+    browser.types(&alone, &browser.other("/typed"));
+    alone.go_back(1);
+    browser.shows(&alone, &browser.one("/alone"));
+    assert_eq!(browser.requests("GET /alone"), 1);
+}

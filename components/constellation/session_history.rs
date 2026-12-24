@@ -2,8 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::RefCell;
 use std::cmp::PartialEq;
 use std::fmt;
+use std::rc::Rc;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
@@ -12,6 +14,7 @@ use servo_constellation_traits::LoadData;
 use servo_url::ServoUrl;
 
 use crate::browsingcontext::NewBrowsingContextInfo;
+use crate::constellation::BrowsingContextGroup;
 
 /// Represents the joint session history
 /// <https://html.spec.whatwg.org/multipage/#joint-session-history>
@@ -141,6 +144,18 @@ pub struct SessionHistoryChange {
 
     /// Who asked for this change, which says what may replace it while it is pending.
     pub asked_by: LoadAskedBy,
+
+    /// Set if the person sent the tab to another site: the pages that the tab had a hold on, and
+    /// those with a hold on it, lose it when the new page is there.
+    pub(crate) cuts_ties: Option<TiesCut>,
+}
+
+/// See [`SessionHistoryChange::cuts_ties`].
+#[derive(Debug)]
+pub(crate) struct TiesCut {
+    /// The browsing context group that the new page was made in. `None` if the tab had no ties
+    /// when the load was asked for, so that the page was made as any other.
+    pub(crate) group: Option<Rc<RefCell<BrowsingContextGroup>>>,
 }
 
 /// Who asks for a load.

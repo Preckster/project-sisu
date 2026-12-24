@@ -171,8 +171,8 @@ use servo_config::{opts, pref};
 use servo_constellation_traits::{
     AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
-    IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
-    PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
+    IFrameSizeMsg, LoadData, LoadOrigin, LogEntry, MessagePortMsg, NavigationHistoryBehavior,
+    PaintMetricEvent, PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
     ScreenshotReadinessResponse, ScriptToConstellationMessage, ScriptToConstellationSender,
     ScrollStateUpdate, ServiceWorkerAlgorithm, ServiceWorkerManagerFactory,
     ServiceWorkerManagerMsg, ServiceWorkerMsg, SessionHistoryTraversalRequest,
@@ -204,12 +204,13 @@ use crate::left_page::left_page_to_discard;
 use crate::pipeline::Pipeline;
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
-    LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
+    LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut,
 };
 use crate::sharedworker::{
     SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
+use crate::ties::goes_to_another_site;
 use crate::webdriver_cookies;
 
 struct PendingApprovalNavigation {
@@ -267,7 +268,7 @@ struct WebRenderWGPU {
 /// A browsing context group.
 ///
 /// <https://html.spec.whatwg.org/multipage/#browsing-context-group>
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct BrowsingContextGroup {
     /// The set of all event loops in this BrowsingContextGroup.
     /// We store the event loops in a map
@@ -281,6 +282,15 @@ pub(crate) struct BrowsingContextGroup {
     /// The set of all WebGPU channels in this BrowsingContextGroup.
     #[cfg(feature = "webgpu")]
     webgpus: HashMap<Host, WebGPU>,
+}
+
+impl BrowsingContextGroup {
+    /// Make `event_loop` the one of the group for the site of `url`.
+    fn add_event_loop(&mut self, event_loop: &Rc<EventLoop>, url: &ServoUrl) {
+        if let Some(host) = registered_domain_name(url) {
+            self.event_loops.insert(host, Rc::downgrade(event_loop));
+        }
+    }
 }
 
 impl Drop for BrowsingContextGroup {
@@ -1099,6 +1109,9 @@ where
         is_private: bool,
         target_snapshot_params: TargetSnapshotParams,
         name: Option<String>,
+        // Set for a page that is made in another browsing context group than its tab's, in an
+        // event loop of its own.
+        other_group: Option<&Rc<RefCell<BrowsingContextGroup>>>,
     ) {
         if self.shutting_down {
             return;
@@ -1113,12 +1126,18 @@ where
             (webview.hidden(), webview.state())
         };
 
-        let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
-            webview_id,
-            parent_pipeline_id,
-            &load_data,
-            is_private,
-        ) {
+        let event_loop = match other_group {
+            Some(group) => EventLoop::spawn(self, is_private).inspect(|event_loop| {
+                group.borrow_mut().add_event_loop(event_loop, &load_data.url);
+            }),
+            None => self.get_or_create_event_loop_for_new_pipeline(
+                webview_id,
+                parent_pipeline_id,
+                &load_data,
+                is_private,
+            ),
+        };
+        let event_loop = match event_loop {
             Ok(event_loop) => event_loop,
             Err(error) => {
                 // There is no pipeline yet, so `handle_send_error` would ignore this. The page
@@ -1544,6 +1563,13 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
+                let cuts_ties = self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+                    let shown_origin = match &pipeline.load_data.load_origin {
+                        LoadOrigin::Script(origin) => Some(origin.immutable()),
+                        LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+                    };
+                    goes_to_another_site(&pipeline.url, shown_origin, &load_data.url)
+                });
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1553,6 +1579,7 @@ where
                     NavigationHistoryBehavior::Push,
                     TargetSnapshotParams::default(),
                     LoadAskedBy::Person,
+                    cuts_ties,
                 );
             },
             // Create a new top level browsing context. Will use response_chan to return
@@ -2149,7 +2176,10 @@ where
                 let result = self
                     .browsing_contexts
                     .get(&browsing_context_id)
-                    .map(|bc| bc.webview_id);
+                    .map(|bc| bc.webview_id)
+                    // A page that had this browsing context for its opener, before the
+                    // person sent its tab to another site, finds none.
+                    .filter(|top| self.same_group(webview_id, *top));
                 if let Err(e) = response_sender.send(result) {
                     warn!(
                         "Sending reply to get top for browsing context info failed ({:?}).",
@@ -3942,6 +3972,7 @@ where
             is_private,
             TargetSnapshotParams::default(),
             None,
+            None,
         );
 
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -3959,6 +3990,7 @@ where
             entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::History,
+            cuts_ties: None,
         });
     }
 
@@ -4220,6 +4252,7 @@ where
             entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
+            cuts_ties: None,
         });
         self.webviews.insert(webview_id, new_webview);
 
@@ -4233,6 +4266,7 @@ where
             load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
         );
 
@@ -4435,6 +4469,7 @@ where
             is_private,
             target_snapshot_params,
             name,
+            None,
         );
 
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -4459,6 +4494,7 @@ where
             entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Page(None),
+            cuts_ties: None,
         });
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -5057,6 +5093,7 @@ where
             entry_behind: None,
             history_distance: 0,
             asked_by: LoadAskedBy::Person,
+            cuts_ties: None,
         });
         // Report the navigation before creating the pipeline.
         self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
@@ -5070,6 +5107,7 @@ where
             load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
         );
         for change in superseded_pending_changes {
@@ -5098,6 +5136,8 @@ where
                         pending.history_behaviour,
                         pending.target_snapshot_params,
                         pending.asked_by,
+                        // A page asked for it.
+                        false,
                     );
                 } else {
                     let pipeline_is_top_level_pipeline = self
@@ -5140,6 +5180,8 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
         asked_by: LoadAskedBy,
+        // The person sends the tab to another site.
+        cuts_ties: bool,
     ) -> Option<PipelineId> {
         debug!(
             "{}: Loading ({}replacing): {}",
@@ -5263,6 +5305,13 @@ where
                 };
 
                 let new_pipeline_id = PipelineId::new();
+                // A tab with no ties loads as ever. It may get some before the page is there,
+                // which is looked at then.
+                let cuts_ties = cuts_ties.then(|| TiesCut {
+                    group: self
+                        .has_ties(webview_id, opener)
+                        .then(Default::default),
+                });
                 // Report the navigation before creating the pipeline.
                 self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
                 self.new_pipeline(
@@ -5270,12 +5319,13 @@ where
                     browsing_context_id,
                     webview_id,
                     None,
-                    opener,
+                    opener.filter(|_| cuts_ties.is_none()),
                     viewport_details,
                     load_data,
                     is_private,
                     target_snapshot_params,
                     None,
+                    cuts_ties.as_ref().and_then(|cut| cut.group.as_ref()),
                 );
 
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -5299,6 +5349,7 @@ where
                             .find_map(SessionHistoryChange::entry_behind_replacement),
                         history_distance,
                         asked_by,
+                        cuts_ties,
                     });
                     // Closed only now: with no change pending, a waiting screenshot would be
                     // taken of the old page.
@@ -5311,6 +5362,109 @@ where
 
                 Some(new_pipeline_id)
             },
+        }
+    }
+
+    /// Whether a page of another tab may have a hold on this tab, or its page on another tab:
+    /// a page opened it, or it shares its browsing context group, as it does with what it opened.
+    fn has_ties(&self, webview_id: WebViewId, opener: Option<BrowsingContextId>) -> bool {
+        opener.is_some() ||
+            self.webviews
+                .keys()
+                .any(|other| *other != webview_id && self.same_group(webview_id, *other))
+    }
+
+    /// Whether the pages of two tabs may have handles to each other.
+    fn same_group(&self, first: WebViewId, second: WebViewId) -> bool {
+        match (
+            self.browsing_context_group_for_webview_id(&first),
+            self.browsing_context_group_for_webview_id(&second),
+        ) {
+            (Some(first), Some(second)) => Rc::ptr_eq(&first, &second),
+            _ => false,
+        }
+    }
+
+    /// The tab shows `new_pipeline_id`, a page of another site that the person asked for. End
+    /// every tie between the tab and other tabs
+    /// (<https://html.spec.whatwg.org/multipage/#browsing-context-group-switches-due-to-cross-origin-opener-policy>,
+    /// which allows it for what the browser's own controls ask for).
+    #[servo_tracing::instrument(skip_all)]
+    fn cut_ties(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId, cut: TiesCut) {
+        let Some(url) = self
+            .pipelines
+            .get(&new_pipeline_id)
+            .map(|pipeline| pipeline.load_data.url.clone())
+        else {
+            return;
+        };
+        let Some(event_loop) = self
+            .pipelines
+            .get(&new_pipeline_id)
+            .map(|pipeline| pipeline.event_loop.clone())
+        else {
+            return;
+        };
+
+        let group = cut.group.unwrap_or_default();
+        group.borrow_mut().add_event_loop(&event_loop, &url);
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return;
+        };
+        let old_group = webview.set_browsing_context_group(group);
+
+        // The pages that the tab has left, and keeps for going back, were made with the ties.
+        // End them; going back loads them again, in the new group and with no opener.
+        let top_level = BrowsingContextId::from(webview_id);
+        let left_pages: Vec<PipelineId> = self
+            .browsing_contexts
+            .get(&top_level)
+            .map(|context| {
+                context
+                    .pipelines
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != new_pipeline_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for pipeline_id in left_pages {
+            let Some(mut load_data) = self.refresh_load_data(pipeline_id) else {
+                continue;
+            };
+            // An empty page would be made in the event loop of the page that made it.
+            load_data.creator_pipeline_id = None;
+            // Nothing is sent a second time without the person.
+            if !load_data.method.is_safe() {
+                load_data.method = Default::default();
+                load_data.data = None;
+            }
+            if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                webview.session_history.replace_reloader(
+                    NeedsToReload::No(pipeline_id),
+                    NeedsToReload::Yes(pipeline_id, load_data),
+                );
+            }
+            self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+        }
+
+        // Tell every other event loop of the old group that its handles to the tab are no use.
+        let mut told = FxHashSet::default();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id == webview_id ||
+                !self
+                    .browsing_context_group_for_webview_id(&pipeline.webview_id)
+                    .is_some_and(|group| Rc::ptr_eq(&group, &old_group)) ||
+                !told.insert(pipeline.event_loop.id())
+            {
+                continue;
+            }
+            if let Err(error) = pipeline
+                .event_loop
+                .send(ScriptThreadMessage::SeverBrowsingContext(top_level))
+            {
+                warn!("Could not tell an event loop that a tab has left it ({error}).");
+            }
         }
     }
 
@@ -5921,6 +6075,7 @@ where
                     // a discarded document properly.
                     TargetSnapshotParams::default(),
                     None,
+                    None,
                 );
 
                 let webview = self
@@ -5938,6 +6093,7 @@ where
                     entry_behind: None,
                     history_distance: 0,
                     asked_by: LoadAskedBy::History,
+                    cuts_ties: None,
                 });
                 return Some(new_pipeline_id);
             },
@@ -6208,6 +6364,15 @@ where
             Some(pipeline) => pipeline.webview_id,
             None => return warn!("{}: PostMessage from closed pipeline", source_pipeline),
         };
+        // A message that was sent with a handle from before the person sent the tab to another
+        // site may still be on its way.
+        if !self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .is_some_and(|target| self.same_group(source_webview, target.webview_id))
+        {
+            return warn!("{source_pipeline}: PostMessage to another browsing context group");
+        }
 
         let browsing_context_for_pipeline = |pipeline_id| {
             self.pipelines
@@ -6774,6 +6939,13 @@ where
                 },
             };
 
+        // Looked at before the history changes: whether the tab has ties now.
+        let cut = change.cuts_ties.filter(|_| {
+            old_pipeline_id
+                .and_then(|id| self.pipelines.get(&id))
+                .is_some_and(|old| self.has_ties(change.webview_id, old.opener))
+        });
+
         if let Some(old_pipeline_id) = old_pipeline_id {
             // A window shows another page than its first one: nothing may be copied into its
             // session storage on the strength of the first (docs/design/process-broker.md,
@@ -6900,6 +7072,10 @@ where
                     for pipeline_id in pipelines_to_close {
                         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
                     }
+                }
+
+                if let Some(cut) = cut {
+                    self.cut_ties(change.webview_id, change.new_pipeline_id, cut);
                 }
             },
         }

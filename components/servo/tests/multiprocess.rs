@@ -14,6 +14,8 @@
 //! none is named.
 
 mod common;
+#[path = "cases/typed_address.rs"]
+mod typed_address;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -47,6 +49,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "test_frame_with_cancelled_load_in_several_processes",
         test_frame_with_cancelled_load_in_several_processes,
+    ),
+    (
+        "test_typed_address_cuts_ties_in_one_process",
+        test_typed_address_cuts_ties_in_one_process,
+    ),
+    (
+        "test_typed_address_cuts_ties_in_several_processes",
+        test_typed_address_cuts_ties_in_several_processes,
     ),
 ];
 
@@ -402,6 +412,18 @@ fn test_frame_with_cancelled_load_in_one_process() {
 
 fn test_frame_with_cancelled_load_in_several_processes() {
     test_frame_with_cancelled_load(true);
+}
+
+fn test_typed_address_cuts_ties_in_one_process() {
+    typed_address::test(false, || 0);
+}
+
+fn test_typed_address_cuts_ties_in_several_processes() {
+    let list = PathBuf::from(
+        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
+            .expect("The test program should have been started with a list of content processes"),
+    );
+    typed_address::test(true, || content_processes(&list).len());
 }
 
 /// What a content process does first: write its process id into the list that the test program

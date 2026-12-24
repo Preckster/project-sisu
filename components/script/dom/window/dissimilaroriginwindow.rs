@@ -149,6 +149,12 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
 
     /// <https://html.spec.whatwg.org/multipage/#dom-length>
     fn Length(&self) -> u32 {
+        // What is discarded has no frames. The browsing context's id may still name a tab that
+        // shows another page, after the person sent it to another site.
+        if self.window_proxy.is_browsing_context_discarded() {
+            return 0;
+        }
+
         // First try to access the document directly if it is in the same event loop.
         if let Some(document) = self.window_proxy.document() {
             return document.iframes().active_iframe_count() as u32;
@@ -174,7 +180,7 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
     /// <https://html.spec.whatwg.org/multipage/#dom-window-closed>
     fn Closed(&self) -> bool {
         // TODO: Implement x-origin close
-        false
+        self.window_proxy.is_browsing_context_discarded()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-postmessage>
@@ -225,6 +231,10 @@ impl DissimilarOriginWindowMethods<crate::DomTypeHolder> for DissimilarOriginWin
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-focus>
     fn Focus(&self) {
+        // A handle of no use must not bring the tab to the front.
+        if self.window_proxy.is_browsing_context_discarded() {
+            return;
+        }
         let browsing_context_id = self.window_proxy.browsing_context_id();
         debug!("Initiating a focus operation for {browsing_context_id:?}");
         let _ = self.globalscope.script_to_constellation_chan().send(
