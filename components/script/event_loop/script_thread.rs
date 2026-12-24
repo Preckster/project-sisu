@@ -4777,6 +4777,8 @@ impl ScriptThread {
                 .unwrap_or(200),
         });
 
+        // Nobody reads the rest of the redirect's answer, and it may never come (#743).
+        incomplete_load.controller.abort();
         incomplete_load.controller = FetchController::new(
             request_builder.id,
             false,

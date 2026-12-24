@@ -4942,6 +4942,16 @@ where
             parent_upgrade_insecure_navigations_set,
         );
         self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
+
+        // The process made the frame as one that is fully active. If the page that it is in was
+        // left meanwhile, the page's own update came before the constellation knew the frame, so
+        // the frame has to be told here. Otherwise Back would be no change for it, and it would
+        // not draw again what was not taken from it while it was out of the tab
+        // (docs/design/process-broker/802-what-a-tab-shows.md).
+        let activity = self.get_activity(new_pipeline_id);
+        if activity != DocumentActivity::FullyActive {
+            self.set_activity(new_pipeline_id, activity);
+        }
     }
 
     fn set_target_snapshot_params(
