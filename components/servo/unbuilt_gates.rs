@@ -9,7 +9,8 @@
 //! so on standard error, at the start and when the preference is turned on later, with the row
 //! of section 6 of `docs/design/process-broker.md` that says what is not checked.
 //!
-//! **Whoever closes a row takes it out of [`UNBUILT_GATES`]**, and its case out of the tests.
+//! **Whoever closes a row takes it out of [`UNBUILT_GATES`]** and the tests. An entry with
+//! several rows loses only the closed row's number, and goes when the last one is closed.
 
 use servo_config::prefs::{PrefValue, Preferences, PreferencesObserver};
 
@@ -23,7 +24,7 @@ const UNBUILT_GATES: &[UnbuiltGate] = &[
     UnbuiltGate {
         preference: "dom_serviceworker_enabled",
         feature: "service workers",
-        rows: "F11, F21",
+        rows: "F11, F21, F43",
     },
     UnbuiltGate {
         preference: "dom_testing_html_input_element_select_files_enabled",
@@ -99,7 +100,7 @@ mod tests {
 
     /// Each preference of the list, with the rows that its line names.
     const EXPECTED: &[(&str, &str)] = &[
-        ("dom_serviceworker_enabled", "F11, F21"),
+        ("dom_serviceworker_enabled", "F11, F21, F43"),
         ("dom_testing_html_input_element_select_files_enabled", "F24"),
         ("dom_webgpu_enabled", "F35"),
         ("dom_webxr_test", "F42"),

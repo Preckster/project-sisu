@@ -31,7 +31,7 @@ fn test_unbuilt_gates_are_said_with_sandbox() {
             .filter(|line| line.starts_with("--sandbox: dom_") && line.ends_with(row))
             .count()
     };
-    assert_eq!(lines(" F11, F21)"), 1, "on at the start:\n{said}");
+    assert_eq!(lines(" F11, F21, F43)"), 1, "on at the start:\n{said}");
     assert_eq!(lines(" F35)"), 1, "turned on later:\n{said}");
     assert_eq!(lines(" F24)") + lines(" F42)"), 0, "off:\n{said}");
 
