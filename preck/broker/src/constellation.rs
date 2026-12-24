@@ -147,7 +147,8 @@ fn is_type_of_a_form(value: &[u8]) -> bool {
 /// Besides the types of a form, the engine's script writes one more into a load: the type of the
 /// text that a `javascript:` address gave, which is loaded as the page
 /// (`evaluate_a_javascript_url` in `components/script/event_loop/script_thread.rs`). It goes
-/// only with that text, and such a load is not fetched.
+/// only with that text, and such a load is not fetched. [`load_data`] holds its address to a site
+/// of the sender's.
 fn has_only_the_headers_of_the_engine(load: &LoadData) -> bool {
     load.headers.iter().all(|(name, value)| {
         *name == header::CONTENT_TYPE &&
@@ -213,6 +214,12 @@ fn load_data(
     load: &LoadData,
 ) -> Result<(), Refused> {
     only_what_the_engine_writes(message, load)?;
+    // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
+    // address and in the process of that address's site. The engine writes the address of the
+    // document that it replaces, so another site's is the process's own text on that site.
+    if load.js_eval_result.is_some() {
+        address_of_a_held_site(record, message, &load.url)?;
+    }
     if let LoadOrigin::Script(initiator) = &load.load_origin {
         origin_of_a_held_site(record, message, initiator.immutable())?;
     }

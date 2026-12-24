@@ -864,7 +864,9 @@ fn nothing_that_the_first_process_says(
 ///
 /// A navigation is never asked about, so its method is `GET`, `HEAD` or `POST`; its headers are
 /// check 44's. A request in mode `same-origin` does not leave its origin, and one in mode
-/// `websocket` is a WebSocket's handshake (check 41), for which there are no preflights.
+/// `websocket` is a WebSocket's handshake (check 12), which needs no rule here: the network
+/// writes all of its headers itself (`create_handshake_request`) and never uses the method of
+/// the process.
 fn nothing_that_needs_a_preflight_goes_without_one(
     message: &'static str,
     builder: &RequestBuilder,

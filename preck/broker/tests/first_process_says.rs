@@ -115,7 +115,10 @@ fn load_url(world: &World, load: LoadData) -> constellation::Message {
 
 fn iframe(world: &World, load: LoadData, new: bool) -> constellation::Message {
     let mut load_data = load;
-    load_data.url = url("about:blank");
+    if new {
+        // A new iframe is an `about:blank` one, or refused for that alone.
+        load_data.url = url("about:blank");
+    }
     let info = IFrameLoadInfoWithData {
         info: IFrameLoadInfo {
             parent_pipeline_id: world.page,
@@ -231,6 +234,40 @@ fn check_44_a_load_of_what_a_javascript_address_gave_says_that_it_is_html() {
     for written in [load(&[("content-type", html)]), other] {
         for (name, message) in loads(&world, &written) {
             constellation::check(&world.record, &message).expect_err(name);
+        }
+    }
+}
+
+/// The text is the page, at the load's address and in the process of its site.
+#[test]
+fn check_44_what_a_javascript_address_gave_is_the_page_of_a_held_site_only() {
+    let world = world();
+    let html = mime::TEXT_HTML_UTF_8.as_ref();
+    for with in [&[][..], &[("content-type", html)][..]] {
+        let mut of_the_address = load(with);
+        of_the_address.js_eval_result = Some("<script></script>".to_owned());
+        for held in [NEXT, "about:blank"] {
+            of_the_address.url = url(held);
+            for (name, message) in loads(&world, &of_the_address) {
+                assert_eq!(
+                    constellation::check(&world.record, &message),
+                    Ok(()),
+                    "{name}: {held} {with:?}"
+                );
+            }
+        }
+        of_the_address.url = url("https://bank.example/");
+        for (name, message) in loads(&world, &of_the_address) {
+            // The helper makes a new iframe's address `about:blank`, which is held.
+            if name == "a new iframe" {
+                continue;
+            }
+            let refused = constellation::check(&world.record, &message).expect_err(name);
+            assert!(
+                refused.reason.contains("whose site it does not hold"),
+                "{name}: {with:?}: {}",
+                refused.reason
+            );
         }
     }
 }
