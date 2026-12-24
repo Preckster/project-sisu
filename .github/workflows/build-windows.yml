@@ -197,7 +197,19 @@ jobs:
       # put anything into the cache that dev and its pull requests read. The Boa part reads it only
       # in a pull request that found no store: on dev its store holds what the part itself compiled.
       - name: Restore the build cache
+        id: cache
         if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
+      - name: Restore the build cache, second try
+        if: ${{ (matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
@@ -346,31 +358,20 @@ jobs:
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind. This run
       # is the only place where the multi-process mode is tried on Windows.
-      - name: Headless smoke test (preck-headless smoke)
+      # `--single-process` is the same test with every page in the servoshell process.
+      # `--sandbox` is the same test with the content processes under the pieces of the Windows
+      # lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md): at low
+      # integrity, where a process cannot open servoshell, each in a job of its own, and under the
+      # mitigation policies that today's engine runs under. Every handle that a page needs then
+      # reaches its content process through servoshell, and the test asks Windows from outside for
+      # the integrity level and the policies of each content process. The three runs are side by
+      # side (issue #592); each one's output is printed as one block.
+      - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 25
         run: |
-          target\debug\preck-headless.exe smoke
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke failed' }
-
-      # The same test with every page in the servoshell process.
-      - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: |
-          target\debug\preck-headless.exe smoke --single-process
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --single-process failed' }
-
-      # The same test with the content processes under the pieces of the Windows lockdown that
-      # are turned on (issue #270, docs/design/process-lockdown-windows.md): at low integrity,
-      # where a process cannot open servoshell, each in a job of its own, and under the
-      # mitigation policies that today's engine runs under. Every handle that a page needs
-      # then reaches its content process through servoshell, and the test asks Windows from
-      # outside for the integrity level and the policies of each content process. Until issue
-      # #270 this step ran under the test token of issue #91.
-      - name: Headless smoke test, pieces of the Windows lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: |
-          target\debug\preck-headless.exe smoke --sandbox
-          if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
+          python etc/ci/smoke_runs.py target\debug\preck-headless.exe default single-process sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'a run of preck-headless smoke failed' }
 
       # And once more as a user who is no administrator (issue #270). The runner's own user is
       # the built-in administrator, whose programs run at high integrity, which a person's
@@ -1726,6 +1727,17 @@ jobs:
           persist-credentials: false
 
       - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache
+          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-windows-
+
+      - name: Restore the build cache, second try
+        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache

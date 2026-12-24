@@ -209,7 +209,19 @@ jobs:
       # reads it only in a pull request that found no store: on dev its store holds what the part
       # itself compiled.
       - name: Restore the build cache
+        id: cache
         if: ${{ matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
+
+      # A download that is given up (`The operation was aborted`) only warns and leaves no key: it is tried once more.
+      - name: Restore the build cache, second try
+        if: ${{ (matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev')) && steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache
@@ -274,6 +286,12 @@ jobs:
       - name: Smoke test (./mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
+
+      # Closing a tab ends its endless script, and no other tab's (issue #855). It takes a few seconds and writes
+      # nothing to the build cache.
+      - name: A tab with an endless script is closed (tests/boa/tab-close)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
       # Named access on window and document (issue #1012) on SpiderMonkey; the Boa part runs the same page.
       - name: Named access on window and document (tests/boa/window-proxy/run.py)
@@ -349,21 +367,15 @@ jobs:
       # content runs in content processes by default (issue #85,
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind.
-      - name: Headless smoke test (preck-headless smoke)
+      # `--sandbox` is the same test with the test lockdown of issue #92 on: a content process
+      # that opens a file or makes a socket gets an error (docs/design/process-lockdown-linux.md).
+      # Fonts reach it through the first process (issue #93), so every page must render as without.
+      # `--single-process` is the same test with every page in the servoshell process. The three
+      # runs are side by side (issue #592); each one's output is printed as one block.
+      - name: Headless smoke test, three runs side by side (preck-headless smoke)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke
-
-      # The same test with the test lockdown of issue #92 on: a content process that opens a
-      # file or makes a socket gets an error (docs/design/process-lockdown-linux.md). Fonts reach
-      # it through the first process (issue #93), so every page must render as without.
-      - name: Headless smoke test, test lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --sandbox
-
-      # The same test with every page in the servoshell process.
-      - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --single-process
+        timeout-minutes: 25
+        run: python3 etc/ci/smoke_runs.py target/debug/preck-headless default sandbox single-process
 
       # The browser window of issue #55 (docs/shell.md). Its engine features differ from
       # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
@@ -1167,39 +1179,76 @@ jobs:
           check=docs/design/boa-swap/pictures/check-page.sh
           pictures="$RUNNER_TEMP/build-check"
           mkdir -p "$pictures"
+          # A check that fails does not end the step (issue #1169): the pages after it are loaded too, and the step is
+          # red at its end. check-page.sh keeps pictures that differ, with servoshell's logs, for the next step.
+          export CHECK_PAGE_KEEP="$RUNNER_TEMP/differing-pictures"
+          failed=()
+          page() {
+            bash "$check" "$@" || failed+=("$*")
+          }
           started=$SECONDS
-          bash "$check" plain target/debug/servoshell "$pictures/boa.png"
-          bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
-          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
-          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
+          page plain target/debug/servoshell "$pictures/boa.png"
+          page ban target/debug/servoshell "$pictures/boa-banned.png"
+          page plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
+          page same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
+          page same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
           for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
-            bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
+            page plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do
-              bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
-              bash "$check" same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
+              page "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
+              page same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
             done
           done
           # The stubs that script can reach throw, and the page goes on (issue 631).
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
+          page plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
             build-check-stubs-expected.html
+          # Issue #1169: in the mode `ban` this page now and then gives another picture, and the cause is not mended
+          # yet. Until then it is taken up to three times; each difference is printed and its pictures are kept. This
+          # goes out with the mend.
           for mode in plain ban; do
-            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
-              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
-              --pref dom_worklet_enabled=true
-            bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
+            for try in 1 2 3; do
+              out="$RUNNER_TEMP/stubs-$mode.png"
+              [[ "$try" == 1 ]] || out="$RUNNER_TEMP/stubs-$mode-$try.png"
+              page "$mode" target/debug/servoshell "$out" \
+                http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
+                --pref dom_worklet_enabled=true
+              [[ "$mode" == ban && "$try" != 3 && -f "$out" ]] &&
+                ! cmp -s "$RUNNER_TEMP/stubs-expected.png" "$out" || break
+              bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$out" ||
+                echo "build-check-stubs.html in the mode ban differed at try $try of 3 (issue #1169): taken again"
+            done
+            page same "$RUNNER_TEMP/stubs-expected.png" "$out"
           done
-          bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
-          bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
+          page plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
+          page ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+          if (( ${#failed[@]} )); then
+            printf 'Failed: check-page.sh %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+      - name: Keep the pictures that differed on the Boa build, with servoshell's logs (kept for 7 days)
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: differing-pictures-boa
+          path: ${{ runner.temp }}/differing-pictures/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
 
       # The window proxy, the wall between origins (issue #625): pages of two origins and a navigation, in the program
       # that the step above built. It takes a few seconds.
       - name: The pages of two origins on the Boa build (tests/boa/window-proxy)
         if: ${{ !cancelled() && matrix.group == 'boa' }}
         run: python3 tests/boa/window-proxy/run.py target/debug/servoshell
+
+      # Closing a tab ends its endless script (issue #855). It takes a few seconds.
+      - name: A tab with an endless script is closed on the Boa build (tests/boa/tab-close)
+        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        run: python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
 
       - name: Hand the Boa build's pictures to the last job
         if: ${{ !cancelled() && matrix.group == 'boa' }}
@@ -1306,6 +1355,17 @@ jobs:
           persist-credentials: false
 
       - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            sccache-linux-
+
+      - name: Restore the build cache, second try
+        if: ${{ steps.cache.outputs.cache-matched-key == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache

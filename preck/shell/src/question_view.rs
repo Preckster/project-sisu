@@ -99,6 +99,7 @@ pub fn card<'a, M: Clone + 'a>(
     question: &Question,
     focus: Focus,
     press: fn(Answer) -> M,
+    stacked: bool,
 ) -> Element<'a, M> {
     let mut lines = column![].spacing(look::GAP).width(Fill);
     for (index, words) in question.lines.iter().enumerate() {
@@ -115,34 +116,38 @@ pub fn card<'a, M: Clone + 'a>(
             Element::from(line)
         });
     }
-    let mut answers = row![].spacing(look::GAP).width(Fill);
-    for answer in Answer::ALL {
+    // Side by side, or one under the other in a narrow window, so that no words are cut.
+    let answers = Answer::ALL.map(|answer| {
         let face = text(answer.words())
             .size(look::TEXT)
             .width(Fill)
             .align_x(alignment::Horizontal::Center);
-        answers = answers.push(
-            ring(
-                paint,
-                container(tooltip(
-                    button(face)
-                        .width(Fill)
-                        .height(look::TARGET)
-                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
-                        .on_press(press(answer)),
-                    container(text(question.tip(answer)).size(look::SMALL_TEXT))
-                        .padding(look::GAP)
-                        .max_width(WIDTH)
-                        .style(paint.panel()),
-                    tooltip::Position::Bottom,
-                ))
-                .id(answer_id(answer)),
-                focus == Focus::Question(QuestionStop::Answer(answer)),
-            )
-            .width(Length::FillPortion(1)),
-        );
-    }
+        ring(
+            paint,
+            container(tooltip(
+                button(face)
+                    .width(Fill)
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .style(paint.button())
+                    .on_press(press(answer)),
+                container(text(question.tip(answer)).size(look::SMALL_TEXT))
+                    .padding(look::GAP)
+                    .max_width(WIDTH)
+                    .style(paint.panel()),
+                tooltip::Position::Bottom,
+            ))
+            .id(answer_id(answer)),
+            focus == Focus::Question(QuestionStop::Answer(answer)),
+        )
+        .width(Length::FillPortion(1))
+        .into()
+    });
+    let answers: Element<'a, M> = if stacked {
+        column(answers).spacing(look::GAP).width(Fill).into()
+    } else {
+        row(answers).spacing(look::GAP).width(Fill).into()
+    };
     let body = column![
         lines,
         answers,
@@ -155,7 +160,9 @@ pub fn card<'a, M: Clone + 'a>(
         container(body)
             .id(Id::new(QUESTION_ID))
             .padding(look::PANEL_PADDING)
-            .width(Length::Fixed(WIDTH))
+            // Narrower than usual in a window that has no room for it.
+            .width(Fill)
+            .max_width(WIDTH)
             .style(paint.panel()),
     )
     .into()

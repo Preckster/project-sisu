@@ -241,10 +241,27 @@ impl ScriptAnimations {
         }
     }
 
+    /// An animation that was told to play or pause during this rendering update is ready at
+    /// the time of this frame, not of the next one.
+    ///
+    /// <https://drafts.csswg.org/web-animations-1/#ready>
+    pub(crate) fn run_pending_tasks(&self, cx: &mut JSContext, document: &Document) {
+        let tracked: Vec<DomRoot<Animation>> = self
+            .tracked
+            .borrow()
+            .iter()
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect();
+        for animation in tracked {
+            animation.run_pending_task(cx);
+        }
+        self.update_presence(document);
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#removing-replaced-animations>
     ///
     /// Without it, a page that starts an animation that fills on every scroll or pointer move
-    /// would collect them without end. No `remove` event is sent yet (issue #849).
+    /// would collect them without end. Each one that goes gets a `remove` event.
     fn remove_replaced(&self, document: &Document) {
         // Each element that has a replaceable animation, with all of those it has.
         let mut elements: FxHashMap<*const Element, (DomRoot<Element>, Vec<DomRoot<Animation>>)> =
@@ -263,7 +280,7 @@ impl ScriptAnimations {
                     .push(DomRoot::from_ref(&**animation));
             }
         }
-        let mut removed = false;
+        let mut replaced: Vec<DomRoot<Animation>> = vec![];
         for (element, mut own) in elements.into_values() {
             // Those that the element holds count as well.
             own.extend(
@@ -291,7 +308,7 @@ impl ScriptAnimations {
                 {
                     animation.replace();
                     animation.unpark();
-                    removed = true;
+                    replaced.push(animation);
                     continue;
                 }
                 for property in properties {
@@ -301,7 +318,12 @@ impl ScriptAnimations {
                 }
             }
         }
-        if removed {
+        // The elements come in no order, and the events are told in that of the animations.
+        replaced.sort_by_key(|animation| animation.sequence());
+        for animation in &replaced {
+            animation.queue_event(Atom::from("remove"), animation.current_time());
+        }
+        if !replaced.is_empty() {
             self.tracked
                 .borrow_mut()
                 .retain(|animation| !animation.is_removed());
