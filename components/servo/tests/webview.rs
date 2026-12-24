@@ -2413,7 +2413,7 @@ fn test_stop_drops_a_traversal_asked_for_as_it_arrives() {
 }
 
 /// The headers of the next page are on their way to a content process that is busy when Stop
-/// is pressed, so that page may report its load after Stop. The load must still end.
+/// is pressed, so that page reports its load after Stop. The load must still end.
 #[test]
 fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     let servo_test = ServoTest::new();
@@ -2421,7 +2421,11 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     let other = HeldServer::new();
     let mut next = other.url("/next");
     next.set_host(Some("localhost")).unwrap();
-    let webview = web_view_loading(&servo_test, page.url("/a"));
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(page.url("/a"))
+        .build();
     page.wait_for_requests(&servo_test, "/a", 1);
     // A frame of the next page's site, whose script keeps that site's event loop busy twice:
     // the headers arrive during the first task and are taken together with the second, so
@@ -2452,12 +2456,14 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     other.answer_headers("/next", 100_000);
     other.wait_for_requests(&servo_test, "/second", 1);
     webview.stop();
+    delegate.load_statuses.borrow_mut().clear();
 
-    spin_for(&servo_test, "the content process to come back", || {
-        !matches!(
-            webview.load_status(),
-            LoadStatus::Started | LoadStatus::HeadParsed
-        )
+    // Without this the test could pass with nothing of the next page reported at all.
+    spin_for(&servo_test, "the late page to say that it started", || {
+        delegate
+            .load_statuses
+            .borrow()
+            .contains(&LoadStatus::Started)
     });
     let start = Instant::now();
     servo_test.spin(move || start.elapsed() < Duration::from_secs(4));
@@ -2465,6 +2471,7 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
         webview.load_status(),
         LoadStatus::Started | LoadStatus::HeadParsed
     ));
+    assert_eq!(webview.url(), Some(page.url("/a")));
 }
 
 /// Holds each navigation for the test to answer.
