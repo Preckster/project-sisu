@@ -1410,7 +1410,8 @@ fn test_svg_with_too_many_uses_deep_inside_of_a_circle_is_broken() {
 
 #[test]
 fn test_svg_with_a_circle_has_the_limit_of_the_work_too() {
-    let path = format!("<path id='long' d='M0 0h1v1{}'/>", "h1".repeat(40_000));
+    // Each use is as much work as the path has bytes, 160 kB. The limit is about 100 million.
+    let path = format!("<path id='long' d='M0 0{}'/>", "l1 1".repeat(40_000));
     let svg = |uses: usize| {
         let uses = "<use href='#long'/>".repeat(uses);
         svg_with_circle(&format!("<defs>{path}</defs>{uses}"))
