@@ -13,24 +13,29 @@
 
 #![cfg(target_os = "linux")]
 
-use std::sync::Arc;
+use std::fs::File;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::unbounded;
 use embedder_traits::EventLoopWaker;
-use paint_api::PaintMessage;
+use ipc_channel::ipc;
+use paint_api::{CrossProcessPaintApi, PaintMessage};
 use preck_broker::ProcessRecord;
 use servo_base::Epoch;
-use servo_base::generic_channel::{GenericSharedMemory, SendError};
+use servo_base::generic_channel::{self, GenericCallback, SendError};
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
 use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
-use webrender_api::{FontKey, IdNamespace};
+use webrender_api::{IdNamespace, ImageKey};
 
 const LONG: Duration = Duration::from_secs(30);
+
+/// The limit under which the test runs out of descriptors. Not 0: an ordinary user cannot send a
+/// descriptor while more of them are on their way than the soft limit (`ETOOMANYREFS`).
+const LIMIT: libc::rlim_t = 200;
 
 #[derive(Clone)]
 struct NoWaker;
@@ -60,6 +65,19 @@ fn set_limit(soft: libc::rlim_t) -> libc::rlim_t {
     }
 }
 
+/// The process's way to painting as the sending end, so that a failed send is seen.
+fn raw(api: &CrossProcessPaintApi) -> GenericCallback<PaintMessage> {
+    let (sender, receiver) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
+    sender
+        .send(api.clone())
+        .expect("sending the way to painting");
+    receiver
+        .to_opaque()
+        .to::<GenericCallback<PaintMessage>>()
+        .recv()
+        .expect("the sending end")
+}
+
 #[test]
 fn a_message_that_the_first_process_cannot_take_is_not_counted() {
     opts::initialize_options(Opts {
@@ -86,18 +104,30 @@ fn a_message_that_the_first_process_cannot_take_is_not_counted() {
     };
     epoch_arrives(1);
 
-    // An honest message that carries a region of shared memory, and so a descriptor.
-    let font = Arc::new(GenericSharedMemory::from_bytes(b"a font"));
-    // No new descriptor from here on. What is open stays usable.
-    let before = set_limit(0);
-    // As many as would end a process if they counted.
-    for _ in 0..1000 {
-        api.add_font(FontKey::new(IdNamespace(1), 1), font.clone(), 0);
+    // An honest message that carries a descriptor: the sending end for the answer. Both ends
+    // are made now, because neither can be made without a free number.
+    let painting_end = raw(&api);
+    let (reply, _answer) = generic_channel::channel::<ImageKey>().expect("a channel");
+    // No new descriptor from here on: every number under the limit is taken. What is open
+    // stays usable.
+    let before = set_limit(LIMIT);
+    let mut taken = Vec::new();
+    while let Ok(file) = File::open("/dev/null") {
+        taken.push(file);
     }
+    // As many as would end a process if they counted, within the time in which they would.
+    // One at a time, so that no more than one descriptor is on its way.
     let deadline = Instant::now() + LONG;
-    while record.refused() < 1000 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
+    for sent in 1..=1000 {
+        painting_end
+            .send(PaintMessage::GenerateImageKey(webview, reply.clone()))
+            .expect("sending");
+        while record.refused() < sent {
+            assert!(Instant::now() < deadline, "message {sent} was not refused");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
+    drop(taken);
     set_limit(before);
 
     assert_eq!(record.refused(), 1000);

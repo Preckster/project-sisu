@@ -5626,7 +5626,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=106a6a39f40db3a31c02e0d9e881cf9963b0464e#106a6a39f40db3a31c02e0d9e881cf9963b0464e"
+source = "git+https://github.com/Preckster/ipc-channel?rev=c190dc7167c3ba4f414a4e54ce47327a380fbc99#c190dc7167c3ba4f414a4e54ce47327a380fbc99"
 dependencies = [
  "crossbeam-channel",
  "libc",
