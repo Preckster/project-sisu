@@ -42,6 +42,8 @@ public static class Title
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int most);
 
     // Whether a menu is open: a window of the class of menus is shown.
     public static bool MenuOpen()
@@ -279,9 +281,12 @@ addEventListener('load', say);
 </script>
 '@
 
+# The title of the window with this handle. The process's MainWindowTitle will not do once the
+# window is minimised: it can then be the title of the console that the program was given.
 function Title-Of {
-    $script:process.Refresh()
-    return $script:process.MainWindowTitle
+    $text = [System.Text.StringBuilder]::new(1024)
+    [void][Title]::GetWindowText($script:hwnd, $text, $text.Capacity)
+    return $text.ToString()
 }
 
 $script:process = Start-Process -FilePath $Shell -ArgumentList '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
@@ -289,8 +294,9 @@ try {
     # A debug build takes a while to open its window.
     & $Uia --pid $script:process.Id --wait 120 expect Button Minimize
     Check ($LASTEXITCODE -eq 0) 'the window on the page is open'
-    Check (Until { (Title-Of) -like '*P:visible:*' }) "the page is visible as the window opens: $(Title-Of)"
+    Check (Until { $script:process.Refresh(); $script:process.MainWindowTitle -like '*P:visible:*' }) "the window's title has what the page is told"
     $script:hwnd = $script:process.MainWindowHandle
+    Check ((Title-Of) -like '*P:visible:*') "the page is visible as the window opens: $(Title-Of)"
     [void][Title]::SetForegroundWindow($script:hwnd)
     # What the page is told while the window opens does not count.
     Start-Sleep -Seconds 3
