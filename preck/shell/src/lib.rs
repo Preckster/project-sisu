@@ -141,6 +141,8 @@ pub mod suggest;
 pub mod suggest_view;
 pub mod switch;
 pub mod tab;
+pub mod group_menu;
+pub mod group_menu_view;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;

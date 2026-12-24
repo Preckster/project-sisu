@@ -77,6 +77,7 @@ impl App {
             downloads_page: self.downloads_screen(),
             menu: self.open_menu_data(),
             tab_menu: self.tab_menu_data(),
+            group_menu: self.group_menu_data(),
             menu_dot: self
                 .menu
                 .update
@@ -126,6 +127,7 @@ impl App {
         );
         wanted.extend(menu_view::wanted(&self.surveyable_state()));
         wanted.extend(crate::tab_menu_view::wanted(&self.surveyable_state()));
+        wanted.extend(crate::group_menu_view::wanted(&self.surveyable_state()));
         wanted.extend(self.sidebar().into_iter().flat_map(|side| {
             side.entries()
                 .into_iter()
@@ -404,6 +406,21 @@ impl App {
         {
             eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu");
             return self.menu_press(stop);
+        }
+        if request.action == AccessAction::Click &&
+            let Some(stop) = access::group_menu_stop_of(request.target_node)
+        {
+            eprintln!("preck-shell: an assistive tool pressed {stop:?} of the menu of a group");
+            return self.group_menu_press(stop);
+        }
+        if request.action == AccessAction::SetValue &&
+            access::group_menu_stop_of(request.target_node) ==
+                Some(crate::group_menu::Stop::Name)
+        {
+            return match request.data {
+                Some(ActionData::Value(value)) => self.group_named(&value),
+                _ => Task::none(),
+            };
         }
         if request.action == AccessAction::Click &&
             let Some(stop) = access::tab_menu_stop_of(request.target_node)

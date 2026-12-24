@@ -71,7 +71,12 @@ pub fn band<'a, M: 'a>(paint: Paint, colour: Colour, width: f32) -> Element<'a, 
 }
 
 /// A label in its cell, with the ring when it has the keyboard. A press is read by the row.
-pub fn label<'a, M: 'a>(paint: Paint, label: &Label, keyboard: bool) -> Element<'a, M> {
+pub fn label<'a, M: 'a>(
+    paint: Paint,
+    label: &Label,
+    keyboard: bool,
+    hints: bool,
+) -> Element<'a, M> {
     let height = if label.folded {
         look::TAB_HEIGHT
     } else {
@@ -88,7 +93,7 @@ pub fn label<'a, M: 'a>(paint: Paint, label: &Label, keyboard: bool) -> Element<
     .center_y(height)
     .clip(true)
     .style(paint.group_label(label.colour, label.folded));
-    let face: Element<'a, M> = match &label.whole {
+    let face: Element<'a, M> = match label.whole.as_ref().filter(|_| hints) {
         Some(whole) => tooltip(
             face,
             container(text(whole.clone()).size(look::SMALL_TEXT))

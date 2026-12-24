@@ -4,25 +4,34 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the window does with the menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`):
+//! What the window does with the menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`;
+//! what is kept of it serves the menu of a group too, `group_menu.rs`):
 //! opening and closing it, the keys inside it, and what choosing an entry does. What is in it is
 //! [`crate::tab_menu`]'s to say.
 
 use super::*;
 use crate::group_row::Hit;
 use crate::menu::Move as Step;
+use crate::tab::group::GroupId;
 use crate::tab_menu::{Stop, TabMenu};
 use crate::tab_menu_view;
 
-/// What the window keeps of the menu of a tab while it is open.
+/// What a menu of the row of tabs is about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum About {
+    Tab(TabId),
+    Group(GroupId),
+}
+
+/// What the window keeps of the menu of a tab or of a group while it is open. One is open at
+/// most.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Open {
-    /// The tab that the menu is about.
-    tab: TabId,
+    pub(super) about: About,
     /// The tab that was shown when it opened: showing another one closes it.
-    shown: TabId,
+    pub(super) shown: TabId,
     /// Where the keyboard was, and the tab it was on, if it was on one.
-    back: Focus,
+    pub(super) back: Focus,
     back_tab: Option<TabId>,
 }
 
@@ -30,10 +39,12 @@ impl App {
     /// The menu of a tab, while one is open.
     pub(super) fn tab_menu_data(&self) -> Option<TabMenu> {
         let open = self.tab_menu?;
-        if open.shown != self.tabs.active().id {
-            return None;
+        match open.about {
+            About::Tab(tab) if open.shown == self.tabs.active().id => {
+                TabMenu::new(&self.tabs, tab)
+            },
+            _ => None,
         }
-        TabMenu::new(&self.tabs, open.tab)
     }
 
     /// Opens the menu of the tab in this place. Opened from the keyboard it has the keyboard on
@@ -42,6 +53,17 @@ impl App {
         let Some(tab) = self.tabs.get(index).map(|tab| tab.id) else {
             return Task::none();
         };
+        self.keep_open(About::Tab(tab));
+        let here = self
+            .tab_menu_data()
+            .and_then(|menu| menu.first())
+            .filter(|_| from_keyboard);
+        self.set_focus(Focus::TabMenu(here))
+    }
+
+    /// Closes what else is open and notes that the menu about this is open. From another menu
+    /// of the row, the place the keyboard goes back to stays the one before that menu.
+    pub(super) fn keep_open(&mut self, about: About) {
         let (back, back_tab) = match self.tab_menu.take() {
             Some(open) => (open.back, open.back_tab),
             None => {
@@ -58,21 +80,16 @@ impl App {
         self.downloads_open = false;
         self.close_panel_of_field();
         self.tab_menu = Some(Open {
-            tab,
+            about,
             shown: self.tabs.active().id,
             back,
             back_tab,
         });
-        let here = self
-            .tab_menu_data()
-            .and_then(|menu| menu.first())
-            .filter(|_| from_keyboard);
-        self.set_focus(Focus::TabMenu(here))
     }
 
     /// Where the keyboard was before the menu opened: a tab is found again by its number, as it
     /// may have moved.
-    fn before_tab_menu(&self, open: Open) -> Focus {
+    pub(super) fn before_tab_menu(&self, open: Open) -> Focus {
         open.back_tab
             .and_then(|tab| self.tabs.place_of(tab))
             .map_or(open.back, Focus::Tab)
@@ -82,7 +99,7 @@ impl App {
     /// counts as where it was, and the command says where it goes from there.
     pub(super) fn leave_tab_menu(&mut self) {
         if let Some(open) = self.tab_menu.take() &&
-            matches!(self.focus, Focus::TabMenu(_))
+            matches!(self.focus, Focus::TabMenu(_) | Focus::GroupMenu(_))
         {
             self.focus = self.before_tab_menu(open);
         }
@@ -99,10 +116,11 @@ impl App {
         }
     }
 
-    /// The right button was pressed on the row: on a tab, that opens the tab's menu.
+    /// The right button was pressed on the row: on a tab or a label, that opens its menu.
     pub(super) fn tabs_context(&mut self) -> Task<Message> {
-        match self.pointed_tab() {
-            Some(index) => self.open_tab_menu(index, false),
+        match self.pointed_at() {
+            Some(Hit::Tab(index)) => self.open_tab_menu(index, false),
+            Some(Hit::Label(group)) => self.open_group_menu(group, false),
             None => Task::none(),
         }
     }
@@ -115,7 +133,8 @@ impl App {
         if !menu.stops().contains(&stop) {
             return Task::none();
         }
-        let Some(index) = self.tabs.place_of(open.tab) else {
+        let tab = menu.tab;
+        let Some(index) = self.tabs.place_of(tab) else {
             return Task::none();
         };
         // With the keyboard in the menu, or in the row before it, it goes to the tab that was
@@ -138,20 +157,27 @@ impl App {
             let back = self.before_tab_menu(open);
             return closed.chain(self.set_focus(back));
         }
-        let done = crate::tab_menu::choose(&mut self.tabs, open.tab, stop);
+        let done = crate::tab_menu::choose(&mut self.tabs, tab, stop);
         let moved = done
             .moved
             .map_or_else(Task::none, |(from, to)| self.follow_move(from, to));
         self.tabs_said = done.said;
         let target = if follow {
-            self.tab_or_its_label(open.tab)
+            self.tab_or_its_label(tab)
         } else {
             self.before_tab_menu(open)
         };
+        // A group that was just made opens its menu, with the keyboard in the name (rule
+        // GR3). From it the keyboard goes back to where it would have gone now.
+        if let Some(group) = done.made {
+            self.focus = target;
+            let opened = self.open_group_menu(group, true);
+            return moved.chain(opened);
+        }
         let focused = self.set_focus(target);
         // The row is laid out anew: the tab, or the label it is folded behind, is brought into
         // sight.
-        let seen = match self.tab_or_its_label(open.tab) {
+        let seen = match self.tab_or_its_label(tab) {
             Focus::Group(id) => self.reveal_in_row(Hit::Label(id)),
             Focus::Tab(at) => self.reveal_in_row(Hit::Tab(at)),
             _ => Task::none(),
@@ -173,10 +199,16 @@ impl App {
 
     /// The keys that open the menu of a tab, and those that the open menu takes for itself.
     pub(super) fn tab_menu_key(&mut self, shortcut: Shortcut) -> Option<Task<Message>> {
+        if let Some(menu) = self.group_menu_data() {
+            return self.group_menu_key(&menu, shortcut);
+        }
         let Some(menu) = self.tab_menu_data() else {
             return match self.access_state().focus {
                 Focus::Tab(index) if crate::tab_menu::opens(shortcut) => {
                     Some(self.open_tab_menu(index, true))
+                },
+                Focus::Group(group) if crate::tab_menu::opens(shortcut) => {
+                    Some(self.open_group_menu(group, true))
                 },
                 _ => None,
             };
