@@ -10,11 +10,11 @@
 - **Date:** 24 December 2026
 - **Issue:** [#1212](https://github.com/preck-dev/project-sisu/issues/1212), a part of [#561](https://github.com/preck-dev/project-sisu/issues/561): step 8 and invention F of [boa-speed.md](boa-speed.md)
 - **Builds on:** [process-lockdown-linux.md](process-lockdown-linux.md), [process-lockdown-windows.md](process-lockdown-windows.md), [boa-swap.md, 4.8](boa-swap.md#48-no-new-machine-code)
-- **The experiment:** [`boa-machine-code/probe`](boa-machine-code/probe)
+- **The experiment:** [`boa-machine-code/probe`](boa-machine-code/probe); the count: [`boa-machine-code/count`](boa-machine-code/count/README.md)
 
 **In short.**
 
-- **On pages a compiler is not worth it now: 1.2 to 1.3 times on a first visit, under the 1.3 of the issue.** Hot code is not what is missing: 93% of what a page runs is in functions and loops that run over a hundred times. But only a quarter of a visit's instructions are work that a simple compiler takes away (section 1).
+- **On pages a compiler is not worth it now: 1.2 to 1.3 times on a first visit.** That is under the 1.3 of the issue for a simple compiler (1.22 to 1.26), and about there for one with inline caches (1.29 to 1.34). Hot code is not what is missing: 93% of what a page runs is in functions and loops that run over a hundred times. But only a quarter of a visit's instructions are work that a simple compiler takes away (section 1).
 - **On the six hot loops it is 1.5 to 1.7 times for their sum:** 6 times on `fib`, 1.6 to 2.3 on `sieve`, `objects` and `arrays`, and next to nothing on `strings` and `json`, which are built-in functions. The 56 times that SpiderMonkey is ahead there need an optimising compiler, not a simple one.
 - **The way is open, and cheap.** A content process can run code that another process writes, without ever being able to make or change code itself. The ban on new machine code stays on, on Linux and on Windows, and no new permission is needed after the start. There and back, with the compiling, takes 17 to 19 µs on Linux and 37 µs on Windows for a small loop, and 28 to 66 µs for a block of the usual size (section 4).
 - **If it is built, then with a small compiler of our own** and not with Cranelift, which needs 70 to 95 times as long for the same block (section 3).
@@ -24,7 +24,9 @@
 
 ### Which code is hot
 
-Boa at the fork's `probe/all-24dec` (`c7fce1a4`: `preck-0.22` of that morning with the topics `late-parse-switch`, `lean-calls` and `plain-get`), with a counter in each block of code: its calls and its jumps back so far. An opcode counts as hot when its block was over the limit at that moment, so when a compiler that starts at the limit would have had the code ready. All 99 heavy sites of the second recording, first visit, the steps that count, 24 December 2026:
+The counter, the rules of the groups below, their full output and how to count again are in [`boa-machine-code/count`](boa-machine-code/count/README.md). The build is Boa's `preck-0.22` of that morning (`8a98813e`) with the topics `late-parse-switch` (`9fae1d76`), `lean-calls` (`e5443e7e`) and `plain-get` (`ea2cacfc`) merged into it. That merge was local and is not in the public fork; the four commits are, and merging them again gives the same files.
+
+The build has a counter in each block of code: its calls and its jumps back so far. An opcode counts as hot when its block was over the limit at that moment, so when a compiler that starts at the limit would have had the code ready. All 99 heavy sites of the second recording, first visit, the steps that count, 24 December 2026:
 
 | Over so many calls and rounds | Share of all opcodes | On the middle site | Blocks of code, all sites | Opcodes in them |
 | ---: | ---: | ---: | ---: | ---: |
@@ -42,7 +44,7 @@ So the share of hot code does not limit a compiler. What limits it is what the c
 
 ### What a compiler takes away
 
-The profile of the same 99 sites, first visit (Callgrind, 364,096 million instructions; the build is that of the counter without the counter). Running is 54.8% of it, 187 instructions for each opcode. By the functions in which the instructions are:
+The profile of the same 99 sites, first visit (Callgrind, 364,096 million instructions; the build is that of the counter without the counter). Running is 54.8% of it, 187 instructions for each opcode. By the functions in which the instructions are (which function is in which group: `GROUPS` in [`bound.py`](boa-machine-code/count/bound.py)):
 
 | | Share of the visit | Together | For each opcode |
 | --- | ---: | ---: | ---: |
@@ -105,14 +107,30 @@ Three processes. The first process and the content process are there today; the 
 4. **The compiler checks** the opcodes, writes the code into the arena, and answers with its place and length, or with "no".
 5. **The content process calls** the code at that place. Whatever the code cannot do, it leaves to the interpreter, at the opcode where it stopped.
 
-After the start no code is ever mapped again. This is the difference from the obvious way, in which each piece of code comes as a piece of shared memory that the content process maps: that needs a permission to map executable memory for good.
+**How the compiler starts, and how the two find each other.** Only the first process starts processes, as today.
+
+- **The content process asks for a compiler once,** at its first hot block, on the channel that it has to the first process. The request has nothing in it: no size, no name, no number. A second one is refused, and so is one where compiled code is switched off.
+- **The first process starts the compiler** under its lockdown and makes the channel between the two. It gives one end to the compiler with its first data, and the other to the content process as the answer. From then on the two talk to each other, and the first process does not see their messages.
+- **Until the compiler has the arena, the first process alone holds the way to write to it:** the descriptor on Linux, the section's handle on Windows. It gives the content process its end of the channel only when the compiler has the arena mapped and the first process has closed its own way, on Linux after it has seen the seals on the descriptor.
+- **Until the answer comes, and when none comes, the interpreter goes on.** If the compiler ends, it is not started again for that content process: the code that is there stays good, and no more is added. On Linux a second one could not map the arena to write anyway, because of the seal.
+
+After the start of the compiler no code is ever mapped again, and in the content process nothing is mapped after its own start. This is the difference from the obvious way, in which each piece of code comes as a piece of shared memory that the content process maps: that needs a permission to map executable memory for good.
 
 ### Linux
 
 The arena is a file in memory (`memfd_create`).
 
-- **The compiler maps it to write and then seals it** with `F_SEAL_FUTURE_WRITE` (Linux 5.1): the mapping that is there goes on working, and no other mapping to write and no `write` succeeds any more [2]. With `F_SEAL_GROW`, `F_SEAL_SHRINK` and `F_SEAL_SEAL` nothing about it can change.
-- **The content process gets a descriptor that is open to read only,** maps it with `PROT_READ | PROT_EXEC` before `Lockdown::enter` applies the filter, and closes the descriptor.
+In this order:
+
+1. **The first process makes the file** and seals its size at once (`F_SEAL_GROW`, `F_SEAL_SHRINK`). It keeps the descriptor that can write.
+2. **The content process gets a second descriptor that is open to read only,** maps it with `PROT_READ | PROT_EXEC` before `Lockdown::enter` applies the filter, and closes the descriptor.
+3. **At the first hot block the compiler gets the descriptor that can write,** maps it to write, and then seals it with `F_SEAL_FUTURE_WRITE` (Linux 5.1) and `F_SEAL_SEAL`: the mapping that is there goes on working, and no other mapping to write and no `write` succeeds any more [2].
+4. **The first process reads the seals** (`F_GET_SEALS`), closes its descriptor, and only then gives the content process its channel.
+
+**Between steps 2 and 3 the file has no seal against writing.** What holds then is that the content process has no way to write: its mapping comes from a descriptor to read, so the kernel does not let it become writable, the descriptor is closed, and the lockdown does not let it open the file again. The seal is a second fence, and the one that also holds for the compiler and the first process.
+
+The probe seals before the page's process maps, so it does not show this order. [`seal_later.py`](boa-machine-code/seal_later.py) does, with the ban on and without the rest of the lockdown (24 December 2026, Linux 7.0, every line passed): the content process could not write before the seal or after it, the seal was taken while the arena was mapped there, code written after the seal ran there, and a second mapping to write was refused.
+
 - **`PR_SET_MDWE` stays on.** It refuses memory that is writable and executable, and making a mapping executable that was not. The arena is neither.
 - **The allow list needs no new entry.** Its rule for an engine that makes no machine code refuses `mmap` with `PROT_EXEC` always, and that stays. The experiment shows why it has to: under `PR_SET_MDWE` alone, a process can write a file in memory of its own and map that file to execute. So the obvious way above would need a rule that a hostile process could use for its own code, because the filter cannot tell one descriptor from another.
 - **What changes in `preck-process`:** one step in the child between the connection and `enter`, or in `enter` before the filter; and a kind of child for the compiler, with the content process's list without `openat`.
@@ -125,7 +143,7 @@ The proposed lockdown ([process-lockdown-windows.md, section 6](process-lockdown
 - **The arena is a section** without a file and without a name.
 - **The first process maps it into the content process** with `MapViewOfFile2` and `PAGE_EXECUTE_READ`, while that process is still suspended. The first process has made it and has its handle anyway; this is one more step of `adopt`.
 - **The content process gets no handle of the section,** so the list of its handles stays as it is.
-- **The compiler gets the section mapped to write,** and no handle of the content process. It is under `ProhibitDynamicCode` and the `lockdown` token too.
+- **The compiler gets the section mapped to write** by the first process, in the same way while it is still suspended, and no handle of the section or of the content process. Then the first process closes the section's handle, and nobody can map it again. The compiler is under `ProhibitDynamicCode` and the `lockdown` token too.
 - **`ProhibitDynamicCode` stays as it is,** without the setting that lets a thread or another process take it off.
 
 ### What was learned from Edge
@@ -156,7 +174,7 @@ What the compiler has to hold, so that the claim is true:
 
 1. **Everything is checked before anything is written:** each opcode is one that it knows, each register and constant is below the number given (with a limit for that number), each jump goes to the beginning of an opcode, and the last opcode cannot run on into what follows.
 2. **No number from the script is in the code.** A constant is loaded from a list in the content process's memory. Otherwise a script could write bytes of its choice into executable memory, and jump into the middle of an instruction.
-3. **What the sender still chooses,** the place of a register and the distance of a jump, is small and has limits. The finished code is searched at every byte, also across instructions, for a system call and for a change of the memory keys; code that has one is not given out. Other useful pieces of two or three bytes can still be in it. This is a hardening and no proof.
+3. **Four numbers in the code are still the sender's choice:** the place of a register, the place of a constant in its list, the distance of a jump, and the number of the opcode that an exit gives back. Each is small and has a limit (in the experiment 1,024 registers, 1,024 constants and 4,096 opcodes). The finished code is searched at every byte, also across instructions, for a system call and for a change of the memory keys; code that has one is not given out. **The experiment searches for `wrpkru` only. `xrstor` can change the keys too, and a real compiler has to search for it as well.** Other useful pieces of two or three bytes can still be in it. This is a hardening and no proof.
 4. **No address of the content process comes from the compiler,** and none goes to it.
 5. **The compiler has nothing to steal or to reach:** no file, no network, no other process, one content process's opcodes. Whoever takes it over can write code for that one content process. This is what the ban is there to refuse, so the compiler is a part of the ban's wall, and has to be small enough to be read.
 
@@ -168,10 +186,10 @@ What the compiler has to hold, so that the claim is true:
 | --- | --- | --- |
 | What it is | One fixed piece of code for each opcode, no plan for registers, one pass | A whole back end: its own language between, choice of instructions, registers |
 | Licence | MPL-2.0, ours. An assembler can be had: `dynasmrt` 5.1.0 (MPL-2.0) or `iced-x86` 1.22.0 (MIT) | Apache-2.0 with the LLVM exception; in the tree already |
-| In the tree | Nothing | 0.135.12, through Wasmtime 48, which uses it to make Pulley's bytecode. The part for x86-64 is not built today |
+| In the tree | Nothing | 0.135.12, through Wasmtime 48, which uses it to make Pulley's bytecode. The part for the processor that the browser is built for is built too (Wasmtime asks for `host-arch`), and nothing in the browser uses it |
 | Time for a block of 159 opcodes | 10 and 25 µs on two Linux machines, 20 µs on Windows, with the check before and the search after | On the same three, in that order: 0.95, 1.8 and 1.8 ms without its optimiser, 2.1, 3.8 and 3.9 ms with it |
 | Code for it | 11,723 bytes | 29,992 bytes without its optimiser, 10,928 with it |
-| Size in the program | The test program is 0.34 MB with it alone (Linux, stripped) | The same program is 5.12 MB with Cranelift beside it, so 4.8 MB more |
+| Size in the program | The test program is 0.34 MB with it alone (Linux, stripped) | The same program is 5.12 MB with Cranelift beside it, so 4.8 MB more there. For the browser this was not measured; it should be much less, because Cranelift with its part for the processor is in the build already |
 | To write (an estimate) | 6,000 to 10,000 lines for x86-64 with inline caches and tests; about a third more for aarch64 | 4,000 to 7,000 lines from Boa's opcodes to Cranelift's language, and none more for aarch64 |
 | Who maintains it | We do, all of it, for each processor. Each new opcode of Boa needs a piece or leaves to the interpreter | The Bytecode Alliance, with fuzzing on x86-64. We follow its security releases, as for Wasmtime today |
 | Faults that matter | Ours to find. Small enough to read in full; a random-program test against the interpreter is there already | Critical ones are found in it: three advisories in 2026 for wrong code that leaves the sandbox [5][6][7], two of them only on aarch64 |
@@ -215,6 +233,7 @@ Run on GitHub's machines on 24 December 2026, three times on each system, both x
 - It could not make the arena writable, nor map the arena's file to write, nor write to it or map it to write when it was opened again.
 - A program that names a register that is not there got no code.
 - **Without the filter's rule the first of these fails:** under `PR_SET_MDWE` alone, a file in memory that the process wrote itself could be mapped to execute. So the rule has to stay.
+- **The experiment's filter is stricter than the real list in one place:** it refuses `mprotect` to executable as well, and the real list leaves that to the ban. So the two lines about making memory or a file executable passed with both fences on. The review of this note tried the ban alone (Linux 7.0), and it refused all three cases that it tried.
 
 **The code:**
 
@@ -254,7 +273,7 @@ Most of the way for a small block is the change from one process to the other an
 
 1. **Properties first, in the interpreter.** Looking up properties in tables is 10.3% of a visit and the caches and keys beside it 5.4%. Together that is more than the loop of the machine, and more kinds of inline caches reach a good part of it without a compiler, a process or a new fault of memory safety. A compiler would need the same caches: nothing of that work is lost.
 2. **Then the rest that is not running:** the check, the parser and the compiler to bytecode are 45% of a first visit. Machine code does not touch them.
-3. **Then count again,** with [the counter's method](#which-code-is-hot) and the same table. When running is two thirds of a visit, or when kept bytecode has made a later visit nearly all running, a compiler with inline caches is worth 1.4 times or more there. That is the moment for it.
+3. **Then count again,** with [the same counter and groups](boa-machine-code/count/README.md). When running is two thirds of a visit, or when kept bytecode has made a later visit nearly all running, a compiler with inline caches is worth 1.4 times or more there. That is the moment for it.
 4. **If hot loops are wanted for their own sake** (games, editors, a benchmark that people look at), the compiler is the next step after the properties, and this design is how. It brings 1.5 to 1.7 times on our six; much more only comes with an optimising level on top, which needs the same way between the processes. The first level would be the small one, off by default, x86-64 first, in this order: the arena and the second process with no compiler, reviewed as a change of the lockdown; the simple opcodes; calls; inline caches.
 
 **What the Senior is asked:** whether section 2 keeps what the ban is for; whether point 5 of section 3, a compiler as a part of the wall, is a price we would pay at all; and whether one compiler for each content process is worth its memory (in the experiment 1.5 MB on Windows and 1.0 MB on Linux, beside the code that it has written; a real one with the lockdown around it will need more).
