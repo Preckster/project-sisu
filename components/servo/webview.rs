@@ -346,10 +346,7 @@ impl WebView {
 
     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
         let old_value = self.inner().load_status;
-        // Nothing is left to stop in a page that is complete.
-        if old_value == new_value ||
-            (old_value == LoadStatus::Complete && new_value == LoadStatus::Stopped)
-        {
+        if old_value == new_value {
             return;
         }
         self.inner_mut().load_status = new_value;
@@ -641,7 +638,10 @@ impl WebView {
             .send(EmbedderToConstellationMessage::Stop(self.id()));
         // Said at once, so that the embedder does not take the load to go on.
         self.clone().set_pending_load_url(None);
-        self.clone().set_load_status(LoadStatus::Stopped);
+        // Nothing is left to stop in a page that is complete.
+        if self.load_status() != LoadStatus::Complete {
+            self.clone().set_load_status(LoadStatus::Stopped);
+        }
     }
 
     /// Whether or not this [`WebView`] can go backward in its navigation history.
