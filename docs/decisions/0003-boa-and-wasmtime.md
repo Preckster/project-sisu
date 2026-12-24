@@ -544,7 +544,7 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 
 **The pin `3dbbac5c7f5e18cc900b1108704688b52ef42daa` added for [#625](https://github.com/preck-dev/project-sisu/issues/625):** a getter, a setter and a proxy trap that are reached through the global object get the realm's `this`, so that script holds no global object of a window (Preckster/boa#59). The window proxy also needs a native function that can run in its caller's realm (Preckster/boa#48), which an earlier pin brought. Test262 with this pin: 44786 passed, 1546 ignored, 7246 failed, no panic.
 
-**The pin `22c821085f54d89aa0a681be9802e7f4b20edadf` adds**, among what the fork's `PRECK.md` lists:
+**The pin `fdf313486aeaaaa99bfcdf0aedda312ba429335cb` adds**, among what the fork's `PRECK.md` lists:
 
 - A script or its data, however deeply nested, ends in an error that script can catch, not in the end of the process ([#517](https://github.com/preck-dev/project-sisu/issues/517); `preck/js/tests/evaluate_script.rs` shows it for data that `JSON.parse` made).
 - The parser takes more scripts that are right and refuses more that are wrong ([#694](https://github.com/preck-dev/project-sisu/issues/694), [#729](https://github.com/preck-dev/project-sisu/issues/729)).
