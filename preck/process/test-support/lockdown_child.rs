@@ -276,7 +276,8 @@ mod linux {
         }
         call!("fchmod", libc::SYS_fchmod, 2, 0o600);
         call!("fchmodat", libc::SYS_fchmodat, here, path, 0o640);
-        call!("fchmodat2", libc::SYS_fchmodat2, here, path, 0o604, 0);
+        // `fchmodat2` is 452 everywhere; `libc` does not have it on aarch64.
+        call!("fchmodat2", 452 as libc::c_long, here, path, 0o604, 0);
         call!("fchown", libc::SYS_fchown, 2, user, group);
         call!("fchownat", libc::SYS_fchownat, here, path, user, group, 0);
         call!(
