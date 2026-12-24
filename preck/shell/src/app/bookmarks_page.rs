@@ -24,7 +24,7 @@ impl App {
         tab.address = strings::bookmarks::ADDRESS.to_string();
         tab.address_edited = false;
         tab.notice = None;
-        self.suggestions = None;
+        self.close_panel_of_field();
         self.refresh_bookmarks();
     }
 
@@ -37,7 +37,7 @@ impl App {
             place != self.tabs.active_index()
         {
             self.bookmarks.open(at);
-            self.suggestions = None;
+            self.close_panel_of_field();
             return Task::batch([self.show_tab(place), self.set_focus(Focus::Page)]);
         }
         self.show_bookmarks(at);

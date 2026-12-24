@@ -75,7 +75,7 @@ use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
-    ResourceTimingType,
+    ResourceTimingType, cancel_async_fetch,
 };
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
 use percent_encoding::percent_decode;
@@ -162,6 +162,7 @@ use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
+use crate::event_loop::held_responses::HeldResponses;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -180,7 +181,9 @@ use crate::runtime::script_runtime::{
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
+use crate::tasks::task::TaskBox;
 use crate::tasks::task_queue::TaskQueue;
+use crate::tasks::task_source::TaskSourceName;
 
 pub(crate) struct RealmPrerequisites {
     pub(crate) user_scripts: Rc<Vec<UserScript>>,
@@ -200,6 +203,14 @@ fn with_optional_script_thread<R>(f: impl FnOnce(Option<&ScriptThread>) -> R) ->
 
 pub(crate) fn with_script_thread<R: Default>(f: impl FnOnce(&ScriptThread) -> R) -> R {
     with_optional_script_thread(|script_thread| script_thread.map(f).unwrap_or_default())
+}
+
+/// The count of bytes of a response that a message carries.
+fn response_bytes(message: &FetchResponseMsg) -> usize {
+    match message {
+        FetchResponseMsg::ProcessResponseChunk(_, chunk) => chunk.len(),
+        _ => 0,
+    }
 }
 
 // We borrow the incomplete parser contexts mutably during parsing,
@@ -314,6 +325,10 @@ pub struct ScriptThread {
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
+
+    /// The parts of navigation responses that wait for their document to be fully active.
+    #[no_trace]
+    held_responses: RefCell<HeldResponses<PipelineId, FetchResponseMsg>>,
 
     /// An [`ImageCacheFactory`] to use for creating [`ImageCache`]s for all of the
     /// child `Pipeline`s.
@@ -1024,6 +1039,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
+                    held_responses: Default::default(),
                     senders,
                     receivers,
                     image_cache_factory,
@@ -1552,6 +1568,9 @@ impl ScriptThread {
 
         debug!("Processing {} messages", sequential.len());
         for message in sequential.drain(..) {
+            let Some(message) = self.hold_unless_runnable(message) else {
+                continue;
+            };
             let result = match message
                 .pipeline_id()
                 .and_then(|id| self.documents.borrow().find_global(id))
@@ -1590,6 +1609,130 @@ impl ScriptThread {
         );
 
         ControlFlow::Continue(())
+    }
+
+    /// Whether a task for this pipeline has to wait before it may run.
+    /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model:fully-active>
+    fn must_wait_for_fully_active(&self, pipeline_id: PipelineId) -> bool {
+        // Without a document there is nothing to wait for: its response headers create it.
+        self.documents
+            .borrow()
+            .find_document(pipeline_id)
+            .is_some_and(|document| {
+                !document.is_fully_active() ||
+                    // Keep the order: it is fully active again, but what was held is not out yet.
+                    self.task_queue.has_held_tasks(&pipeline_id)
+            })
+    }
+
+    /// A task of a document that is not fully active is not runnable. The queue holds such tasks
+    /// back as they arrive, but a document can stop being fully active between that and their
+    /// turn. A navigation response is the input of a parser, so it is a task of the document
+    /// too: a script that is parsed while the document is not fully active is skipped, and
+    /// nothing runs it later.
+    ///
+    /// Returns the message if it is to be handled now.
+    fn hold_unless_runnable(&self, message: MixedMessage) -> Option<MixedMessage> {
+        let pipeline_id = match &message {
+            MixedMessage::FromScript(MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                _,
+                _,
+                Some(pipeline_id),
+                _,
+            ))) |
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                pipeline_id,
+                ..
+            }) => *pipeline_id,
+            _ => return Some(message),
+        };
+        if !self.must_wait_for_fully_active(pipeline_id) {
+            return Some(message);
+        }
+        match message {
+            MixedMessage::FromScript(MainThreadScriptMsg::NavigationResponse {
+                message, ..
+            }) => {
+                // The rest of a response that the parser throws away is not kept.
+                if matches!(
+                    *message,
+                    FetchResponseMsg::ProcessResponseChunk(..) |
+                        FetchResponseMsg::ProcessResponseEOF(..)
+                ) && self.response_is_discarded(pipeline_id)
+                {
+                    return Some(MixedMessage::FromScript(
+                        MainThreadScriptMsg::NavigationResponse {
+                            pipeline_id,
+                            message,
+                        },
+                    ));
+                }
+                self.hold_navigation_response(pipeline_id, *message);
+            },
+            MixedMessage::FromScript(task) => self.task_queue.hold(task, &pipeline_id),
+            _ => unreachable!("Only messages from script have a pipeline above."),
+        }
+        None
+    }
+
+    /// Whether the parser of a navigation throws away what is still to come of its response: the
+    /// document is one that we made up (media, unknown type, error or refusal), the parser was
+    /// aborted, or the response was given up.
+    fn response_is_discarded(&self, pipeline_id: PipelineId) -> bool {
+        !self
+            .incomplete_parser_contexts
+            .0
+            .borrow()
+            .iter()
+            .any(|(id, context)| *id == pipeline_id && !context.discards_body())
+    }
+
+    /// Keeps a part of a navigation response as a networking task of its document. Past
+    /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
+    /// is cancelled instead, and the page is loaded again when it is shown (`DiscardLeftPage`).
+    fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
+        let request_id = message.request_id();
+        let bytes = response_bytes(&message);
+        let kept = self
+            .held_responses
+            .borrow_mut()
+            .push(pipeline_id, message, bytes);
+        let task: Box<dyn TaskBox> = if kept {
+            Box::new(task!(feed_parser: move |cx| {
+                with_script_thread(|script_thread| {
+                    let message = script_thread
+                        .held_responses
+                        .borrow_mut()
+                        .pop(&pipeline_id, response_bytes);
+                    if let Some(message) = message {
+                        script_thread.handle_navigation_response(cx, pipeline_id, message);
+                    }
+                })
+            }))
+        } else {
+            cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
+            // A frame of another site cannot be loaded again by itself: the whole page is asked
+            // for again. The task below is for a page that is shown again before that is heard.
+            if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+                window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
+            }
+            Box::new(task!(load_again: move |cx| {
+                with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
+            }))
+        };
+        self.task_queue.hold(
+            MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                ScriptThreadEventCategory::NetworkEvent,
+                task,
+                Some(pipeline_id),
+                TaskSourceName::Networking,
+            )),
+            &pipeline_id,
+        );
     }
 
     fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -3470,6 +3613,12 @@ impl ScriptThread {
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
+            // The end of the response may be held back, and is then dropped.
+            self.held_responses.borrow_mut().remove(&pipeline_id);
+            self.incomplete_parser_contexts
+                .0
+                .borrow_mut()
+                .retain(|&(id, _)| id != pipeline_id);
 
             document.event_handler().clear_custom_cursors();
             let window = document.window();
@@ -3716,7 +3865,7 @@ impl ScriptThread {
         &self,
         cx: &mut JSContext,
         metadata: &Metadata,
-        incomplete: InProgressLoad,
+        mut incomplete: InProgressLoad,
         origin: MutableOrigin,
         inherited_cookie_url: Option<ServoUrl>,
     ) -> DomRoot<Document> {
@@ -3770,6 +3919,40 @@ impl ScriptThread {
             iframe_in_this_script_thread ||
                 self.documents.borrow().find_document(*parent_id).is_none()
         });
+
+        // The page that holds this frame may have been left while the response was on its way.
+        // The constellation tells a new pipeline of that only after it has been activated, which
+        // is too late for a response that is parsed before. So ask now.
+        // <https://html.spec.whatwg.org/multipage/#fully-active>
+        let parent_is_fully_active = parent_info.map(|parent_pipeline| {
+            if let Some(parent) = self.documents.borrow().find_document(parent_pipeline) {
+                return parent.is_fully_active();
+            }
+            let (result_sender, result_receiver) = generic_channel::channel().unwrap();
+            let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
+                parent_pipeline,
+                result_sender,
+            );
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((webview_id, incomplete.pipeline_id, msg))
+                .expect("Failed to send to constellation.");
+            result_receiver
+                .recv()
+                .expect("Failed to get the activity of the parent from constellation.")
+        });
+        // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
+        // now, and would skip its scripts for good in a document that was not fully active.
+        let is_fetched = !matches!(
+            incomplete.load_data.url.as_str(),
+            "about:blank" | "about:srcdoc"
+        ) && incomplete.load_data.js_eval_result.is_none();
+        if is_fetched &&
+            parent_is_fully_active == Some(false) &&
+            incomplete.activity == DocumentActivity::FullyActive
+        {
+            incomplete.activity = DocumentActivity::Active;
+        }
 
         // Create the window and document objects.
         // <https://html.spec.whatwg.org/multipage/#set-up-a-window-environment-settings-object>
@@ -3954,29 +4137,14 @@ impl ScriptThread {
                     incomplete.pipeline_id,
                     UpdatePipelineIdReason::Navigation,
                 );
-            } else {
-                // For any cross-origin iframe, we need to ask the constellation whether the
-                // pipeline is fully active or not. This is required so that during initial
-                // document creation, the parent proxy can be queried for information such
-                // as document origin and document ancestor origin location.
-                let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-                let msg = ScriptToConstellationMessage::IsCurrentlyFullyActive(
-                    parent_pipeline,
-                    result_sender,
-                );
-                self.senders
-                    .pipeline_to_constellation_sender
-                    .send((webview_id, incomplete.pipeline_id, msg))
-                    .expect("Failed to send to constellation.");
-                let is_parent_fully_active = result_receiver
-                    .recv()
-                    .expect("Failed to get top-level id from constellation.");
-                if is_parent_fully_active {
-                    window_proxy
-                        .parent()
-                        .expect("Must either have a frame element or remote proxy")
-                        .set_pipeline_id(parent_pipeline);
-                }
+            } else if parent_is_fully_active == Some(true) {
+                // For any cross-origin iframe, the parent proxy has to know the parent's
+                // pipeline during initial document creation, so that it can be queried for
+                // information such as document origin and document ancestor origin location.
+                window_proxy
+                    .parent()
+                    .expect("Must either have a frame element or remote proxy")
+                    .set_pipeline_id(parent_pipeline);
             }
         }
 

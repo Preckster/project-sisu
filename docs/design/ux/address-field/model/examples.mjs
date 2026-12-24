@@ -87,6 +87,7 @@ const typed = [
   "1.5",
   "0x7f.1",
   "3232235777",
+  "www.example.gov.np", "example.com.bd",
   "readme.md",
   "rust.rs",
   "index.html",
