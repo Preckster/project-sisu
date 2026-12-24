@@ -336,11 +336,12 @@ async fn run_ws_loop(
                             Some(frame) => (frame.reason, Some(frame.code.into())),
                             None => ("".into(), None),
                         };
-                        debug!("Websocket connection closing due to ({:?}) {}", code, reason);
-                        let _ = resource_event_sender.send(WebSocketNetworkEvent::Close(
-                            code,
-                            reason.to_string(),
-                        ));
+                        debug!(
+                            "Websocket connection closing due to ({:?}) {}",
+                            code, reason
+                        );
+                        let _ = resource_event_sender
+                            .send(WebSocketNetworkEvent::Close(code, reason.to_string()));
                         break;
                     },
 
