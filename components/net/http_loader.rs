@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::iter::FromIterator;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -36,6 +36,7 @@ use hyper::Response as HyperResponse;
 use hyper::body::{Bytes, Frame};
 use hyper::ext::ReasonPhrase;
 use hyper::header::{HeaderName, TRANSFER_ENCODING};
+use hyper_util::client::legacy::connect::capture_connection;
 use ipc_channel::IpcError;
 use ipc_channel::ipc::{self, IpcSender};
 use ipc_channel::router::ROUTER;
@@ -85,6 +86,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
+use crate::connections;
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
     Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
@@ -756,9 +758,8 @@ async fn obtain_response(
         .set_attribute(ResourceAttribute::RequestStart);
 
     let gate = road.gate.clone();
-    let client_future = road
-        .client
-        .request(request)
+    let captured = capture_connection(&mut request);
+    let client_future = connections::track(road.client.request(request), captured)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]
@@ -2417,6 +2418,14 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
+            // Every wait for the server ends when the fetch is cancelled: what is dropped then
+            // holds a connection, or a place in the queue for one.
+            let mut cancelled = pin!(
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified()
+            );
             let road = context.state.road();
             let response_future = obtain_response(
                 fetch_params,
@@ -2428,21 +2437,32 @@ async fn http_network_fetch(
                 fetch_terminated_sender,
             );
 
-            // This will only get the headers, the body is read later. A server may never send
-            // them, so a cancelled fetch stops waiting here and drops the connection.
-            let cancelled = context
-                .cancellation_listener
-                .clone()
-                .cancellation_notified();
-            let response = tokio::select! {
+            // This will only get the headers, the body is read later
+            let (response_stream, msg) = tokio::select! {
                 biased;
-                _ = cancelled => Err(NetworkError::LoadCancelled),
-                response = response_future => response,
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                result = response_future => match result {
+                    Ok(wrapped_response) => wrapped_response,
+                    Err(error) => return Response::network_error(error),
+                },
             };
-            let (response_stream, msg) = match response {
-                Ok(wrapped_response) => wrapped_response,
-                Err(error) => return Response::network_error(error),
+
+            // Check if there was an error while streaming the request body. A server may answer
+            // before it has the whole body, so this is a wait as well.
+            let streamed = tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                streamed = fetch_terminated_receiver.recv() => streamed,
             };
+            match streamed {
+                Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
+                Some(false) => {},
+                _ => warn!("Failed to receive confirmation request was streamed without error."),
+            }
             answering_road = Some(road);
             (response_stream, msg)
         },
@@ -2455,14 +2475,6 @@ async fn http_network_fetch(
         for header in response_stream.headers().iter() {
             debug!(" - {:?}", header);
         }
-    }
-
-    // Check if there was an error while streaming the request body.
-    //
-    match fetch_terminated_receiver.recv().await {
-        Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
-        Some(false) => {},
-        _ => warn!("Failed to receive confirmation request was streamed without error."),
     }
 
     let timing = fetch_params.timing_info.inner().clone();
@@ -2642,6 +2654,9 @@ async fn http_network_fetch(
     response
 }
 
+/// How long the rest of a body that nobody takes may still arrive.
+const DISCARDED_BODY_TIME: Duration = Duration::from_secs(1);
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_response_stream(
     response_stream: http::Response<Decoder>,
@@ -2660,18 +2675,27 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let end = async move {
-        let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
+        // Waited for together with the next chunk: a server may never send it.
+        let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
+        // Nobody takes this body once a redirect, a preflight or a login has replaced the
+        // answer. What is on its way is still read, so that the connection can be used again.
+        let done_sender3 = done_sender2.clone();
+        let mut discarded = pin!(async move {
+            done_sender3.closed().await;
+            tokio::time::sleep(DISCARDED_BODY_TIME).await;
+        });
         loop {
-            // Also a body that the server has stopped sending is left at once when cancelled.
-            let next = tokio::select! {
+            let chunk = tokio::select! {
                 biased;
-                _ = &mut cancelled => None,
-                next = body_stream.try_next() => Some(next?),
+                () = &mut cancelled => None,
+                () = &mut discarded => None,
+                chunk = body_stream.try_next() => match chunk? {
+                    Some(chunk) => Some(chunk),
+                    None => break,
+                },
             };
-            if let Some(None) = next {
-                break;
-            }
-            let Some(Some(chunk)) = next else {
+            // `None`: cancelled or discarded while waiting.
+            let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(

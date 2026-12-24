@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Which pages a content process may ask the origin of (`docs/design/process-broker.md`, check
-//! 17). The judgement is apart from the constellation so that it can be tested without one.
+//! Which pages a content process may name by their pipeline (`docs/design/process-broker.md`,
+//! check 17). The judgement is apart from the constellation so that it can be tested without one.
 
 use rustc_hash::FxHashSet;
 use servo_base::id::PipelineId;

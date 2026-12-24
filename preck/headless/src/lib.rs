@@ -26,6 +26,7 @@ pub mod server;
 pub mod shell;
 pub mod signal;
 pub mod smoke;
+mod unending;
 pub mod webdriver;
 
 pub use error::{Error, Result};
