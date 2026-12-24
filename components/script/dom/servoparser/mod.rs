@@ -99,7 +99,7 @@ use crate::dom::shadowroot::IsUserAgentWidget;
 use crate::dom::text::Text;
 use crate::dom::types::{HTMLElement, HTMLMediaElement, HTMLOptionElement};
 use crate::event_loop::document_loader::{DocumentLoader, LoadType};
-use crate::event_loop::script_thread::ScriptThread;
+use crate::event_loop::script_thread::{ScriptThread, with_script_thread};
 use crate::navigation::determine_the_origin;
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::IntroductionType;
@@ -508,6 +508,14 @@ impl ServoParser {
         }
 
         self.aborted.set(true);
+
+        // Nothing more of a navigation response is wanted (issue #795). A parser of another
+        // document of this window, such as one of `DOMParser`, has no request of its own.
+        if *self.document.window().Document() == *self.document {
+            with_script_thread(|script_thread| {
+                script_thread.end_navigation_fetch(self.document.window().pipeline_id())
+            });
+        }
 
         // Step 1. Throw away any pending content in the input stream, and discard any future
         // content that would have been added to it.

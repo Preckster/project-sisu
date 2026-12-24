@@ -1778,6 +1778,22 @@ async fn http_network_or_cache_fetch(
         // Note: this means only the fetch from which the original network response originated
         // will be able to stream it; all others receive a cached response in one chunk.
         wait_for_inflight_requests(done_chan, &mut response).await;
+        // The fetch that was receiving it was cancelled, so what is stored is not whole and is
+        // no longer answered from: ask again (issue #795).
+        if response
+            .as_ref()
+            .is_some_and(|response| response.aborted.load(Ordering::Acquire))
+        {
+            *done_chan = None;
+            return http_network_or_cache_fetch(
+                fetch_params,
+                authentication_fetch_flag,
+                cors_flag,
+                done_chan,
+                context,
+            )
+            .await;
+        }
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2536,7 +2552,15 @@ async fn handle_response_stream(
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
     let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
+        // A server that sends nothing for now gives no chunk after which the flag would be seen,
+        // so wait for the cancellation too (issue #795).
+        let mut cancelled = std::pin::pin!(cancellation_listener.clone().cancellation_notified());
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = &mut cancelled => None,
+                chunk = body_stream.try_next() => Some(chunk?),
+            };
             if cancellation_listener.cancelled() {
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
@@ -2545,6 +2569,7 @@ async fn handle_response_stream(
                     "Fetch aborted",
                 ));
             }
+            let Some(Some(chunk)) = next else { break };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;

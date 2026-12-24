@@ -861,7 +861,8 @@ pub enum ScriptToConstellationMessage {
     /// Discard the document.
     DiscardDocument,
     /// A document of this pipeline's page gave up what it kept for a page that was left (issue
-    /// #736): discard the top-level page of the sender, if that page is still away, so that it is
+    /// #736), or has more tasks waiting than are kept (issue #795): discard the top-level page of the
+    /// sender, if that page is still away, so that it is
     /// loaded again when it is shown. A frame of another site cannot be loaded again by itself.
     DiscardLeftPage,
     /// Discard the browsing context.

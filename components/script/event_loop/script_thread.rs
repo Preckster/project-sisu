@@ -75,7 +75,7 @@ use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
-    ResourceTimingType, cancel_async_fetch,
+    ResourceTimingType,
 };
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
 use percent_encoding::percent_decode;
@@ -162,7 +162,7 @@ use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
-use crate::event_loop::held_responses::HeldResponses;
+use crate::event_loop::held_responses::{HELD_TASK_LIMIT, HeldResponses};
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -325,6 +325,11 @@ pub struct ScriptThread {
 
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
+
+    /// The request of each navigation response that is still wanted, to cancel it when the
+    /// document can no longer be shown or throws the rest away (issue #795).
+    #[no_trace]
+    navigation_fetches: RefCell<FxHashMap<PipelineId, FetchController>>,
 
     /// The parts of navigation responses that wait for their document to be fully active.
     #[no_trace]
@@ -1039,6 +1044,7 @@ impl ScriptThread {
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
+                    navigation_fetches: Default::default(),
                     held_responses: Default::default(),
                     senders,
                     receivers,
@@ -1590,6 +1596,8 @@ impl ScriptThread {
         self.maybe_fulfill_font_ready_promises(cx);
         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
 
+        self.bound_held_tasks();
+
         // This must happen last to detect if any change above makes a rendering update necessary.
         self.maybe_schedule_rendering_opportunity_after_ipc_message(
             cx.no_gc(),
@@ -1675,47 +1683,102 @@ impl ScriptThread {
             .any(|(id, context)| *id == pipeline_id && !context.discards_body())
     }
 
+    /// Cancels the request of a navigation response, if it is still under way: nothing more of
+    /// it is wanted (issue #795).
+    pub(crate) fn end_navigation_fetch(&self, pipeline_id: PipelineId) {
+        if let Some(mut controller) = self.navigation_fetches.borrow_mut().remove(&pipeline_id) {
+            controller.abort();
+        }
+    }
+
+    /// Cancels the request of a document that throws the rest of its response away: a refused
+    /// frame, or a media document, whose element fetches by itself.
+    fn end_discarded_navigation_fetch(&self, pipeline_id: PipelineId) {
+        let discarded =
+            self.incomplete_parser_contexts
+                .0
+                .borrow()
+                .iter()
+                .any(|(id, context)| {
+                    *id == pipeline_id &&
+                        context.get_document().is_some() &&
+                        context.discards_body()
+                });
+        if discarded {
+            self.end_navigation_fetch(pipeline_id);
+        }
+    }
+
+    /// A page that is not fully active gets no more tasks than
+    /// [`HELD_TASK_LIMIT`](crate::event_loop::held_responses::HELD_TASK_LIMIT). Past that, what
+    /// is held is dropped, the page is discarded from what is kept and loaded again when it is
+    /// shown (issue #795).
+    fn bound_held_tasks(&self) {
+        for pipeline_id in self.task_queue.pipelines_holding_more_than(HELD_TASK_LIMIT) {
+            // Without a document there is nothing to load again.
+            if self.documents.borrow().find_window(pipeline_id).is_some() {
+                self.task_queue.give_up(pipeline_id);
+                self.load_again_when_shown(pipeline_id);
+            }
+        }
+    }
+
+    /// Asks the constellation to discard the page that holds this document, and leaves a task
+    /// that loads the document again, for one that is shown before that is heard or that cannot
+    /// be discarded.
+    fn load_again_when_shown(&self, pipeline_id: PipelineId) {
+        // A frame of another site cannot be loaded again by itself: the whole page is asked
+        // for again.
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
+            window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
+        }
+        let task = task!(load_again: move |cx| {
+            with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
+        });
+        self.task_queue.hold_even_if_given_up(
+            MainThreadScriptMsg::Common(CommonScriptMsg::Task(
+                ScriptThreadEventCategory::NetworkEvent,
+                Box::new(task),
+                Some(pipeline_id),
+                TaskSourceName::Networking,
+            )),
+            &pipeline_id,
+        );
+    }
+
     /// Keeps a part of a navigation response as a networking task of its document. Past
     /// [`HELD_RESPONSE_LIMIT`](crate::event_loop::held_responses::HELD_RESPONSE_LIMIT) the fetch
     /// is cancelled instead, and the page is loaded again when it is shown (`DiscardLeftPage`).
     fn hold_navigation_response(&self, pipeline_id: PipelineId, message: FetchResponseMsg) {
-        let request_id = message.request_id();
         let bytes = response_bytes(&message);
         let kept = self
             .held_responses
             .borrow_mut()
             .push(pipeline_id, message, bytes);
-        let task: Box<dyn TaskBox> = if kept {
-            Box::new(task!(feed_parser: move |cx| {
-                with_script_thread(|script_thread| {
-                    let message = script_thread
-                        .held_responses
-                        .borrow_mut()
-                        .pop(&pipeline_id, response_bytes);
-                    if let Some(message) = message {
-                        script_thread.handle_navigation_response(cx, pipeline_id, message);
-                    }
-                })
-            }))
-        } else {
-            cancel_async_fetch(vec![request_id], &self.resource_threads.core_thread);
+        if !kept {
+            self.end_navigation_fetch(pipeline_id);
             self.incomplete_parser_contexts
                 .0
                 .borrow_mut()
                 .retain(|&(id, _)| id != pipeline_id);
-            // A frame of another site cannot be loaded again by itself: the whole page is asked
-            // for again. The task below is for a page that is shown again before that is heard.
-            if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
-                window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
-            }
-            Box::new(task!(load_again: move |cx| {
-                with_script_thread(|script_thread| script_thread.handle_reload(cx, pipeline_id))
-            }))
-        };
+            self.load_again_when_shown(pipeline_id);
+            return;
+        }
+        let task = task!(feed_parser: move |cx| {
+            with_script_thread(|script_thread| {
+                let message = script_thread
+                    .held_responses
+                    .borrow_mut()
+                    .pop(&pipeline_id, response_bytes);
+                if let Some(message) = message {
+                    script_thread.handle_navigation_response(cx, pipeline_id, message);
+                }
+            })
+        });
         self.task_queue.hold(
             MainThreadScriptMsg::Common(CommonScriptMsg::Task(
                 ScriptThreadEventCategory::NetworkEvent,
-                task,
+                Box::new(task),
                 Some(pipeline_id),
                 TaskSourceName::Networking,
             )),
@@ -3507,6 +3570,10 @@ impl ScriptThread {
         };
 
         if is_204_205 {
+            // A download is answered to its page like this (`net/download.rs`). The pipeline
+            // is closed next, and cancelling its request then would end the download.
+            self.navigation_fetches.borrow_mut().remove(&pipeline_id);
+
             // If we have an existing window that is being navigated:
             if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                 let window_proxy = window.window_proxy();
@@ -3585,6 +3652,15 @@ impl ScriptThread {
     ) {
         debug!("{pipeline_id}: Starting pipeline exit.");
 
+        // The document can no longer be shown: its request ends, and nothing of what has
+        // arrived is kept.
+        self.end_navigation_fetch(pipeline_id);
+        self.held_responses.borrow_mut().remove(&pipeline_id);
+        self.incomplete_parser_contexts
+            .0
+            .borrow_mut()
+            .retain(|&(id, _)| id != pipeline_id);
+
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -3601,13 +3677,6 @@ impl ScriptThread {
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
-            // The end of the response may be held back, and is then dropped.
-            self.held_responses.borrow_mut().remove(&pipeline_id);
-            self.incomplete_parser_contexts
-                .0
-                .borrow_mut()
-                .retain(|&(id, _)| id != pipeline_id);
-
             document.event_handler().clear_custom_cursors();
             let window = document.window();
 
@@ -3626,6 +3695,10 @@ impl ScriptThread {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
             }
+
+            // Unloading does this too, but not every pipeline that exits is unloaded first,
+            // and a media element fetches outside the document's fetch group.
+            document.clean_up_media_elements(cx.no_gc());
 
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
@@ -4508,10 +4581,13 @@ impl ScriptThread {
             .push((incomplete.pipeline_id, context));
 
         let request_builder = incomplete.request_builder();
-        incomplete.controller = FetchController::new(
-            request_builder.id,
-            false,
-            self.resource_threads.core_thread.clone(),
+        self.navigation_fetches.borrow_mut().insert(
+            incomplete.pipeline_id,
+            FetchController::new(
+                request_builder.id,
+                false,
+                self.resource_threads.core_thread.clone(),
+            ),
         );
         NavigationListener::new(request_builder, self.senders.self_sender.clone())
             .initiate_fetch(&self.resource_threads.core_thread, None);
@@ -4532,9 +4608,11 @@ impl ScriptThread {
         match message {
             FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                 self.handle_fetch_metadata(cx, pipeline_id, metadata)
+                self.end_discarded_navigation_fetch(pipeline_id);
             },
             FetchResponseMsg::ProcessResponseChunk(_request_id, chunk) => {
                 self.handle_fetch_chunk(cx, pipeline_id, chunk)
+                self.end_discarded_navigation_fetch(pipeline_id);
             },
             FetchResponseMsg::ProcessResponseEOF(_request_id, eof, timing) => {
                 self.handle_fetch_eof(cx, pipeline_id, eof, timing)
@@ -4588,6 +4666,9 @@ impl ScriptThread {
         eof: Result<(), NetworkError>,
         timing: ResourceFetchTiming,
     ) {
+        // All of it has arrived: there is nothing left to cancel.
+        self.navigation_fetches.borrow_mut().remove(&id);
+
         let idx = self
             .incomplete_parser_contexts
             .0
@@ -4701,10 +4782,13 @@ impl ScriptThread {
                 .unwrap_or(200),
         });
 
-        incomplete_load.controller = FetchController::new(
-            request_builder.id,
-            false,
-            self.resource_threads.core_thread.clone(),
+        self.navigation_fetches.borrow_mut().insert(
+            id,
+            FetchController::new(
+                request_builder.id,
+                false,
+                self.resource_threads.core_thread.clone(),
+            ),
         );
         NavigationListener::new(request_builder, self.senders.self_sender.clone())
             .initiate_fetch(&self.resource_threads.core_thread, response_init);

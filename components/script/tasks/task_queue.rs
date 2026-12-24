@@ -49,6 +49,8 @@ pub(crate) struct TaskQueue<T> {
     msg_queue: DomRefCell<VecDeque<T>>,
     /// Tasks for not fully-active documents.
     inactive: DomRefCell<FxHashMap<PipelineId, VecDeque<QueuedTask>>>,
+    /// Pipelines whose held tasks went over the bound: no more are held for them.
+    given_up: DomRefCell<FxHashSet<PipelineId>>,
     /// List of pipelines that have been owned and closed by the parent script thread.
     closed_pipelines: DomRefCell<FxHashSet<PipelineId>>,
 }
@@ -59,6 +61,7 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
             port,
             msg_queue: DomRefCell::new(VecDeque::new()),
             inactive: Default::default(),
+            given_up: Default::default(),
             closed_pipelines: Default::default(),
         }
     }
@@ -68,6 +71,7 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
     /// the next time the queue is processed.
     pub(crate) fn remove_tasks_for_exiting_pipeline(&self, pipeline_id: &PipelineId) {
         self.inactive.borrow_mut().remove(pipeline_id);
+        self.given_up.borrow_mut().remove(pipeline_id);
         self.closed_pipelines.borrow_mut().insert(*pipeline_id);
     }
 
@@ -81,6 +85,9 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
         &self,
         fully_active: &FxHashSet<PipelineId>,
     ) -> Vec<T> {
+        self.given_up
+            .borrow_mut()
+            .retain(|pipeline_id| !fully_active.contains(pipeline_id));
         self.inactive
             .borrow_mut()
             .iter_mut()
@@ -101,9 +108,34 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
             .is_some_and(|queue| !queue.is_empty())
     }
 
+    /// The pipelines for which more than `limit` tasks are held.
+    pub(crate) fn pipelines_holding_more_than(&self, limit: usize) -> Vec<PipelineId> {
+        self.inactive
+            .borrow()
+            .iter()
+            .filter(|(_, queue)| queue.len() > limit)
+            .map(|(pipeline_id, _)| *pipeline_id)
+            .collect()
+    }
+
+    /// Drops what is held for a pipeline, and what still comes for it until it is fully active.
+    pub(crate) fn give_up(&self, pipeline_id: PipelineId) {
+        self.inactive.borrow_mut().remove(&pipeline_id);
+        self.given_up.borrow_mut().insert(pipeline_id);
+    }
+
     /// Hold back tasks for currently not fully-active documents.
     /// <https://html.spec.whatwg.org/multipage/#event-loop-processing-model:fully-active>
     pub(crate) fn hold(&self, msg: T, pipeline_id: &PipelineId) {
+        if self.given_up.borrow().contains(pipeline_id) {
+            self.ensure_a_message();
+        } else {
+            self.hold_even_if_given_up(msg, pipeline_id);
+        }
+    }
+
+    /// [`Self::hold`], for the one task that a pipeline that was given up still gets.
+    pub(crate) fn hold_even_if_given_up(&self, msg: T, pipeline_id: &PipelineId) {
         if !self.is_pipeline_closed(pipeline_id) {
             let mut inactive = self.inactive.borrow_mut();
             let inactive_queue = inactive.entry(*pipeline_id).or_default();
@@ -113,6 +145,10 @@ impl<T: QueuedTaskConversion> TaskQueue<T> {
             );
         }
 
+        self.ensure_a_message();
+    }
+
+    fn ensure_a_message(&self) {
         let mut msg_queue = self.msg_queue.borrow_mut();
         if msg_queue.is_empty() {
             // Ensure there is at least one message.

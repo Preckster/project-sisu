@@ -67,6 +67,37 @@ const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the checks of the requests and the tasks of documents that go (issue #795).
+const GONE_PAGES: [(&str, &str); 7] = [
+    (
+        "/unending.html",
+        include_str!("../tests/broker/unending.html"),
+    ),
+    (
+        "/unending-tab.html",
+        include_str!("../tests/broker/unending-tab.html"),
+    ),
+    (
+        "/unending-video.html",
+        include_str!("../tests/broker/unending-video.html"),
+    ),
+    (
+        "/unending-keepalive.html",
+        include_str!("../tests/broker/unending-keepalive.html"),
+    ),
+    (
+        "/flood.html",
+        include_str!("../tests/broker/flood.html"),
+    ),
+    (
+        "/flood-helper.html",
+        include_str!("../tests/broker/flood-helper.html"),
+    ),
+    (
+        "/flood-away.html",
+        include_str!("../tests/broker/flood-away.html"),
+    ),
+];
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -436,6 +467,19 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             BACK_FRAME.as_bytes(),
+        ),
+        _ if path.starts_with("/unending/") => {
+            crate::unending::answer(&mut stream, target, CROSS_SITE_PIXEL)
+        },
+        _ if GONE_PAGES.iter().any(|(page, _)| *page == path) => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GONE_PAGES
+                .iter()
+                .find(|(page, _)| *page == path)
+                .map_or(&[], |(_, text)| text.as_bytes()),
         ),
         "/left-away.html" => respond(
             &mut stream,
