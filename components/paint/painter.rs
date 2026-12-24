@@ -1129,7 +1129,9 @@ impl Painter {
         };
         let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
         let keep_observing = webview_renderer.keep_observing_scroll_glides();
-        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+        // A driven node gets its next frame also when this one moved nothing.
+        let driving = webview_renderer.autoscroll_driving();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, scroll_results);
         keep_observing
     }
 
@@ -1146,6 +1148,9 @@ impl Painter {
     pub(crate) fn set_autoscroll_speed(&mut self, webview_id: WebViewId, speed: DeviceVector2D) {
         if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
             webview_renderer.set_autoscroll_speed(speed);
+            // The first frame: a speed moves nothing until one is painted.
+            let driving = webview_renderer.autoscroll_driving();
+            self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, Vec::new());
         }
     }
 

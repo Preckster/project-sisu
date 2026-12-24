@@ -234,7 +234,7 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The new tab page's switch is the stop before "Put all settings back", which ends General.
+    // The middle button's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
         &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
@@ -242,7 +242,9 @@ fn row_18_a_change_after_putting_back_takes_undo_away() {
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
     assert!(p.undo.is_none());
-    assert_eq!(p.value("new_tab.blocked_count"), "off");
+    // The switch starts on for Windows and off elsewhere, and was turned once.
+    let turned = if cfg!(windows) { "off" } else { "on" };
+    assert_eq!(p.value("scrolling.middle_button"), turned);
 }
 
 #[test]

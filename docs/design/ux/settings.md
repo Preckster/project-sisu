@@ -387,7 +387,7 @@ The table that opens each of the sections 5.1 to 5.7 was printed by the model. "
 
 **EG4. The downloads folder** is the system's folder for downloads until the person chooses another. Whether to ask each time where a file goes is not asked for by any specification, and is not here.
 
-**EG5. The line on the new tab page** that counts what was blocked can be hidden ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)); this is the switch. Hiding the line does not stop the counting that [the site button's panel](site-button.md#54-blocking) shows for a page.
+**EG5. The line on the new tab page** that counts what was blocked can be hidden ([section 5.5 of the UX direction](../ux-direction.md#55-the-new-tab-page)); this is the switch. Hiding the line does not stop the counting that [the site button's panel](site-button.md#54-blocking) shows for a page. It does stop the count of the last seven days that the line shows, and removes the numbers that were kept.
 
 **EG7. Scrolling with the middle button** (issue #1227) is one switch in the group "Scrolling". It is on by default on Windows, where other browsers do this, and off elsewhere, where the middle button usually pastes. Opening a link with the middle button does not depend on it.
 

@@ -1075,6 +1075,11 @@ impl WebViewRenderer {
         self.observing_scroll_glides
     }
 
+    /// Whether the middle button drives a node at a speed.
+    pub(crate) fn autoscroll_driving(&self) -> bool {
+        self.scroll_glides.is_driving()
+    }
+
     pub(crate) fn scroll_glides_running(&self) -> bool {
         !self.scroll_glides.is_empty()
     }

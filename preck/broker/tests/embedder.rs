@@ -9,9 +9,10 @@
 //!
 //! One test for each check, and in the tests of the messages a table with one row for each
 //! message, made with the same builder (`every`), so that a message that is added to the engine's
-//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads section 5.6
-//! of the design note and fails if a message has no row there). Each check was shown to be needed
-//! by making it pass everything, alone (section 4.1c of the design note).
+//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads
+//! `docs/design/process-broker/398-embedder-messages.md` and fails if a message has no row there).
+//! Each check was shown to be needed by making it pass everything, alone
+//! (`docs/design/process-broker/398-embedder-and-clipboard.md`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
