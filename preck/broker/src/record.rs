@@ -37,6 +37,7 @@ use servo_url::origin::Scheme;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use storage_traits::client_storage::ClientStorageThreadMessage;
 use uuid::Uuid;
+use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
@@ -258,7 +259,8 @@ impl FileTokens {
         }
     }
 
-    fn remove(&mut self, blob: Uuid, token: Uuid) {
+    /// Whether the token was there.
+    fn remove(&mut self, blob: Uuid, token: Uuid) -> bool {
         if let Some(set) = self.by_blob.get_mut(&blob) &&
             set.remove(&token)
         {
@@ -266,7 +268,9 @@ impl FileTokens {
             if set.is_empty() {
                 self.by_blob.remove(&blob);
             }
+            return true;
         }
+        false
     }
 
     fn contains(&self, blob: Uuid, token: Uuid) -> bool {
@@ -2112,6 +2116,17 @@ impl ProcessRecord {
         Ok(())
     }
 
+    /// The font service gave the process the font key `key`: it may add a font under it
+    /// (checks 18 and 32, #1028).
+    pub fn hold_font_key(&self, key: FontKey) {
+        self.fonts().given_fonts.insert(key);
+    }
+
+    /// As [`ProcessRecord::hold_font_key`], for a font instance key.
+    pub fn hold_font_instance_key(&self, key: FontInstanceKey) {
+        self.fonts().given_instances.insert(key);
+    }
+
     /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
     /// process has none and has not been given too many lately.
     pub(crate) fn start_media(&self) -> Result<u64, String> {
@@ -2413,9 +2428,11 @@ impl ProcessRecord {
         self.held().file_tokens.holds_any_of(blob)
     }
 
-    /// The process revokes `token` for `blob`.
-    pub fn drop_token(&self, blob: Uuid, token: Uuid) {
-        self.held().file_tokens.remove(blob, token);
+    /// Take `token` for `blob` from the process, which revokes it or passes it on. Says whether
+    /// the process held it. It is one step under the lock, so of two that take a token at once
+    /// (the gate that revokes it and the constellation that hands it over) only one is told yes.
+    pub fn take_token(&self, blob: Uuid, token: Uuid) -> bool {
+        self.held().file_tokens.remove(blob, token)
     }
 
     /// The gates for this process's tokens, if it has been given any.

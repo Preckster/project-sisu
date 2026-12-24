@@ -399,6 +399,7 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         M::IsCurrentlyFullyActive(..) |
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
+        M::SetFrameTargetSnapshotParams(..) |
         M::IFrameSizes(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext => Ok(()),
@@ -551,7 +552,9 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::GetDocumentOrigin(pipeline, _) | M::GetDocumentOriginDetails(pipeline, _) => {
             vec![Named::OwnOrAncestor(*pipeline)]
         },
-        M::RemoveIFrame(context, _) => vec![Named::IFrameOfProcess(*context)],
+        M::RemoveIFrame(context, _) | M::SetFrameTargetSnapshotParams(context, _) => {
+            vec![Named::IFrameOfProcess(*context)]
+        },
         M::IFrameSizes(sizes) => sizes
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
@@ -928,6 +931,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::IsCurrentlyFullyActive(..) |
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
+        M::SetFrameTargetSnapshotParams(..) |
         M::IFrameSizes(_) |
         M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
