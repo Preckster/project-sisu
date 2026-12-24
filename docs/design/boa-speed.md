@@ -15,7 +15,7 @@
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
 - **Now: 3.4 times on a first visit, 3.3 on a later one and 2.3 on hot loops, all measured.** So 29, 30 and 43 times are missing. Three steps are done (section 5); the third is merged in the fork and in the browser's pinned Boa, switched off.
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
-- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan).
+- **Parsing a script is 26% of a first visit now**, and was 55%. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
 
 ## 1. The benchmark
@@ -243,6 +243,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
 - Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
+- Step 5, calls and variables, on the second recording: `step5-ten-sites.tsv` (instructions in `step5-counted.tsv`), and with step 3 the files `step5-late-*`, `step5-text-*` and `step5-topics-counted.tsv`.
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -437,6 +438,120 @@ The last row and the strings of 200 characters are the price of the later start:
 
 The gain is not yet in the table below: the distance is measured again when the browser has this Boa.
 
+### Step 5, calls and variables: the first four topics
+
+Four topics of the fork, all merged since. They were measured before their reviews, on the fork without `gc-growth`.
+
+**All programs of this section and the three after it were built with Cargo's own settings (16 codegen units, no link-time optimisation), not as the browser is released** (section "Step 4"). So a counted change of less than about 3% may be chance here too; "Step 5, four more topics" says why. That covers `own-write` and `value-drop` (1%), `text-copies` at positions 135 and 173 (3%), the first `check-names` (0.8%) and the two topics with 1.6% together.
+
+The topics:
+
+- **`open-environments`:** the variables of a call that an inner function may use stay off the heap until something keeps them. Section 6 has the numbers that led to it: 27% of the calls make such an environment, and nine of ten are not needed once the call is over.
+- **`name-access`:** such a variable is read and written at its place directly, when no `with` and no `eval` can have moved it.
+- **`own-write`:** a write to a property that is there looks its name up once and not three times.
+- **`value-drop`:** a number is dropped without a call.
+
+Instructions in millions, one counted run, first visit, 23 December 2026. Each column has the topics before it as well:
+
+| Position | Before | `open-environments` | and `name-access` | and `own-write`, `value-drop` | Times fewer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 53 | 12,196 | 12,190 | 12,196 | 12,154 | 1.00 |
+| 135 | 40,678 | 34,104 | 32,288 | 32,204 | 1.26 |
+| 175 | 52,491 | 37,684 | 35,419 | 34,746 | 1.51 |
+| All three | 105,365 | 83,978 | 79,904 | 79,104 | **1.33** |
+
+Processor time in milliseconds, five runs in turns, median (smallest to largest), added up over the eight sites of the usual ten that are in the second list:
+
+| | Before | `open-environments` | and `name-access` | All four | Times less |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First visit | 48,341 (42,670 to 52,073) | 40,186 (36,785 to 42,568) | 39,034 (33,310 to 41,424) | 39,382 (32,670 to 41,390) | **1.23** |
+| Later visit | 48,632 (38,861 to 52,023) | 40,515 (34,130 to 42,521) | 39,098 (31,656 to 41,199) | 39,668 (34,729 to 41,227) | **1.23** |
+
+- **`open-environments` is nearly all of it.** `own-write` and `value-drop` save 1% on these sites, although they save up to 38% of a small loop that does nothing else: on pages the inline cache already knows most writes.
+- **Position 53 gains nothing.** It is a site of parsing. On the whole list the gain is therefore smaller than here; it was not measured there.
+- **Measured without step 3**, which is off in all columns. Step 3 takes away parsing only, so with it the same saving is a larger share.
+- **The hot loops say nothing:** 5,737 ms before and 4,526 ms after, but the five runs of the build before lie between 4,021 and 6,602 ms. The run with step 3 (next section) measured them again and shows no gain: 5,941 ms before (4,372 to 6,683), 6,252 with the four topics (4,850 to 6,615) and 6,021 with step 3 as well (4,935 to 6,731).
+- Test262: no test changes (44,786 pass). 7,787 random programs give the same as before.
+
+The files are `step5-counted.tsv` and `step5-ten-sites.tsv`.
+
+### Step 5, calls and variables, together with step 3
+
+Step 3 is in the fork but switched off, until a script that nests very deep throws an error there and does not end the process. This is what the switch brings on the eight sites above, all of them heavy (processor time in milliseconds, five runs in turns, first visit, 23 December 2026):
+
+| | Median (smallest to largest) | Times less |
+| --- | ---: | ---: |
+| Before step 5 | 51,780 (44,860 to 53,635) | 1.00 |
+| The four topics, step 3 off | 40,940 (37,855 to 42,398) | 1.26 |
+| The four topics, step 3 on | 21,085 (18,691 to 21,940) | **2.46** |
+
+**A fault that this profile showed:** a function that waits was not parsed, but its text was still read character by character, once for each function around it. On position 53 the lexer took 20.7 million steps for 0.9 million tokens. The topic `text-copies` (merged) copies and counts such a text in blocks. Instructions in millions, one counted run, first visit, step 3 on:
+
+| Position | Before | `text-copies` | |
+| --- | ---: | ---: | ---: |
+| 53 | 4,429 | 2,700 | -39% |
+| 119 | 5,899 | 4,367 | -26% |
+| 129 | 6,312 | 4,186 | -34% |
+| 135 | 28,336 | 27,494 | -3% |
+| 171 | 11,116 | 9,540 | -14% |
+| 173 | 5,100 | 4,924 | -3% |
+| 175 | 27,679 | 26,414 | -5% |
+| 184 | 13,009 | 11,157 | -14% |
+| All eight | 101,879 | 90,781 | **-11%** |
+
+In processor time the difference is within the spread of the runs (14,667 ms before, 13,738 ms after). A second change, `check-names`, lets the check read a name eight bytes at a time; its first version gave another 0.8%.
+
+**What is left on the two sites that run most** (positions 135 and 175, with all of the above): 53,713 million instructions for 262 million opcodes, so about 205 for each. 28% of them are in the handlers of the opcodes themselves and 6% in the loop around them. A call costs roughly 700, and about 500 more where it has an environment for its variables, as two calls of three have there; both are sums over the functions that every call goes through. These are the next places to look at.
+
+Two more topics, cheaper frames of calls and cheaper copies of values, gave 1.6% together on three sites and were not handed in alone; the first is part of `binding-list` below.
+
+The files are `step5-late-counted.tsv`, `step5-late-ten-sites.tsv`, `step5-text-counted.tsv` and `step5-text-ten-sites.tsv`.
+
+### Step 5, four more topics
+
+- **`lean-handlers`:** the handler of an opcode does less around its own work. Reviewed, not merged when this was written.
+- **`binding-list`:** the variables of an environment are one list, whose memory the next call uses again. In review.
+- **`check-names`:** the check of step 3 reads a name eight bytes at a time. Merged.
+- **`lean-lexer`:** the parser reads names and strings in runs, and an expression that is one token skips the levels of the grammar. In review.
+
+Change of the instructions, one counted run for each build, first visit, step 3 on, 23 and 24 December 2026. The first two columns are from one job, each of the others from a job of its own, and each column compares two builds that differ in that topic only:
+
+| Position | `lean-handlers` | `binding-list` | `check-names` | `lean-lexer` |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | not counted | not counted | not counted | -2.8% |
+| 53 | -0.5% | -0.7% | -5.6% | -6.6% |
+| 119 | -1.3% | -1.0% | -3.5% | -7.7% |
+| 129 | -1.1% | -0.6% | -4.4% | -6.8% |
+| 135 | -6.1% | -5.1% | -0.4% | +0.2% |
+| 171 | -4.1% | -1.1% | -1.1% | -4.2% |
+| 173 | -6.2% | -2.6% | -0.3% | -1.3% |
+| 175 | -5.7% | -8.7% | -0.5% | +0.3% |
+| 184 | -3.4% | -0.9% | -1.6% | -4.2% |
+| All added up | **-4.6%** | **-4.2%** | **-1.2%** | **-1.9%** |
+| Mean of the sites | -3.5% | -2.6% | -2.2% | -3.7% |
+
+- **Changes of less than about 3% in this table may be chance**, and so may those of the two sections before it. With 16 codegen units it changes from build to build which small functions are put into their callers. In a later comparison of two builds, about 2% of all instructions moved in functions that the change did not touch. So the sums of `check-names` and `lean-lexer` are not proven; the gains of 4 to 8% at single positions are more than this effect was there. They are to be counted again with the settings of the release.
+- **The columns must not be added up to a gain in time.** They are instructions, on eight or nine heavy sites, two of which (135 and 175) are more than half of the sum.
+- `binding-list` stands on one topic more in both of its builds, `cheaper-calls`, which is handed in with it.
+
+The file is `step5-topics-counted.tsv`.
+
+### Where the time goes on all 99 sites after that
+
+One counted run of all 99 heavy sites on 23 December 2026, first visit, step 3 on, with the topics above except `check-names` and `lean-lexer`: 437,399 million instructions.
+
+| Part | Share |
+| --- | ---: |
+| The check of the syntax | 12.8% |
+| Parsing (scripts 11.3%, functions at their first call 9.6%) | 20.9% |
+| Scopes | 2.3% |
+| Compiling | about 8% |
+| Running, with everything that it calls | about 54% |
+
+- **Running is now a little over half**, on the whole list and not only on the sites that hot code dominates.
+- **The parser is the largest single part outside of it.** It takes about 1,950 instructions for each token, and the check, which makes no tree, about 290.
+- The rest to 100% is not divided further. The raw output of the profile is not in the repository, because it is one large file for each site.
+
 ### The distance to 100 times
 
 | Measure | Now, against the baseline | Still missing |
@@ -445,7 +560,7 @@ The gain is not yet in the table below: the distance is measured again when the 
 | Later visit | 3.3 times, measured in the same run | 30 times |
 | Hot loops | 2.3 times, measured in the same run (2.1 to 2.8, see step 2) | 43 times |
 
-Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 is merged there since and is in the browser's pinned Boa, switched off.
+Steps 1 and 2 are in the fork's branch `preck-0.22`. Step 3 is merged there since and is in the browser's pinned Boa, switched off. The topics of step 5 are not in this table: they were measured on eight or nine sites, and the distance is measured again on all 99.
 
 ### Tried and not merged
 
@@ -462,7 +577,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 2 | `JSON.parse`, regular expressions, the search in a text | hot loops | **done: 2.1 to 2.8 times** | section 5 |
 | 3 | **A function that is not called is checked and not parsed.** No tree, no scope analysis, no bytecode until its first call | first, later | **done: 1.85 times** | sections 5 and 8 |
 | 4 | Build settings: link-time optimisation, one codegen unit, profile-guided | all three | 1.2 times on pages, 1.4 on hot loops | Measured on the ten heaviest with the C library's allocator, before step 1, three runs: link-time optimisation alone 1.10 and 1.13 times, with a profile 1.18 and 1.43. The profile came from 72 sites outside the benchmark. **The settings are done: 1.13 times on pages and 1.24 on hot loops with step 3 on, 1.04 and 1.34 without it** (section 5). The profile, about 1.3 on pages with step 3, is a proposal there |
-| 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3 |
+| 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3. **Partly done:** the collector, and calls and variables: with step 3, 2.46 times on eight heavy sites, 1.26 of it without step 3 (section 5) |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | to be measured from the times per script | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
 | 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |

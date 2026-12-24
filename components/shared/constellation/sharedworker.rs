@@ -84,5 +84,14 @@ pub struct SharedWorkerManagerSenders {
     pub system_font_service_sender: SystemFontServiceProxySender,
     pub receiver: GenericReceiver<SharedWorkerManagerMessage>,
     pub namespace_request_sender: GenericSender<PipelineNamespaceRequest>,
-    pub lifeline: GenericCallback<()>,
+    pub lifeline: SharedWorkerLifeline,
+}
+
+/// What a shared worker manager holds as long as it runs. Nothing is sent into it.
+#[derive(Deserialize, Serialize)]
+pub enum SharedWorkerLifeline {
+    /// The manager is a thread: the callback is dropped with it, which says that it has ended.
+    Thread(GenericCallback<()>),
+    /// The manager is a process: the first process watches the other end of the channel.
+    Process(GenericSender<()>),
 }
