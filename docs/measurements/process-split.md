@@ -33,6 +33,75 @@ machine does not fall on one mode only. Each figure is the median, with the smal
 processes share counts a quarter in each. On Windows it is the working set, divided in the same way; Windows
 counts at most seven sharers, so with more processes the sum there is a little too high.
 
+## Memory
+
+Medians in MiB; the factor compares with one process.
+
+**Target sites, Linux** (three rounds):
+
+| Tabs | One process | Split | | Split with lockdown | | Processes, split |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 328 | 415 | x 1.26 | 415 | x 1.26 | 3 |
+| 5 | 1619 | 1960 | x 1.21 | 1824 | x 1.13 | 25 |
+| 10 | 2971 | 4023 | x 1.35 | 4184 | x 1.41 | 69 |
+| 20 | 5673 | 7713 | x 1.36 | 7904 | x 1.39 | 94 |
+
+Most of the processes belong to frames: site 22 alone had 46 and 48 with the split.
+
+**Small pages, Windows** (three rounds, which differ by 3 MiB at most):
+
+| | One process | Split | | Split with lockdown | | Processes, split |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 tab | 66 | 82 | x 1.25 | 82 | x 1.25 | 3 |
+| 5 tabs, a site each | 108 | 182 | x 1.69 | 183 | x 1.69 | 11 |
+| 10 tabs, a site each | 157 | 324 | x 2.07 | 325 | x 2.07 | 21 |
+| 20 tabs, a site each | 254 | 607 | x 2.39 | 608 | x 2.39 | 41 |
+| 20 tabs, all on one site | 254 | 607 | x 2.39 | 609 | x 2.40 | 41 |
+| one page, frames of ten sites | 153 | 250 | x 1.63 | 249 | x 1.63 | 13 |
+
+- The lockdown costs no memory of its own that shows here.
+- **Tabs on the same site do not share a process.** Twenty tabs on one site take as many processes as twenty
+  sites: the engine looks for a process of the same site only within one tab's group
+  (`get_event_loop_for_new_pipeline`), and every tab here was a group of its own.
+- Every tab has a second process, that of its first `about:blank`, of about 10 MiB.
+
+**One tab that goes through ten sites, Windows**, by the number of left pages that the history keeps alive:
+
+| Pages kept | One process | Split | | Processes, split |
+| --- | ---: | ---: | ---: | ---: |
+| 20 (today) | 130 | 218 | x 1.67 | 12 |
+| 20, without the first `about:blank` | 128 | 207 | x 1.62 | 11 |
+| 3 | 90 | 118 | x 1.32 | 5 |
+| 0 | 68 | 77 | x 1.13 | 2 |
+
+## Time and input, Windows
+
+The clock of this run went in steps of about 16 ms, so smaller differences mean nothing. (The script has a
+finer clock since.) Medians in ms:
+
+| | One process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: |
+| Start to first page | 125 | 62 | 47 |
+| New tab | 109 | 109 | 94 |
+| Link to another site | 62 | 47 | 47 |
+| Link to the same site | 47 | 16 | 16 |
+
+The split is not slower in any of the four. That one process is *slower* was not expected, and its cause is
+not known: its starts took either about 46 or 125 ms, nothing between. This is no promise that the split
+makes pages faster.
+
+Scrolling and typing on three heavy sites: the median time of one action differs by 16 ms at most, one step
+of the clock.
+
+## Target sites, Linux
+
+36 sites, two visits in each mode. All 72 visits opened in one process and all 72 with the split; with the
+lockdown 70 of 72. A single site takes between x 1.04 and x 1.40 the memory of one process with the split.
+
+**Site 22 did not finish loading in either of its two visits with the lockdown**, within 60 seconds, and the
+page then answered no script. It is not always so: as the tenth tab of the memory measurement the same site
+loaded in all three rounds with the lockdown. The cause is being looked for with `process-split/hang.py`.
+
 ### What the figures do not say
 
 - `servoshell` was measured and not our window, which has parts of its own.
