@@ -5533,7 +5533,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=586e4cd9eff4d69ee2111c041e92b263f242026f#586e4cd9eff4d69ee2111c041e92b263f242026f"
+source = "git+https://github.com/Preckster/ipc-channel?rev=86cc9e5c83b68bb4eafc745f47d12e9be7f079a9#86cc9e5c83b68bb4eafc745f47d12e9be7f079a9"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -8246,7 +8246,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.2.0"
+version = "0.3.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -10563,6 +10563,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "postcard",
+ "preck-broker",
  "quick_cache",
  "rand 0.10.4",
  "regex",
@@ -10580,6 +10581,7 @@ dependencies = [
  "serde",
  "servo-base",
  "servo-config",
+ "servo-constellation-traits",
  "servo-default-resources",
  "servo-devtools-traits",
  "servo-embedder-traits",
