@@ -262,8 +262,9 @@ fn test_a_draw_needs_a_long_enough_buffer_for_each_uniform_block() {
 fn test_a_draw_reads_only_vertices_that_are_in_the_buffer() {
     assert_draws(
         r#"
+  // Not 0.0 times the matrix: a compiler then leaves it out, and the draw does not read it.
   program("layout(location = 0) in vec2 p; layout(location = 1) in mat2 m;" +
-    "void main() { gl_Position = vec4(p + 0.0 * m[0] + 0.0 * m[1], 0.0, 1.0); }", white);
+    "void main() { gl_Position = vec4(p + 0.001 * (m[0] + m[1]), 0.0, 1.0); }", white);
   buffer(gl.ARRAY_BUFFER, corners);
   for (const index of [0, 1, 2]) {
     gl.enableVertexAttribArray(index);
