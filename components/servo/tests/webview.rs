@@ -3828,6 +3828,93 @@ fn test_a_back_that_waits_is_applied_after_a_state_ends_the_loading_of_a_frame()
     wait_for_frame(&servo_test, &webview, 0, "/a3");
 }
 
+/// The page's path and `history.state` are `wanted`.
+fn wait_for_state(servo_test: &ServoTest, webview: &WebView, wanted: &str) {
+    let wanted_value = Ok(JSValue::String(wanted.into()));
+    let start = Instant::now();
+    while evaluate_javascript(
+        servo_test,
+        webview.clone(),
+        "`${location.pathname} ${history.state}`",
+    ) != wanted_value
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "gave up waiting for {wanted}"
+        );
+    }
+}
+
+/// A page that pushes an entry and replaces it while Back waits for an earlier page changes the
+/// pushed entry, not the one before it. The page is kept, and is put at the state of its own
+/// entry when Forward comes to it again.
+#[test]
+fn test_replace_state_of_an_entry_pushed_while_back_is_pending() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let first = slow.url("/a");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(first.clone())
+        .build();
+    answer_page(&servo_test, &slow, "/a", 1);
+    wait_for_page(&servo_test, &webview, &first);
+    for path in ["/c", "/d"] {
+        webview.load(slow.url(path));
+        answer_page(&servo_test, &slow, path, 1);
+        wait_for_page(&servo_test, &webview, &slow.url(path));
+    }
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/c"));
+    run_script(&servo_test, &webview, "history.pushState(1, '', '/one')");
+    spin_a_while(&servo_test);
+
+    webview.go_back(2);
+    slow.wait_for_requests(&servo_test, "/a", 2);
+    run_script(
+        &servo_test,
+        &webview,
+        "history.pushState(2, '', '/pushed')",
+    );
+    run_script(
+        &servo_test,
+        &webview,
+        "history.replaceState(3, '', '/replaced')",
+    );
+    spin_a_while(&servo_test);
+    slow.answer("/a", "<!DOCTYPE html><title>a</title>");
+    wait_for_page(&servo_test, &webview, &first);
+
+    for wanted in ["/c null", "/one 1", "/replaced 3"] {
+        webview.go_forward(1);
+        wait_for_state(&servo_test, &webview, wanted);
+    }
+    assert!(!webview.can_go_forward());
+    assert_eq!(slow.requests_for("/c"), 1);
+}
+
+/// A second Back that waits behind the one a new frame address ends is applied once the frame
+/// has its new page.
+#[test]
+fn test_a_back_that_waits_is_applied_after_a_new_frame_address() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = page_whose_frame_went_through(&servo_test, &slow, ["/a2", "/a3"]);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a2", 2);
+    webview.go_back(1);
+    spin_a_while(&servo_test);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/c");
+
+    frame_comes_to(&servo_test, &webview, &slow, "/a3");
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/top".into(), 4.0)
+    );
+    assert!(webview.can_go_forward());
+}
+
 /// Answer the server until the frame shows `path`.
 fn frame_comes_to(servo_test: &ServoTest, webview: &WebView, slow: &HeldServer, path: &str) {
     let script = frame_state(0);

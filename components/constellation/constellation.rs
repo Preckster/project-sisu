@@ -6478,6 +6478,14 @@ where
         }
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, browsing_context_id, false, None);
+        // What is queued behind the ended traversal follows the frame's new page. The caller
+        // has yet to add the load of that page.
+        if browsing_context_id != BrowsingContextId::from(webview_id) &&
+            let Some(webview) = self.webviews.get_mut(&webview_id) &&
+            !webview.session_history_traversal_request_queue.is_empty()
+        {
+            webview.traversals_wait_for_frame = Some(browsing_context_id);
+        }
         self.notify_history_changed(webview_id);
         self.set_frame_tree_for_webview(webview_id);
         pipelines_to_close
@@ -6601,6 +6609,19 @@ where
             if !self.webview_is_navigating(webview_id) {
                 self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
             }
+        }
+
+        let waited: Vec<_> = self
+            .webviews
+            .iter_mut()
+            .filter_map(|(webview_id, webview)| {
+                webview
+                    .take_ended_wait_of_traversals(&self.browsing_contexts)
+                    .then_some(*webview_id)
+            })
+            .collect();
+        for webview_id in waited {
+            self.apply_queued_session_history_traversal_requests(webview_id);
         }
     }
 
@@ -7032,8 +7053,19 @@ where
     ) {
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                pipeline.history_state_id = Some(history_state_id);
-                pipeline.set_url(url.clone());
+                // A document that added an entry while the history waited before it is held
+                // at the state it had before. What it replaces now is the added entry. The
+                // tab is judged by the address that the document has.
+                let held = self
+                    .webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| webview.not_put_back.contains(&pipeline_id));
+                let old_url = pipeline.set_url(url.clone());
+                if held {
+                    pipeline.url = old_url;
+                } else {
+                    pipeline.history_state_id = Some(history_state_id);
+                }
                 pipeline.webview_id
             },
             None => {
@@ -7048,9 +7080,7 @@ where
             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
         };
 
-        webview
-            .session_history
-            .replace_history_state(pipeline_id, history_state_id, url);
+        webview.replace_history_entry(pipeline_id, history_state_id, url);
         self.notify_history_changed(webview_id);
     }
 
