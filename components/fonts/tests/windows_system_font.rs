@@ -8,21 +8,23 @@
 //! service to the font that a content process makes of the bytes (issue #943). The service says
 //! which face of the file the font is, because a content process does not ask DirectWrite.
 //!
-//! The font is "Cambria Math", the second face of `cambria.ttc`, which Windows installs. It has
-//! the letters of the mathematical alphabets; Cambria, the first face, has not.
+//! The font is "Cambria Math", the second face of `cambria.ttc`, which Windows installs. It has a
+//! `MATH` table; Cambria, the first face, has none.
 
 #![cfg(target_os = "windows")]
 
 use std::thread;
 
 use app_units::Au;
+use fonts::platform::font::PlatformFont;
 use fonts::{
     FontContext, FontDescriptor, FontFamilyDescriptor, FontIdentifier, FontSearchScope,
-    SystemFontService, SystemFontServiceProxy,
+    PlatformFontMethods, SystemFontService, SystemFontServiceProxy,
 };
 use net_traits::ResourceThreads;
 use paint_api::CrossProcessPaintApi;
 use profile_traits::mem::{ProfilerChan, ProfilerMsg};
+use read_fonts::types::Tag;
 use servo_base::generic_channel;
 use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
 use style::properties::longhands::font_variant_caps::computed_value::T as FontVariantCaps;
@@ -74,16 +76,21 @@ fn a_font_that_is_not_the_first_face_of_its_file_is_made_from_that_face() {
     assert_eq!(identifier.face_index, 1, "the face that the service lists");
 
     let font = context
-        .font(template, &font_descriptor)
+        .font(template.clone(), &font_descriptor)
         .expect("the font should be made from the bytes of the service");
     assert_eq!(
         font.font_data_and_index().expect("the bytes").index,
         1,
         "the index that goes with the bytes"
     );
+    // The face that was made of the bytes, asked for a table of its own. Which letters it has
+    // does not tell the two faces apart, and neither does the height of its lines.
+    let data = font.font_data_and_index().expect("the bytes").data.clone();
+    let face =
+        PlatformFont::new_from_template(template, None, &Some(data)).expect("the same face again");
     assert!(
-        font.has_glyph_for('\u{1D49C}'),
-        "the font was made from another face of the file: no mathematical script A"
+        face.table_for_tag(Tag::new(b"MATH")).is_some(),
+        "the font was made from another face of the file: no MATH table"
     );
 
     proxy.exit();
