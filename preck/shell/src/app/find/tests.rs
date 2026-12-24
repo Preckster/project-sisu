@@ -183,7 +183,9 @@ fn the_line_under_the_toolbar_is_in_the_window() {
         }
         // A sentence that is squeezed to a few letters makes the line very high.
         let height = places.of(Id::new("line")).height;
-        assert!(height < 180.0, "the line at {width} is {height} high");
+        // In the narrowest windows the buttons are under each other, below the sentence.
+        let most = if width < 360.0 { 320.0 } else { 180.0 };
+        assert!(height < most, "the line at {width} is {height} high");
     }
 }
 

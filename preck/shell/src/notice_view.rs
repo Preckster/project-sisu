@@ -179,7 +179,8 @@ pub fn line<M: Clone + 'static>(
         ));
     }
     let items: Element<'static, M> = if stacked {
-        column![sentence, items].spacing(look::GAP).into()
+        // The buttons go on to another line where they do not fit beside each other.
+        column![sentence, items.wrap()].spacing(look::GAP).into()
     } else {
         row![sentence, items]
             .spacing(look::GAP)
