@@ -112,6 +112,7 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) url_changed: Cell<bool>,
     pub(crate) cursor_changed: Cell<bool>,
     pub(crate) new_frame_ready: Cell<bool>,
+    pub(crate) new_frames: Cell<usize>,
     pub(crate) load_status_changed: Cell<bool>,
     pub(crate) controls_shown: RefCell<Vec<EmbedderControl>>,
     pub(crate) active_dialog: RefCell<Option<SimpleDialog>>,
@@ -131,6 +132,7 @@ impl WebViewDelegateImpl {
         self.url_changed.set(false);
         self.cursor_changed.set(false);
         self.new_frame_ready.set(false);
+        self.new_frames.set(0);
         self.load_status_changed.set(false);
         self.controls_shown.borrow_mut().clear();
         *self.active_dialog.borrow_mut() = None;
@@ -174,6 +176,7 @@ impl WebViewDelegate for WebViewDelegateImpl {
 
     fn notify_new_frame_ready(&self, webview: WebView) {
         self.new_frame_ready.set(true);
+        self.new_frames.set(self.new_frames.get() + 1);
         webview.paint();
     }
 

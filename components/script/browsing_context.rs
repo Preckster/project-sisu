@@ -192,6 +192,12 @@ pub(crate) fn create_a_new_browsing_context_and_document(
         image_cache,
     );
     window.init_document(&document);
+    // A frame made by a hidden page is hidden too. A window that a page opened is a
+    // `WebView` of its own, which starts visible.
+    if embedder.is_some() && creator.is_some_and(|creator| creator.window().webview_hidden()) {
+        window.set_webview_hidden(true);
+        document.set_initial_visibility_state();
+    }
     window.allow_layout_if_necessary(cx, PerformReflow::Yes);
 
     ScriptThread::track_document(&document);
