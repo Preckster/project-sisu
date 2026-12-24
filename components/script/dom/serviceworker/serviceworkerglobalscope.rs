@@ -77,7 +77,9 @@ use crate::dom::workerglobalscope::{
 use crate::fetch::fetch::{CspViolationsProcessor, load_whole_resource};
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
@@ -288,6 +290,8 @@ impl ServiceWorkerGlobalScope {
                 worker_url,
                 runtime,
                 from_devtools_receiver,
+                closing.clone(),
+                // Only the drop of its registration sets the flag from outside.
                 closing,
                 #[cfg(feature = "webgpu")]
                 Arc::new(IdentityHub::default()),
@@ -397,6 +401,7 @@ impl ServiceWorkerGlobalScope {
         let origin = scope_url.origin();
         thread::Builder::new()
             .name(format!("SW:{}", script_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 // There is no parent event loop to inherit from:

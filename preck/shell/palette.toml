@@ -86,6 +86,13 @@ tab_close_padding = 4.0
 tab_spacing = 8.0
 tab_line = 16.0
 new_tab_target = 28.0
+# A group of tabs (rule GR12 of docs/design/ux/tab-groups.md): the room between the edge of its
+# band and what is on it, and between two things on it; the corners of the band; how high the
+# label of an open group is (a folded one is as high as a tab), and the room beside its words.
+group_pad = 2.0
+group_radius = 10.0
+group_label_height = 26.0
+group_label_padding = 10.0
 # The three buttons of the window at the right of the row: their side, the space between them
 # and before them, and the sides of their icons.
 window_button = 32.0
@@ -152,6 +159,8 @@ icon_close_window = 15.0
 icon_site = 15.0
 # The sides of the icons in the field and on the rows and lists of Settings.
 icon_field = 15.0
+# The tick in a check box (`src/check_box.rs`).
+icon_tick = 18.0
 # Back and Forward, Reload, and the button of the downloads when it has no share to show.
 icon_history = 17.0
 icon_reload = 16.0
@@ -221,6 +230,9 @@ list_row_gap = 12.0
 list_time_width = 36.0
 list_tile = 32.0
 list_tile_icon = 16.0
+# The arrow before a folder, and how far in what a folder holds stands.
+list_chevron = 16.0
+list_indent = 40.0
 list_button = 30.0
 list_button_icon = 16.0
 list_cross_icon = 15.0

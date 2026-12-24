@@ -284,10 +284,10 @@ mod tests {
                 .iter()
                 .any(|item| item.name == words::FILES_STAY)
         );
-        // Closing it brings the list and Undo back.
+        // Closing it brings the list back. Opening the form took the line away, and Undo with it.
         page.click(Stop::ClearCancel);
         assert!(describe(&page).iter().any(|item| item.kind == Kind::List));
-        assert!(page.stops().contains(&Stop::Undo));
+        assert!(!page.stops().contains(&Stop::Undo));
     }
 
     #[test]

@@ -188,7 +188,7 @@ jobs:
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
             # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '5G' }}"
+            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
@@ -276,6 +276,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
+      # Named access on window and document (issue #1012) on SpiderMonkey; the Boa part runs the same page.
+      - name: Named access on window and document (tests/boa/window-proxy/run.py)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html
+
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
@@ -319,6 +324,19 @@ jobs:
       - name: GStreamer fetches nothing by itself (check_media_network.py)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: python3 etc/ci/check_media_network.py target/debug/servoshell
+
+      # Issue #587, docs/design/proxy.md, XT1 to XT4: the program runs under `strace` with a fake
+      # proxy, and nothing may connect anywhere else or ask a resolver. A control run without a proxy
+      # shows that each thing the page does would be seen. It takes about 4 minutes and writes nothing
+      # to the build cache.
+      - name: Nothing leaves past a proxy (check_proxy_leaks.py, strace)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/check_proxy_leaks.py --self-test
+          python3 etc/ci/check_proxy_leaks.py target/debug/servoshell
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
@@ -845,6 +863,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test blocker_page
+
+      # A check box at the lower edge of a scrolling area leaves no tick below the edge (issue
+      # #500). The box is drawn by the software renderer into memory; no display and no engine.
+      - name: The tick of a check box stays in its scrolling area (cargo test)
+        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test check_box
 
       # The time limit of a run of the window's program (issues #646 and #701, docs/checks.md): a
       # run for a picture prints its steps from the start on. It needs no display, and the

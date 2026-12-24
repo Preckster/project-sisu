@@ -377,6 +377,7 @@ pub fn ring_steps() -> Vec<(Action, Focus, bool)> {
 fn describe(focus: Focus) -> String {
     match focus {
         Focus::Tab(_) => "the tab".to_owned(),
+        Focus::Group(_) => "a label of a group".to_owned(),
         Focus::Window(button) => format!("the {} button", button.name(false)),
         Focus::Button(command) => format!("the {} button", command.label()),
         Focus::Address => "the address field".to_owned(),

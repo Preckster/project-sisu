@@ -81,6 +81,8 @@ impl App {
             Some(problem.clone())
         } else if self.panel_closed_by_page {
             Some(strings::PANEL_CLOSED_PAGE_CHANGED.to_string())
+        } else if let Some(said) = &self.tabs_said {
+            Some(said.clone())
         } else if let Some(notice) = &tab.notice {
             Some(notice.clone())
         } else if let Some(said) = &self.downloads_said {

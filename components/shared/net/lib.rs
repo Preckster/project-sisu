@@ -819,8 +819,15 @@ pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used, and start the time limit of its `keepalive` requests. Only the constellation
+    /// sends this.
     ForgetPreloadsOfPage(PipelineId),
+    /// The last private page is closed: cancel every request of private pages and drop all
+    /// that is kept for them. Only the constellation sends this.
+    EndPrivateSession,
+    /// No page of an ended private session is left: its thread may end. Only the constellation
+    /// sends this.
+    RetirePrivateSession,
     /// Set the minimum number of bytes to be sent before response reading is suspended.
     /// This has no effect outside HTTP or if backpressure was never requested to begin with.
     /// See [`crate::request::BackpressureMode`] for more details.
@@ -1032,10 +1039,10 @@ impl FetchThread {
                     };
 
                     if core_resource_thread.send(message).is_err() {
-                        // In this case the connection with the resource threads has been
-                        // broken, so just assume that we are shutting down as any further
-                        // messaging is likely to be unreliable.
-                        break;
+                        // The network thread of this request has ended: that of a private
+                        // session ends while the browser runs. Only this request fails.
+                        Self::fail(request_builder_id, callback);
+                        continue;
                     }
 
                     let preexisting_fetch =
@@ -1082,6 +1089,20 @@ impl FetchThread {
                 Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
             }
         }
+    }
+
+    /// Answer a request that no network thread took.
+    fn fail(request_id: RequestId, mut callback: BoxedFetchCallback) {
+        let error = NetworkError::ConnectionFailure;
+        callback(FetchResponseMsg::ProcessResponse(
+            request_id,
+            Err(error.clone()),
+        ));
+        callback(FetchResponseMsg::ProcessResponseEOF(
+            request_id,
+            Err(error),
+            ResourceFetchTiming::new(ResourceTimingType::Error),
+        ));
     }
 
     fn fetch_async(

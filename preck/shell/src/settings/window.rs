@@ -275,7 +275,7 @@ impl Loaded {
             notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
         }
         Facts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::version::version().to_owned(),
             folder: String::new(),
             default_browser: None,
             lists_date: None,
@@ -472,6 +472,13 @@ mod tests {
         let some = SavedTabs::read("https://example.org/\nftp://example.org/\n");
         assert!(!loaded.keep_for_restart(&some, WindowKind::Ordinary));
         assert_eq!(loaded.take_tabs_after_restart(), Some(tabs));
+    }
+
+    /// Issue #963: About says what `--version` says.
+    #[test]
+    fn about_is_given_the_version_of_this_build() {
+        let loaded = load(None, None, &BTreeSet::new());
+        assert_eq!(loaded.facts().version, crate::version::version());
     }
 
     #[test]
