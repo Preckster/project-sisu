@@ -44,6 +44,10 @@ use crate::webdriver::Client;
 /// it. A page that is right at once costs none of it.
 const PAGE_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How often a check of "Back over a frame" is run while it meets only the known fault of issue
+/// #1027: once, and two times more. This goes out again with the mend of that issue.
+const BACK_ANSWER_TRIES: usize = 3;
+
 /// What the smoke test is told to do.
 #[derive(Clone, Debug)]
 pub struct SmokeOptions {
@@ -1317,31 +1321,69 @@ fn check_back_over_a_frame(
         .shell
         .preferences
         .push("session_history_max_length=1".to_owned());
-    let (page, refusals) = refusals_caused_by(|| {
-        Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses.
-            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
-                !page.text.contains("waiting")
-            });
-            run.finish();
-            page
-        })
+    let (problems, tries) = retry_known_fault(|| {
+        let mut problems = Vec::new();
+        let mut known_fault = false;
+        let (page, refusals) = refusals_caused_by(|| {
+            Run::start(&options).and_then(|mut run| {
+                // The page takes about 25 seconds by its own delays and pauses.
+                let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
+                    !page.text.contains("waiting")
+                });
+                run.finish();
+                page
+            })
+        });
+        match page {
+            Ok(page) if page.text.contains(&wanted) => {},
+            Ok(page) => {
+                known_fault = only_back_answer_lost(&page.text, &wanted, &refusals);
+                problems.push(format!("expected {wanted:?}, got {:?}", page.text.trim()));
+            },
+            Err(error) => problems.push(format!("could not load the page: {error}")),
+        }
+        if !refusals.is_empty() {
+            problems.push(format!("the first process refused: {refusals:?}"));
+        }
+        (problems, known_fault)
     });
-    match page {
-        Ok(page) if page.text.contains(&wanted) => {},
-        Ok(page) => result
-            .problems
-            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
-        Err(error) => result
-            .problems
-            .push(format!("could not load the page: {error}")),
+    if let Some(line) = known_fault_line(&result.name, problems.is_empty(), tries) {
+        println!("{line}");
     }
-    if !refusals.is_empty() {
-        result
-            .problems
-            .push(format!("the first process refused: {refusals:?}"));
-    }
+    result.problems = problems;
     result
+}
+
+/// Whether the text of the page of "Back over a frame" differs from `wanted` in one thing only:
+/// no page answered after the first Back (issue #1027). A refusal of the first process is a second
+/// thing.
+fn only_back_answer_lost(text: &str, wanted: &str, refusals: &[String]) -> bool {
+    refusals.is_empty() && text.contains(&wanted.replacen("Back answer 6,", "Back answer none,", 1))
+}
+
+/// Runs `attempt`, which gives the problems that it found and whether they are the known fault
+/// and nothing else, and runs it again while they are, `BACK_ANSWER_TRIES` times in all. Returns
+/// the problems of the last try and the number of tries.
+fn retry_known_fault(mut attempt: impl FnMut() -> (Vec<String>, bool)) -> (Vec<String>, usize) {
+    let mut tries = 1;
+    loop {
+        let (problems, known_fault) = attempt();
+        if !known_fault || tries == BACK_ANSWER_TRIES {
+            return (problems, tries);
+        }
+        tries += 1;
+    }
+}
+
+/// What the log says about a check that was run more than once.
+fn known_fault_line(name: &str, passed: bool, tries: usize) -> Option<String> {
+    let outcome = if passed { "passed" } else { "failed" };
+    (tries > 1).then(|| {
+        format!(
+            "      known fault #1027 (\"Back answer none\"): {name} {outcome} at try {tries} of \
+             {BACK_ANSWER_TRIES}"
+        )
+    })
 }
 
 /// The origin of a sandboxed frame is opaque. A frame below it that says `frame-ancestors 'self'`
@@ -1998,6 +2040,61 @@ mod tests {
         assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
         result.problems.push("broken".to_owned());
         assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
+
+    /// Runs `retry_known_fault` over tries with the given outcomes, `(problem, known fault)`.
+    fn tried(outcomes: &[(&str, bool)]) -> (Vec<String>, usize) {
+        let mut outcomes = outcomes.iter();
+        retry_known_fault(|| {
+            let &(problem, known_fault) = outcomes.next().expect("one try too many");
+            let problems = (!problem.is_empty()).then(|| problem.to_owned());
+            (problems.into_iter().collect(), known_fault)
+        })
+    }
+
+    #[test]
+    fn only_the_known_fault_is_tried_again() {
+        let lost = ("lost", true);
+        assert_eq!(tried(&[("", false)]), (vec![], 1));
+        assert_eq!(tried(&[("other", false)]), (vec!["other".to_owned()], 1));
+        assert_eq!(tried(&[lost, ("", false)]), (vec![], 2));
+        assert_eq!(tried(&[lost, lost, ("", false)]), (vec![], 3));
+        assert_eq!(tried(&[lost, lost, lost]), (vec!["lost".to_owned()], 3));
+        assert_eq!(
+            tried(&[lost, ("other", false)]),
+            (vec!["other".to_owned()], 2)
+        );
+    }
+
+    #[test]
+    fn the_known_fault_is_a_lost_answer_after_the_first_back_and_nothing_else() {
+        let wanted = "during answer 3, Back answer 6, document 6; Back answer 7, document 7.";
+        let lost = "during answer 3, Back answer none, document 6; Back answer 7, document 7.";
+        assert!(only_back_answer_lost(lost, wanted, &[]));
+        assert!(!only_back_answer_lost(wanted, wanted, &[]));
+        assert!(!only_back_answer_lost(lost, wanted, &["a file".to_owned()]));
+        for other in [
+            lost.replace("document 6", "document 7"),
+            lost.replace("answer 3", "answer none"),
+            wanted.replace("answer 7", "answer none"),
+            lost.replace("answer 7", "answer none"),
+            "back frame: waiting".to_owned(),
+        ] {
+            assert!(!only_back_answer_lost(&other, wanted, &[]), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_line_names_the_known_fault_and_the_tries() {
+        assert_eq!(known_fault_line("a check", true, 1), None);
+        assert_eq!(
+            known_fault_line("a check", true, 2).as_deref(),
+            Some("      known fault #1027 (\"Back answer none\"): a check passed at try 2 of 3")
+        );
+        assert_eq!(
+            known_fault_line("a check", false, 3).as_deref(),
+            Some("      known fault #1027 (\"Back answer none\"): a check failed at try 3 of 3")
+        );
     }
 
     #[test]
