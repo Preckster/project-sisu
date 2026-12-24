@@ -262,7 +262,7 @@ unsafe extern "C" fn getOwnPropertyDescriptor<D: DomTypes>
         }
 
         if index.is_none() && (id.is_string() || id.is_int()) {
-                let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
+            let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
             let this = UnwrapProxy::<D>(proxy.into());
             let this = &*this;
             let result: Option<DOMString> = this.NamedGetter(name);
@@ -392,7 +392,7 @@ unsafe extern "C" fn hasOwn<D: DomTypes>
         }
 
         if index.is_none() && (id.is_string() || id.is_int()) {
-                let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
+            let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
             let this = UnwrapProxy::<D>(proxy.into());
             let this = &*this;
             let result: Option<DOMString> = this.NamedGetter(name);
