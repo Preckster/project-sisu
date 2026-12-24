@@ -13,9 +13,12 @@
 mod common;
 
 use std::cell::RefCell;
+use std::io::Cursor;
 use std::path::Path;
 use std::rc::Rc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use servo::WebViewBuilder;
 use url::Url;
 
@@ -100,6 +103,20 @@ fn emoji_are_drawn_in_colour() {
         if coloured.is_some_and(|coloured| coloured != (count > COLOURED)) {
             wrong.push(format!("{what}: {count} coloured pixels"));
         }
+    }
+    if !wrong.is_empty() {
+        // The picture, to be read from the log of a failed run.
+        let mut png = Cursor::new(Vec::new());
+        image
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("the picture should be encoded");
+        println!(
+            "{}x{}, corner pixel {:?}, picture: {}",
+            image.width(),
+            image.height(),
+            image.get_pixel(image.width() - 1, image.height() - 1),
+            BASE64_STANDARD.encode(png.into_inner())
+        );
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
