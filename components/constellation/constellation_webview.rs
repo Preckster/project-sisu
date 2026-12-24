@@ -277,6 +277,12 @@ impl ConstellationWebView {
 
     pub(crate) fn close_browsing_context(&mut self, browsing_context_id: BrowsingContextId) {
         self.take_pending_viewport_details(&browsing_context_id);
+        // The entries that go may lie on the way back of a pending traversal.
+        for change in &mut self.pending_changes {
+            change.history_distance = self
+                .session_history
+                .distance_without(change.history_distance, browsing_context_id);
+        }
         self.session_history
             .remove_entries_for_browsing_context(browsing_context_id);
     }

@@ -107,6 +107,26 @@ impl JointSessionHistory {
         }
     }
 
+    /// What is left of `distance` once the entries of `context_id` are gone. A distance below
+    /// zero counts the future entries next to the current one, one above zero the past entries.
+    pub fn distance_without(&self, distance: isize, context_id: BrowsingContextId) -> isize {
+        let way = if distance < 0 {
+            &self.future
+        } else {
+            &self.past
+        };
+        let gone = way
+            .iter()
+            .rev()
+            .take(distance.unsigned_abs())
+            .filter(|diff| {
+                matches!(diff, SessionHistoryDiff::BrowsingContext { browsing_context_id, .. }
+                    if *browsing_context_id == context_id)
+            })
+            .count();
+        distance - distance.signum() * gone as isize
+    }
+
     pub fn remove_entries_for_browsing_context(&mut self, context_id: BrowsingContextId) {
         debug!("{}: Removing entries for browsing context", context_id);
         self.past.retain(|diff| match diff {
@@ -325,5 +345,45 @@ impl SessionHistoryDiff {
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{Index, PipelineNamespaceId, TEST_PIPELINE_ID};
+
+    use super::*;
+
+    fn frame(index: u32) -> BrowsingContextId {
+        BrowsingContextId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        }
+    }
+
+    fn entry_of(index: u32) -> SessionHistoryDiff {
+        SessionHistoryDiff::BrowsingContext {
+            browsing_context_id: frame(index),
+            old_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            new_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+        }
+    }
+
+    /// Only the entries between the current place and the documents that are shown count, on
+    /// the side that the distance points to.
+    #[test]
+    fn test_distance_without_the_entries_of_a_frame() {
+        let history = JointSessionHistory {
+            past: vec![entry_of(2), entry_of(1), entry_of(2)],
+            future: vec![entry_of(1), entry_of(1), entry_of(2)],
+        };
+        assert_eq!(history.distance_without(0, frame(2)), 0);
+        // Back: the future entries next to the current one are the last of the list.
+        assert_eq!(history.distance_without(-1, frame(2)), 0);
+        assert_eq!(history.distance_without(-2, frame(2)), -1);
+        assert_eq!(history.distance_without(-3, frame(1)), -1);
+        // Forward: the same of the past entries.
+        assert_eq!(history.distance_without(2, frame(2)), 1);
+        assert_eq!(history.distance_without(3, frame(1)), 2);
     }
 }

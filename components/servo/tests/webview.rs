@@ -1932,10 +1932,19 @@ fn test_screenshot_asked_for_while_a_page_is_pending_shows_the_typed_page() {
 
 /// No document of the history is kept, so that going back or forward loads it again.
 fn servo_test_without_kept_documents() -> ServoTest {
-    ServoTest::new_with_builder(|builder| {
+    servo_test_keeping_documents(0)
+}
+
+/// Only the document next to the current entry of the history is kept, on each side.
+fn servo_test_keeping_one_document() -> ServoTest {
+    servo_test_keeping_documents(1)
+}
+
+fn servo_test_keeping_documents(length: i64) -> ServoTest {
+    ServoTest::new_with_builder(move |builder| {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
-        preferences.session_history_max_length = 0;
+        preferences.session_history_max_length = length;
         builder.preferences(preferences)
     })
 }
@@ -2381,6 +2390,118 @@ fn test_a_new_address_elsewhere_leaves_the_frames_being_loaded_again_open() {
             "a page that no entry of the history holds was not closed"
         );
     }
+}
+
+/// Frame A has arrived from history when frame B, which is still loading, gets a new address:
+/// one place in the history covers both, so A goes back to the page it showed before.
+#[test]
+fn test_a_new_frame_address_takes_back_a_frame_that_has_arrived_from_history() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = two_frames_being_loaded_again(&servo_test, &slow);
+    slow.answer("/a1", "<!DOCTYPE html><title>a1</title>");
+    wait_for_frame(&servo_test, &webview, 0, "/a1");
+    // The constellation hears a moment later that the load is complete.
+    spin_a_while(&servo_test);
+
+    navigate_frame(&servo_test, &webview, &slow, 1, "/c");
+    // The page that A left is not kept, so it is loaded again.
+    answer_page(&servo_test, &slow, "/a3", 2);
+    wait_for_frame(&servo_test, &webview, 0, "/a3");
+    wait_for_frame(&servo_test, &webview, 1, "/c");
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/top".into(), 5.0)
+    );
+
+    webview.go_back(1);
+    answer_page(&servo_test, &slow, "/b2", 2);
+    wait_for_frame(&servo_test, &webview, 1, "/b2");
+    wait_for_frame(&servo_test, &webview, 0, "/a3");
+}
+
+/// A tab that shows `/p` and then `/top`, with one frame on `/a1`.
+fn page_with_a_frame_after_another_page(servo_test: &ServoTest, slow: &HeldServer) -> WebView {
+    let first = slow.url("/p");
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(first.clone())
+        .build();
+    answer_page(servo_test, slow, "/p", 1);
+    wait_for_page(servo_test, &webview, &first);
+    webview.load(top.clone());
+    slow.wait_for_requests(servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src=/a1></iframe>");
+    answer_page(servo_test, slow, "/a1", 1);
+    wait_for_page(servo_test, &webview, &top);
+    webview
+}
+
+/// A page cannot cancel the person's way back by giving one of its frames a new address.
+#[test]
+fn test_a_new_frame_address_does_not_end_a_traversal_of_the_tab() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = page_with_a_frame_after_another_page(&servo_test, &slow);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a2");
+
+    webview.go_back(2);
+    slow.wait_for_requests(&servo_test, "/p", 2);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    run_script(
+        &servo_test,
+        &webview,
+        "document.querySelector('iframe').src = '/c'",
+    );
+    slow.wait_for_requests(&servo_test, "/c", 1);
+    spin_a_while(&servo_test);
+    slow.answer("/p", "<!DOCTYPE html><title>p</title>");
+    wait_for_page(&servo_test, &webview, &slow.url("/p"));
+}
+
+/// The new page of a frame comes while the tab's page from history does not: the page that the
+/// frame showed until then is in the past of the history, and stays.
+#[test]
+fn test_a_frame_address_that_comes_before_the_tab_keeps_the_page_it_replaces() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = page_with_a_frame_after_another_page(&servo_test, &slow);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a2");
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a3");
+
+    webview.go_back(3);
+    slow.wait_for_requests(&servo_test, "/p", 2);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    navigate_frame(&servo_test, &webview, &slow, 0, "/c");
+
+    webview.go_back(1);
+    // Kept alive, so it is shown without being asked for again.
+    wait_for_frame(&servo_test, &webview, 0, "/a3");
+}
+
+/// The page removes a frame whose entry lies on the way back: that way is one entry shorter,
+/// and a new address for the other frame still finds it.
+#[test]
+fn test_a_new_frame_address_after_a_frame_of_the_way_back_is_removed() {
+    let servo_test = servo_test_keeping_one_document();
+    let slow = HeldServer::new();
+    let webview = two_frames_being_loaded_again(&servo_test, &slow);
+    run_script(
+        &servo_test,
+        &webview,
+        "document.querySelectorAll('iframe')[1].remove()",
+    );
+    spin_a_while(&servo_test);
+
+    navigate_frame(&servo_test, &webview, &slow, 0, "/c");
+    // a1, a2, a3 and c.
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/top".into(), 4.0)
+    );
+    webview.go_back(1);
+    wait_for_frame(&servo_test, &webview, 0, "/a3");
 }
 
 /// The page pushes an entry while Forward waits for the page of a frame: the history is then on

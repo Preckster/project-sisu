@@ -5696,17 +5696,30 @@ where
 
     /// A new load is about to take the place of what is pending for `browsing_context_id`. If
     /// that is a document that history loads again, the traversal ends and the history moves back
-    /// to the documents that are shown, so that the new one follows them. Returns the pipelines
-    /// of the ended loads, which the caller closes.
+    /// to the entry it was on before, so that the new document follows the ones shown there.
+    /// Returns the pipelines of the ended loads, which the caller closes.
+    ///
+    /// A frame of the traversal that has already arrived is taken back with the others, because
+    /// one place in the history covers all frames: it leaves the page from history and shows the
+    /// earlier one again, loading it if it was not kept. The same goes for a frame whose document
+    /// was still alive, and for an entry that the page pushed, which gets a second `popstate`.
+    ///
+    /// A new address for a frame does not end a traversal that also loads the tab's own page: a
+    /// page cannot cancel the person's way back. Only the load of the frame is replaced then.
     fn end_replaced_traversal(
         &mut self,
         webview_id: WebViewId,
         browsing_context_id: BrowsingContextId,
     ) -> Vec<PipelineId> {
         let replaces_traversal = self.webviews.get(&webview_id).is_some_and(|webview| {
-            webview.pending_changes.iter().any(|change| {
-                change.browsing_context_id == browsing_context_id && change.history_distance != 0
-            })
+            let top_level = BrowsingContextId::from(webview_id);
+            let is_loaded_again = |context: BrowsingContextId| {
+                webview.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == context && change.history_distance != 0
+                })
+            };
+            is_loaded_again(browsing_context_id) &&
+                (browsing_context_id == top_level || !is_loaded_again(top_level))
         });
         if !replaces_traversal {
             return Default::default();
@@ -6882,8 +6895,10 @@ where
                                 // history before that document is there. A navigation elsewhere
                                 // in that time finds the page still shown among the future
                                 // entries. It is closed when the one from history takes its
-                                // place.
+                                // place. The one that this load replaces is held by the new past
+                                // entry, so it stays too.
                                 if let Some(pipeline_id) = new_reloader.alive_pipeline_id() &&
+                                    pipeline_id != old_pipeline_id &&
                                     !is_shown(
                                         &self.pipelines,
                                         &self.browsing_contexts,
