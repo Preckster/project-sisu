@@ -2269,11 +2269,18 @@ impl ScriptThread {
                 self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
-                let mut current_preferences = prefs::get().clone();
-                for (name, value) in updates {
-                    current_preferences.set_value(&name, value);
+                // With one process the preferences are shared and already changed. Setting
+                // them again from here could put back a value that has since been replaced.
+                if servo_config::opts::get().multiprocess {
+                    let mut current_preferences = prefs::get().clone();
+                    for (name, value) in updates {
+                        current_preferences.set_value(&name, value);
+                    }
+                    prefs::set(current_preferences);
                 }
-                prefs::set(current_preferences);
+                for (_, document) in self.documents.borrow().iter() {
+                    document.window().refresh_reduced_motion();
+                }
             },
             ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
@@ -2716,7 +2723,7 @@ impl ScriptThread {
             ImageCacheResponseMessage::VectorImageRasterizationComplete(response) => {
                 let window = self.documents.borrow().find_window(response.pipeline_id);
                 if let Some(ref window) = window {
-                    window.handle_image_rasterization_complete_notification(cx.no_gc(), response);
+                    window.handle_image_rasterization_complete_notification(cx, response);
                 }
             },
         };

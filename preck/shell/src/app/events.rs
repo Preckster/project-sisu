@@ -48,7 +48,7 @@ impl App {
         #[cfg(windows)]
         subscriptions.push(
             Subscription::run(appearance::changes)
-                .map(|(contrast, cues)| Message::SystemContrast(contrast, cues)),
+                .map(|(contrast, cues, motion)| Message::SystemContrast(contrast, cues, motion)),
         );
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
