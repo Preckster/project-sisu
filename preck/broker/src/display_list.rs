@@ -8,9 +8,9 @@
 //! process, the gate goes through it: it is whole, as layout makes it, and it refers only to what it
 //! defines itself.
 //!
-//! The rules are written down in `docs/design/process-broker/1014-whole-display-lists.md`. The numbers in a list are given by
-//! WebRender's `DisplayListBuilder`, which counts up. The checks hold a list to that, so "defined
-//! before" is one comparison and nothing has to be looked up.
+//! The rules are written down in `docs/design/process-broker/1014-whole-display-lists.md`. The
+//! numbers in a list are given by WebRender's `DisplayListBuilder`, which counts up. The checks
+//! hold a list to that, so "defined before" is one comparison and nothing has to be looked up.
 //!
 //! Neither `Reader::item` nor `filter` has a wildcard arm: a new kind of item or filter in
 //! WebRender does not compile here until someone has said what holds for it.
