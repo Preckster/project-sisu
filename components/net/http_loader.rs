@@ -75,10 +75,7 @@ use servo_config::pref;
 use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
-use tokio::sync::mpsc::{
-    Receiver as TokioReceiver, Sender as TokioSender, UnboundedReceiver, UnboundedSender, channel,
-    unbounded_channel,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
@@ -514,7 +511,7 @@ enum BodyChunk {
 enum BodyStream {
     /// A receiver for [`streamed_body`], for streaming the request over the network,
     /// and whether all of the body was put into it.
-    Chunked(TokioReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
+    Chunked(UnboundedReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A body whose bytes are buffered
     /// and sent in one chunk over the network.
     Buffered(UnboundedReceiver<BodyChunk>),
@@ -523,9 +520,9 @@ enum BodyStream {
 /// The sink side of the body passed to hyper,
 /// used to enqueue chunks.
 enum BodySink {
-    /// A Tokio sender used to feed chunks to the network stream,
+    /// A Tokio sender used to put chunks into the network stream,
     /// and the flag that says that the body is whole.
-    Chunked(TokioSender<Frame<Bytes>>, StdArc<AtomicBool>),
+    Chunked(UnboundedSender<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A Crossbeam sender used to send chunks to the fetch worker,
     /// where they will be buffered
     /// in order to ensure they are not streamed them over the network.
@@ -535,13 +532,11 @@ enum BodySink {
 impl BodySink {
     fn transmit_bytes(&self, bytes: GenericSharedMemory) {
         match self {
+            // Put in here and now, so that the chunks keep the order in which they came:
+            // tasks that each send one chunk can overtake each other. The queue has no
+            // limit, as the next chunk is asked for without waiting for this one to go out.
             BodySink::Chunked(sender, _) => {
-                let sender = sender.clone();
-                spawn_task(async move {
-                    let _ = sender
-                        .send(Frame::data(Bytes::copy_from_slice(&bytes)))
-                        .await;
-                });
+                let _ = sender.send(Frame::data(Bytes::copy_from_slice(&bytes)));
             },
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Chunk(bytes));
@@ -566,7 +561,7 @@ impl BodySink {
 /// one. A body that ends in any other way, or whose fetch is cancelled first, ends in an error:
 /// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
 fn streamed_body(
-    receiver: TokioReceiver<Frame<Bytes>>,
+    receiver: UnboundedReceiver<Frame<Bytes>>,
     whole: StdArc<AtomicBool>,
     cancelled: OwnedNotified,
     broken_off: StdArc<AtomicBool>,
@@ -682,7 +677,7 @@ async fn obtain_response(
             // TODO: this should not be set for HTTP/2(currently not supported?).
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
 
-            let (sender, receiver) = channel(1);
+            let (sender, receiver) = unbounded_channel();
             let whole = StdArc::new(AtomicBool::new(false));
             (
                 BodySink::Chunked(sender, whole.clone()),
@@ -1558,6 +1553,11 @@ pub async fn http_redirect_fetch(
     // Step 14: If request’s body is non-null, then set request’s body to the body of the result of
     // safely extracting request’s body’s source.
     if let Some(body) = request.body.as_mut() {
+        // A 303 passes step 11 whatever the source is, and step 12 leaves the body of a `GET` or
+        // `HEAD` request in place. Without a source it cannot be sent again.
+        if body.source_is_null() {
+            return Response::network_error(NetworkError::ConnectionFailure);
+        }
         body.extract_source();
     }
 
@@ -2797,9 +2797,7 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
-                // Marked before the body is emptied, so that it is never taken for the answer.
-                aborted2.store(true, Ordering::Release);
-                *response_body2.lock() = ResponseBody::Done(vec![]);
+                drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
@@ -2851,8 +2849,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        aborted2.store(true, Ordering::Release);
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
+                        drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::Interrupted,
@@ -2940,6 +2937,21 @@ async fn handle_response_stream(
     }).unwrap_or_else(|end| end);
     // The body is complete by now.
     wake_waiting(&response_body, end);
+}
+
+/// Throw away the body of a cancelled load. The cache shares the body and the mark: the mark is
+/// set first, so that nobody takes the empty body for the whole one.
+fn drop_cancelled_body(
+    body: &Mutex<ResponseBody>,
+    aborted: &AtomicBool,
+    cancellation_listener: &CancellationListener,
+) {
+    aborted.store(true, Ordering::Release);
+    *body.lock() = ResponseBody::Done(vec![]);
+    #[cfg(feature = "test-util")]
+    cancellation_listener.hold_after_dropping_the_body();
+    #[cfg(not(feature = "test-util"))]
+    let _ = cancellation_listener;
 }
 
 struct BackpressureState {

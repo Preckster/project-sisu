@@ -856,6 +856,82 @@ fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
     }
 }
 
+/// A request body that gives `content` each time the network asks for it, from the first stream
+/// and from every stream that is extracted again.
+fn repeatable_body(content: &'static [u8], source: BodySource) -> RequestBody {
+    let (stream, mut asked) = ipc::channel::<BodyChunkRequest>().unwrap();
+    std::thread::spawn(move || {
+        let mut chunks = None;
+        let mut sent = false;
+        while let Ok(request) = asked.recv() {
+            match request {
+                BodyChunkRequest::Connect(sender) => (chunks, sent) = (Some(sender), false),
+                BodyChunkRequest::Extract(next) => asked = next,
+                BodyChunkRequest::Chunk => {
+                    let chunk = if sent {
+                        BodyChunkResponse::Done
+                    } else {
+                        BodyChunkResponse::Chunk(GenericSharedMemory::from_bytes(content))
+                    };
+                    sent = true;
+                    let _ = chunks.as_ref().unwrap().send(chunk);
+                },
+            }
+        }
+    });
+    RequestBody::new(stream, source, None)
+}
+
+/// A 303 leaves the body of a `GET` or `HEAD` request in place (issue #1325).
+#[test]
+fn test_a_303_of_a_get_or_head_request_with_a_body() {
+    let (target, target_url) = make_server(
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        },
+    );
+    let location = HeaderValue::from_str(target_url.as_str()).unwrap();
+    let (redirect, redirect_url) = make_server(
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            response
+                .headers_mut()
+                .insert(header::LOCATION, location.clone());
+            *response.status_mut() = StatusCode::SEE_OTHER;
+        },
+    );
+
+    for method in [Method::GET, Method::HEAD] {
+        for (source, can_be_sent_again) in [(BodySource::Object, true), (BodySource::Null, false)] {
+            let request = RequestBuilder::new(None, redirect_url.clone(), Referrer::NoReferrer)
+                .body(Some(repeatable_body(b"a body", source.clone())))
+                .method(method.clone())
+                .destination(Destination::Document)
+                .origin(mock_origin())
+                .pipeline_id(Some(TEST_PIPELINE_ID))
+                .policy_container(Default::default())
+                .build();
+            let response = fetch(request, None);
+            assert_eq!(
+                response.get_network_error(),
+                (!can_be_sent_again).then_some(&NetworkError::ConnectionFailure),
+                "{method} with a source {source:?}"
+            );
+        }
+    }
+
+    let _ = redirect.close();
+    let _ = target.close();
+}
+
+#[test]
+fn test_a_request_body_without_a_source_is_not_extracted_again() {
+    let (stream, asked) = ipc::channel::<BodyChunkRequest>().unwrap();
+    RequestBody::new(stream, BodySource::Null, None).extract_source();
+    assert!(asked.try_recv().is_err());
+}
+
 #[test]
 fn test_load_doesnt_add_host_to_hsts_list_when_url_is_http_even_if_hsts_headers_are_present() {
     let handler =

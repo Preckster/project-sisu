@@ -548,7 +548,8 @@ impl RequestBody {
             return;
         }
         match self.source {
-            BodySource::Null => panic!("Null sources should never be re-directed."),
+            // The redirect fetch ends with a network error before it comes here.
+            BodySource::Null => error!("A request body without a source cannot be sent again."),
             BodySource::Object => {
                 let (chan, port) = ipc::channel().unwrap();
                 let mut lock = self.body_chunk_request_channel.lock();

@@ -197,11 +197,13 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use std::fs::File;
     use std::hash::Hash;
     use std::sync::Arc;
 
-    use dwrote::{Font, FontCollection, FontDescriptor, FontFace};
+    use dwrote::{Font, FontCollection, FontDescriptor, FontFace, FontFile};
     use malloc_size_of_derive::MallocSizeOf;
+    use memmap2::Mmap;
     use serde::{Deserialize, Serialize};
     use webrender_api::NativeFontHandle;
     use winapi::shared::winerror::S_OK;
@@ -234,6 +236,15 @@ mod platform {
         }
         // SAFETY: after `S_OK`, `face` is a font face with one reference, which `ComPtr` takes.
         Some(FontFace::take(unsafe { ComPtr::from_raw(face) }))
+    }
+
+    /// The file of `file` mapped into memory, or `None` if it has no path or cannot be opened.
+    #[expect(unsafe_code)]
+    fn map_font_file(file: &FontFile) -> Option<Mmap> {
+        let file = File::open(file.font_file_path().ok()?).ok()?;
+        // SAFETY: the map is read only. A system font's file is not rewritten in place: Windows
+        // installs a new version beside it, and DirectWrite maps the same file itself.
+        unsafe { Mmap::map(&file).ok() }
     }
 
     impl LocalFontIdentifier {
@@ -310,8 +321,16 @@ mod platform {
             let index = face.get_index();
             let files = face.files().ok()?;
 
-            let data = files.first()?.font_file_bytes().ok()?;
-            let data = FontData::from_bytes(&data);
+            // The file is mapped and not read: a font for Chinese, Japanese, Korean or emoji can
+            // be 30 MB, and the service keeps what it answers until the browser ends. Bytes that
+            // are read would be private memory of this process; the pages of a map are those of
+            // the file, which DirectWrite maps too.
+            let file = files.first()?;
+            let data = match map_font_file(file) {
+                Some(map) => FontData::from_mmap(map),
+                // A font that is not a file on a local disk has no path to map.
+                None => FontData::from_bytes(&file.font_file_bytes().ok()?),
+            };
 
             Some(FontDataAndIndex { data, index })
         }

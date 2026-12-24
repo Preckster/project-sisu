@@ -276,7 +276,8 @@ mod linux {
         }
         call!("fchmod", libc::SYS_fchmod, 2, 0o600);
         call!("fchmodat", libc::SYS_fchmodat, here, path, 0o640);
-        call!("fchmodat2", libc::SYS_fchmodat2, here, path, 0o604, 0);
+        // `fchmodat2` is 452 everywhere; `libc` does not have it on aarch64.
+        call!("fchmodat2", 452 as libc::c_long, here, path, 0o604, 0);
         call!("fchown", libc::SYS_fchown, 2, user, group);
         call!("fchownat", libc::SYS_fchownat, here, path, user, group, 0);
         call!(
@@ -628,6 +629,16 @@ mod linux {
             ));
 
             report.push(call("getpgid", libc::getpgid(0).into()));
+            // `ARCH_GET_FS` of `asm/prctl.h`: only x86-64 has the call.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let get_fs: libc::c_long = 0x1003;
+                let mut base: libc::c_ulong = 0;
+                report.push(call(
+                    "arch_prctl",
+                    libc::syscall(libc::SYS_arch_prctl, get_fs, &raw mut base),
+                ));
+            }
             report.push(call("a call of the future", libc::syscall(500)));
 
             let mut limit: libc::rlimit = std::mem::zeroed();
