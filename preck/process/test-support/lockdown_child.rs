@@ -477,6 +477,8 @@ mod linux {
                 ));
             }
             report.push(call("setns", libc::setns(-1, libc::CLONE_NEWNET).into()));
+            // Nothing to leave: the kernel alone answers this with success.
+            report.push(call("unshare", libc::unshare(0).into()));
 
             let memory = libc::memfd_create(c"probe".as_ptr(), libc::MFD_NOEXEC_SEAL);
             report.push(call("memfd_create", memory.into()));
