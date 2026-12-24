@@ -1548,6 +1548,8 @@ impl Default for ContentProcessParameters {
 /// The first thing it does is [`preck_process::enter`], which connects to the process that started
 /// this one, enters the lockdown if there is one, and only then receives the options, the
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
+/// On Windows one thing comes before it: `fonts::load_before_lockdown` loads DirectWrite, which a
+/// locked-down process cannot do.
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
     // Under the Windows lockdown token no library can be loaded any more.

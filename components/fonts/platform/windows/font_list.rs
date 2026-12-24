@@ -26,19 +26,31 @@ where
     }
 }
 
-pub(crate) fn for_each_variation<F>(family_name: &str, mut callback: F)
+pub(crate) fn for_each_variation<F>(family_name: &str, callback: F)
 where
     F: FnMut(FontTemplate),
 {
-    let system_fc = FontCollection::system();
-    if let Ok(Some(family)) = system_fc.font_family_by_name(family_name) {
+    for_each_variation_in(&FontCollection::system(), family_name, callback);
+}
+
+/// The faces of a family of `collection`. A face that DirectWrite cannot make is left out.
+/// Public so that a test can bring a collection of its own.
+pub fn for_each_variation_in<F>(collection: &FontCollection, family_name: &str, mut callback: F)
+where
+    F: FnMut(FontTemplate),
+{
+    if let Ok(Some(family)) = collection.font_family_by_name(family_name) {
         let count = family.get_font_count();
         for i in 0..count {
             let Ok(font) = family.font(i) else {
                 continue;
             };
             let template_descriptor = font_template_descriptor_from_font(&font);
-            let local_font_identifier = LocalFontIdentifier::new(font.to_descriptor());
+            let Some(local_font_identifier) =
+                LocalFontIdentifier::new_in(collection, font.to_descriptor())
+            else {
+                continue;
+            };
             callback(FontTemplate::new(
                 FontIdentifier::Local(local_font_identifier),
                 template_descriptor,

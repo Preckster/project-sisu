@@ -192,10 +192,12 @@ mod platform {
     use std::hash::Hash;
     use std::sync::Arc;
 
-    use dwrote::{FontCollection, FontDescriptor};
+    use dwrote::{Font, FontCollection, FontDescriptor, FontFace};
     use malloc_size_of_derive::MallocSizeOf;
     use serde::{Deserialize, Serialize};
     use webrender_api::NativeFontHandle;
+    use winapi::shared::winerror::S_OK;
+    use wio::com::ComPtr;
 
     use crate::{FontData, FontDataAndIndex};
 
@@ -210,22 +212,43 @@ mod platform {
         pub face_index: u32,
     }
 
+    /// The face of `font`, or `None` where DirectWrite cannot make it, for example because the
+    /// font's file is gone or may not be read. `Font::create_font_face` of `dwrote` panics then,
+    /// and a panic in the system font service ends all text in the browser.
+    #[expect(unsafe_code)]
+    fn create_face(font: &Font) -> Option<FontFace> {
+        let mut face = std::ptr::null_mut();
+        // SAFETY: `as_ptr` is the `IDWriteFont` that `font` holds a reference to, and `face` is
+        // a place for the one pointer that the call writes.
+        let result = unsafe { (*font.as_ptr()).CreateFontFace(&mut face) };
+        if result != S_OK {
+            return None;
+        }
+        // SAFETY: after `S_OK`, `face` is a font face with one reference, which `ComPtr` takes.
+        Some(FontFace::take(unsafe { ComPtr::from_raw(face) }))
+    }
+
     impl LocalFontIdentifier {
-        /// The identifier of the system font that `font_descriptor` names. This asks DirectWrite
-        /// for the system's fonts and opens the font's file, so it is for the process that lists
-        /// the fonts and not for a content process.
-        pub fn new(font_descriptor: FontDescriptor) -> Self {
+        /// The identifier of the system font that `font_descriptor` names, or `None` if its face
+        /// cannot be made. This asks DirectWrite for the system's fonts and opens the font's file,
+        /// so it is for the process that lists the fonts and not for a content process.
+        pub fn new(font_descriptor: FontDescriptor) -> Option<Self> {
+            Self::new_in(&FontCollection::system(), font_descriptor)
+        }
+
+        /// [`Self::new`] for a font of `collection`, so that a test can bring its own.
+        pub fn new_in(
+            collection: &FontCollection,
+            font_descriptor: FontDescriptor,
+        ) -> Option<Self> {
             // The same way to the face as in `font_data_and_index`, so that the index is that of
             // the file whose bytes are sent.
-            let face_index = FontCollection::system()
-                .font_from_descriptor(&font_descriptor)
-                .ok()
-                .flatten()
-                .map_or(0, |font| font.create_font_face().get_index());
-            Self {
+            let font = collection.font_from_descriptor(&font_descriptor).ok()??;
+            let face_index = create_face(&font)?.get_index();
+            Some(Self {
                 font_descriptor: Arc::new(font_descriptor),
                 face_index,
-            }
+            })
         }
 
         pub fn index(&self) -> u32 {
@@ -253,15 +276,23 @@ mod platform {
         }
 
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            let font = FontCollection::system()
+            self.font_data_and_index_in(&FontCollection::system())
+        }
+
+        /// [`Self::font_data_and_index`] for a font of `collection`, so that a test can bring
+        /// its own.
+        pub fn font_data_and_index_in(
+            &self,
+            collection: &FontCollection,
+        ) -> Option<FontDataAndIndex> {
+            let font = collection
                 .font_from_descriptor(&self.font_descriptor)
                 .ok()??;
-            let face = font.create_font_face();
+            let face = create_face(&font)?;
             let index = face.get_index();
             let files = face.files().ok()?;
-            assert!(!files.is_empty());
 
-            let data = files[0].font_file_bytes().ok()?;
+            let data = files.first()?.font_file_bytes().ok()?;
             let data = FontData::from_bytes(&data);
 
             Some(FontDataAndIndex { data, index })

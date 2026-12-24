@@ -853,16 +853,18 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. `
 
 - **DirectWrite is loaded before `enter`.** A content process calls `fonts::load_before_lockdown` first of all. It makes DirectWrite's factory and registers the loader for fonts made from bytes, which loads `dwrite.dll` while the process still may.
 - **A system font is made from bytes.** The process asks the first process for the file's bytes, as on Linux since #93, and makes the face from them ([process-fonts.md, 4](process-fonts.md#4-windows)). It no longer asks DirectWrite for the system's fonts by name, which opens the font's file and reads the registry. A font whose bytes do not come is not made.
+- **This is so for everybody on Windows**, not only under `--sandbox`: in the browser of one process, too, each system font file in use is read whole into memory and kept until the browser ends.
+- **A font that cannot be opened is left out.** The first process makes each face of a family when it lists it. A face that DirectWrite cannot make, for example because its file is gone or may not be read, is not listed, and its bytes are not sent.
 - **The index of a face is part of the font's name** (`LocalFontIdentifier::face_index`). The first process finds it when it lists the fonts, so a content process does not ask DirectWrite for it.
 
 #### How it is shown
 
 - The smoke test under `--sandbox` loads each of its five pages of text twice, with the pieces that are turned on and under the first shape. The text and the picture must be the same to the byte, the page's own rules must hold under the shape, and every content process of the second run must be at untrusted integrity (`preck-headless smoke --sandbox`, checks "drawn the same under the first shape of the token").
-- Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service.
+- Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service. One more, with a font collection of the test's own: a face whose file was deleted is left out and gives no bytes.
 
 #### What this does not show
 
-- **Pages beyond the smoke test's.** Those five pages hold Latin text. Scripts that need a fallback font, colour emoji and large CJK files were not tried under the shape.
+- **Pages beyond the smoke test's.** Those five pages hold Latin text, but for one line of Japanese at the end of `text.html`: it was compared too, but nobody checked which font drew it, or whether one did. Scripts that need a fallback font, colour emoji and large CJK files were not tried under the shape.
 - **That nothing else is loaded or opened later.** Media and WebGL are skipped on Windows by the smoke test. The rest of item 4 stands for what these pages do not reach.
 - **What it costs in memory.** The first process holds every font file that it has sent ([process-fonts.md, 2.1](process-fonts.md#21-the-message-and-the-service)). Not measured on Windows.
 
