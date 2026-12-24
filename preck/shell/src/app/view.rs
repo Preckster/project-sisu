@@ -9,6 +9,7 @@
 use iced::widget::{center, column};
 
 use super::*;
+use crate::group_row;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::resting;
@@ -89,6 +90,7 @@ impl App {
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
                     context: Message::Chrome(ChromeMessage::RightPressOnControl),
+                    tab_context: Message::TabsContext,
                 },
             ),
             outside.clone(),
@@ -640,7 +642,61 @@ impl App {
         } else {
             window
         };
-        self.with_edges(window)
+        let mut layers = Stack::new().push(window).width(Fill).height(Fill);
+        if let Some(menu) = self.tab_menu_layer(&state) {
+            layers = layers.push(menu);
+        }
+        self.with_edges(layers.into())
+    }
+
+    /// The menu of a tab over the whole window, below the row and where its tab is. A click
+    /// outside it closes it and does nothing else. The window is in a stack also while no menu
+    /// is open, so that its widgets keep their state when one opens.
+    fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
+        let menu = state.tab_menu.as_ref()?;
+        let edge = self.window_edge();
+        let margin = look::GAP + edge;
+        let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
+        let place = self.tabs.place_of(menu.tab)?;
+        let left = self
+            .strip_now()
+            .items
+            .iter()
+            .find(|placed| {
+                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            })
+            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
+        let below =
+            edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
+            .on_press(Message::CloseTabMenu)
+            .on_right_press(Message::CloseTabMenu);
+        let card = container(crate::tab_menu_view::menu(
+            self.paint,
+            menu,
+            match state.focus {
+                Focus::TabMenu(stop) => stop,
+                _ => None,
+            },
+            width,
+            Message::TabMenuPressed,
+            Message::InMenu,
+        ))
+        .padding(iced::Padding {
+            top: below,
+            left,
+            bottom: margin,
+            right: 0.0,
+        });
+        Some(
+            Stack::new()
+                .push(outside)
+                .push(card)
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        )
     }
 }
 

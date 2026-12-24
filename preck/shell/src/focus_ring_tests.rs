@@ -293,6 +293,7 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         open: (),
         left: (),
         context: (),
+        tab_context: (),
     };
     for (keyboard, button_keyboard, label_keyboard) in [
         (Some(0), false, None),

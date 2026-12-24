@@ -76,6 +76,9 @@ pub struct Handlers<M> {
     /// here: the row behind would take it for a press on the title bar. A menu of a tab can be
     /// opened from this.
     pub context: M,
+    /// The right button was pressed on the tabs themselves: on a tab, its menu opens. The
+    /// window knows where the pointer is.
+    pub tab_context: M,
 }
 
 /// What stands on a tab beside its words.
@@ -357,7 +360,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone())
-        .on_right_press(handlers.context.clone());
+        .on_right_press(handlers.tab_context.clone());
     let open = ring(
         paint,
         container(tooltip(

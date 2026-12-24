@@ -82,11 +82,14 @@ mod report;
 mod settings;
 mod sidebar;
 mod suggestions;
+mod tab_menu;
 
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
 use self::menu::{menu_button_node, menu_nodes};
+use self::tab_menu::tab_menu_nodes;
+pub use self::tab_menu::{tab_menu_stop_node, tab_menu_stop_of};
 pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
 pub use self::notice::{line_button_node, line_button_of, ours_button_node, ours_button_of};
@@ -246,6 +249,10 @@ pub const MENU: NodeId = NodeId(34);
 pub const MENU_LINE: NodeId = NodeId(35);
 pub const MENU_ZOOM: NodeId = NodeId(36);
 const MENU_STOP: u64 = 850_000;
+/// The menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`), and its entries from
+/// [`TAB_MENU_STOP`] on.
+pub const TAB_MENU: NodeId = NodeId(37);
+const TAB_MENU_STOP: u64 = 860_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
@@ -322,6 +329,8 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::MenuButton => MENU_BUTTON,
         Focus::Menu(None) => MENU,
         Focus::Menu(Some(stop)) => menu_stop_node(stop),
+        Focus::TabMenu(None) => TAB_MENU,
+        Focus::TabMenu(Some(stop)) => tab_menu_stop_node(stop),
         Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
@@ -382,6 +391,12 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if let Some(stop) = menu_stop_of(node) {
         return Some(Focus::Menu(Some(stop)));
+    }
+    if node == TAB_MENU {
+        return Some(Focus::TabMenu(None));
+    }
+    if let Some(stop) = tab_menu_stop_of(node) {
+        return Some(Focus::TabMenu(Some(stop)));
     }
     if let Some(index) = download_panel_stop_of(node) {
         return Some(Focus::Download(index));
@@ -538,6 +553,9 @@ pub enum Part {
     Menu,
     MenuLine,
     MenuStop(crate::menu::Stop),
+    /// The open menu of a tab and an entry of it.
+    TabMenu,
+    TabMenuStop(crate::tab_menu::Stop),
     /// The downloads button, and its panel with one of its buttons by its number among the
     /// panel's stops; the page of downloads with one of its buttons by its number among the
     /// page's stops.
@@ -680,6 +698,8 @@ pub struct State {
     /// The menu, while it is open, and whether its button carries the dot.
     pub menu: Option<crate::menu::Menu>,
     pub menu_dot: bool,
+    /// The menu of a tab, while it is open.
+    pub tab_menu: Option<crate::tab_menu::TabMenu>,
 }
 
 impl State {
@@ -810,6 +830,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.menu.is_some() {
         window_children.push(MENU);
+    }
+    if state.tab_menu.is_some() {
+        window_children.push(TAB_MENU);
     }
     if state.question.is_some() {
         window_children.push(QUESTION);
@@ -1110,6 +1133,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     downloads_nodes(state, layout, &mut nodes);
     if let Some(menu) = &state.menu {
         menu_nodes(menu, layout, &mut nodes);
+    }
+    if let Some(menu) = &state.tab_menu {
+        tab_menu_nodes(menu, layout, &mut nodes);
     }
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);
