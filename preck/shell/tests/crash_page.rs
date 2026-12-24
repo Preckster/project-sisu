@@ -213,10 +213,18 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 
     // Issue #1155: what is asked for right after the crash, before the page for a crashed tab
     // is there, is done too.
-    // Only the process of the page may be ended: the loss of one that is on its way out, which
-    // the engine may not have noted yet, is reported for the tab a second time. So the other
-    // tab goes, and each time the processes that pages have left are waited for.
+    // Only the process of the page shown may be ended. The loss of any other that holds a page
+    // of the tab, one in the history or one on its way out, is reported for the tab a second
+    // time, perhaps after the next address has been asked for. So a new tab takes over, which
+    // has no page for a crashed tab in its history, and each time the processes that pages
+    // have left are waited for.
+    let alone = engine.open_tab(address("alone"));
+    engine.select_tab(alone);
+    until(&engine, "a tab of its own", |engine| {
+        loaded(engine, alone, "alone")
+    });
     assert!(engine.close_tab(1, 0));
+    assert!(engine.close_tab(0, 0));
     let crash = |engine: &Engine| {
         until(engine, "one content process", |_| {
             content_processes(own).len() == 1
