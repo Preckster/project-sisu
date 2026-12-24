@@ -9,6 +9,7 @@
 use iced::widget::{center, column};
 
 use super::*;
+use crate::group_row::Hit;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::resting_view::RestingText;
@@ -315,6 +316,7 @@ impl App {
                 ),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
+                    .autoscroll(self.autoscroll_sign())
                     .into(),
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
@@ -691,24 +693,32 @@ impl App {
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
-        self.with_edges(layers.into())
+        let window = self.with_edges(layers.into());
+        match &self.smooth {
+            Some(run) => crate::smooth_probe::probed(window, &run.drawn),
+            None => window,
+        }
     }
 
-    /// The menu of a tab over the whole window, below the row and where its tab is. A click
-    /// outside it closes it and does nothing else. The window is in a stack also while no menu
-    /// is open, so that its widgets keep their state when one opens.
+    /// The menu of a tab or of a group over the whole window, below the row and where its tab
+    /// or label is. A click outside it closes it and does nothing else. The window is in a stack
+    /// also while no menu is open, so that its widgets keep their state when one opens.
     fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
-        let menu = state.tab_menu.as_ref()?;
+        let at = match (&state.tab_menu, &state.group_menu) {
+            (Some(menu), _) => Hit::Tab(self.tabs.place_of(menu.tab)?),
+            (None, Some(menu)) => Hit::Label(menu.group),
+            (None, None) => return None,
+        };
         let edge = self.window_edge();
         let margin = look::GAP + edge;
         let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
-        let place = self.tabs.place_of(menu.tab)?;
         let left = self
             .strip_now()
             .items
             .iter()
-            .find(|placed| {
-                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            .find(|placed| match placed.entry {
+                group_row::Entry::Tab { index, .. } => at == Hit::Tab(index),
+                group_row::Entry::Label { group, .. } => at == Hit::Label(group),
             })
             .map_or(0.0, |placed| placed.x - self.tab_scroll);
         let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
@@ -716,18 +726,36 @@ impl App {
         let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
             .on_press(Message::CloseTabMenu)
             .on_right_press(Message::CloseTabMenu);
-        let card = container(crate::tab_menu_view::menu(
-            self.paint,
-            menu,
-            match state.focus {
-                Focus::TabMenu(stop) => stop,
-                _ => None,
-            },
-            width,
-            Message::TabMenuPressed,
-            Message::InMenu,
-        ))
-        .padding(iced::Padding {
+        let menu = match (&state.tab_menu, &state.group_menu) {
+            (Some(menu), _) => crate::tab_menu_view::menu(
+                self.paint,
+                menu,
+                match state.focus {
+                    Focus::TabMenu(stop) => stop,
+                    _ => None,
+                },
+                width,
+                Message::TabMenuPressed,
+                Message::InMenu,
+            ),
+            (None, Some(menu)) => crate::group_menu_view::menu(
+                self.paint,
+                menu,
+                match state.focus {
+                    Focus::GroupMenu(stop) => stop,
+                    _ => None,
+                },
+                width,
+                self.pixel_scale(),
+                crate::group_menu_view::Handlers {
+                    press: Message::GroupMenuPressed,
+                    named: Message::GroupNamed,
+                    inside: Message::InMenu,
+                },
+            ),
+            (None, None) => return None,
+        };
+        let card = container(menu).padding(iced::Padding {
             top: below,
             left,
             bottom: margin,
