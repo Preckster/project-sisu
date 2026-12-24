@@ -476,6 +476,7 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         || {},
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
+        None,
     );
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
