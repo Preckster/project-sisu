@@ -70,14 +70,20 @@ fn token_held(
     if record.holds_token(blob, token) {
         return Ok(());
     }
-    Err(token_not_given(message, blob, token))
+    Err(token_not_given(record, message, blob, token))
 }
 
-fn token_not_given(message: &'static str, blob: Uuid, token: Uuid) -> Refused {
+fn token_not_given(
+    record: &ProcessRecord,
+    message: &'static str,
+    blob: Uuid,
+    token: Uuid,
+) -> Refused {
     Refused::new(
         message,
         format!("it revoked token {token} of file {blob}, which the first process did not give it"),
     )
+    .asked_by_a_page_if(record.has_forgotten_tokens())
 }
 
 fn blob_with_a_token(
@@ -91,7 +97,8 @@ fn blob_with_a_token(
     Err(Refused::new(
         message,
         format!("it refreshed the tokens of file {blob}, which the first process gave it none of"),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_tokens()))
 }
 
 /// A message on the channel that carries the revoking and refreshing of file tokens, which the
@@ -303,7 +310,7 @@ pub fn hand_over_claim(
             .token_gates()
             .filter(|_| page.take_token(claim.file_id, claim.token))
         else {
-            page.refuse(
+            page.refuse_as(
                 TOKEN_CHANNEL,
                 "ConnectSharedWorker",
                 format!(
@@ -311,6 +318,7 @@ pub fn hand_over_claim(
                      not give it",
                     claim.token, claim.file_id
                 ),
+                !page.has_forgotten_tokens(),
             );
             return false;
         };
@@ -388,7 +396,7 @@ pub(crate) fn token_rule(
     match check_token_message(record, &message).and_then(|()| pass_token_message(record, message)) {
         Ok(message) => Some(message),
         Err(refused) => {
-            record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
+            record.turn_away(TOKEN_CHANNEL, &refused);
             None
         },
     }
@@ -405,6 +413,7 @@ pub(crate) fn pass_token_message(
         CoreResourceMsg::RevokeTokenForFile(request) => {
             if !record.take_token(request.blob_id, request.token) {
                 return Err(token_not_given(
+                    record,
                     "RevokeTokenForFile",
                     request.blob_id,
                     request.token,

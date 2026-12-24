@@ -205,6 +205,7 @@ impl WebGLRenderbuffer {
 
         self.internal_format.set(Some(internal_format));
         self.is_initialized.set(false);
+        self.size.set(Some((width, height)));
 
         if let Some(fb) = self.attached_framebuffer.get() {
             fb.update_status();
@@ -226,8 +227,6 @@ impl WebGLRenderbuffer {
             ),
         };
         self.upcast().send_command(command);
-
-        self.size.set(Some((width, height)));
         Ok(())
     }
 

@@ -445,7 +445,7 @@ mod tests {
         let whole = "A title that is far too long for a narrow window to hold on one line";
         let mut element: Element<'_, ()> = line(whole.to_owned(), look::TEXT, fonts::BOLD);
         let mut tree = Tree::new(&element);
-        let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
         let mut shown = |room: f32| {
             let limits = Limits::new(Size::ZERO, Size::new(room, 100.0));
             let node = element
