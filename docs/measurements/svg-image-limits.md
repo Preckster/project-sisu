@@ -10,7 +10,7 @@ A small SVG file can need very much memory. Its document type can hold a long en
 
 ## The limits
 
-Both are asked before the picture is parsed (`svg_source` in `components/net/image_cache.rs`). A picture beyond one of them is broken like a file that cannot be read: `<img>` fires `error`. The page's console says why. A third limit is on [what a picture grows to](#what-a-picture-grows-to) by using its own parts.
+Both are asked before the picture is parsed (`svg_source` in `components/net/image_cache.rs`). A picture beyond one of them is broken like a file that cannot be read: `<img>` fires `error`. The page's console says why. A third limit is on [what a picture grows to](#what-a-picture-grows-to) by using its own parts, and a fourth on [the work of drawing it](#drawing-a-picture).
 
 | Limit | Size | What counts |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ Where the count cannot know what `usvg` does, it takes the larger number. So it 
 
 Before the XML is read, a file with more than 500 attributes on one element, or more than 500 names of namespaces, is refused: `roxmltree` compares each with all the others.
 
-**This bounds reading a picture, not drawing it.** Drawing is issue #978.
+**This bounds reading a picture, not drawing it.** [Drawing](#drawing-a-picture) has a limit of its own.
 
 ### Beyond the limit
 
@@ -119,3 +119,39 @@ A process that only reads one file, `usvg` 0.50, release build, on shared build 
 ### Real files
 
 The count went over 1,962 SVG files of this repository. (`France.svg` is not among them: it is not UTF-8, so `usvg` cannot read it.) The largest is `SierpinskiCarpet.svg`, symbols that use symbols: 77 million units, 0.8 of the limit. The map `MtSaintHelens.svg` has 2.8 million, the map `WorldIso.svg` (2.4 MB) 2.4 million, and the icons of Font Awesome 0.8 million. `Worldcup.svg` of Illustrator holds whole fonts in its style sheet. The content of such `data:` addresses is left out of the count of values, or that file would be refused. The tests load files of drawing programs, maps and an icon sheet.
+
+## Drawing a picture
+
+A picture that is quick to read can take minutes to draw. `resvg` makes a layer for each group with an opacity, a filter, a mask or a clip path, and draws a pattern, a mask or a clip path again for each shape that has it. It has no limit and no way to stop. So the work is counted before it begins, for each size that a page asks for (issue #978, `components/net/svg_drawing.rs`). A page gets at most 5,000 x 5,000 pixels.
+
+**The limit is 30,000,000,000 units.** One unit is about a tenth of a nanosecond in a release build, so that is about three seconds. The count goes through the picture as `resvg` does, without drawing, and stops as soon as it is beyond the limit. Where it cannot know what `resvg` does, it takes the larger number.
+
+| Part | What is counted |
+| --- | --- |
+| Layers | All their pixels, for each group that needs one. A layer can be five times as wide and as high as the picture. |
+| Clip paths, masks | A layer more, and their content, for each element that has them. |
+| Patterns | The pixels of the tile, and its content, for each shape. A very large tile could otherwise ask for more memory than the machine has. |
+| Shapes | Their lines, the rows that each line crosses, the lines that may cross each other, and the pixels inside. Gradients count their stops too. |
+| Lines | Their outline, which is made for the count, and their dashes. Lines of one pixel or less count by their length. |
+| Filters | The pixels of the region for each part and each input, and what the values of a part ask for: the size of a matrix, the radius of `feMorphology`, the octaves of `feTurbulence`. |
+| Images inside | Their pixels, their bytes and the scans of a JPEG, each time they are used. SVG pictures inside count with all their own work. |
+
+### What the page shows
+
+A picture beyond the limit is right, only too much work at this size. So it is not broken: `load` fires, the element keeps its size, and the place of the picture stays empty (transparent). The page's console says why, once for each picture. Each size is counted for itself, so the same picture is shown when the page asks for a smaller one that is below the limit.
+
+The other choices were worse. `load` has fired before the size is known, and another size may be fine, so the picture cannot be called broken. A smaller drawing that is stretched would need a second count, and a picture can be too much work at any size.
+
+### Real drawings
+
+The 1,890 SVG files of this repository that `usvg` reads were drawn on a shared build machine (release build, 24 December 2026) at their own size and with 1,000 pixels on the longer side; 1,465 of them also with 5,000, where the run ended at its time limit. These are the slowest of the real drawings, in seconds:
+
+| File | Own size | 1,000 pixels | 5,000 pixels |
+| --- | --- | --- | --- |
+| `CrawFishGanson.svg` | 0.02 | 0.15 | 2.66 |
+| `DropsOnABlade.svg` | 0.15 | 0.11 | 1.83 |
+| `SierpinskiCarpet.svg` (symbols that use symbols) | 0.39 | 0.41 | 1.77 |
+| `MtSaintHelens.svg` (a map) | 0.09 | 0.23 | 1.77 |
+| `UnderTheSee.svg` | 0.12 | 0.11 | 1.28 |
+| `WorldIso.svg` (a map) | 0.05 | 0.02 | 0.06 |
+| `Worldcup.svg` | 0.04 | 0.04 | 0.23 |
