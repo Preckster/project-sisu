@@ -5762,8 +5762,12 @@ where
                     },
                 };
                 // The document gets what the frame or window that holds it has now, as at a
-                // first load, also in the choice of its event loop.
-                load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+                // first load, also in the choice of its event loop. The page shown for a crash
+                // keeps the flags it was made with: they are its own, not the holder's.
+                if load_data.crash.is_none() {
+                    load_data.creation_sandboxing_flag_set =
+                        target_snapshot_params.sandboxing_flags;
+                }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
                     None => None,
