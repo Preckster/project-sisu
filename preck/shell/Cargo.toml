@@ -6,9 +6,9 @@
 
 [package]
 name = "preck-shell"
-version = "0.3.1"
+version = "0.4.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
 license.workspace = true
 edition.workspace = true
@@ -35,6 +35,7 @@ window = [
     "dep:dpi",
     "dep:euclid",
     "dep:iced",
+    "dep:iced_tiny_skia",
     "dep:image",
     "dep:rfd",
     "dep:rustls",
@@ -71,6 +72,10 @@ iced = { version = "0.14", optional = true, default-features = false, features =
     "wayland",
     "x11",
 ] }
+# Iced's software renderer by name, for `tests/check_box.rs`, which asks it what changed between
+# two frames. Already the renderer of `iced`. Not a dev-dependency: those are built also without
+# the window, where `softbuffer` has no backend and does not compile.
+iced_tiny_skia = { version = "0.14", optional = true, default-features = false }
 image = { workspace = true, optional = true }
 # The days and clock times of the history page, in the system's time zone (issue #549). The
 # engine already holds it, so the lock file gains no new package. Not optional, so that the tests
@@ -152,9 +157,17 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
 tempfile = { workspace = true }
+# The test of the check box (`tests/check_box.rs`) draws it into a picture in memory with Iced's
+# software renderer, which takes this version's types; the lock file gains no new package.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [lints]
 workspace = true
+
+# The page test of the setting that asks websites for less motion (issue #852).
+[[test]]
+name = "less_motion_page"
+required-features = ["window"]
 
 # The page test of what script animations cost (issue #663): a page where nothing moves asks for
 # no rendering updates, and removed elements are let go.
@@ -172,6 +185,12 @@ required-features = ["window"]
 # pictures of a notification and the requests of workers, also after their tab has been closed.
 [[test]]
 name = "blocker_no_tab"
+required-features = ["window"]
+
+# The page test of a lost content process (issue #934): the process of one tab is ended, the tab
+# shows that it crashed, the other goes on, and "reload" brings the page back.
+[[test]]
+name = "crash_page"
 required-features = ["window"]
 
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
@@ -263,4 +282,10 @@ required-features = ["window"]
 # text stays on one line with its end in view.
 [[test]]
 name = "settings_search_field"
+required-features = ["window"]
+
+# The check box of the window's own pages (issue #500), drawn into memory: its tick stays inside
+# the area that scrolls.
+[[test]]
+name = "check_box"
 required-features = ["window"]

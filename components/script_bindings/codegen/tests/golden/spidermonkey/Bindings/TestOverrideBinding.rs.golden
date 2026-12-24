@@ -178,6 +178,7 @@ DOMClass {
     malloc_size_of: malloc_size_of_including_raw_self::<D::TestOverride> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
     downgrade_weak: None,
+    override_builtins: true,
 });
 }
 
@@ -261,27 +262,21 @@ unsafe extern "C" fn getOwnPropertyDescriptor<D: DomTypes>
         }
 
         if index.is_none() && (id.is_string() || id.is_int()) {
-            let mut has_on_proto = false;
-            if !has_property_on_prototype(cx, proxy, id, &mut has_on_proto) {
-                return false;
-            }
-            if !has_on_proto {
-                        let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
-                let this = UnwrapProxy::<D>(proxy.into());
-                let this = &*this;
-                let result: Option<DOMString> = this.NamedGetter(name);
+            let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
+            let this = UnwrapProxy::<D>(proxy.into());
+            let this = &*this;
+            let result: Option<DOMString> = this.NamedGetter(name);
 
-                if let Some(result) = result {
-                    rooted!(&in(cx) let mut rval = UndefinedValue());
-                    (result).to_jsval(cx, rval.handle_mut());
-                    set_property_descriptor(
-                        desc,
-                        rval.handle(),
-                        (JSPROP_READONLY) as u32,
-                        &mut *is_none
-                    );
-                    return true;
-                }
+            if let Some(result) = result {
+                rooted!(&in(cx) let mut rval = UndefinedValue());
+                (result).to_jsval(cx, rval.handle_mut());
+                set_property_descriptor(
+                    desc,
+                    rval.handle(),
+                    (JSPROP_READONLY) as u32,
+                    &mut *is_none
+                );
+                return true;
             }
         }
         true
@@ -340,14 +335,6 @@ unsafe extern "C" fn get<D: DomTypes>
             }
         }
 
-        let mut found = false;
-        if !get_property_on_prototype(cx, proxy, receiver, id, &mut found, vp.reborrow()) {
-            return false;
-        }
-
-        if found {
-            return true;
-        }
         if index.is_none() && (id.is_string() || id.is_int()) {
             let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
             let this = UnwrapProxy::<D>(proxy.into());
@@ -359,6 +346,14 @@ unsafe extern "C" fn get<D: DomTypes>
                 (result).to_jsval(cx, vp);
                 return true;
             }}
+        let mut found = false;
+        if !get_property_on_prototype(cx, proxy, receiver, id, &mut found, vp.reborrow()) {
+            return false;
+        }
+
+        if found {
+            return true;
+        }
 
         vp.set(UndefinedValue());
         true
@@ -397,19 +392,13 @@ unsafe extern "C" fn hasOwn<D: DomTypes>
         }
 
         if index.is_none() && (id.is_string() || id.is_int()) {
-            let mut has_on_proto = false;
-            if !has_property_on_prototype(cx, proxy, id, &mut has_on_proto) {
-                return false;
-            }
-            if !has_on_proto {
-                        let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
-                let this = UnwrapProxy::<D>(proxy.into());
-                let this = &*this;
-                let result: Option<DOMString> = this.NamedGetter(name);
+            let name = jsid_to_string(cx, id).expect("Not a string-convertible JSID?");
+            let this = UnwrapProxy::<D>(proxy.into());
+            let this = &*this;
+            let result: Option<DOMString> = this.NamedGetter(name);
 
-                *bp = result.is_some();
-                return true;
-            }
+            *bp = result.is_some();
+            return true;
         }
 
         *bp = false;

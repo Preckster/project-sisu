@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 mod cur_decoder;
+mod decoder_panic;
 mod default_image_codec;
 mod snapshot;
 mod svg_entities;
@@ -29,6 +30,7 @@ use webrender_api::{
     ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
 };
 
+pub use crate::decoder_panic::{catch_decoder_panic, is_catching_decoder_panic};
 pub use crate::default_image_codec::DefaultImageCodec;
 use crate::default_image_codec::ImageFormat;
 pub use crate::svg_entities::{

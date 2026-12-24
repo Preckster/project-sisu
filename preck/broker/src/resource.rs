@@ -1071,6 +1071,8 @@ fn check_using(
         // sends it (follow-up F16).
         CoreResourceMsg::DeleteCookie(..) => first_process_only("DeleteCookie"),
         CoreResourceMsg::ForgetPreloadsOfPage(_) => first_process_only("ForgetPreloadsOfPage"),
+        CoreResourceMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
+        CoreResourceMsg::RetirePrivateSession => first_process_only("RetirePrivateSession"),
         CoreResourceMsg::EmbedderGetCookiesForUrl(..) => {
             first_process_only("EmbedderGetCookiesForUrl")
         },
@@ -1346,8 +1348,11 @@ fn note_passed(record: &ProcessRecord, message: &CoreResourceMsg) {
 
 /// Put the first process between the process and the answer that the file manager gives to a
 /// request for a token (check 24).
-fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> CoreResourceMsg {
-    match message {
+fn interpose_replies(
+    record: &Arc<ProcessRecord>,
+    message: CoreResourceMsg,
+) -> Option<CoreResourceMsg> {
+    Some(match message {
         CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(blob, reply)) => {
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(
                 blob,
@@ -1355,9 +1360,17 @@ fn interpose_replies(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> C
             ))
         },
         message @ (CoreResourceMsg::RevokeTokenForFile(..) |
-        CoreResourceMsg::RefreshTokenForFile(..)) => files::pass_token_message(record, message),
+        CoreResourceMsg::RefreshTokenForFile(..)) => {
+            match files::pass_token_message(record, message) {
+                Ok(message) => message,
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    return None;
+                },
+            }
+        },
         message => message,
-    }
+    })
 }
 
 /// The body of a request that the page streams: the network asks the process for each chunk of it
@@ -1461,7 +1474,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
                 answer_refusal(message, &reason);
                 return None;
             }
-            watch(record, interpose_replies(record, message))
+            watch(record, interpose_replies(record, message)?)
         },
         Err(refused) => {
             record.refuse(CHANNEL, refused.message, refused.reason.clone());
