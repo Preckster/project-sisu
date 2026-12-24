@@ -1968,3 +1968,134 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
     drop(context);
     writer.join().unwrap();
 }
+
+/// Keeps the body of a fetch, which a blob hands over only in pieces.
+#[derive(Default)]
+struct BodyCollector {
+    body: Vec<u8>,
+    response: Option<Sender<Response>>,
+}
+
+impl FetchTaskTarget for BodyCollector {
+    fn process_request_body(&mut self, _: &Request) {}
+    fn process_response(&mut self, _: &Request, _: &Response) {}
+    fn process_response_chunk(&mut self, _: &Request, chunk: bytes::Bytes) {
+        self.body.extend_from_slice(&chunk);
+    }
+    fn process_response_eof(&mut self, _: &Request, response: &Response) {
+        let mut response = response.actual_response().clone();
+        response.body = Arc::new(parking_lot::Mutex::new(ResponseBody::Done(std::mem::take(
+            &mut self.body,
+        ))));
+        let _ = self.response.take().unwrap().send(response);
+    }
+    fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
+    fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
+}
+
+/// Fetch `url`, which holds the seven bytes `content`, with each of `ranges` as a `Range`
+/// header, and check what files and blobs answer.
+/// <https://fetch.spec.whatwg.org/#concept-scheme-fetch>
+fn assert_local_ranges(context: &FetchContext, url: ServoUrl, origin: ImmutableOrigin) {
+    let fetch_ranges = |ranges: &[&str]| {
+        let mut headers = HeaderMap::new();
+        for range in ranges {
+            headers.append(header::RANGE, HeaderValue::from_str(range).unwrap());
+        }
+        let request = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
+            Referrer::NoReferrer,
+        )
+        .origin(origin.clone())
+        .headers(headers)
+        .policy_container(Default::default())
+        .build();
+        let (sender, receiver) = unbounded();
+        let mut target = BodyCollector {
+            response: Some(sender),
+            ..Default::default()
+        };
+        let context = context.clone();
+        spawn_blocking_task(async move {
+            methods::fetch(request, &mut target, &context).await;
+        });
+        receiver.recv().unwrap()
+    };
+
+    for (range, first, last) in [
+        ("bytes=1-3", 1, 3),
+        ("bytes \t=\t 1 -\t 3", 1, 3),
+        ("bytes=0-0", 0, 0),
+        ("bytes=4-", 4, 6),
+        ("bytes=4-100", 4, 6),
+        ("bytes=-3", 4, 6),
+        ("bytes=-100", 0, 6),
+    ] {
+        let response = fetch_ranges(&[range]);
+        assert!(!response.is_network_error(), "{range:?}");
+        assert_eq!(response.status, StatusCode::PARTIAL_CONTENT, "{range:?}");
+        assert_eq!(
+            response.headers[header::CONTENT_RANGE],
+            format!("bytes {first}-{last}/7"),
+            "{range:?}"
+        );
+        assert_eq!(
+            *response.body.lock(),
+            ResponseBody::Done(b"content"[first..=last].to_vec()),
+            "{range:?}"
+        );
+    }
+
+    for ranges in [
+        // Cannot be read.
+        &[""][..],
+        &["bytes=x"],
+        &["bytes=-"],
+        &["bytes=3-1"],
+        &["Bytes=1-3"],
+        &["items=1-3"],
+        // Several.
+        &["bytes=0-1,3-4"],
+        &["bytes=0-1,"],
+        &["bytes=0-1", "bytes=3-4"],
+        // Cannot be satisfied.
+        &["bytes=7-"],
+        &["bytes=-0"],
+    ] {
+        assert!(fetch_ranges(ranges).is_network_error(), "{ranges:?}");
+    }
+}
+
+#[test]
+fn a_blob_answers_ranges_as_fetch_says() {
+    let context = new_fetch_context(None, None, None);
+    let bytes = b"content";
+    let origin = ServoUrl::parse("http://www.example.org/").unwrap();
+    let id = Uuid::new_v4();
+    context.filemanager.promote_memory(
+        id,
+        net_traits::blob_url_store::BlobBuf {
+            filename: None,
+            type_string: "text/plain".into(),
+            size: bytes.len() as u64,
+            bytes: Bytes::from_static(bytes),
+        },
+        true,
+        origin.origin(),
+    );
+    let url = ServoUrl::parse(&format!("blob:{}{}", origin.as_str(), id.simple())).unwrap();
+
+    assert_local_ranges(&context, url, origin.origin());
+}
+
+#[test]
+fn a_file_answers_ranges_as_fetch_says() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("content.txt");
+    fs::write(&path, b"content").unwrap();
+    let url = ServoUrl::from_file_path(path).unwrap();
+
+    let context = new_fetch_context(None, None, None);
+    assert_local_ranges(&context, url.clone(), url.origin());
+}

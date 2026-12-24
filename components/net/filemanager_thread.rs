@@ -14,7 +14,7 @@ use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, FilePickerRequest, GenericEmbedderProxy,
     SelectedFile,
 };
-use headers::{ContentLength, ContentRange, ContentType, HeaderMap, HeaderMapExt, Range};
+use headers::{ContentLength, ContentRange, ContentType, HeaderMap, HeaderMapExt};
 use log::warn;
 use mime::Mime;
 use net_traits::blob_url_store::{BlobBuf, BlobTokenCommunicator, BlobURLStoreError};
@@ -37,8 +37,8 @@ use walkdir::WalkDir;
 
 use crate::async_runtime::spawn_task;
 use crate::embedder::NetToEmbedderMsg;
-use crate::fetch::methods::{CancellationListener, Data, RangeRequestBounds};
-use crate::protocols::get_range_request_bounds;
+use crate::byte_range::ByteRange;
+use crate::fetch::methods::{CancellationListener, Data};
 
 pub const FILE_CHUNK_SIZE: usize = 32768; // 32 KB
 
@@ -133,7 +133,7 @@ impl FileManager {
         file_token: &FileTokenCheck,
         origin: ImmutableOrigin,
         response: &mut Response,
-        range: Option<Range>,
+        range: Option<ByteRange>,
     ) -> Result<(), BlobURLStoreError> {
         self.fetch_blob_buf(
             done_sender,
@@ -293,18 +293,15 @@ impl FileManager {
         let mut is_range_requested = false;
         match file_impl {
             FileImpl::Memory(buf) => {
-                let bounds = match bounds {
+                let range = match bounds {
                     BlobBounds::Unresolved(range) => {
                         if range.is_some() {
                             is_range_requested = true;
                         }
-                        get_range_request_bounds(range, buf.size)
+                        requested_part(range, buf.size)?
                     },
-                    BlobBounds::Resolved(bounds) => bounds,
+                    BlobBounds::Resolved(range) => range,
                 };
-                let range = bounds
-                    .get_final(Some(buf.size))
-                    .map_err(|_| BlobURLStoreError::InvalidRange)?;
 
                 let range = range.to_abs_blob_range(buf.size as usize);
                 let len = range.len() as u64;
@@ -339,18 +336,15 @@ impl FileManager {
                 let file = File::open(&metadata.path)
                     .map_err(|e| BlobURLStoreError::External(e.to_string()))?;
                 let mut is_range_requested = false;
-                let bounds = match bounds {
+                let range = match bounds {
                     BlobBounds::Unresolved(range) => {
                         if range.is_some() {
                             is_range_requested = true;
                         }
-                        get_range_request_bounds(range, metadata.size)
+                        requested_part(range, metadata.size)?
                     },
-                    BlobBounds::Resolved(bounds) => bounds,
+                    BlobBounds::Resolved(range) => range,
                 };
-                let range = bounds
-                    .get_final(Some(metadata.size))
-                    .map_err(|_| BlobURLStoreError::InvalidRange)?;
 
                 let mut reader = BufReader::with_capacity(FILE_CHUNK_SIZE, file);
                 if reader.seek(SeekFrom::Start(range.start as u64)).is_err() {
@@ -388,16 +382,14 @@ impl FileManager {
             FileImpl::Sliced(parent_id, inner_rel_pos) => {
                 // Next time we don't need to check validity since
                 // we have already done that for requesting URL if necessary.
-                let bounds = RangeRequestBounds::Final(
-                    RelativePos::full_range().slice_inner(&inner_rel_pos),
-                );
+                let range = RelativePos::full_range().slice_inner(&inner_rel_pos);
                 self.fetch_blob_buf(
                     done_sender,
                     cancellation_listener,
                     &parent_id,
                     file_token,
                     origin_in,
-                    BlobBounds::Resolved(bounds),
+                    BlobBounds::Resolved(range),
                     response,
                 )
             },
@@ -406,8 +398,22 @@ impl FileManager {
 }
 
 enum BlobBounds {
-    Unresolved(Option<Range>),
-    Resolved(RangeRequestBounds),
+    Unresolved(Option<ByteRange>),
+    Resolved(RelativePos),
+}
+
+/// What `range` names in a blob of `size` bytes, all of it without a range.
+fn requested_part(range: Option<ByteRange>, size: u64) -> Result<RelativePos, BlobURLStoreError> {
+    let Some(range) = range else {
+        return Ok(RelativePos::full_range());
+    };
+    let (first, last) = range
+        .within(size)
+        .ok_or(BlobURLStoreError::InvalidRange)?;
+    Ok(RelativePos::from_opts(
+        Some(first as i64),
+        Some(last as i64),
+    ))
 }
 
 /// File manager's data store. It maintains a thread-safe mapping

@@ -34,6 +34,7 @@ use servo_url::ServoUrl;
 use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unbounded};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
+use crate::byte_range::ByteRange;
 use crate::disk_cache::DiskCache;
 use crate::door::Refusal;
 use crate::fetch::methods::{Data, DoneChannel};
@@ -768,78 +769,6 @@ fn create_cached_part(
     let part = create_resource_with_bytes_from_resource(bytes, resource, first_byte, total)?;
     let headers = part.metadata.headers.read();
     create_cached_response(request, &part, &headers, done_chan)
-}
-
-/// The one byte range that a request asks for.
-/// <https://httpwg.org/specs/rfc9110.html#range.specifiers>
-#[derive(Clone, Copy)]
-enum ByteRange {
-    /// `first-` or `first-last`.
-    From { first: u64, last: Option<u64> },
-    /// `-length`: that many bytes, counted from the end.
-    Suffix { length: u64 },
-}
-
-impl ByteRange {
-    /// Reads the `Range` header. `None` for what the cache leaves to the server: several ranges,
-    /// another unit than bytes, or a value that is not well formed.
-    fn requested(headers: &HeaderMap) -> Option<Self> {
-        let mut values = headers.get_all(header::RANGE).iter();
-        let value = values.next()?.to_str().ok()?;
-        if values.next().is_some() {
-            return None;
-        }
-        let (unit, set) = value.split_once('=')?;
-        if !unit.eq_ignore_ascii_case("bytes") {
-            return None;
-        }
-        // Empty elements of a list are to be ignored.
-        let mut specs = set
-            .split(',')
-            .map(|spec| spec.trim_matches([' ', '\t']))
-            .filter(|spec| !spec.is_empty());
-        let spec = specs.next()?;
-        if specs.next().is_some() {
-            return None;
-        }
-
-        let (first, last) = spec.split_once('-')?;
-        if first.is_empty() {
-            return Some(Self::Suffix {
-                length: byte_position(last)?,
-            });
-        }
-        let first = byte_position(first)?;
-        let last = if last.is_empty() {
-            None
-        } else {
-            Some(byte_position(last)?)
-        };
-        if last.is_some_and(|last| last < first) {
-            return None;
-        }
-        Some(Self::From { first, last })
-    }
-
-    /// The first and the last byte of the range in a representation of `total` bytes,
-    /// or `None` if it cannot be satisfied.
-    fn within(self, total: u64) -> Option<(u64, u64)> {
-        let end = total.checked_sub(1)?;
-        match self {
-            Self::From { first, last } => {
-                (first <= end).then(|| (first, last.map_or(end, |last| last.min(end))))
-            },
-            Self::Suffix { length } => (length > 0).then(|| (total - length.min(total), end)),
-        }
-    }
-}
-
-/// `1*DIGIT`. A number too large to hold is beyond the end of anything, as `u64::MAX` is.
-fn byte_position(digits: &str) -> Option<u64> {
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some(digits.parse().unwrap_or(u64::MAX))
 }
 
 /// Support for range requests <https://httpwg.org/specs/rfc9110.html#range.requests>.
