@@ -85,7 +85,7 @@ use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectReq
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
 use crate::javascript_evaluator::JavaScriptEvaluator;
 use crate::network_manager::NetworkManager;
-use crate::proxies::ConstellationProxy;
+use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
@@ -1154,6 +1154,8 @@ impl Servo {
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
+
+        prefs::add_observer(Box::new(ProxyPreferences(constellation_proxy.clone())));
 
         #[cfg(feature = "multiprocess")]
         if opts::get().multiprocess {

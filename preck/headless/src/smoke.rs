@@ -85,8 +85,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     }
     let server = Server::start(&options.pages_dir)?;
     let mut results = Vec::new();
+    // Each check is run as the argument of `report`, so the time since the line before is its own.
+    let mut since = Instant::now();
     let mut report = |result: CheckResult| {
-        print_result(&result);
+        println!("{}", result_line(&result, lap(&mut since, Instant::now())));
+        print_problems(&result);
         results.push(result);
     };
 
@@ -131,6 +134,14 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
+        #[cfg(target_os = "linux")]
+        if !options.load.shell.sandbox {
+            report(check_video_of_another_site_seeks(&server, &options.load));
+            report(check_cached_video_of_another_site_seeks(
+                &server,
+                &options.load,
+            ));
+        }
         report(check_pages_say_what_they_hold(&server, &options.load));
     }
     #[cfg(target_os = "linux")]
@@ -884,6 +895,113 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
     result
 }
 
+/// A video of another site, without `crossorigin`, seeks (issue #940): the part from the middle
+/// of the file that the media element asks for reaches its process, because the first process saw
+/// the start of the file sniff as video. Not under `--sandbox`, where a content process has no
+/// media library, and only on Linux, where the engine is built with one.
+#[cfg(target_os = "linux")]
+fn check_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html",
+        3_000,
+    );
+    // Without a request for a part from the middle the check has tried nothing.
+    if !asked_for_a_part_from_the_middle(server, 3_000, crate::server::CROSS_SITE_VIDEO_PATH) {
+        result
+            .problems
+            .push("the server was not asked for a part from the middle of the video".to_owned());
+    }
+    result
+}
+
+/// The same for a video that the HTTP cache keeps, sought after the whole file has arrived: the
+/// cache cuts the part out of what it stored, and says which part it is.
+#[cfg(target_os = "linux")]
+fn check_cached_video_of_another_site_seeks(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a cached video of another site seeks".to_owned(),
+        problems: Vec::new(),
+    };
+    play_and_seek(
+        server,
+        options,
+        &mut result,
+        "/cross-site-video.html?kept",
+        3_100,
+    );
+    let path = crate::server::CROSS_SITE_CACHED_VIDEO_PATH;
+    if !server
+        .hits()
+        .iter()
+        .any(|hit| hit.run == 3_100 && hit.path == path)
+    {
+        result
+            .problems
+            .push("the server was not asked for the video".to_owned());
+    }
+    // A request that reaches the server for a part says that the cache did not answer it.
+    if asked_for_a_part_from_the_middle(server, 3_100, path) {
+        result
+            .problems
+            .push("the server, not the cache, was asked for the part".to_owned());
+    }
+    result
+}
+
+/// Load the page of the video and see that it played on after the seek.
+#[cfg(target_os = "linux")]
+fn play_and_seek(
+    server: &Server,
+    options: &LoadOptions,
+    result: &mut CheckResult,
+    path: &str,
+    number: usize,
+) {
+    let url = server.url(path);
+    server.set_run(number);
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) => {
+            if !page.text.contains("video: played on after the seek") {
+                result.problems.push(format!(
+                    "the video did not play on after the seek: the page says {:?}",
+                    page.text.trim()
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn asked_for_a_part_from_the_middle(server: &Server, number: usize, path: &str) -> bool {
+    server.hits().iter().any(|hit| {
+        hit.run == number && hit.path == path && hit.part_from.is_some_and(|start| start > 0)
+    })
+}
+
 /// A page with an iframe of its own site and one of another, each sent a message and sending one
 /// back, that changes its title and its history. A content process says all of this to the
 /// constellation and to painting about pages that the constellation put in it, or that it made for
@@ -1165,8 +1283,7 @@ fn check_back_over_a_frame(
         .push("session_history_max_length=1".to_owned());
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(&options).and_then(|mut run| {
-            // The page takes about 25 seconds by its own delays and pauses. On Windows each load
-            // from `localhost`, the other site, takes some seconds more.
+            // The page takes about 25 seconds by its own delays and pauses.
             let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
                 !page.text.contains("waiting")
             });
@@ -1226,14 +1343,20 @@ fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -
     result
 }
 
-fn print_result(result: &CheckResult) {
-    if result.passed() {
-        println!("ok    {}", result.name);
-    } else {
-        println!("FAIL  {}", result.name);
-        for problem in &result.problems {
-            println!("        {problem}");
-        }
+/// The time since `since`, which becomes `now`: the next time is counted from here.
+fn lap(since: &mut Instant, now: Instant) -> Duration {
+    now.duration_since(std::mem::replace(since, now))
+}
+
+/// The line of a check, with the time that it took.
+fn result_line(result: &CheckResult, took: Duration) -> String {
+    let mark = if result.passed() { "ok  " } else { "FAIL" };
+    format!("{mark}  {} ({:.1} s)", result.name, took.as_secs_f32())
+}
+
+fn print_problems(result: &CheckResult) {
+    for problem in &result.problems {
+        println!("        {problem}");
     }
 }
 
@@ -1928,6 +2051,21 @@ fn visit_twice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_says_how_long_its_own_check_took() {
+        let start = Instant::now();
+        let mut since = start;
+        let first = lap(&mut since, start + Duration::from_millis(1500));
+        let second = lap(&mut since, start + Duration::from_millis(1750));
+        let mut result = CheckResult {
+            name: "a.html".to_owned(),
+            problems: Vec::new(),
+        };
+        assert_eq!(result_line(&result, first), "ok    a.html (1.5 s)");
+        result.problems.push("broken".to_owned());
+        assert_eq!(result_line(&result, second), "FAIL  a.html (0.2 s)");
+    }
 
     #[test]
     fn parses_probe_state() {

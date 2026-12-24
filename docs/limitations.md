@@ -1,0 +1,40 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Limitations
+
+What the browser cannot do yet, in full. The short list is in the [README](../README.md#limitations). This is about the `dev` branch; a release may have less. In particular, release 0.3.1 has no search.
+
+## The window
+
+- **It is not a browser yet.** The window of ours, `preck-shell`, has tabs, bookmarks, history, downloads, find, zoom and settings, and a page can be typed into. Words typed in the address field are searched for with Qwant when Enter is pressed, and nothing is sent while you type; there is no other search engine to choose and there are no suggestions from Qwant. It has none of a page's own dialogs (`alert`, `confirm`, file and colour pickers, the `<select>` list) and no context menus. A page that asks for a new window is ignored. There is no stop button, no second window, no private window, and no way past a certificate warning. Tab does not go through a page's own links. Most kinds of failed load cannot be told apart yet, and some settings are left out or change nothing yet. [docs/shell.md](shell.md#using-it) says what the window does, and the "not there" lists of its sections say more.
+- **Nothing is blocked by default.** The content blocker is built, but no lists are shipped. The window blocks nothing unless it is started with a lists file of your own ([docs/shell.md, The content blocker](shell.md#the-content-blocker-issue-248)).
+- **No updates, no crash reports and no first-run screen.** They are specified and not built. The browser does not tell you about a new release.
+- **Nobody has used the window on a real screen.** It was tried in a virtual display on Linux, and its self-check runs in the automated checks on Linux and on Windows. A real screen, a graphics card, Wayland, a high-resolution display and Windows by hand are not tested ([docs/shell.md, Where it was tested](shell.md#where-it-was-tested)).
+- **The location from the system's service has not been seen working.** It is a choice in the settings, off until the person turns it on. The automated checks use a stand-in for the service; on Windows the check asks the real one, but the machine it runs on has no location service that is on ([docs/checks.md](checks.md#windows-build-and-test)).
+
+## Downloads and systems
+
+- **The only downloads are unsigned test builds for Windows:** the zip of a release, and the builds of the automated checks. They have no audio or video, Windows may warn about them, and nobody has tried them on a real Windows computer. There is no installer, and nothing to download for Linux or macOS.
+- **Linux is tested by hand on Debian 13 only. Windows is built and tested by the automated checks only:** nobody has followed the build steps by hand on a freshly installed Windows. Other systems are not tested by us ([docs/building.md](building.md)).
+
+## The engine
+
+- **It is not all Rust yet.** JavaScript still runs on SpiderMonkey (C++), and the list of fonts on Linux, graphics and media still use C and C++ libraries ([the move to Rust](../README.md#the-move-to-rust)).
+- **JavaScript will be slower after the swap.** Boa has no JIT compiler; one is planned for phase 3. The measurements are in [docs/design/boa-speed.md](design/boa-speed.md).
+- **Not every site will work.** Servo cannot carry a daily-driver browser yet, so early versions handle a narrower set of sites and widen as the engine matures ([roadmap](../ROADMAP.md)).
+
+## Security
+
+- **There is no sandbox that holds, and there has been no security audit.** `preck-headless` runs pages in content processes by default. `preck-shell` does not: it runs the engine in one process, so none of the rest of this point applies to it. A broker in the first process checks most of what a content process asks of the network, storage, fonts, the clipboard, painting, canvas and WebGL. The lockdowns are off unless asked for with `--sandbox`. On Linux it stops a content process from opening files, making sockets and starting programs. On Windows it puts a content process at a low integrity level, in a job of its own and under some of Windows' policies, but the process can still read the user's files and open other programs. These are test tools, not a security boundary. WebGPU and some channels of workers are not checked, the other gaps are listed in [section 6 of the broker's design](design/process-broker.md#6-what-is-left), and the lockdown that the Windows design proposes cannot run the engine yet ([docs/design/process-lockdown-windows.md](design/process-lockdown-windows.md)). Under the Linux lockdown a page cannot play audio or video. The roadmap requires an independent security audit before the browser is described publicly as security-first ([roadmap, Sandboxing](../ROADMAP.md#sandboxing)).
+
+## The headless program
+
+- **It is a first slice:** one page per run, a screenshot of the window area and not of the whole page, and more ([docs/headless.md, What is not there yet](headless.md#what-is-not-there-yet)).
+
+## Screen readers
+
+- **Screen readers get little of a page yet, and nobody has tested it with one.** What a page gives, and what may be said of it, is in [the study](design/accessibility-page-content.md#8-how-honest-a-claim-can-be). The route for the window on Windows was tried by a program that asks what a screen reader would be told, not by a person ([docs/design/accessibility-route.md](design/accessibility-route.md)). Until that changes, this project does not say that pages are ready for screen readers.
