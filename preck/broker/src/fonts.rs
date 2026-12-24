@@ -35,9 +35,9 @@
 use std::sync::Arc;
 
 use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use paint_api::{unused_font_instance_key, unused_font_key};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PainterId;
-use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::Refused;
 use crate::record::{MOST_FONT_VARIATIONS, ProcessRecord};
@@ -120,17 +120,17 @@ pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Resu
 }
 
 /// What a refused message that waits for an answer is answered with, so that the page goes on.
-/// `Paint` answers a key for a painter that it does not know with the key 0 of that painter's
-/// namespace (it will never render for it); the answer here is the same, and a font that is drawn
-/// with it draws nothing.
+/// `Paint` answers a key for a painter that it does not know with a key of that painter's
+/// namespace that no font has (`unused_font_key`); the answer here is the same, and a font that
+/// is drawn with it draws nothing.
 fn answer_refusal(message: SystemFontServiceMessage) {
     match message {
         SystemFontServiceMessage::GetFontInstance(painter, .., reply) |
         SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
-            let _ = reply.send(FontInstanceKey::new(painter.into(), 0));
+            let _ = reply.send(unused_font_instance_key(painter));
         },
         SystemFontServiceMessage::GetFontKey(painter, reply) => {
-            let _ = reply.send(FontKey::new(painter.into(), 0));
+            let _ = reply.send(unused_font_key(painter));
         },
         SystemFontServiceMessage::GetFontTemplates(.., reply) => {
             let _ = reply.send(Vec::new());

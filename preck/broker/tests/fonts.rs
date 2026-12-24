@@ -353,7 +353,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
     assert_eq!(answered(&answers), Some(FontKey::new(IdNamespace(77), 1)));
 
     // What is not goes nowhere, and what waits gets the key that `Paint` gives for a painter that
-    // it does not know: the number 0 of that painter's namespace.
+    // it does not know: a key of that painter's namespace that no font has.
     let (reply, answers) = channel::<FontKey>().expect("a channel");
     gated
         .send(SystemFontServiceMessage::GetFontKey(
@@ -363,7 +363,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
         .expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontKey::new(world.foreign_painter.into(), 0)),
+        Some(FontKey::new(world.foreign_painter.into(), u32::MAX)),
         "a refused key is answered with a dummy"
     );
     let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
@@ -375,7 +375,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
         .expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(world.foreign_painter.into(), 0))
+        Some(FontInstanceKey::new(world.foreign_painter.into(), u32::MAX))
     );
     let (message, answers) = instance(
         world.foreign_painter,
@@ -386,7 +386,7 @@ fn check_32_through_the_gate_only_what_is_allowed_reaches_the_service_and_a_refu
     gated.send(message).expect("the gate takes it");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(world.foreign_painter.into(), 0)),
+        Some(FontInstanceKey::new(world.foreign_painter.into(), u32::MAX)),
         "a refused instance is answered with a dummy"
     );
     let (exit, exited) = channel::<()>().expect("a channel");
@@ -447,7 +447,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     );
     assert_eq!(
         answered(&answers),
-        Some(FontKey::new(painter.into(), 0)),
+        Some(FontKey::new(painter.into(), u32::MAX)),
         "a dummy"
     );
     assert_eq!(world.record.refused(), 1);
@@ -474,7 +474,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     );
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(painter.into(), 0))
+        Some(FontInstanceKey::new(painter.into(), u32::MAX))
     );
 
     // Instances: the same instance asked for again is not counted, and `MOST_FONT_INSTANCES`
@@ -500,7 +500,7 @@ fn check_32_a_process_is_given_a_bounded_number_of_keys_and_instances_and_the_ot
     assert!(!passed, "one different instance too many");
     assert_eq!(
         answered(&answers),
-        Some(FontInstanceKey::new(painter.into(), 0))
+        Some(FontInstanceKey::new(painter.into(), u32::MAX))
     );
     assert!(
         asks(&world.record, Au::from_px(16)).0,
