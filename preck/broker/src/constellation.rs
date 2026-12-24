@@ -140,13 +140,33 @@ fn origin_of_a_held_site(
 /// that runs the new page, which may make the navigation's request for it (check 7), so it is not
 /// the sender's to choose: a process that holds one site could otherwise name another, and have
 /// the new page's request made for it, with that site's `Sec-Fetch-Site` and `Origin`.
+///
+/// A load that no page made is the constellation's own or WebDriver's, and neither is in a content
+/// process: one that says so is refused. A process that means a load of no page names an opaque
+/// origin ([`LoadData::new_for_no_page`]).
 fn load_data(
     record: &ProcessRecord,
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
-    if let LoadOrigin::Script(initiator) = &load.load_origin {
-        origin_of_a_held_site(record, message, initiator.immutable())?;
+    // No wildcard arm: a new kind of origin does not compile here until someone has said
+    // whether a content process may state it.
+    match &load.load_origin {
+        LoadOrigin::Script(initiator) => {
+            origin_of_a_held_site(record, message, initiator.immutable())?
+        },
+        LoadOrigin::Constellation => {
+            return Err(Refused::new(
+                message,
+                "it said that the first process started the load".to_owned(),
+            ));
+        },
+        LoadOrigin::WebDriver => {
+            return Err(Refused::new(
+                message,
+                "it said that WebDriver started the load".to_owned(),
+            ));
+        },
     }
     match load.creator_pipeline_id {
         Some(creator) => own_pipeline(record, message, creator),

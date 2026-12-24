@@ -178,7 +178,7 @@ fn worker_messages() -> Vec<(&'static str, M)> {
 
 /// The messages that only a page sends, which a worker's manager is refused.
 fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str, M)> {
-    let mut load = LoadData::new_for_new_unrelated_webview(url("http://www.own.example/else"));
+    let mut load = LoadData::new_for_no_page(url("http://www.own.example/else"));
     load.creator_pipeline_id = Some(own_page);
     vec![
         (

@@ -5811,7 +5811,9 @@ where
                             history_handling: history_handling.clone(),
                         },
                     );
-                    let nothing = LoadData::new_for_new_unrelated_webview(
+                    // The parent's process sends this back in its answer, so it is a load that
+                    // a content process may state (#1138).
+                    let nothing = LoadData::new_for_no_page(
                         ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
                     );
                     (nothing, Some(request))

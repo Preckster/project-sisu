@@ -113,7 +113,7 @@ fn world() -> World {
 }
 
 fn load_of(url: ServoUrl, creator: Option<PipelineId>) -> LoadData {
-    let mut load = LoadData::new_for_new_unrelated_webview(url);
+    let mut load = LoadData::new_for_no_page(url);
     load.creator_pipeline_id = creator;
     load
 }
@@ -562,7 +562,7 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
     };
 
     // The page that the process holds is the initiator of a load that it makes; so is a page
-    // with no origin, and a load that no page made (the constellation's own, the embedder's).
+    // with no origin, which is also what a process names for a load that no page made.
     for (name, message) in loads_by(origin(&own())) {
         assert_eq!(says(&world, message), Ok(()), "{name} by its own site");
     }
@@ -578,6 +578,71 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
             "{name}: {refused}"
         );
     }
+}
+
+/// The kinds of origin that are not a page's (`constellation::load_data`, issue #1138): the
+/// constellation's own loads and WebDriver's. Neither is in a content process.
+fn a_load_that_says_its_origin_is(kind: LoadOrigin, said: &str) {
+    let world = world();
+    let (sender, _receiver) = channel().expect("a channel");
+    let load = || {
+        let mut load = load_of(own(), Some(world.page));
+        load.load_origin = kind.clone();
+        load
+    };
+    let iframe = |url: ServoUrl, context: BrowsingContextId| {
+        let mut loaded = iframe_load(
+            world.page,
+            world.webview,
+            PipelineId::new(),
+            context,
+            url,
+        );
+        loaded.load_data.load_origin = kind.clone();
+        loaded
+    };
+    let messages = [
+        (
+            "LoadUrl",
+            M::LoadUrl(load(), NavigationHistoryBehavior::Push, Default::default()),
+        ),
+        (
+            "ScriptLoadedURLInIFrame",
+            M::ScriptLoadedURLInIFrame(iframe(own(), context(1, 77))),
+        ),
+        (
+            "ScriptNewIFrame",
+            M::ScriptNewIFrame(iframe(url("about:blank"), BrowsingContextId::new())),
+        ),
+        (
+            "CreateAuxiliaryWebView",
+            M::CreateAuxiliaryWebView(
+                servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                    load_data: load(),
+                    opener_webview_id: world.webview,
+                    opener_pipeline_id: world.page,
+                    response_sender: sender.clone(),
+                },
+            ),
+        ),
+    ];
+    for (name, message) in messages {
+        let refused = says(&world, message).expect_err(&format!("{name}: {said}"));
+        assert!(refused.contains(said), "{name}: {refused}");
+    }
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_the_first_processs_own_is_refused() {
+    a_load_that_says_its_origin_is(
+        LoadOrigin::Constellation,
+        "the first process started the load",
+    );
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_webdrivers_is_refused() {
+    a_load_that_says_its_origin_is(LoadOrigin::WebDriver, "WebDriver started the load");
 }
 
 #[test]
