@@ -9611,6 +9611,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tungstenite",
  "url",
  "vedro-sql",
  "vedro-sqlite",
