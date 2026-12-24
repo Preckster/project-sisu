@@ -444,6 +444,28 @@ fn test_a_request_that_asks_again_leaves_the_validators_behind() {
     assert_eq!(end(&revalidated), Ok(b"again".to_vec()));
 }
 
+/// The stored answer matches the request only until a validator is added to it, so the 304
+/// renews nothing while the answer stays stored. The server is then asked for the whole answer.
+#[test]
+fn test_a_304_for_an_answer_that_varies_on_a_validator_ends() {
+    let server = server(Answer {
+        head: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"a\"\r\nVary: If-None-Match\r\n",
+        ..PLAIN
+    });
+    let context = new_fetch_context(None, None, None);
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    assert_eq!(end(&first), Ok(b"somebody".to_vec()));
+
+    // More than one, for a fetch that revalidates again.
+    for _ in 0..100 {
+        server.not_modified.send(()).unwrap();
+    }
+    let revalidated = start(revalidating(&server.url), &context);
+    assert_eq!(end(&revalidated), Ok(b"again".to_vec()));
+    assert_eq!(server.asked.load(Ordering::SeqCst), 3);
+}
+
 /// An answer that failed to decompress is not kept as an empty one.
 #[test]
 fn test_a_load_that_fails_to_decompress_fails_who_waits_for_it() {

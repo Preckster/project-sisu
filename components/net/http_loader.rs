@@ -1866,7 +1866,15 @@ async fn http_network_or_cache_fetch(
                 .remove(header::IF_MODIFIED_SINCE);
             fetch_params.request.headers.remove(header::IF_NONE_MATCH);
         }
-        return http_network_or_cache_fetch(
+        // A 304 that renewed nothing may have been about an answer that is still stored: one
+        // whose `Vary` names a validator matches only until the validator is added. No stored
+        // answer is used this time, or the server would be asked about it without end. The
+        // mode is put back afterwards: a redirect of this fetch may use the cache.
+        let cache_mode = fetch_params.request.cache_mode;
+        if should_wait.is_none() {
+            fetch_params.request.cache_mode = CacheMode::Reload;
+        }
+        let response = http_network_or_cache_fetch(
             fetch_params,
             authentication_fetch_flag,
             cors_flag,
@@ -1874,6 +1882,8 @@ async fn http_network_or_cache_fetch(
             context,
         )
         .await;
+        fetch_params.request.cache_mode = cache_mode;
+        return response;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2691,6 +2701,7 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
+    let aborted2 = aborted.clone();
     let end = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
@@ -2713,6 +2724,8 @@ async fn handle_response_stream(
             };
             // `None`: cancelled or discarded while waiting.
             let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
+                // Marked before the body is emptied, so that it is never taken for the answer.
+                aborted2.store(true, Ordering::Release);
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
@@ -2765,6 +2778,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
+                        aborted2.store(true, Ordering::Release);
                         *response_body2.lock() = ResponseBody::Done(vec![]);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(

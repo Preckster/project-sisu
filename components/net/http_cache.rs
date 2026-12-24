@@ -831,6 +831,11 @@ fn handle_range_request(
         let ResponseBody::Done(ref body) = *body else {
             return None;
         };
+        // Looked at after the body, as in `create_cached_response`: the part that is cut here
+        // carries no mark of its own.
+        if complete_resource.aborted.load(Ordering::Acquire) {
+            return None;
+        }
         let total = body.len() as u64;
         let (first, last) = range.within(total)?;
         let bytes = body.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
@@ -862,6 +867,9 @@ fn handle_range_request(
             let ResponseBody::Done(ref body) = *body else {
                 return None;
             };
+            if partial_resource.aborted.load(Ordering::Acquire) {
+                return None;
+            }
             let from = usize::try_from(first - stored_first).ok()?;
             let to = usize::try_from(last - stored_first).ok()?;
             let bytes = body.get(from..=to)?;
@@ -951,6 +959,11 @@ pub fn refresh(
         // The response constructed here will replace the 304 one from the network.
         let cached_resource = &mut cached_resources[cached_resource_index];
         *done_chan = wait_for_body(&cached_resource.body);
+        // The load may have broken off since the resource was chosen. Looked at after the body,
+        // as in `create_cached_response`.
+        if cached_resource.aborted.load(Ordering::Acquire) {
+            return None;
+        }
         // Received a response with 304 status code, in response to a request that matches a cached resource.
         // 1. update the headers of the cached resource.
         // 2. return a response, constructed from the cached resource.
