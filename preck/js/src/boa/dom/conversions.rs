@@ -17,10 +17,10 @@
 //!   there is one for each world, so the realm that script runs in is the one that decides (a native function
 //!   of a world gets its own world's wrapper).
 //! - **From a value:** the DOM object that the wrapper stands for, if it is a `T` or derived from one
-//!   ([`unwrap_dom_value`], which asks `DomObject::derives` of the wrapper's prototype id), and a failure with
+//!   ([`unwrap_dom_of_script`], which asks `DomObject::derives` of the wrapper's prototype id), and a failure with
 //!   no exception pending if the value is not.
 
-use super::{AssociatedMemorySize, Dom, DomObject, DomRoot, Reflector, unwrap_dom_value, wrap};
+use super::{AssociatedMemorySize, Dom, DomObject, DomRoot, Reflector, unwrap_dom_of_script, wrap};
 use crate::boa::context::JSContext;
 use crate::boa::conversions::{ConversionResult, FromJSValConvertible, ToJSValConvertible};
 use crate::boa::gc::{HandleValue, MutableHandleValue};
@@ -43,16 +43,21 @@ impl<T: DomObject> FromJSValConvertible for DomRoot<T> {
     type Config = ();
 
     fn from_jsval(
-        _cx: &mut JSContext,
+        cx: &mut JSContext,
         value: HandleValue,
         _config: (),
     ) -> Result<ConversionResult<DomRoot<T>>, ()> {
         // SAFETY: a value that script passed holds live objects, as the callers promise on SpiderMonkey.
         let value = unsafe { from_jsval(value.get()) };
-        Ok(match unwrap_dom_value::<T>(&value) {
-            Some(root) => ConversionResult::Success(root),
-            None => ConversionResult::Failure(c"value is not an object".into()),
-        })
+        Ok(
+            match value
+                .as_object()
+                .and_then(|object| unwrap_dom_of_script::<T>(cx, &object))
+            {
+                Some(root) => ConversionResult::Success(root),
+                None => ConversionResult::Failure(c"value is not an object".into()),
+            },
+        )
     }
 }
 

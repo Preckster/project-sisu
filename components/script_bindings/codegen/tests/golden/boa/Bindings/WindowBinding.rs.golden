@@ -153,6 +153,7 @@ pub fn Wrap<D: DomTypes>(
     rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());
     let root = create_global_object(cx, object, Globals::WINDOW, obj.handle_mut());
     assert!(!obj.is_null());
+    js::dom::set_window_access_check(crate::window_access::check::<D>);
 
     let mut cx = AutoRealm::new_from_handle(cx, obj.handle());
     let cx = &mut cx;
