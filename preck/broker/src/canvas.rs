@@ -136,6 +136,7 @@ fn admit(
         || {},
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
+        None,
     )
 }
 

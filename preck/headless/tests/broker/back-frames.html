@@ -64,8 +64,15 @@
   async function shown() {
     heard = heard.filter(said => said.kind !== "answer");
     const answers = () => heard.filter(said => said.kind === "answer");
-    frame.contentWindow.postMessage("ping", "*");
-    await until(() => answers().length > 0);
+    // A message that reaches a page just as history leaves it is not answered then: a page that
+    // is not shown runs no tasks. So the message is sent again, every half second, to the page
+    // that `contentWindow` is at that moment (issue #1027).
+    for (let i = 0; i < 80 && answers().length === 0; i++) {
+      if (i % 10 === 0) {
+        frame.contentWindow.postMessage("ping", "*");
+      }
+      await sleep(50);
+    }
     const from = Array.from(new Set(answers().map(said => said.n))).join() || "none";
     const inside = frame.contentDocument;
     const document = inside ? new URL(inside.URL).searchParams.get("n") : "hidden";
