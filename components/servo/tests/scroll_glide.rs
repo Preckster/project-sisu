@@ -321,18 +321,22 @@ fn a_key_glides_an_inner_box() {
     assert_eq!(page.number("scrollY"), 0.);
 }
 
+/// One test for each preference: a process can start the engine only once.
+fn assert_a_key_jumps(set: fn(&mut Preferences)) {
+    let page = Page::open_with(set);
+    page.press(Key::Named(NamedKey::End));
+    page.assert_at("scrollY", 2500.);
+    assert_eq!(page.seen(), [2500.]);
+}
+
 #[test]
-fn a_key_jumps_when_nothing_is_to_glide() {
-    for set in [
-        (|preferences: &mut Preferences| preferences.layout_prefers_reduced_motion = true)
-            as fn(&mut Preferences),
-        |preferences| preferences.layout_scroll_glide_enabled = false,
-    ] {
-        let page = Page::open_with(set);
-        page.press(Key::Named(NamedKey::End));
-        page.assert_at("scrollY", 2500.);
-        assert_eq!(page.seen(), [2500.]);
-    }
+fn a_key_jumps_with_less_motion() {
+    assert_a_key_jumps(|preferences| preferences.layout_prefers_reduced_motion = true);
+}
+
+#[test]
+fn a_key_jumps_without_the_glide() {
+    assert_a_key_jumps(|preferences| preferences.layout_scroll_glide_enabled = false);
 }
 
 #[test]

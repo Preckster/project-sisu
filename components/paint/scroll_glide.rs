@@ -286,10 +286,12 @@ impl ScrollGlides {
             Some(since) if since < SLOWEST_REPEAT => (since * 5 / 4).max(SHORTEST_HELD),
             _ => SHORTEST_HELD,
         };
-        // A node that is moving goes on from now. One at rest moves with the first picture.
-        let start = match self.movement(pipeline_id, node) {
-            Some(_) => now,
-            None => now.checked_sub(LEAD).unwrap_or(now),
+        // A node that is moving goes on from now. One at rest moves with the first picture, and
+        // its way is as much longer: else it arrives before the next repeat, which then finds
+        // it at rest again.
+        let (start, duration) = match self.movement(pipeline_id, node) {
+            Some(_) => (now, duration),
+            None => (now.checked_sub(LEAD).unwrap_or(now), duration + LEAD),
         };
         let movement = Movement::distance(
             offset,
