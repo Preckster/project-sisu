@@ -18,7 +18,7 @@ After each layout in which something in an inline SVG was styled anew, the compu
 - Inline SVGs with the same source share one picture. It is now removed when the last of them lets go of it; before, one that changed took the picture away from the others.
 - A picture that is removed while it is still being drawn now says so to the elements that wait for it. Before, they waited for ever.
 
-**Changes by a script.** The picture is also made again when the content of the `<svg>` changes, or that of an element elsewhere that it uses: a sprite that is added, replaced or given its `id` later, another `href` on a `<use>`, a new shape, or an attribute that is no style, such as `points`. The engine counts the changes of each part of the page already. After a layout, the counts and the elements are compared with those that the picture was made from (`has_outdated_picture` in `svgsvgelement.rs`), and nothing else is done for a picture that is up to date. A symbol whose style alone changes has the SVGs that use it drawn again too (issue #662).
+**Changes by a script.** The picture is also made again when the content of the `<svg>` changes, or that of an element elsewhere that it uses: a sprite that is added, replaced or given its `id` later, another `href` on a `<use>`, a new shape, or an attribute that is no style, such as `points`. The engine counts the changes of each part of the page already. After a layout, the counts and the elements are compared with those that the picture was made from (`has_outdated_picture` in `svgsvgelement.rs`). Only an SVG in which something has changed, or that uses an element which has, is looked at for that: each id that a `<use>` refers to is looked up once for all the icons that share it (`inline_svg_pictures.rs`, issue #714). A symbol whose style alone changes has the SVGs that use it drawn again too (issue #662).
 
 **The copies for a picture run nothing.** They are made in a document of their own that is not shown, like the content of a `<template>`. So the `onload` of an `<img>` in a `<foreignObject>` is called once and not again for each picture, and a custom element there is made once (`picture-runs-nothing.html`).
 
@@ -49,6 +49,16 @@ After each layout in which something in an inline SVG was styled anew, the compu
 | 500 icons, 20 kinds, then all change color once | 0.51 (0.46 to 0.53) | 0.62 (0.59 to 0.67) |
 
 The first drawing costs about 0.03 s more for 500 icons, which is within the spread of the runs. Changing the color of all 500 costs about 0.1 s. Before, that was free because nothing happened: the icons kept their old color. Other work ran on the same machine, so only CPU time is given.
+
+**Many icons with few symbols.** [`inline-svg-css/uses.html`](inline-svg-css/uses.html) has 1,000 icons that use 5 symbols, and measures how long the page is busy with styles and layout after a change. Milliseconds, release build, headless, five runs in turn, lowest and highest of their medians, 24 December 2026. "Before" is the state before issue #662, when an icon did not follow its symbol:
+
+| What changes | Before | After |
+| --- | --- | --- |
+| The color of a paragraph | 0.13 to 0.19 | 0.13 to 0.21 |
+| The color of an SVG that no icon uses | 0.78 to 0.96 | 0.69 to 0.99 |
+| The color of the 5 symbols | 0.93 to 1.03 | 36 to 51 |
+
+A change that has nothing to do with the icons costs what it did, within the spread of the runs. If the symbols change, all 1,000 icons get a new source, and that takes 36 to 51 ms. Before, it was free because the icons kept their old color. Other work ran on the same machine here too.
 
 ## Beside Firefox
 

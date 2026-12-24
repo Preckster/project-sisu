@@ -180,7 +180,8 @@ impl InlineSvgPictures {
         restyled: &FxHashSet<OpaqueNode>,
     ) -> Vec<DomRoot<SVGSVGElement>> {
         let version = document.upcast::<Node>().inclusive_descendants_version();
-        if self.version.replace(version) == version && restyled.is_empty() {
+        let is_same_version = self.version.replace(version) == version;
+        if is_same_version && restyled.is_empty() && self.changed.borrow().is_empty() {
             return Vec::new();
         }
 
@@ -205,8 +206,8 @@ impl InlineSvgPictures {
         candidates.retain(|svg| {
             seen.insert(svg.upcast::<Node>().to_opaque()) && svg.has_outdated_picture(no_gc, &used)
         });
-        // One that still waits for its last picture does not get a new one yet. So it is looked at
-        // again the next time.
+        // One that still waits for its last picture, or for a background image, does not get a new
+        // picture yet. So it is looked at again the next time.
         for svg in &candidates {
             self.note_change(svg);
         }
