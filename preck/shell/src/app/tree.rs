@@ -44,12 +44,15 @@ impl App {
             star: self.star_state(),
             find: self.find.bar.facts(),
             zoom: self.zoom_indicator(),
-            suggestions: self.suggestions.as_ref().map(|(rows, highlighted)| {
-                access::SuggestionList {
-                    rows: rows.iter().map(Suggested::name).collect(),
-                    highlighted: *highlighted,
-                }
-            }),
+            suggestions: self
+                .suggestions
+                .as_ref()
+                .map(|panel| access::SuggestionList {
+                    enter: panel.enter_line().spoken(),
+                    announced: self.announced.text().to_owned(),
+                    rows: panel.rows.iter().map(|row| row.name()).collect(),
+                    highlighted: panel.highlighted,
+                }),
             question: if self.shows_a_site() {
                 self.permissions.question()
             } else {
@@ -139,16 +142,21 @@ impl App {
             self.history_items.len(),
         ));
         // The items of the bookmarks page that stand in the part that scrolls: those from the
-        // list on. The same for the history page, which is the only one of the two that is
-        // shown when it has items.
+        // list on. The history page scrolls as one, all but the bar under it, and is the only
+        // one of the two that is shown when it has items.
         let list_at = self
             .bookmarks_items
             .iter()
             .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
-        let history_list_at = self
+        let history_scrolls = self
             .history_items
             .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List);
+            .enumerate()
+            .filter(|(_, item)| {
+                item.kind != crate::bookmarks::describe::Kind::Status &&
+                    item.stop != Some(crate::history::page::Stop::Undo)
+            })
+            .map(|(index, _)| index);
         widget::operate(Survey {
             wanted,
             found: Surveyed {
@@ -162,7 +170,7 @@ impl App {
                 .filter(|(_, item)| item.region == crate::settings::describe::Region::Main)
                 .map(|(index, _)| index)
                 .chain(list_at.map_or(0..0, |at| at..self.bookmarks_items.len()))
-                .chain(history_list_at.map_or(0..0, |at| at..self.history_items.len()))
+                .chain(history_scrolls)
                 .collect(),
             scroll: 0.0,
             tab_scroll: 0.0,
@@ -398,6 +406,11 @@ impl App {
             AccessAction::Click if request.target_node == access::STAR => {
                 eprintln!("preck-shell: an assistive tool pressed the star");
                 self.bookmark_this_page()
+            },
+            AccessAction::Click if request.target_node == access::ENTER_LINE => {
+                eprintln!("preck-shell: an assistive tool pressed the Enter line");
+                let opened = self.submit_address();
+                Task::batch([opened, self.set_focus(Focus::Page)])
             },
             AccessAction::Click if access::suggestion_of(request.target_node).is_some() => {
                 match access::suggestion_of(request.target_node) {

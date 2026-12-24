@@ -48,13 +48,12 @@ use servo_base::generic_channel::{
     self, CallbackSetter, GenericReceiver, GenericReceiverSet, GenericSelectionResult,
     GenericSender,
 };
+use servo_config::prefs::{self, PrefValue, PreferencesObserver};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::{Mutex as TokioMutex, watch};
 
 use crate::async_runtime::{init_async_runtime, spawn_task};
-use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, create_http_client, create_tls_config,
-};
+use crate::connector::{CACertificates, CertificateErrorOverrideManager, Road, verifier_for};
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
 use crate::door::ProxyConfig;
@@ -70,7 +69,7 @@ use crate::fetch::methods::{
 use crate::filemanager_thread::FileManager;
 use crate::hsts::{self, HstsList};
 use crate::http_cache::{HttpCache, HttpCacheAssignment};
-use crate::http_loader::{HttpState, http_redirect_fetch};
+use crate::http_loader::{HttpState, change_proxy, http_redirect_fetch};
 use crate::protocols::ProtocolRegistry;
 use crate::request_interceptor::RequestInterceptor;
 use crate::websocket_loader::create_handshake_request;
@@ -220,8 +219,16 @@ fn create_http_states(
     let cookie_jar = servo_base::read_json_from_file(&storage_directory, "cookie_jar.json")
         .unwrap_or_else(|_| CookieStorage::new(150));
 
-    // Read once, for both: a change needs a restart.
     let proxy = Arc::new(ProxyConfig::from_preferences());
+    let road = |override_manager: &CertificateErrorOverrideManager| {
+        RwLock::new(Arc::new(Road::new(
+            proxy.clone(),
+            verifier_for(&proxy),
+            ca_certificates.clone(),
+            ignore_certificate_errors,
+            override_manager.clone(),
+        )))
+    };
     let override_manager = CertificateErrorOverrideManager::new();
     let http_state = HttpState {
         hsts_list: RwLock::new(hsts_list),
@@ -230,16 +237,8 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Public(cache_directory)),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates.clone(),
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy: proxy.clone(),
+        road: road(&override_manager),
+        verifier_for,
         override_manager,
         embedder_proxy: embedder_proxy.clone(),
     };
@@ -252,21 +251,56 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(
-            create_tls_config(
-                ca_certificates,
-                ignore_certificate_errors,
-                override_manager.clone(),
-                &proxy,
-            ),
-            proxy.clone(),
-        ),
-        proxy,
+        road: road(&override_manager),
+        verifier_for,
         override_manager,
         embedder_proxy,
     };
 
-    (Arc::new(http_state), Arc::new(private_http_state))
+    let states = (Arc::new(http_state), Arc::new(private_http_state));
+    let follower = FollowProxyPreferences {
+        states: [Arc::downgrade(&states.0), Arc::downgrade(&states.1)],
+        ca_certificates,
+        ignore_certificate_errors,
+    };
+    // For a change that was made between the reading above and here.
+    follower.follow();
+    prefs::add_observer(Box::new(follower));
+    states
+}
+
+/// Takes a change of the proxy preferences over while the browser runs (XP10). It is called on the
+/// thread that sets the preferences, so the old connections are closed when that returns.
+struct FollowProxyPreferences {
+    states: [Weak<HttpState>; 2],
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+}
+
+impl FollowProxyPreferences {
+    fn follow(&self) {
+        let states: Vec<_> = self.states.iter().filter_map(Weak::upgrade).collect();
+        if states.is_empty() {
+            return;
+        }
+        change_proxy(
+            &states.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            ProxyConfig::from_preferences,
+            self.ca_certificates.clone(),
+            self.ignore_certificate_errors,
+        );
+    }
+}
+
+impl PreferencesObserver for FollowProxyPreferences {
+    fn prefs_changed(&self, changes: &[(&'static str, PrefValue)]) {
+        if changes
+            .iter()
+            .any(|(name, _)| name.starts_with("network_proxy_"))
+        {
+            self.follow();
+        }
+    }
 }
 
 impl ResourceChannelManager {

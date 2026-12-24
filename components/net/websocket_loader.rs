@@ -28,7 +28,6 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
-use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
@@ -39,9 +38,9 @@ use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
 use crate::connections::Counted;
-use crate::connector::TlsConfig;
+use crate::connector::{Road, TlsConfig};
 use crate::cookie::ServoCookie;
-use crate::door::Door;
+use crate::door::{Door, Guarded};
 use crate::fetch::methods::CancellationListener;
 use crate::http_loader::HttpState;
 
@@ -218,7 +217,7 @@ fn setup_dom_listener(
 async fn run_ws_loop(
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
-    mut stream: WebSocketStream<ClientStream<Counted<TcpStream>>>,
+    mut stream: WebSocketStream<ClientStream<Counted<Guarded>>>,
     cancellation_listener: Arc<CancellationListener>,
 ) {
     // The listener is kept here: the resource thread only holds it weakly.
@@ -317,6 +316,7 @@ async fn run_ws_loop(
 /// listening loop will be started.
 pub(crate) async fn start_websocket(
     http_state: Arc<HttpState>,
+    road: &Road,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
     protocols: &[String],
     client: &net_traits::request::Request,
@@ -341,7 +341,7 @@ pub(crate) async fn start_websocket(
     let destination: http::Uri = format!("{}://{host}:{port}/", url.scheme())
         .parse()
         .map_err(|_| Error::Url(UrlError::UnableToConnect("Unreadable address".into())))?;
-    let mut door = Door::new(http_state.proxy.clone());
+    let mut door = Door::new(road.proxy.clone(), road.gate.clone());
 
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.

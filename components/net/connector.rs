@@ -32,7 +32,7 @@ use tower::Service;
 
 use crate::async_runtime::spawn_task;
 use crate::connections::ConnectionLimits;
-use crate::door::{Door, ProxyConfig};
+use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -692,8 +692,23 @@ pub fn create_tls_config(
     override_manager: CertificateErrorOverrideManager,
     proxy: &ProxyConfig,
 ) -> TlsConfig {
-    let verifier = CertificateVerificationOverrideVerifier::new(
+    tls_config_with(
         verifier_for(proxy),
+        ca_certificates,
+        ignore_certificate_errors,
+        override_manager,
+    )
+}
+
+/// [`create_tls_config`] with a verifier that is already chosen.
+pub(crate) fn tls_config_with(
+    choice: VerifierChoice,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    override_manager: CertificateErrorOverrideManager,
+) -> TlsConfig {
+    let verifier = CertificateVerificationOverrideVerifier::new(
+        choice,
         ca_certificates,
         ignore_certificate_errors,
         override_manager,
@@ -900,14 +915,65 @@ impl std::error::Error for ConnectionError {
 
 pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
 
-pub fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>) -> ServoClient {
-    create_http_client_with_limits(tls_config, proxy, ConnectionLimits::of_the_process())
+/// What connects under one proxy configuration: the configuration, the HTTP client that was made
+/// for it and the connections that were opened with it. A change of the configuration closes all
+/// of it and makes a new one (XP10), so that nothing of the old one is used again: not an idle
+/// connection, and not the certificate verifier, which depends on the configuration (XP14).
+pub struct Road {
+    pub proxy: Arc<ProxyConfig>,
+    /// What the certificates of `client`, and of WebSockets, are checked with.
+    pub verifier: VerifierChoice,
+    pub(crate) client: ServoClient,
+    pub(crate) gate: Gate,
 }
 
-/// [`create_http_client`] with bounds of its own on its open connections, for tests.
-pub fn create_http_client_with_limits(
+impl Road {
+    pub fn new(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+    ) -> Self {
+        Self::with_limits(
+            proxy,
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+            ConnectionLimits::of_the_process(),
+        )
+    }
+
+    /// [`Road::new`] with bounds of its own on the open connections of its client, for tests.
+    pub fn with_limits(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+        limits: Arc<ConnectionLimits>,
+    ) -> Self {
+        let gate = Gate::default();
+        let tls_config = tls_config_with(
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+        );
+        Self {
+            client: create_http_client(tls_config, proxy.clone(), gate.clone(), limits),
+            proxy,
+            verifier,
+            gate,
+        }
+    }
+}
+
+fn create_http_client(
     tls_config: TlsConfig,
     proxy: Arc<ProxyConfig>,
+    gate: Gate,
     limits: Arc<ConnectionLimits>,
 ) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
@@ -915,7 +981,7 @@ pub fn create_http_client_with_limits(
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::with_limits(proxy, limits));
+        .wrap_connector(Door::with_limits(proxy, gate, limits));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)

@@ -49,8 +49,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// The bound for a process that may have `descriptors` open, or `None` where the system names no
 /// such number (Windows, whose sockets are limited by far more than this).
 ///
-/// An eighth: idle connections are the first process's own descriptors, and it keeps a quarter of
-/// its limit for those (the other three quarters are the budget of the content processes, #532).
+/// An eighth: idle connections are the first process's own descriptors, two for each (the gate
+/// of a proxy configuration holds a second handle), and it keeps a quarter of its limit for those
+/// (the other three quarters are the budget of the content processes, #532).
 fn most_for(descriptors: Option<u64>) -> usize {
     descriptors.map_or(MOST_CONNECTIONS, |descriptors| {
         usize::try_from(descriptors / 8)

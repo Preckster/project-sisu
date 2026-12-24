@@ -88,8 +88,8 @@ use uuid::Uuid;
 use crate::async_runtime::spawn_task;
 use crate::connections;
 use crate::connector::{
-    CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, ServoClient,
-    TlsHandshakeInfo, create_tls_config,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
+    TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -102,7 +102,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
-use crate::door::{ProxyConfig, Refusal};
+use crate::door::{Gate, ProxyConfig, Refusal};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -143,14 +143,51 @@ pub struct HttpState {
     pub auth_cache: RwLock<AuthCache>,
     pub cors_cache: RwLock<CorsCache>,
     pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
-    pub client: ServoClient,
-    /// For the connections that `client` does not make: WebSocket.
-    pub proxy: StdArc<ProxyConfig>,
+    /// The proxy configuration and what connects under it. Take it once for a request, with
+    /// [`HttpState::road`], since it is replaced when the configuration changes.
+    pub road: RwLock<StdArc<Road>>,
+    /// Chooses the certificate verifier of a configuration: `connector::verifier_for`.
+    pub verifier_for: fn(&ProxyConfig) -> VerifierChoice,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
 }
 
+/// Go over to another proxy configuration (rule XP10 of `docs/design/proxy.md`). Every
+/// connection of the old one is closed, in all of `states`, before anything can be sent under the
+/// new one. Nothing happens when the configuration is the one in use.
+///
+/// `config` is read while the roads are held, so that the last of two changes is the one that
+/// stays.
+pub fn change_proxy(
+    states: &[&HttpState],
+    config: impl FnOnce() -> ProxyConfig,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+) {
+    let mut roads: Vec<_> = states.iter().map(|state| state.road.write()).collect();
+    let config = StdArc::new(config());
+    if roads.iter().all(|road| road.proxy == config) {
+        return;
+    }
+    for road in &roads {
+        road.gate.close();
+    }
+    for (road, state) in roads.iter_mut().zip(states) {
+        **road = StdArc::new(Road::new(
+            config.clone(),
+            (state.verifier_for)(&config),
+            ca_certificates.clone(),
+            ignore_certificate_errors,
+            state.override_manager.clone(),
+        ));
+    }
+}
+
 impl HttpState {
+    pub fn road(&self) -> StdArc<Road> {
+        self.road.read().clone()
+    }
+
     pub(crate) fn memory_reports(&self, suffix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
         vec![
             Report {
@@ -549,7 +586,7 @@ const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
 /// This sets up the callback infrastructure to send body frames to `body_sender` and fires the client request.
 async fn obtain_response(
     fetch_params: &mut FetchParams,
-    client: &ServoClient,
+    road: &Road,
     url: &ServoUrl,
     body_sender: Option<StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>>,
     request_id: Option<&Uuid>,
@@ -671,7 +708,7 @@ async fn obtain_response(
 
     // A proxy that forwards the request reads its own credentials from it (XP9). They are added
     // here only: the fetch, the cache and the developer tools do not see them.
-    let forwarding_proxy = context.state.proxy.forwarding_proxy(request.uri());
+    let forwarding_proxy = road.proxy.forwarding_proxy(request.uri());
     let forwarded = forwarding_proxy.is_some();
     if let Some(proxy) = forwarding_proxy {
         if let Some(authorization) = proxy.authorization {
@@ -708,8 +745,9 @@ async fn obtain_response(
         .timing_info
         .set_attribute(ResourceAttribute::RequestStart);
 
+    let gate = road.gate.clone();
     let captured = capture_connection(&mut request);
-    let client_future = connections::track(client.request(request), captured)
+    let client_future = connections::track(road.client.request(request), captured)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]
@@ -780,6 +818,10 @@ async fn obtain_response(
             });
             if let Some(refusal) = refusal {
                 return NetworkError::HttpError(refusal.to_string());
+            }
+            // A connection that was closed under a request says so in the same words.
+            if gate.is_closed() {
+                return NetworkError::HttpError(Refusal::Changed.to_string());
             }
             NetworkError::from_hyper_error(
                 &error,
@@ -2046,7 +2088,11 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
 
         loop {
             match ch.1.recv().await {
-                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {
+                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) => {},
+                // Only a change of the proxy configuration sends this to a waiting consumer.
+                Some(Data::Error(error)) => {
+                    *response = Some(Response::network_error(error));
+                    break;
                 },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
@@ -2259,6 +2305,9 @@ async fn http_network_fetch(
 
     // Step 6. Let newConnection be "yes" if forceNewConnection is true; otherwise "no".
 
+    // The road that the answer comes over, which its body is still read from.
+    let mut answering_road = None;
+
     // Step 7. Switch on request’s mode:
     let (response_stream, msg) = match &request.mode {
         // Let connection be the result of obtaining a WebSocket connection, given request’s current URL.
@@ -2276,16 +2325,18 @@ async fn http_network_fetch(
                 )
             };
 
-            let mut tls_config = create_tls_config(
+            let road = context.state.road();
+            let mut tls_config = tls_config_with(
+                road.verifier,
                 context.ca_certificates.clone(),
                 context.ignore_certificate_errors,
                 context.state.override_manager.clone(),
-                &context.state.proxy,
             );
             tls_config.alpn_protocols = vec!["http/1.1".into()];
 
             let response = match start_websocket(
                 context.state.clone(),
+                &road,
                 resource_event_sender,
                 protocols,
                 request,
@@ -2322,9 +2373,10 @@ async fn http_network_fetch(
                     .clone()
                     .cancellation_notified()
             );
+            let road = context.state.road();
             let response_future = obtain_response(
                 fetch_params,
-                &context.state.client,
+                &road,
                 &url,
                 body,
                 Some(&request_id),
@@ -2358,6 +2410,7 @@ async fn http_network_fetch(
                 Some(false) => {},
                 _ => warn!("Failed to receive confirmation request was streamed without error."),
             }
+            answering_road = Some(road);
             (response_stream, msg)
         },
     };
@@ -2486,6 +2539,8 @@ async fn http_network_fetch(
 
     let timing_ptr2 = fetch_params.timing_info.clone();
     let url2 = request.url();
+    let gate = answering_road.map(|road| road.gate.clone());
+    let aborted = response.aborted.clone();
     spawn_task(async move {
         handle_response_stream(
             response_stream,
@@ -2495,6 +2550,8 @@ async fn http_network_fetch(
             cancellation_listener,
             backpressure_state,
             timing_ptr2,
+            gate,
+            aborted,
             #[cfg(feature = "devtools")]
             devtools_context,
         )
@@ -2556,6 +2613,8 @@ async fn handle_response_stream(
     cancellation_listener: StdArc<CancellationListener>,
     mut backpressure_state: Option<BackpressureState>,
     timing_ptr: ResourceFetchTimingContainer,
+    gate: Option<Gate>,
+    aborted: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
     let mut body_stream = response_stream.into_body();
@@ -2682,6 +2741,17 @@ async fn handle_response_stream(
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
     }).map_err(|error| {
+        // What a change of the proxy configuration cut off is not the whole answer: it fails,
+        // and the cache does not keep it.
+        if gate.is_some_and(|gate| gate.is_closed()) {
+            aborted.store(true, Ordering::Release);
+            *response_body.lock() = ResponseBody::Done(vec![]);
+            timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
+            let _ = done_sender.send(Data::Error(NetworkError::HttpError(
+                Refusal::Changed.to_string(),
+            )));
+            return;
+        }
         if let std::io::ErrorKind::InvalidData = error.kind() {
             debug!("Content decompression error for {:?}", url);
             let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));

@@ -16,20 +16,19 @@ use std::time::{Duration, Instant};
 
 use ipc_channel::ipc;
 use net::connections::ConnectionLimits;
-use net::connector::{
-    CACertificates, ServoClient, create_http_client_with_limits, create_tls_config,
-};
+use net::connector::{CACertificates, Road, verifier_for};
 use net::door::ProxyConfig;
 use net::fetch::methods::CancellationListener;
 use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BodySource, Referrer, RequestBody, RequestBuilder, RequestMode};
 use net_traits::response::{Response, ResponseBody};
+use parking_lot::RwLock;
 use servo_url::ServoUrl;
 
 use crate::{fetch_with_context, mock_origin, new_fetch_context};
 
-fn client(total: usize, per_site: usize) -> (ServoClient, Arc<ConnectionLimits>) {
+fn client(total: usize, per_site: usize) -> (Arc<Road>, Arc<ConnectionLimits>) {
     client_through(ProxyConfig::direct(), total, per_site)
 }
 
@@ -37,20 +36,27 @@ fn client_through(
     proxy: ProxyConfig,
     total: usize,
     per_site: usize,
-) -> (ServoClient, Arc<ConnectionLimits>) {
+) -> (Arc<Road>, Arc<ConnectionLimits>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let limits = ConnectionLimits::new(total, per_site);
-    let tls = create_tls_config(CACertificates::Default, false, Default::default(), &proxy);
-    let client = create_http_client_with_limits(tls, Arc::new(proxy), limits.clone());
-    (client, limits)
+    let verifier = verifier_for(&proxy);
+    let road = Road::with_limits(
+        Arc::new(proxy),
+        verifier,
+        CACertificates::Default,
+        false,
+        Default::default(),
+        limits.clone(),
+    );
+    (Arc::new(road), limits)
 }
 
 /// Fetch `url` with `client` on a thread of its own, and give the body.
-fn get(client: &ServoClient, url: String) -> JoinHandle<String> {
+fn get(client: &Arc<Road>, url: String) -> JoinHandle<String> {
     let client = client.clone();
     std::thread::spawn(move || {
         let mut context = new_fetch_context(None, None, None);
-        Arc::get_mut(&mut context.state).unwrap().client = client;
+        Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
         let request = RequestBuilder::new(
             None,
             UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(&url).unwrap()),
@@ -309,15 +315,53 @@ fn test_connections_to_a_proxy_count_for_their_destination() {
     }
 }
 
+#[test]
+fn test_the_wait_for_a_place_is_not_the_proxys_time_to_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (report, asked) = channel();
+    let (release, released) = channel();
+    std::thread::spawn(move || {
+        for (number, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 1024];
+            // The greeting of SOCKS5 and the request to connect, both accepted.
+            let _ = stream.read(&mut buffer).unwrap();
+            stream.write_all(&[5, 0]).unwrap();
+            let _ = stream.read(&mut buffer).unwrap();
+            stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            let _ = stream.read(&mut buffer).unwrap();
+            report.send(()).unwrap();
+            if number == 0 {
+                released.recv().unwrap();
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            );
+        }
+    });
+    let config = ProxyConfig::new("manual", &format!("socks5://{address}"), "", |_| None)
+        .with_handshake_limit(Duration::from_millis(500));
+    let (client, limits) = client_through(config, 1, 1);
+    let first = get(&client, "http://one.invalid/".to_owned());
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    let second = get(&client, "http://two.invalid/".to_owned());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(limits.waiting(), 1);
+    release.send(()).unwrap();
+    assert_eq!(first.join().unwrap(), "ok");
+    assert_eq!(second.join().unwrap(), "ok");
+}
+
 /// A fetch of `url` on a thread of its own, which can be cancelled.
 fn cancellable(
-    client: &ServoClient,
+    client: &Arc<Road>,
     url: &str,
     body: Option<RequestBody>,
 ) -> (Arc<CancellationListener>, Receiver<Response>) {
     let client = client.clone();
     let mut context = new_fetch_context(None, None, None);
-    Arc::get_mut(&mut context.state).unwrap().client = client;
+    Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
     let cancellation = context.cancellation_listener.clone();
     let mut builder = RequestBuilder::new(
         None,
@@ -511,7 +555,7 @@ fn test_the_unread_body_of_a_preflight_gives_its_place_back() {
          Access-Control-Allow-Methods: PUT\r\nContent-Length: 100\r\n\r\n",
     );
     let mut context = new_fetch_context(None, None, None);
-    Arc::get_mut(&mut context.state).unwrap().client = client;
+    Arc::get_mut(&mut context.state).unwrap().road = RwLock::new(client);
     let request = RequestBuilder::new(
         None,
         UrlWithBlobClaim::from_url_without_having_claimed_blob(ServoUrl::parse(&url).unwrap()),
