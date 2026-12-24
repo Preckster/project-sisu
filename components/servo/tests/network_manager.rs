@@ -11,7 +11,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
-use servo::{CacheEntry, WebViewBuilder};
+use servo::{CacheEntry, PageKind, WebViewBuilder};
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
@@ -47,7 +47,7 @@ fn test_cache_entries() {
 
     let network_manager = servo.network_manager();
 
-    let cache_entries = network_manager.cache_entries();
+    let cache_entries = network_manager.cache_entries(PageKind::Both);
     assert_eq!(cache_entries.len(), 0);
 
     let (server, url) = make_server(cacheable_response_handler);
@@ -60,7 +60,7 @@ fn test_cache_entries() {
 
     let _ = server.close();
 
-    let cache_entries = network_manager.cache_entries();
+    let cache_entries = network_manager.cache_entries(PageKind::Both);
     assert_eq!(
         &cache_entries,
         &[CacheEntry::new(format!("http://localhost:{port}/")),]
@@ -86,12 +86,12 @@ fn test_clear_cache() {
 
     let network_manager = servo_test.servo().network_manager();
 
-    let cache_entries = network_manager.cache_entries();
+    let cache_entries = network_manager.cache_entries(PageKind::Both);
     assert_eq!(cache_entries.len(), 1);
 
-    network_manager.clear_cache();
+    network_manager.clear_cache(PageKind::Both);
 
-    let cache_entries = network_manager.cache_entries();
+    let cache_entries = network_manager.cache_entries(PageKind::Both);
     assert_eq!(cache_entries.len(), 0);
 }
 
