@@ -11,7 +11,7 @@ use embedder_traits::resources::ResourceBytes;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use malloc_size_of_derive::MallocSizeOf;
-use net::image_cache::ImageCacheFactoryImpl;
+use net::image_cache::{ImageCacheFactoryImpl, SIZE_THAT_PANICS};
 use net_traits::image_cache::{
     FontResolver, ImageCache, ImageCacheFactory, ImageCacheResponseMessage, ImageCacheResult,
     ImageLoadListener, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
@@ -23,10 +23,11 @@ use net_traits::{
     ResourceTimingType,
 };
 use paint_api::{CrossProcessPaintApi, PaintMessage};
-use pixels::DefaultImageCodec;
+use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
 use resvg::usvg::{Font, fontdb};
 use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::threadpool::ThreadPool;
 use servo_url::ServoUrl;
 use uuid::Uuid;
 use webrender_api::ImageKey;
@@ -52,22 +53,25 @@ impl FontResolver for DummyFontResolver {
 }
 
 fn create_test_image_cache() -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
+    create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(DummyFontResolver),
+    )
+}
+
+fn create_test_image_cache_with(
+    image_decoder: Arc<dyn ImageCodec>,
+    font_resolver: Arc<dyn FontResolver>,
+) -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
     let (sender, receiver) = unbounded();
     let paint_api = CrossProcessPaintApi::dummy_with_callback(Some(Box::new(move |msg| {
         if let PaintMessage::GenerateImageKeysForPipeline(_, pipeline_id) = msg {
             let _ = sender.send(pipeline_id);
         }
     })));
-    let dummy_resolver = Arc::new(DummyFontResolver);
-    let image_decoder = Arc::new(DefaultImageCodec::default());
 
     let factory = ImageCacheFactoryImpl::new(image_decoder, ResourceBytes::from_vec(vec![]));
-    let cache = factory.create(
-        TEST_WEBVIEW_ID,
-        TEST_PIPELINE_ID,
-        &paint_api,
-        dummy_resolver.clone(),
-    );
+    let cache = factory.create(TEST_WEBVIEW_ID, TEST_PIPELINE_ID, &paint_api, font_resolver);
     (cache, receiver)
 }
 
@@ -652,7 +656,17 @@ fn gzip(source: &[u8]) -> Vec<u8> {
 /// Whether the SVG is shown. If not, it is broken like a picture that cannot be read.
 fn is_svg_shown(source: &[u8]) -> bool {
     let (cache, key_receiver) = create_test_image_cache();
-    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    is_picture_shown(&cache, &key_receiver, "image.svg", mime::IMAGE_SVG, source)
+}
+
+fn is_picture_shown(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    name: &str,
+    mime_type: mime::Mime,
+    source: &[u8],
+) -> bool {
+    let url = ServoUrl::parse(&format!("http://example.com/{name}")).unwrap();
     let origin = mock_origin();
     let ImageCacheResult::ReadyForRequest(id) =
         cache.get_cached_image_status(url.clone(), &origin, None)
@@ -662,7 +676,7 @@ fn is_svg_shown(source: &[u8]) -> bool {
     for message in [
         FetchResponseMsg::ProcessResponse(
             create_request_id(),
-            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+            Ok(create_test_metadata(Some(mime_type))),
         ),
         FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.to_vec().into()),
         FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
@@ -670,7 +684,7 @@ fn is_svg_shown(source: &[u8]) -> bool {
         cache.notify_pending_response(id, message);
     }
     loop {
-        handle_pending_key_requests(&cache, &key_receiver);
+        handle_pending_key_requests(cache, key_receiver);
         match cache.get_cached_image_status(url.clone(), &origin, None) {
             ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable { .. }) => {
                 return true;
@@ -679,6 +693,62 @@ fn is_svg_shown(source: &[u8]) -> bool {
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+/// Panics for every file but the JPEG of these tests, as a decoder with a fault would.
+struct PanickingCodec;
+
+impl ImageCodec for PanickingCodec {
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+        assert_eq!(buffer, jpeg_image_bytes(), "wanted by the test");
+        DefaultImageCodec::default().decode_image(buffer)
+    }
+}
+
+/// `usvg` asks for a font while it reads an SVG with text.
+#[derive(MallocSizeOf)]
+struct PanickingFontResolver;
+
+impl FontResolver for PanickingFontResolver {
+    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+
+    fn resolve_fallback(
+        &self,
+        _: char,
+        _: &[fontdb::ID],
+        _: &mut Arc<fontdb::Database>,
+    ) -> Option<fontdb::ID> {
+        panic!("wanted by the test");
+    }
+}
+
+// A picture that cannot be decoded is a broken picture.
+#[test]
+fn test_picture_whose_decoder_panics_is_broken() {
+    let (cache, receiver) =
+        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver));
+    let is_shown =
+        |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_JPEG, source);
+    assert!(!is_shown("bad.jpeg", b"a file that makes a decoder panic"));
+    // The next picture is decoded as if nothing had happened.
+    assert!(is_shown("good.jpeg", &jpeg_image_bytes()));
+}
+
+#[test]
+fn test_svg_whose_parser_panics_is_broken() {
+    let (cache, receiver) = create_test_image_cache_with(
+        Arc::new(DefaultImageCodec::default()),
+        Arc::new(PanickingFontResolver),
+    );
+    let is_shown =
+        |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_SVG, source);
+    let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+        <text y="9">a</text></svg>"#;
+    assert!(is_svg_shown(text));
+    assert!(!is_shown("bad.svg", text));
+    assert!(is_shown("good.svg", &svg_image_bytes()));
 }
 
 /// An SVG with an entity of `length` bytes that is used `uses` times.
@@ -1367,6 +1437,78 @@ fn test_evicted_inline_svg_picture_ends_the_wait_for_it() {
 
     assert!(cache.evict_inline_svg_picture(&url, &mock_origin(), &svg_id));
     assert_eq!(receiver.try_recv(), Ok((image_id, size)));
+}
+
+#[test]
+fn test_failed_rasterization_ends_the_wait_for_it() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let image_id = load_svg(&cache, &key_receiver, &url);
+    let size = SIZE_THAT_PANICS;
+
+    let (sender, receiver) = unbounded();
+    let listen = |name: &'static str| {
+        let sender = sender.clone();
+        cache.add_rasterization_complete_listener(
+            TEST_PIPELINE_ID,
+            image_id,
+            size,
+            Box::new(move |message| {
+                if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) =
+                    message
+                {
+                    let _ = sender.send((name, response.image_id, response.requested_size));
+                }
+            }),
+        );
+    };
+
+    // Every thread of the pool is busy until the first listener is there.
+    let (release, busy) = unbounded::<()>();
+    for _ in 0..256 {
+        let busy = busy.clone();
+        ThreadPool::global().spawn(move || {
+            let _ = busy.recv();
+        });
+    }
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::PendingRasterization
+    ));
+    listen("before");
+    assert!(receiver.try_recv().is_err());
+    drop(release);
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(10)),
+        Ok(("before", image_id, size))
+    );
+
+    listen("after");
+    assert_eq!(receiver.try_recv(), Ok(("after", image_id, size)));
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::InvalidSvgParameters
+    ));
+}
+
+#[test]
+fn test_listener_for_an_unknown_rasterization_does_not_wait() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let image_id = load_svg(&cache, &key_receiver, &url);
+
+    // The image is known, and nobody has asked for this size of it.
+    let (sender, receiver) = unbounded();
+    cache.add_rasterization_complete_listener(
+        TEST_PIPELINE_ID,
+        image_id,
+        webrender_api::units::DeviceIntSize::new(100, 100),
+        Box::new(move |_| {
+            let _ = sender.send(());
+        }),
+    );
+    assert_eq!(receiver.try_recv(), Ok(()));
 }
 
 #[test]

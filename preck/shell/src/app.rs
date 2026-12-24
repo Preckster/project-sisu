@@ -543,6 +543,8 @@ enum Message {
     BookmarksAct(BookmarkStop),
     /// A stop of the history page was pressed or clicked.
     HistoryAct(HistoryStop),
+    /// A press outside the open menu of a bookmark's row.
+    BookmarksMenuClose,
     /// A press outside the open menu of a history row.
     HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
@@ -992,6 +994,7 @@ impl App {
             },
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
             Message::HistoryAct(stop) => self.history_act(stop),
+            Message::BookmarksMenuClose => self.close_bookmarks_menu(),
             Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SuggestionsHeld => {
