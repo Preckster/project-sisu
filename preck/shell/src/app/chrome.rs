@@ -109,7 +109,7 @@ impl App {
     /// Tells Windows where the tabs end, so that they are never taken for the title bar.
     pub(super) fn tell_frame(&self) {
         if self.chrome.is_some() {
-            let row = self.tab_geometry();
+            let row = self.strip_now();
             let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
             let tabs_end = self.window_edge() + look::GAP + row.seen_width() + button;
             frame::set_row(tabs_end, self.pixel_scale());
