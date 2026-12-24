@@ -452,8 +452,11 @@ pub struct Preferences {
     pub mathml_core_enabled: bool,
     /// Enable hardware acceleration for video playback.
     pub media_glvideo_enabled: bool,
+    /// The element that plays the sound of a media process, in the first process, as
+    /// `gst-launch` takes it (issue #460). Empty: `autoaudiosink`.
+    pub media_process_audio_sink: String,
     /// Play media in a locked-down process of its own for each content process (issue #460).
-    /// Used only with multiprocess and `--sandbox`, on Linux. Not finished: there is no sound.
+    /// Used only with multiprocess and `--sandbox`, on Linux. Not finished.
     pub media_process_enabled: bool,
     /// Enable a non-standard event handler for verifying behavior of media elements during tests.
     pub media_testing_enabled: bool,
@@ -701,6 +704,7 @@ impl Preferences {
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
             media_glvideo_enabled: false,
+            media_process_audio_sink: String::new(),
             media_process_enabled: false,
             media_testing_enabled: false,
             network_connection_timeout: 15,

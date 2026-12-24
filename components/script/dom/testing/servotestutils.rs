@@ -34,7 +34,9 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
     }
 
     fn ForceLayout(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<LayoutResult> {
-        let (phases_run, statistics) = global.as_window().Document().update_the_rendering(cx);
+        let document = global.as_window().Document();
+        let (phases_run, statistics) = document.update_the_rendering(cx);
+        document.send_rendering_epoch();
 
         let mut phases = Vec::new();
         if phases_run.contains(ReflowPhasesRun::RanLayout) {
@@ -83,7 +85,7 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_id);
+            .handle_embedder_scroll_event(scroll_id, false);
     }
 
     fn LcpCandidateCount(global: &GlobalScope) -> u32 {
@@ -101,7 +103,9 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
     ) -> DomRoot<AccessibilityUpdateResult> {
         let window = global.as_window();
         window.layout().set_force_accessibility_update_if_active();
-        let (_, statistics) = window.Document().update_the_rendering(cx);
+        let document = window.Document();
+        let (_, statistics) = document.update_the_rendering(cx);
+        document.send_rendering_epoch();
 
         AccessibilityUpdateResult::new(
             cx,

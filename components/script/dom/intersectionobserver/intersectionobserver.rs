@@ -7,15 +7,15 @@ use std::cell::{Cell, RefCell};
 use app_units::Au;
 use cssparser::Parser;
 use dom_struct::dom_struct;
-use euclid::{Box2D, Point2D, Rect, SideOffsets2D, Size2D};
+use euclid::{Box2D, Rect, SideOffsets2D, Size2D};
 use js::context::{JSContext, NoGC};
 use js::rust::{HandleObject, MutableHandleValue};
-use layout_api::{BoxAreaType, ContentBoxMapping};
+use layout_api::ContentBoxMapping;
 use script_bindings::callback::{RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_geometry::f32_rect_to_au_rect;
+use servo_geometry::{au_rect_to_f32_rect, f32_rect_to_au_rect};
 use style::parser::Parse;
 use style::stylesheets::CssRuleType;
 use style::values::computed::Overflow;
@@ -703,6 +703,7 @@ impl IntersectionObserver {
             clip_bounds,
             target_rect,
             no_margin.as_ref().unwrap_or(&scroll_margin),
+            Vec::new(),
         );
         let intersection_rect = maybe_intersection_rect.unwrap_or_default();
 
@@ -1058,15 +1059,16 @@ pub(crate) fn visible_part_of_iframe(
     iframe: &Element,
     viewport_size: Size2D<f32, CSSPixel>,
 ) -> Option<Rect<f32, CSSPixel>> {
-    let node = iframe.upcast::<Node>();
-    let content_box =
-        node.owner_window()
-            .box_area_query_without_reflow(node, BoxAreaType::Content, false)?;
-    // A transform can turn a frame so that it is seen edge-on, with no area left of it. Its
-    // edge must not count as seen, or everything that reaches the edge would intersect.
-    if content_box.size.is_empty() && !viewport_size.is_empty() {
-        return None;
-    }
+    // As for a frame of this script thread, the frame's viewport is mapped out of its page,
+    // intersected, and mapped back. There is nothing to map for a frame that is turned edge-on,
+    // and what passes the viewer is cut there.
+    let viewport = f32_rect_to_au_rect(Rect::from_size(viewport_size));
+    let drawn = iframe.owner_window().content_box_mapping_query(
+        cx,
+        iframe.upcast(),
+        viewport,
+        ContentBoxMapping::ToDocument,
+    )?;
     let local_root = highest_local_document(&iframe.owner_document());
     let window = local_root.window();
     let bounds = if window.is_top_level() {
@@ -1079,30 +1081,11 @@ pub(crate) fn visible_part_of_iframe(
         iframe,
         &ElementOrDocument::Document(local_root),
         f32_rect_to_au_rect(bounds),
-        content_box,
+        drawn,
         &parse_a_margin(None).expect("The default margin parses"),
+        vec![(DomRoot::from_ref(iframe), viewport)],
     )?;
-    // A frame that is scaled by a transform is seen smaller or larger than its viewport is.
-    let scale = |viewport: f32, content: Au| {
-        if content.0 == 0 {
-            1.
-        } else {
-            viewport / content.to_f32_px()
-        }
-    };
-    let horizontal = scale(viewport_size.width, content_box.size.width);
-    let vertical = scale(viewport_size.height, content_box.size.height);
-    let offset = visible.origin - content_box.origin;
-    Some(Rect::new(
-        Point2D::new(
-            offset.x.to_f32_px() * horizontal,
-            offset.y.to_f32_px() * vertical,
-        ),
-        Size2D::new(
-            visible.size.width.to_f32_px() * horizontal,
-            visible.size.height.to_f32_px() * vertical,
-        ),
-    ))
+    Some(au_rect_to_f32_rect(visible))
 }
 
 /// <https://w3c.github.io/IntersectionObserver/#parse-a-margin>
@@ -1145,6 +1128,10 @@ fn intersect_rectangle(
 /// Compute the intersection rectangle of the target [`Element`] returning the results of intersection in the coordinate
 /// space of the target's owning [`Document`]. Additionally, we assume that both the target and the root is connected.
 /// <https://w3c.github.io/IntersectionObserver/#compute-the-intersection>
+///
+/// `frames_passed` has the navigable containers that `intersection_rect` was already mapped out
+/// of, each with that rectangle in the coordinates of its page. Step 6 maps the result back
+/// into them too.
 fn compute_the_intersection(
     cx: &mut JSContext,
     target: &Element,
@@ -1152,6 +1139,7 @@ fn compute_the_intersection(
     root_bounds: Rect<Au, CSSPixel>,
     mut intersection_rect: Rect<Au, CSSPixel>,
     scroll_margin: &IntersectionObserverMargin,
+    mut frames_passed: Vec<(DomRoot<Element>, Rect<Au, CSSPixel>)>,
 ) -> Option<Rect<Au, CSSPixel>> {
     // > 1. Let intersectionRect be the result of getting the bounding box for target.
     // We had delegated the computation of this to the caller of the function.
@@ -1164,10 +1152,6 @@ fn compute_the_intersection(
         Some(node) => ElementOrDocument::Element(DomRoot::downcast(node).unwrap()),
         None => ElementOrDocument::Document(target.owner_document()),
     };
-
-    // The navigable containers passed on the way, each with the rectangle that was mapped out
-    // of its page, in the coordinates of that page. Used to map the result back in step 6.
-    let mut frames_passed = Vec::new();
 
     // > 3. While container is not root:
     while container != *root {

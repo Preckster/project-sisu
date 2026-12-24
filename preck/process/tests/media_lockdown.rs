@@ -21,8 +21,8 @@
 mod media_probe;
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
-use std::os::fd::AsRawFd;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixListener};
@@ -35,7 +35,7 @@ use preck_process::{
     ChildKind, Confinement, Launcher, Lockdown, MediaLockdown, PathRule, StartError,
 };
 
-use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, Tries};
+use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, ThreadStack, Tries};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-media-child");
 
@@ -165,7 +165,7 @@ fn start_then(
     place: &Place,
     lockdown: MediaLockdown,
     before: &str,
-    threads_when: Option<IpcReceiver<usize>>,
+    threads_when: Option<IpcReceiver<(usize, ThreadStack)>>,
     locked_down: impl FnOnce(),
 ) -> Result<Run, (StartError, String)> {
     let standard_error = place.path().join("standard-error");
@@ -559,7 +559,7 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
         let mut other = None;
         let run = start_then(&place, lockdown, "", Some(when), || {
             other = Some(OtherProgram::with_threads(200));
-            go.send(100).unwrap();
+            go.send((100, ThreadStack::Small)).unwrap();
         })
         .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
         drop(other);
@@ -576,7 +576,8 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
                     eprintln!("skipped: the kernel does not limit the threads of root");
                 } else {
                     run.says("more threads", "EAGAIN");
-                    assert!(run.number("threads started") < 40);
+                    // Its own few threads count, the other program's 200 do not.
+                    assert!((30..40).contains(&run.number("threads started")));
                 }
             },
             PathRule::Landlock => {
@@ -592,6 +593,34 @@ fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
             },
         }
     }
+}
+
+/// What section 8.3 says is left without the limit on threads: the limit on addresses bounds
+/// threads that have an ordinary stack, at no more than that limit divided by the size of one.
+/// Under Landlock there is no other limit of the process's own.
+#[test]
+fn threads_with_the_default_stack_end_at_the_limit_on_addresses() {
+    const ADDRESSES: u64 = 4 << 30;
+    let place = Place::new();
+    let lockdown = place
+        .lockdown(PathRule::Landlock)
+        .max_address_space(ADDRESSES);
+    if !rules().iter().any(|(rule, _)| *rule == PathRule::Landlock) {
+        eprintln!("skipped: no Landlock here");
+        return;
+    }
+    let (go, when) = ipc::channel().unwrap();
+    let run = start_then(&place, lockdown, "", Some(when), || {
+        go.send((4000, ThreadStack::OfTheCLibrary)).unwrap();
+    })
+    .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+    run.says("more threads", "EAGAIN");
+    let started = run.number("threads started");
+    let most = ADDRESSES / run.number("stack size");
+    assert!(
+        (30..most).contains(&started),
+        "{started} threads started, the addresses hold fewer than {most}"
+    );
 }
 
 /// A kernel before Linux 6.3, stood for by a filter that answers as it does: `ipc-channel` makes
@@ -629,6 +658,37 @@ fn a_system_call_that_is_not_listed_is_refused() {
         run.says("openat2", "Function not implemented (os error 38)");
         run.logged("system call ");
     });
+}
+
+/// The media process has one way to the first process that is not a channel: the writing end of
+/// the sound's pipe, which its lockdown keeps. The launcher's copy goes with the launcher, so the
+/// pipe ends with the child.
+#[test]
+fn the_pipe_of_the_sound_is_kept_and_ends_with_the_child() {
+    for (rule, name) in rules() {
+        eprintln!("under {name}");
+        let place = Place::new();
+        let run = start(&place, place.lockdown(rule), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "none");
+
+        let mut ends = [0; 2];
+        // SAFETY: `pipe2` writes two numbers into the array.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: both descriptors are new and have no other owner.
+        let (read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let run = start(&place, place.lockdown(rule).sound(write), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "ok");
+        let mut heard = String::new();
+        // It ends: nobody else holds the writing end.
+        File::from(read).read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "sound");
+    }
 }
 
 /// The media process has no way to be started without its lockdown.

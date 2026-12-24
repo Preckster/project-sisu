@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize,
 use libc::{c_int, c_long, c_void};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch, apply_filter_all_threads, sock_filter,
+    SeccompRule, TargetArch, apply_filter_all_threads,
 };
 
 use crate::kind::ChildKind;
@@ -540,7 +540,7 @@ const METADATA_CALLS: &[(c_long, &str, Option<u8>)] = &[
     (libc::SYS_chmod, "chmod", Some(0)),
     (libc::SYS_fchmod, "fchmod", None),
     (libc::SYS_fchmodat, "fchmodat", Some(1)),
-    (libc::SYS_fchmodat2, "fchmodat2", Some(1)),
+    (SYS_FCHMODAT2, "fchmodat2", Some(1)),
     #[cfg(target_arch = "x86_64")]
     (libc::SYS_chown, "chown", Some(0)),
     #[cfg(target_arch = "x86_64")]
@@ -566,8 +566,9 @@ const METADATA_CALLS: &[(c_long, &str, Option<u8>)] = &[
     (libc::SYS_futimesat, "futimesat", Some(1)),
 ];
 
-/// Calls of Linux 6.13, 6.15 and 6.17 that the `libc` crate does not have; the numbers are the same
-/// on every architecture.
+/// Calls of Linux 6.6, 6.13, 6.15 and 6.17 that the `libc` crate does not have, on every
+/// architecture or on aarch64; the numbers are the same on every architecture.
+const SYS_FCHMODAT2: c_long = 452;
 const SYS_SETXATTRAT: c_long = 463;
 const SYS_REMOVEXATTRAT: c_long = 466;
 const SYS_FILE_SETATTR: c_long = 469;
@@ -669,7 +670,7 @@ fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgr
 /// architecture is checked by the other filters.
 #[cfg(target_arch = "x86_64")]
 fn trap_x32_calls() -> BpfProgram {
-    let step = |code: u32, jt, jf, k| sock_filter {
+    let step = |code: u32, jt, jf, k| seccompiler::sock_filter {
         code: code as u16,
         jt,
         jf,

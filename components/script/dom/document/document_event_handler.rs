@@ -2147,10 +2147,14 @@ impl DocumentEventHandler {
         // > must interpret the key being pressed down as the close request, instead of the key being
         // > released. Thus, in the above algorithm, the "relevant events" that are fired must be the
         // > single keydown event.
+        // A close request that closed something has used the key, so the embedder is told.
+        let mut consumed = InputEventResult::empty();
         if keyboard_event.event.state == KeyState::Down &&
             keyboard_event.event.key == Key::Named(NamedKey::Escape)
         {
-            self.close_request_steps(cx, Some((event, target)));
+            if self.close_request_steps(cx, Some((event, target))) {
+                consumed = InputEventResult::Consumed;
+            }
         } else {
             event.fire(cx, target);
         }
@@ -2161,7 +2165,7 @@ impl DocumentEventHandler {
         // > input (and keypress if supported) events from being generated.
         let mut flags = event.flags();
         if keyboard_event.event.state != KeyState::Down || flags.contains(EventFlags::Canceled) {
-            return flags.into();
+            return consumed | flags.into();
         }
 
         // From <https://w3c.github.io/uievents/#keypress-event-order>:
@@ -2184,20 +2188,21 @@ impl DocumentEventHandler {
         // If the event was canceled or consumed during event propagation do not run the
         // default keydown event handler.
         if flags.intersects(EventFlags::Handled | EventFlags::Canceled) {
-            return flags.into();
+            return consumed | flags.into();
         }
 
-        self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
+        consumed | self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-request-steps>
     ///
     /// `event` is the event to fire for this close request, along with its target, if any.
+    /// Answers whether something was closed.
     pub(crate) fn close_request_steps(
         &self,
         cx: &mut JSContext,
         event: Option<(&Event, &EventTarget)>,
-    ) {
+    ) -> bool {
         // Step 1. If document's fullscreen element is not null:
         let document = self.window.Document();
         if document.overlay_handler().fullscreen_element().is_some() {
@@ -2206,7 +2211,7 @@ impl DocumentEventHandler {
             document.overlay_handler().fully_exit_fullscreen(cx);
 
             // Step 1.2. Return.
-            return;
+            return true;
         }
 
         // Step 2. Optionally, skip to the step labeled alternative processing.
@@ -2223,22 +2228,21 @@ impl DocumentEventHandler {
 
         // Step 5. If event is not null, and its canceled flag is set, then return.
         if event.is_some_and(|event| event.flags().contains(EventFlags::Canceled)) {
-            return;
+            return false;
         }
 
         // Step 6. If document is not fully active, then return.
         if !document.is_fully_active() {
-            return;
+            return false;
         }
 
         // Step 7. Let closedSomething be the result of processing close watchers on document's
         // relevant global object.
-        self.window.process_close_watchers(cx);
-
         // Step 8. If closedSomething is true, then return.
         // Step 9. Alternative processing: Otherwise, there was nothing watching for a close request.
         // The user agent may instead interpret this interaction as some other action, instead of
         // interpreting it as a close request.
+        self.window.process_close_watchers(cx)
     }
 
     fn handle_ime_event(&self, cx: &mut JSContext, event: ImeEvent) -> InputEventResult {
