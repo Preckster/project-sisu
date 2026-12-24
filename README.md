@@ -4,7 +4,7 @@
 
 <p align="center">
   A general-use web browser on an independent engine, with every part of the stack moving to Rust.<br>
-  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0">0.4.0</a>: if you have an older one, replace it.</strong>
+  <strong>In early development: it is not a browser for daily use yet. The newest release is <a href="https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1">0.4.1</a>, a security update: if you have 0.4.0 or older, replace it.</strong>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype, and some of phase 2's work has begun.**
 
-**Releases.** The newest is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0). It brings the new look of the window, search with Qwant from the address field, and corrections for security and against crashes. **If you have an older release, download 0.4.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
+**Releases.** The newest is [0.4.1](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.1). It is [0.4.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.4.0), which brought the new look of the window and search with Qwant from the address field, with corrections for the security of WebGL and of one point in requests between sites, and nothing else is new. **If you have an older release, download 0.4.1 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
 
 **On the `dev` branch** (the window is also in the release; the headless program is built from source):
 
@@ -178,7 +178,7 @@ None of this exists yet, unless the row says otherwise. The phases are the [road
 | Our own interface, written from scratch in Iced. The window on `dev` has tabs, bookmarks, history, downloads, settings, find and zoom, and part of a [new design](docs/design/ux/main-window.md), and searches with Qwant from the address field; suggestions from Qwant, and a page's own dialogs, pickers and menus, are not there yet | Phases 1 and 2 ([roadmap, Architecture](ROADMAP.md#architecture)) |
 | JavaScript on Boa and WebAssembly on Wasmtime, in place of SpiderMonkey. Under way ([how it is built](#how-it-is-built)) | Phase 1 ([roadmap, JavaScript](ROADMAP.md#javascript)) |
 | Built-in blocking of ads and trackers, with Brave's [adblock-rust](https://github.com/brave/adblock-rust). The blocker is in the window; the lists, the job that makes the lists file and a release check are not built ([docs/design/blocker-lists.md](docs/design/blocker-lists.md)) | Phase 2 ([roadmap, Built-in ad blocking](ROADMAP.md#built-in-ad-blocking)) |
-| A sandbox: content processes with almost no permissions, locked down on Windows first. A test lockdown on Linux and some pieces on Windows are on `dev`. The rest of the Windows design, the media process that audio and video need under a lockdown, and the security audit are not ([docs/design/process-lockdown-windows.md](docs/design/process-lockdown-windows.md), [docs/design/process-broker.md](docs/design/process-broker.md#8-a-media-process-454)) | Phase 2 ([roadmap, Sandboxing](ROADMAP.md#sandboxing)) |
+| A sandbox: content processes with almost no permissions, locked down on Windows first. A test lockdown on Linux and some pieces on Windows are on `dev`. The rest of the Windows design, the media process that audio and video need under a lockdown, and the security audit are not ([docs/design/process-lockdown-windows.md](docs/design/process-lockdown-windows.md), [docs/design/process-broker/454-media-process.md](docs/design/process-broker/454-media-process.md)) | Phase 2 ([roadmap, Sandboxing](ROADMAP.md#sandboxing)) |
 | A baseline JIT for Boa, so that heavy web apps run at usable speed | Phase 3 ([roadmap, JavaScript](ROADMAP.md#javascript)) |
 | Extensions, and protected video | Phase 4 ([roadmap, Features](ROADMAP.md#features)) |
 | Calls and screen sharing | Phase 5, proposed ([roadmap, Features](ROADMAP.md#calls-and-screen-sharing-phase-5-proposed)) |
@@ -271,7 +271,7 @@ flowchart TB
 | Text shaping | HarfBuzz (C++) | HarfRust | The browser shapes with HarfRust, the only shaper since issue #70; HarfBuzz is out of the tree. The two were compared on the web platform tests and the target sites before it went ([plan](docs/design/shaping-harfrust.md), [comparison](docs/design/shaping-harfrust/comparison.md)) |
 | Fonts | FreeType (C), on Linux | Skrifa | Done: fonts are read (`servo-fonts`) and glyphs are drawn (WebRender) with Skrifa, and FreeType has been out of the tree and the build since issue #108, with its notice off the licence pages. Fontconfig still gives the list of fonts on Linux. Windows and macOS keep their own system backends. The same change is made for Android, OpenHarmony and FreeBSD, which we do not build ([plan](docs/design/fonts-skrifa.md)) |
 | Graphics | ANGLE (C++) | wgpu, already used by Servo | Not started |
-| Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started. Builds of the window carry no GStreamer, so they play no audio or video, and under the Linux lockdown a content process has no media library ([docs/design/process-broker.md](docs/design/process-broker.md#8-a-media-process-454)) |
+| Media | GStreamer (C) | A Rust pipeline with Symphonia and rav1d, plus system decoders | Not started. Builds of the window carry no GStreamer, so they play no audio or video, and under the Linux lockdown a content process has no media library ([docs/design/process-broker/454-media-process.md](docs/design/process-broker/454-media-process.md)) |
 
 The full table, with how realistic each swap is, is in the [roadmap](ROADMAP.md#rust-swaps).
 
