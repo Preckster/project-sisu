@@ -156,7 +156,18 @@ where
         );
 
         if let Some(frame) = self.frame {
-            renderer.draw_image(image::Image::new(frame.clone()).snap(true), bounds, bounds);
+            // The software renderer cuts the picture's corner down to a whole pixel, and a
+            // corner worked out in f32 can fall a hair short of its pixel: it would be drawn
+            // one row too high, and the window's last row left without it. So the picture
+            // starts a hundredth of a physical pixel in.
+            let hair = 0.01 / self.scale;
+            let picture = Rectangle {
+                x: bounds.x + hair,
+                y: bounds.y + hair,
+                width: bounds.width - hair,
+                height: bounds.height - hair,
+            };
+            renderer.draw_image(image::Image::new(frame.clone()).snap(true), picture, bounds);
         }
     }
 
