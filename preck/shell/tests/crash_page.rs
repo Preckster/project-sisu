@@ -13,8 +13,10 @@
 //! The engine starts once in a process, so what is done with it here is one test. The other starts
 //! `preck-shell --multiprocess` and sees that it starts a content process.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,7 +45,12 @@ fn answer(mut stream: TcpStream) {
             break;
         }
     }
-    let body = format!("<!doctype html><title>{title}</title><p>page {title}</p>");
+    // The script in the head shows that scripts run: after a reload of the crash page too
+    // (issue #1030).
+    let body = format!(
+        "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
+         <p>page {title}</p>"
+    );
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
@@ -82,8 +89,7 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
 #[cfg(target_os = "windows")]
 fn content_processes(parent_id: u32) -> Vec<u32> {
     // PowerShell is a child of the test's process, and its command line holds the word that is
-    // looked for. Only `preck-shell` is counted, so neither it nor the PowerShell of the other
-    // test, which runs at the same time, is.
+    // looked for. Only `preck-shell` is counted, so it is not.
     let question = format!(
         "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent_id}' | \
          Where-Object {{ $_.Name -eq 'preck-shell.exe' -and $_.CommandLine -like '*--content-process*' }} | \
@@ -100,15 +106,29 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Ends a process. Returns whether it was still there to be ended.
-fn end(pid: u32) -> bool {
-    let pid = pid.to_string();
+/// Ends the content process `pid`. It may have ended by itself since it was listed: a process
+/// with no page left does so.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn end(pid: u32) {
+    let number = pid.to_string();
     let status = if cfg!(target_os = "windows") {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill")
+            .args(["/F", "/PID", &number])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid]).status()
+        Command::new("kill").args(["-KILL", &number]).status()
     };
-    status.expect("a program that ends a process").success()
+    if status.expect("a program that ends a process").success() {
+        return;
+    }
+    let started = Instant::now();
+    while content_processes(std::process::id()).contains(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the content process {pid} could not be ended"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn until(engine: &Engine, what: &str, done: impl Fn(&Engine) -> bool) {
@@ -199,7 +219,7 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 
     // Asking for another address leaves the crash too.
     for pid in content_processes(own) {
-        assert!(end(pid));
+        end(pid);
     }
     until(&engine, "the tab is told of the second crash", |engine| {
         engine.page().crashed.is_some()
@@ -210,6 +230,17 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "another page after a crash", |engine| {
         loaded(engine, 0, "fourth")
     });
+
+    // An empty page is not fetched, but the page for its crash is.
+    engine.load(Url::parse("about:blank").unwrap());
+    until(&engine, "an empty page", |engine| text(engine).is_empty());
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "the tab is told of the third crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for a crashed empty page", shown);
 
     // Issue #1155: what is asked for right after the crash, before the page for a crashed tab
     // is there, is done too.
@@ -230,7 +261,7 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
             content_processes(own).len() == 1
         });
         for pid in content_processes(own) {
-            assert!(end(pid));
+            end(pid);
         }
         until(engine, "the tab is told of a crash", |engine| {
             engine.page().crashed.is_some()
@@ -264,32 +295,50 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program
-/// itself started again. The run with no window is used, so this needs no display either.
+/// itself started again. The run with no window is used, so this needs no display either. The run
+/// takes a few seconds and can be over before a list of processes has been read (issue #1217), so
+/// the processes are not looked for: the run is let come to its end, which it does with success
+/// only if its pages loaded, and the engine's log names each process that it started.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn the_option_multiprocess_starts_a_content_process() {
+    // A file and not a pipe: nothing has to read it while the browser runs, and a content process
+    // that outlives the browser holds nothing up.
+    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash_page-multiprocess.stderr");
     let mut shell = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
         .args(["--check-location", "--multiprocess"])
+        .env("RUST_LOG", "servo_constellation::process_manager=debug")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(File::create(&log).expect("a file for what preck-shell writes"))
         .spawn()
         .expect("preck-shell starts");
     let started = Instant::now();
-    let found = loop {
-        if !content_processes(shell.id()).is_empty() {
-            break true;
+    let ended = loop {
+        if let Some(status) = shell.try_wait().expect("the state of preck-shell") {
+            break Some(status);
         }
-        let ended = shell
-            .try_wait()
-            .expect("the state of preck-shell")
-            .is_some();
-        if ended || started.elapsed() > Duration::from_secs(90) {
-            break false;
+        if started.elapsed() > Duration::from_secs(90) {
+            break None;
         }
         thread::sleep(Duration::from_millis(10));
     };
-    // It may have ended by itself by now.
-    let _ = shell.kill();
-    let _ = shell.wait();
-    assert!(found, "no content process was seen");
+    let waited = started.elapsed();
+    if ended.is_none() {
+        let _ = shell.kill();
+        let _ = shell.wait();
+    }
+    let written = std::fs::read(&log).expect("what preck-shell wrote");
+    let written = String::from_utf8_lossy(&written);
+    let seen = written
+        .lines()
+        .any(|line| line.contains("Adding process pid=") && line.contains("ScriptEventLoop"));
+    let state = match ended {
+        Some(status) => format!("had ended ({status})"),
+        None => "was still running".to_owned(),
+    };
+    assert!(
+        seen && ended.is_some_and(|status| status.success()),
+        "content process seen: {seen}. After {waited:?} preck-shell {state}. It wrote to \
+         stderr:\n{written}"
+    );
 }
