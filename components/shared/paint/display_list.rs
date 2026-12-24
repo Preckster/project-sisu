@@ -26,7 +26,7 @@ use webrender_api::{
 };
 
 /// The most color stops of one gradient, so that they fit into one row of WebRender's buffer.
-/// Layout makes no gradient with more, and the process split's gate for painting lets none through.
+/// Layout makes no gradient with more.
 pub const MOST_GRADIENT_STOPS: usize = 720;
 
 /// A scroll type, describing whether what kind of action originated this scroll request.

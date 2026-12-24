@@ -33,9 +33,9 @@ use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
 use webrender_api::units::LayoutRect;
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties,
-    DisplayListBuilder, IdNamespace, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo,
-    SpaceAndClipInfo, StackingContextFlags, TransformStyle,
+    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayListBuilder,
+    IdNamespace, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo, SpaceAndClipInfo,
+    StackingContextFlags, TransformStyle,
 };
 
 #[path = "support/descriptor_limit.rs"]

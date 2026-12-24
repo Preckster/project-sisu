@@ -483,7 +483,8 @@ fn create_webrender_stops(
 }
 
 /// Of more stops than [`MOST_GRADIENT_STOPS`], that many, spread evenly over the list, the first
-/// and the last among them. Neighbors in such a long list hardly differ, so little of it is lost.
+/// and the last among them. Most of such a list are stops that layout added between two colors, and
+/// those hardly differ from their neighbors. Of colors that the page itself wrote, some are lost.
 fn as_many_as_webrender_draws(stops: Vec<wr::GradientStop>) -> Vec<wr::GradientStop> {
     if stops.len() <= MOST_GRADIENT_STOPS {
         return stops;

@@ -21,12 +21,12 @@ use webrender::Transaction;
 use webrender_api::units::{DeviceIntSize, LayoutPoint, LayoutTransform, LayoutVector2D};
 use webrender_api::{
     AlphaType, BorderRadius, BorderSide, BorderStyle, BoxShadowClipMode, ClipMode, ColorF,
-    ComplexClipRegion, DisplayListBuilder, DisplayListPayload, DocumentId, Epoch,
-    ExtendMode, FillRule, FontInstanceKey, FramePublishId, FrameReadyParams, GlyphInstance,
-    GradientStop, HasScrollLinkedEffect, IdNamespace, IframeDisplayItem, ImageKey, ImageMask,
-    ImageRendering, LineOrientation, LineStyle, MixBlendMode, NinePatchBorder, NormalBorder,
-    RenderNotifier, RenderReasons, RepeatMode, Shadow, SnapshotInfo, SpaceAndClipInfo,
-    StackingContextFlags, StickyOffsetBounds, TransformStyle,
+    ComplexClipRegion, DisplayListBuilder, DisplayListPayload, DocumentId, Epoch, ExtendMode,
+    FillRule, FontInstanceKey, FramePublishId, FrameReadyParams, GlyphInstance, GradientStop,
+    HasScrollLinkedEffect, IdNamespace, IframeDisplayItem, ImageKey, ImageMask, ImageRendering,
+    LineOrientation, LineStyle, MixBlendMode, NinePatchBorder, NormalBorder, RenderNotifier,
+    RenderReasons, RepeatMode, Shadow, SnapshotInfo, SpaceAndClipInfo, StackingContextFlags,
+    StickyOffsetBounds, TransformStyle,
 };
 
 use super::*;
@@ -76,6 +76,15 @@ fn check(build: impl FnOnce(&mut DisplayListBuilder)) -> Checked<Vec<(u32, u32)>
 
 /// What a list is made with.
 type Build = Box<dyn FnOnce(&mut DisplayListBuilder)>;
+
+/// One step of a list, which needs nothing from the test around it.
+type Step = fn(&mut DisplayListBuilder);
+
+/// Draws an item in tiles, with its bounds, the size of a tile and the space between two.
+type Tiled<'a> = &'a dyn Fn(&mut DisplayListBuilder, LayoutRect, LayoutSize, LayoutSize);
+
+/// Changes one thing in a tree of scroll frames.
+type Change = fn(&mut ScrollTree);
 
 /// Each of the lists is refused, and for a reason that says `why`.
 #[track_caller]
@@ -288,7 +297,8 @@ fn everything(builder: &mut DisplayListBuilder) {
     builder.push_border(&common(), bounds(), widths, border);
     let source = NinePatchBorderSource::Image(image, ImageRendering::Auto);
     builder.push_border(&common(), bounds(), widths, nine_patch(source, 8));
-    let gradient = builder.create_gradient(LayoutPoint::zero(), middle, stops(3), ExtendMode::Clamp);
+    let gradient =
+        builder.create_gradient(LayoutPoint::zero(), middle, stops(3), ExtendMode::Clamp);
     let source = NinePatchBorderSource::Gradient(gradient);
     builder.push_border(&common(), bounds(), widths, nine_patch(source, 8));
     builder.push_box_shadow(
@@ -564,7 +574,11 @@ fn check_18_a_list_defines_each_spatial_node_once() {
         &[numbered(3)],
         &[SpatialId::new(2, OTHER_PAGE)],
     ] {
-        assert_eq!(with(ids), Err("defines a spatial node out of turn"), "{ids:?}");
+        assert_eq!(
+            with(ids),
+            Err("defines a spatial node out of turn"),
+            "{ids:?}"
+        );
     }
     let invalid = check(|builder| builder.push_spatial_tree_item(&SpatialTreeItem::Invalid));
     assert_eq!(invalid, Err(NOT_LAYOUTS));
@@ -651,7 +665,11 @@ fn check_18_a_list_names_and_defines_clips_in_turn() {
             builder.define_clip_rect(root().spatial_id, bounds());
             builder.define_clip_chain(None, [clip]);
         });
-        assert_eq!(named, Err("names a clip that it has not defined"), "{clip:?}");
+        assert_eq!(
+            named,
+            Err("names a clip that it has not defined"),
+            "{clip:?}"
+        );
         let defined = check(|builder| {
             builder.push_item(&DisplayItem::RectClip(webrender_api::RectClipDisplayItem {
                 id: clip,
@@ -670,7 +688,11 @@ fn check_18_a_list_names_and_defines_clips_in_turn() {
             builder.push_item(&DisplayItem::ClipChain(item));
             builder.push_iter(Vec::<ClipId>::new());
         });
-        assert_eq!(defined, Err("defines a clip chain out of turn"), "{chain:?}");
+        assert_eq!(
+            defined,
+            Err("defines a clip chain out of turn"),
+            "{chain:?}"
+        );
     }
 }
 
@@ -721,7 +743,7 @@ fn check_18_what_a_list_pushes_it_pops() {
 
 #[test]
 fn check_18_a_shadow_ends_where_it_began() {
-    let inside: Vec<(&str, fn(&mut DisplayListBuilder))> = vec![
+    let inside: Vec<(&str, Step)> = vec![
         ("the end of the list", |_| {}),
         ("a context", |builder| {
             push_context(builder, root().spatial_id, None, &[])
@@ -732,7 +754,9 @@ fn check_18_a_shadow_ends_where_it_began() {
         ("a frame", |builder| {
             builder.push_item(&DisplayItem::PushReferenceFrame(Default::default()))
         }),
-        ("the end of a frame", |builder| builder.pop_reference_frame()),
+        ("the end of a frame", |builder| {
+            builder.pop_reference_frame()
+        }),
         ("an embedded page", |builder| {
             builder.push_iframe(bounds(), bounds(), &root(), OTHER_PAGE, true)
         }),
@@ -859,7 +883,7 @@ fn check_18_a_tile_has_a_size() {
     let gradient = webrender_api::Gradient::default();
     let radial = webrender_api::RadialGradient::default();
     let conic = webrender_api::ConicGradient::default();
-    let tiled: [&dyn Fn(&mut DisplayListBuilder, LayoutRect, LayoutSize, LayoutSize); 4] = [
+    let tiled: [Tiled<'_>; 4] = [
         &|builder, bounds, tile, spacing| {
             builder.push_repeating_image(
                 &common(),
@@ -1086,7 +1110,7 @@ fn check_18_the_scroll_frames_of_the_information_are_a_tree() {
     assert_eq!(information(&with_scroll_frames(deepest)), Ok(()));
     assert_eq!(information(&with_scroll_frames(deepest + 1)), Err(TOO_DEEP));
 
-    let changes: Vec<(&str, fn(&mut ScrollTree))> = vec![
+    let changes: Vec<(&str, Change)> = vec![
         ("no node", |tree| tree.nodes.clear()),
         ("a first node with a parent", |tree| {
             tree.nodes[0].parent = Some(node(1))
@@ -1107,9 +1131,7 @@ fn check_18_the_scroll_frames_of_the_information_are_a_tree() {
         ("a child above its parent", |tree| {
             tree.nodes[4].children.push(node(0))
         }),
-        ("a child twice", |tree| {
-            tree.nodes[3].children.push(node(4))
-        }),
+        ("a child twice", |tree| tree.nodes[3].children.push(node(4))),
         ("a child that is left out", |tree| {
             tree.nodes[3].children.clear()
         }),

@@ -22,8 +22,8 @@ use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
     DisplayItemRef, ExternalScrollId, FilterOp, MAX_TEXT_RUN_LENGTH, NinePatchBorderSource,
-    PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace, ReferenceFrameKind,
-    ReferenceTransformBinding, SpatialId, SpatialTreeItem,
+    PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace,
+    ReferenceFrameKind, ReferenceTransformBinding, SpatialId, SpatialTreeItem,
 };
 
 /// How deep the spatial nodes, the clips and the stacking contexts of one list may be nested, each
