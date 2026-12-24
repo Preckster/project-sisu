@@ -76,7 +76,7 @@ pub trait Lockdown: Send + Sync {
 }
 ```
 
-The default of `start` is what the launcher did before: `Command::spawn`. `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
+The default of `start`, which is also the start of a child with no lockdown, makes the process with the list of `inherited` and nothing else on it (issue #1066; [3.6](#36-what-a-child-inherits-since-1066)). `WindowsLockdown::start` makes the process itself (`preck/process/src/windows_create.rs`), with `CreateProcessAsUserW` or `CreateProcessW` and a list of attributes [11]. `inherited` names the handles that a child needs from the launcher: since #91 its control pipe and its first channel, and since #271 a third, the channel on which it is told things ([5.11](#511-the-start-since-271)). Every process that is made there
 
 - is made **suspended**: not one instruction of it runs until the lockdown has looked at it from outside and resumed its first thread;
 - inherits **only the handles that are listed** (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), whatever else in the first process happens to be inheritable at that moment;
@@ -136,6 +136,15 @@ What this costs is said in [the risks](#10-risks): between the moment the first 
 ### 3.5 Asking for pieces
 
 The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` was the test token of #91 when this note was written, and since issue #270 it is the pieces that are turned on, `WindowsLockdown::TURNED_ON` ([5.10](#510-what---sandbox-is-since-270)). A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
+
+### 3.6 What a child inherits (since #1066)
+
+On Windows a handle that may be inherited goes to every process that is made with inheritance and no list, for as long as it may be. Before #1066 only `WindowsLockdown` gave a list: a child with no lockdown, or under the test token, was started with `Command::spawn` and held every such handle of the first process, a socket for one. Now:
+
+- **Every start of a content process gives a list** (`ChildProcess::listed_suspended`): with no lockdown, with a lockdown that does not override `Lockdown::start`, with the test token and with `WindowsLockdown`. A lockdown that overrides `start` and calls `Command::spawn` would not; none of the crate's does.
+- **A program that the first process starts inherits nothing** (`preck_process::start_program`, `bInheritHandles` false). The launcher makes the ends of a child's channels inheritable while it starts it, so a program that `Command::spawn` starts at that moment holds them. The window's one such program is the file manager, for a download. A new start of a program in the first process has to use `start_program`; only the source of the download manager is checked for that. `start_program` puts every argument in quotes. The file manager cuts its line into arguments by rules of its own, so it gets the line as the window writes it (`start_program_with_line`), with the path always in quotes.
+
+The tests are `preck/process/tests/windows_inherit.rs`.
 
 ## 4. The probe
 
@@ -904,6 +913,8 @@ Five more, of [`trial/leaked_pipe.py`](process-lockdown-windows/trial/leaked_pip
 | The first process keeps a copy of the end of the control pipe that it puts into the child | `every_handle_of_a_content_process_is_on_the_written_list` (an object of the first process), `what_a_child_can_still_do_under_each_piece` (a child that Windows ended was not seen to end within 60 seconds) |
 | The content process inherits a copy of the first process's handle of the directory of the session's names | `every_handle_of_a_content_process_is_on_the_written_list` (2 handles of the directory) |
 
+One more, on Windows Server 2022 (run 51554188035): where the launcher keeps a copy of the end of the child's output pipe that the child writes to, `every_handle_of_a_content_process_is_on_the_written_list` fails under all three descriptions (an object of the first process).
+
 **The open questions of item 11.**
 
 - **`low,no-win32k` as a user who is no administrator** ([5.6](#56-as-a-user-who-is-no-administrator)): the child does not finish because the program that it starts in that attempt, `cmd.exe`, does not come up. In a run on Windows Server 2022 that listed the processes and windows while the probe was silent, `cmd.exe` stood with one thread as a child of the probe's child, started alone and by the launcher alike, and Windows showed a box titled "cmd.exe - Application Error". The probe's child waits for a program that waits for that box. Why `cmd.exe` fails as this user and not as the administrator was not found out. No shape of the design lets a content process start a program.
@@ -928,20 +939,22 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. T
 
 #### What changed
 
-- **DirectWrite is loaded before `enter`.** A content process calls `fonts::load_before_lockdown` first of all. It makes DirectWrite's factory and registers the loader for fonts made from bytes, which loads `dwrite.dll` while the process still may.
+- **DirectWrite is loaded before `enter`.** A process that draws text (content and worker processes, not media processes; `ChildKind::needs_fonts`, issue #1183) calls `fonts::load_before_lockdown` before it locks itself down. It makes DirectWrite's factory and registers the loader for fonts made from bytes, which loads `dwrite.dll` while the process still may.
 - **A system font is made from bytes.** The process asks the first process for the file's bytes, as on Linux since #93, and makes the face from them ([process-fonts.md, 4](process-fonts.md#4-windows)). It no longer asks DirectWrite for the system's fonts by name, which opens the font's file and reads the registry. A font whose bytes do not come is not made.
 - **This is so for everybody on Windows**, not only under `--sandbox`: in the browser of one process, too, each system font file in use is read whole into memory and kept until the browser ends.
 - **A font that cannot be opened is left out.** The first process makes each face of a family when it lists it. A face that DirectWrite cannot make, for example because its file is gone or may not be read, is not listed, and its bytes are not sent.
+- **A font whose file is taken away after it was listed** (issue #1183), for example because it is uninstalled while the browser runs: if its bytes were not read yet, they are not sent, a line goes into the log and the text is drawn in the next font. If they were read, `Paint` is given those bytes in place of the file's path. This holds on every system.
 - **The index of a face is part of the font's name** (`LocalFontIdentifier::face_index`). The first process finds it when it lists the fonts, so a content process does not ask DirectWrite for it.
 
 #### How it is shown
 
-- The smoke test under `--sandbox` loads each of its five pages of text twice, with the pieces that are turned on and under the first shape. The text and the picture must be the same to the byte, the page's own rules must hold under the shape, and every content process of the second run must be at untrusted integrity (`preck-headless smoke --sandbox`, checks "drawn the same under the first shape of the token").
+- The smoke test under `--sandbox` loads each of its six pages of text twice, with the pieces that are turned on and under the first shape. The text and the picture must be the same to the byte, the page's own rules must hold under the shape, and every content process of the second run must be at untrusted integrity (`preck-headless smoke --sandbox`, checks "drawn the same under the first shape of the token"). The first shape holds the piece `desktop` (issue #1183). One page, `scripts.html`, needs fallback fonts for other scripts, a large CJK font and a colour emoji.
 - Unit tests of `servo-fonts` on Windows: a font is made from the bytes that the service sends, under a family name that no installed font has; a font whose bytes are not sent is not looked up by name, though it is installed; and "Cambria Math", the second face of `cambria.ttc`, is made from that face, through the real system font service. One more, with a font collection of the test's own and a maker of faces that fails: such a face is left out and gives no bytes. The failure is the test's: DirectWrite still made the faces of a font whose file had been deleted, so no test reaches the check of DirectWrite's answer itself (`create_face`).
+- `components/fonts/tests/font_file_gone.rs`, on Linux, with the real system font service: a font file is taken away between listing and use, with one process and with several. On Windows, `windows_unreadable_font.rs` takes a file away and requires that there is no handle of it for `Paint`.
 
 #### What this does not show
 
-- **Pages beyond the smoke test's.** Those five pages hold Latin text, but for one line of Japanese at the end of `text.html`: it was compared too, but nobody checked which font drew it, or whether one did. Scripts that need a fallback font, colour emoji and large CJK files were not tried under the shape.
+- **Pages beyond the smoke test's.** Its pages hold a line each of a few scripts and one emoji. Which font drew each line is not checked: the check is that the picture is the same with the shape and without it. So it does not show that the emoji is drawn, or drawn in colour. In a run of the checks on Windows the picture had 246 yellow pixels under the shape, and it was the same picture without it: far too few for the large emoji in colour, either way.
 - **That nothing else is loaded or opened later.** Media and WebGL are skipped on Windows by the smoke test. The rest of item 4 stands for what these pages do not reach.
 - **What it costs in memory.** The first process holds every font file that it has sent ([process-fonts.md, 2.1](process-fonts.md#21-the-message-and-the-service)). Not measured on Windows.
 

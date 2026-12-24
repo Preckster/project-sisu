@@ -303,9 +303,15 @@ impl App {
                     .input(self.page_input_field())
                     .into(),
             },
-            Content::Start(StartPage::NewTab) => {
-                start_view::new_tab(paint, &self.pinned, stop, Message::OpenSite)
-            },
+            Content::Start(StartPage::NewTab) => start_view::new_tab(
+                paint,
+                &self.pinned,
+                self.blocked_days
+                    .line(self.site.blocks_anything(), blocked_days::today()),
+                self.pixel_scale(),
+                stop,
+                Message::OpenSite,
+            ),
             Content::Start(StartPage::Welcome) => start_view::welcome(
                 paint,
                 self.site.blocks_anything(),
@@ -490,6 +496,7 @@ impl App {
                     question,
                     focus,
                     Message::QuestionAnswer,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ))
                 .padding(look::GAP)
                 .align_left(Fill)
@@ -628,6 +635,7 @@ impl App {
                         _ => None,
                     },
                     Message::LinePressed,
+                    crate::toolbar::rows_are_stacked(self.window_width),
                 ),
                 close_menu.clone(),
             ));
@@ -711,7 +719,7 @@ impl App {
 
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
-fn icon_button(
+pub(super) fn icon_button(
     paint: Paint,
     command: Command,
     icon: Picture,

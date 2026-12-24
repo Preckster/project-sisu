@@ -24,7 +24,7 @@ use net::test::parse_hostsfile;
 use net::test_util::{Server, make_body, make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
-use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply};
+use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply, RelativePos};
 use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
 use net_traits::{
     BlobTokenRefreshRequest, CookieSource, CoreResourceThread, FetchChannels, FetchResponseMsg,
@@ -511,6 +511,59 @@ fn test_calls_to_a_network_thread_that_leaves_return_nothing() {
             threads.set_cookie_for_url_sync(example_url(), cookie, CookieSource::HTTP);
         },
     ];
+    for call in calls {
+        // Asked while it leaves: the question waits behind the order to leave, or comes after.
+        let (public, private, _directory) = network_threads();
+        private.send(CoreResourceMsg::EndPrivateSession).unwrap();
+        private.send(CoreResourceMsg::RetirePrivateSession).unwrap();
+        call(&ResourceThreads::new(private.clone()));
+        // Asked after it has left.
+        retire(&private);
+        call(&ResourceThreads::new(private));
+        exit(&public);
+    }
+}
+
+/// The calls that a worker's script waits for on a blob give an error when the network thread
+/// has left, or leaves before it reads the question (#1141).
+#[test]
+fn test_blob_calls_to_a_network_thread_that_leaves_fail() {
+    let origin = example_url().origin();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let profiler = || ProfilerChan(Some(time_sender.clone()));
+    let slice = |threads: &ResourceThreads, id| {
+        threads.add_sliced_blob_url_entry(
+            id,
+            RelativePos::full_range(),
+            String::new(),
+            origin.clone(),
+            profiler(),
+        )
+    };
+
+    // What the calls give while the thread is there.
+    let (public, private, _directory) = network_threads();
+    let id = promote_blob(&private);
+    let threads = ResourceThreads::new(private.clone());
+    assert!(threads.activate_blob_url(id, origin.clone(), profiler()));
+    assert_eq!(
+        threads.read_blob_file(id, origin.clone(), profiler()),
+        Ok(b"x".to_vec())
+    );
+    assert!(slice(&threads, id).is_some());
+    threads.revoke_blob_url(id, origin.clone(), profiler());
+
+    let calls: [&dyn Fn(&ResourceThreads); 4] = [
+        &|threads| assert!(!threads.activate_blob_url(id, origin.clone(), profiler())),
+        &|threads| {
+            let bytes = threads.read_blob_file(id, origin.clone(), profiler());
+            assert_eq!(bytes, Err(()));
+        },
+        &|threads| assert_eq!(slice(threads, id), None),
+        &|threads| threads.revoke_blob_url(id, origin.clone(), profiler()),
+    ];
+    exit(&public);
+    retire(&private);
     for call in calls {
         // Asked while it leaves: the question waits behind the order to leave, or comes after.
         let (public, private, _directory) = network_threads();
