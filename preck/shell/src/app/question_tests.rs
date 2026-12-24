@@ -569,10 +569,7 @@ fn a_click_on_the_question_does_not_go_through_it() {
     let said = click(&mut laid, at);
     assert!(said.is_empty(), "{} messages", said.len());
     // Beside the question the button is pressed.
-    let said = click(
-        &mut laid,
-        Point::new(room.width - 4.0, room.height - 4.0),
-    );
+    let said = click(&mut laid, Point::new(room.width - 4.0, room.height - 4.0));
     assert!(matches!(said.as_slice(), [Message::OutsideQuestion]));
 }
 

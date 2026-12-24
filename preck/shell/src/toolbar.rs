@@ -32,7 +32,10 @@ const MIN_LOGICAL_WIDTH: f32 = 400.0;
 /// The smallest window at a text size, in the pixels of the system: a large text size needs a
 /// wider one.
 pub fn min_window(text_scale: f32) -> (f32, f32) {
-    (MIN_WINDOW.0.max(MIN_LOGICAL_WIDTH * text_scale), MIN_WINDOW.1)
+    (
+        MIN_WINDOW.0.max(MIN_LOGICAL_WIDTH * text_scale),
+        MIN_WINDOW.1,
+    )
 }
 
 /// From this width a label beside the site button has its words. Below it, it is a picture
