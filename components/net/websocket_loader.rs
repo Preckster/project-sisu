@@ -314,6 +314,7 @@ async fn run_ws_loop(
 /// Initiate a new async WS connection. Returns an error if the connection fails
 /// for any reason, or if the response isn't valid. Otherwise, the endless WS
 /// listening loop will be started.
+#[expect(clippy::too_many_arguments)]
 pub(crate) async fn start_websocket(
     http_state: Arc<HttpState>,
     road: &Road,
