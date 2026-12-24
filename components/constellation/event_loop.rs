@@ -596,10 +596,10 @@ impl EventLoop {
 
     /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
     /// its pages (docs/design/process-broker/835-unreadable-messages.md).
-    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+    pub(crate) fn carry_load(&self, context: BrowsingContextId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.carry_body(context, load_data);
+            record.carry_load(context, load_data);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (context, load_data);

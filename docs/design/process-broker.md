@@ -1301,7 +1301,6 @@ What a content process can send to the first process is what it holds the sendin
 | `ShowSimpleDialog` | **Yes** | window (26); the dialog's control is a page of the process (26), in the same window as the dialog. A refused dialog is answered (an alert is "ok", a confirm and a prompt "cancel"). How often a page may show one is the window's (F29) |
 | `AllowProtocolHandlerRequest` | **Yes, the window only** | window (26); a refused request is answered "deny" |
 | `AllowUnload` | **Yes** | window (26); a refused request is answered "allow", so that a page cannot hold a tab open |
-| `ClipboardReadRefused` | **Yes** | refused: only the first process makes it, for a page's read that check 5 refused (27). The window is told that the page asked and is given no way to answer; at most once a second for a page ([#1061](https://github.com/preck-dev/project-sisu/issues/1061)) |
 | `ClearClipboard` | **Yes** | window (26); an activation of a page of the window, or a copy or cut command, in the last 5 seconds (28) |
 | `SetClipboardText` | **Yes** | window (26); as `ClearClipboard` (28) |
 | `SetCursor` | **Yes** | window (26) |
@@ -1332,6 +1331,12 @@ What a content process can send to the first process is what it holds the sendin
 | `RegisterCursor` | **Yes** | window (26) |
 | `ClearCursors` | **Yes** | window (26) |
 
+**The one that only the first process makes** ([#1061](https://github.com/preck-dev/project-sisu/issues/1061))
+
+| Message | Checked | By |
+| --- | --- | --- |
+| `ClipboardReadRefused` | **Yes** | refused: only the first process makes it, for a page's read that check 5 refused (27). The window is told that the page asked and is given no way to answer; at most once a second for a page ([#1061](https://github.com/preck-dev/project-sisu/issues/1061)) |
+
 What "yes" means for the rows that say "window only": the process may set what the page may set by the standard (a title, the cursor, the status line, a dialog, a window's size and place) for a window that it holds a page of, and for no other. It does not mean that a page is unable to annoy the person: that is what the window does with the message, and what a content process may do to *its own* window is as much as a page may do in one process. Follow-up F29 lists what is left.
 
 
@@ -1345,7 +1350,7 @@ A content process's channel to the constellation is a gate of its own since #396
 | `ServiceWorkerStateUpdateDone`, `MediaSessionEvent`, `TitleChanged` | a page, the sender's own | 14 |
 | `LoadUrl` | the creator of the load, the sender's own | 14 |
 | `ScriptNewIFrame` | the parent, the web view, a new page and a new browsing context of the process's own namespace, `about:blank` | 14 |
-| `ScriptLoadedURLInIFrame` | the parent, the web view, a new page of the process's own namespace; the iframe (embedded by a page of the process), the old page (in the browsing context group) | 14, 17 |
+| `ScriptLoadedURLInIFrame` | the parent, the web view, a new page of the process's own namespace; the iframe (embedded by a page of the process), the old page (in the browsing context group); the creator of the load, the sender's own, or the framed page's in a load that the constellation sent to the sender for this iframe ([#1061](process-broker/1061-carried-loads.md)) | 14, 17 |
 | `CreateAuxiliaryWebView` | the opener page and web view, the creator of the load | 14 |
 | `PostMessage` | the page that posts and its origin, the target browsing context | 14, 15, 17 |
 | `TraverseHistory` | a web view, the sender's own | 14 |

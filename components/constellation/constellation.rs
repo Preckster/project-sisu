@@ -5552,7 +5552,7 @@ where
                 if let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id) {
                     parent_pipeline
                         .event_loop
-                        .carry_body(browsing_context_id, &load_data);
+                        .carry_load(browsing_context_id, &load_data);
                 }
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,

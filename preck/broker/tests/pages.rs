@@ -2214,6 +2214,51 @@ fn a_process_cannot_say_whom_is_told_of_its_body() {
     }
 }
 
+/// Issue #1061: a frame in another process that goes elsewhere by itself. The constellation sends
+/// the load to the page that embeds it, which sends it back: it names the framed page and its
+/// origin, neither of which the embedding page's process holds.
+#[test]
+fn a_load_that_is_carried_to_an_iframes_parent_may_name_the_framed_page() {
+    let world = world();
+    let frame = context(OWN_NAMESPACE, 9);
+    let framed = pipeline(OWN_NAMESPACE + 1, 9);
+    let load = |at: ServoUrl| {
+        let mut load = load_of(at, Some(framed));
+        load.load_origin = LoadOrigin::Script(MutableOrigin::new(origin(&other())).snapshot());
+        load
+    };
+    let back = |context_of: BrowsingContextId, load: LoadData| {
+        let mut loaded = iframe_load(
+            world.page,
+            world.webview,
+            pipeline(OWN_NAMESPACE, 9),
+            context_of,
+            own(),
+        );
+        loaded.load_data = load;
+        M::ScriptLoadedURLInIFrame(loaded)
+    };
+    let refused = |message: M| says(&world, message).is_err();
+
+    assert!(refused(back(frame, load(own()))), "nothing was carried");
+    world.record.carry_load(frame, &load(own()));
+    assert!(refused(back(context(OWN_NAMESPACE, 8), load(own()))), "another iframe");
+    assert!(refused(back(frame, load(other()))), "another address");
+    let mut posted = load(own());
+    posted.method = "POST".parse().expect("a method");
+    assert!(refused(back(frame, posted)), "another method");
+    let mut with_body = load(own());
+    with_body.data = body_saying(world.record.unreadable_report());
+    assert!(refused(back(frame, with_body)), "a body that was not sent");
+    assert!(refused(M::LoadUrl(load(own()), NavigationHistoryBehavior::Push, Default::default())));
+
+    let passed = |message: M| {
+        constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+    };
+    assert!(passed(back(frame, load(own()))));
+    assert!(!passed(back(frame, load(own()))), "it was carried once");
+}
+
 /// Issue #835: a form that targets an iframe. The body goes from the page that wrote it to the
 /// constellation, from there to the page that embeds the iframe, and back. It stays its writer's.
 #[test]
@@ -2224,7 +2269,7 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     let frame = context(OWN_NAMESPACE, 9);
     let mut load = load_of(own(), Some(parent.page));
     load.data = body_saying(writer.unreadable_report());
-    parent.record.carry_body(frame, &load);
+    parent.record.carry_load(frame, &load);
 
     let back = || {
         let mut loaded = iframe_load(
