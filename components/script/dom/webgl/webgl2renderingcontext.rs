@@ -395,7 +395,7 @@ impl WebGL2RenderingContext {
     /// first, the one required by OpenGL ES 3.0.6 section 4.3.2 for its component type, then
     /// the implementation-chosen pair (table 3.15); `InvalidOperation` if it has no image.
     fn accepted_read_pixels_format_types(&self) -> WebGLResult<&'static [(u32, u32)]> {
-        let Some(fb) = self.base.get_draw_framebuffer_slot().get() else {
+        let Some(fb) = self.base.read_framebuffer() else {
             if self.default_fb_readbuffer.get() == constants::NONE {
                 return Err(InvalidOperation);
             }
@@ -606,7 +606,7 @@ impl WebGL2RenderingContext {
                 margin_top * row_stride
         };
         let src_rect = {
-            let Some((fb_width, fb_height)) = self.base.get_current_framebuffer_size() else {
+            let Some((fb_width, fb_height)) = self.base.read_framebuffer_size() else {
                 return self.base.webgl_error(InvalidOperation);
             };
             let src_origin = Point2D::new(x, y);
@@ -1134,7 +1134,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 // The WebGL spec makes an incomplete framebuffer INVALID_OPERATION here.
                 let (format, pixel_type) = match self
                     .base
-                    .validate_framebuffer()
+                    .validate_read_framebuffer()
                     .and_then(|()| self.accepted_read_pixels_format_types())
                 {
                     Ok(accepted) => accepted[accepted.len() - 1],
@@ -2468,7 +2468,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         }
 
         {
-            let Some((fb_width, fb_height)) = self.base.get_current_framebuffer_size() else {
+            let Some((fb_width, fb_height)) = self.base.read_framebuffer_size() else {
                 return self.base.webgl_error(InvalidOperation);
             };
             let src_origin = Point2D::new(x, y);
@@ -4102,7 +4102,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
         match fb_slot.get() {
             Some(fb) => {
-                if let Err(error) = fb.renderbuffer(attachment, rb) {
+                if let Err(error) = fb.renderbuffer(target, attachment, rb) {
                     self.base.webgl_error(error);
                 }
             },
@@ -4134,7 +4134,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         };
         match fb_slot.get() {
             Some(fb) => {
-                if let Err(error) = fb.texture2d(attachment, textarget, texture, level) {
+                if let Err(error) = fb.texture2d(target, attachment, textarget, texture, level) {
                     self.base.webgl_error(error);
                 }
             },
@@ -5249,7 +5249,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
         match fb_slot.get() {
             Some(fb) => {
-                if let Err(error) = fb.texture_layer(attachment, texture, level, layer) {
+                if let Err(error) = fb.texture_layer(target, attachment, texture, level, layer) {
                     self.base.webgl_error(error);
                 }
             },
