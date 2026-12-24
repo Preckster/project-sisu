@@ -363,3 +363,74 @@ fn test_way_back_into_a_frame_with_a_slanted_horizon() {
     // What is left of 68 pixels in the frame's page is drawn above or left of the window.
     assert_eq!(told, "true:68,0,32,100");
 }
+
+/// Script for [`told_after`]. `apart(style, transform, wanted)` adds a sandboxed `iframe`,
+/// which runs apart from this page as a frame of another site does: this page tells it
+/// what of it is in view. Its target fills 100 pixels square. Only when the frame says that
+/// it sees the target is `transform` set, so that the answer is not from before the frame
+/// was told anything. What the frame says is recorded once it is `wanted`, or after five
+/// seconds.
+const APART: &str = "\
+    document.body.textContent = '';\
+    window.apart = async (style, transform, wanted) => {\
+      const frame = document.createElement('iframe');\
+      frame.sandbox = 'allow-scripts';\
+      frame.style.cssText = 'display:block;position:fixed;margin:0;border:0;' + style;\
+      let said = '';\
+      const hear = event => { if (event.source === frame.contentWindow) said = event.data; };\
+      addEventListener('message', hear);\
+      frame.srcdoc = `<!DOCTYPE html><body style=margin:0>\
+        <div style=width:100px;height:100px></div><script>\
+        const threshold = Array.from({ length: 101 }, (_, i) => i / 100);\
+        new IntersectionObserver(entries => {\
+          const e = entries[entries.length - 1], r = e.intersectionRect;\
+          parent.postMessage(\
+            e.isIntersecting + ':' + [r.x, r.y, r.width, r.height].map(Math.round), '*');\
+        }, { threshold }).observe(document.querySelector('div'));\
+        </` + 'script>';\
+      document.body.append(frame);\
+      const until = async done => { for (let i = 0; i < 100 && !done(); i++) await sleep(50); };\
+      await until(() => said.startsWith('true'));\
+      if (!said.startsWith('true')) told.push('never-seen');\
+      frame.style.transform = transform;\
+      await until(() => said === wanted);\
+      told.push(said);\
+      removeEventListener('message', hear);\
+      frame.remove();\
+    };";
+
+/// As [`test_frame_turned_edge_on_shows_nothing`], for a frame that runs apart.
+#[test]
+fn test_frame_apart_turned_edge_on_shows_nothing() {
+    let told = told_after(&format!(
+        "{APART} const size = 'left:100px;top:100px;width:100px;height:100px'; \
+         const hidden = 'false:0,0,0,0'; \
+         await apart(size, 'rotate(45deg) rotateX(90deg)', hidden); \
+         for (const [distance, left, top] of [[200, 0, 20], [100, 10, 100], [50, 10, 20]]) \
+           await apart(`left:${{left}}px;top:${{top}}px;width:300px;height:600px`, \
+             `perspective(${{distance}}px) rotateX(90deg)`, hidden);"
+    ));
+    assert_eq!(told, "false:0,0,0,0 false:0,0,0,0 false:0,0,0,0 false:0,0,0,0");
+}
+
+/// As [`test_frame_that_passes_the_viewer_is_seen_in_front_of_it`], for a frame that runs
+/// apart.
+#[test]
+fn test_frame_apart_that_passes_the_viewer_is_seen_in_front_of_it() {
+    let told = told_after(&format!(
+        "{APART} await apart('left:0;top:0;width:200px;height:200px', \
+           'perspective(20px) rotateY(30deg)', 'true:70,0,30,100');"
+    ));
+    assert_eq!(told, "true:70,0,30,100");
+}
+
+/// What a frame that runs apart is told is in the coordinates of its page, also when the
+/// frame is turned: the left edge of its page is then on the right.
+#[test]
+fn test_frame_apart_turned_round_is_told_its_own_coordinates() {
+    let told = told_after(&format!(
+        "{APART} await apart('left:-60px;top:0;width:100px;height:100px', \
+           'rotate(180deg)', 'true:0,0,40,100');"
+    ));
+    assert_eq!(told, "true:0,0,40,100");
+}
