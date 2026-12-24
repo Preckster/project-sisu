@@ -4,25 +4,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A page that scrolls, painted whole at every redraw (issue #500).
+//! A page that scrolls, painted whole when its scroll bar comes or goes (issue #500).
 //!
 //! Iced's software renderer (0.14) paints again only what changed since the last frame, and does
 //! not round that out to whole pixels. A scroll bar that begins or ends inside a pixel is drawn
 //! into that pixel, but the pixel is not cleared when the bar goes: a short grey line stayed
 //! where the top of the bar had been, for instance after a search that found nothing. Here the
-//! whole area of the page, and one pixel round it, counts as changed each time it is drawn.
-
-use std::sync::atomic::{AtomicU8, Ordering};
+//! whole area of the page, and one pixel round it, counts as changed in the frame where the bar
+//! comes or goes. Not in any other: painting a whole page costs the software renderer hundreds
+//! of milliseconds on a large screen.
 
 use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, clipboard, layout, mouse, overlay};
 use iced::{Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, border};
 
-/// Tells one drawing of a page from the one before it.
-static DRAWING: AtomicU8 = AtomicU8::new(0);
-
-/// `content`, with all of its area painted again whenever it is drawn.
+/// `content`, an area that scrolls up and down, with all of its area painted again when its
+/// scroll bar comes or goes.
 pub fn repainted<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Repainted {
         content: content.into(),
@@ -79,9 +77,14 @@ impl<M> Widget<M, Theme, Renderer> for Repainted<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        // A quad that shows nothing and is never the same as the last one. The renderer
-        // takes a changed quad's bounds, and a pixel round them, as what to paint again.
-        let corner = f32::from(DRAWING.fetch_add(1, Ordering::Relaxed));
+        // A quad that shows nothing, and differs from the last one only when the bar comes or
+        // goes. The renderer takes a changed quad's bounds, and a pixel round them, as what
+        // to paint again. There is a bar when what scrolls is higher than the area.
+        let scrolls = layout
+            .children()
+            .next()
+            .is_some_and(|content| content.bounds().height > layout.bounds().height);
+        let corner = if scrolls { 1.0 } else { 0.0 };
         renderer.fill_quad(
             Quad {
                 bounds: layout.bounds(),

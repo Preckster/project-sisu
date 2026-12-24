@@ -84,6 +84,10 @@ icons! {
     Opens => "chevron-right",
     OpensDown => "chevron-down",
     Tick => "check",
+    More => "ellipsis",
+    Site => "globe",
+    OpenOutside => "external-link",
+    Delete => "trash",
 }
 
 impl From<Shape> for Icon {

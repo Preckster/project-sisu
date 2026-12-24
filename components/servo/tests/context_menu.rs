@@ -6,6 +6,7 @@
 mod common;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use servo::{
     ClipboardDelegate, ContextMenu, ContextMenuAction, ContextMenuElementInformation,
@@ -17,7 +18,7 @@ use webrender_api::units::DevicePoint;
 
 use crate::common::{
     ServoTest, SimpleClipboardDelegate, WebViewDelegateImpl, click_at_point, evaluate_javascript,
-    show_webview_and_wait_for_rendering_to_be_ready,
+    show_webview_and_wait_for_rendering_to_be_ready, wait_for_webview_scene_to_be_up_to_date,
 };
 
 struct ContextMenuTest {
@@ -30,6 +31,8 @@ struct ContextMenuTest {
 impl ContextMenuTest {
     fn new(body: &str) -> Self {
         let servo_test = ServoTest::new();
+        // Below the 20 seconds after which the test runner ends the test without a word.
+        servo_test.set_deadline(Duration::from_secs(15));
         let delegate = Rc::new(WebViewDelegateImpl::default());
         let clipboard_delegate = Rc::new(SimpleClipboardDelegate::default());
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -55,12 +58,15 @@ impl ContextMenuTest {
 
         // Wait for a context menu to appear.
         let captured_delegate = self.delegate.clone();
-        self.servo_test.spin(move || {
-            let controls = captured_delegate.controls_shown.borrow();
-            !controls
-                .iter()
-                .any(|control| matches!(control, EmbedderControl::ContextMenu(_)))
-        });
+        self.servo_test.spin_for(
+            || format!("a context menu ({})", self.state()),
+            move || {
+                let controls = captured_delegate.controls_shown.borrow();
+                !controls
+                    .iter()
+                    .any(|control| matches!(control, EmbedderControl::ContextMenu(_)))
+            },
+        );
         assert!(self.delegate.number_of_controls_shown.get() > 0);
 
         let mut controls = self.delegate.controls_shown.borrow_mut();
@@ -74,6 +80,17 @@ impl ContextMenuTest {
             unreachable!("Expected embedder control to be a ContextMenu");
         };
         context_menu
+    }
+
+    /// What the delegate has seen, for the message of a wait that did not end. Each click is
+    /// three input events (move, down and up).
+    fn state(&self) -> String {
+        format!(
+            "controls shown: {}, controls hidden: {}, input events handled: {}",
+            self.delegate.number_of_controls_shown.get(),
+            self.delegate.number_of_controls_hidden.get(),
+            self.delegate.input_events_handled.get(),
+        )
     }
 
     fn open_context_menu(&self, point: DevicePoint) -> ContextMenu {
@@ -127,8 +144,10 @@ fn test_simple_context_menu() {
 
     test.delegate.load_status_changed.set(false);
     context_menu.select(ContextMenuAction::Reload);
-    test.servo_test
-        .spin(move || !test.delegate.load_status_changed.get());
+    test.servo_test.spin_for(
+        || "the page to load again".to_owned(),
+        move || !test.delegate.load_status_changed.get(),
+    );
 }
 
 #[test]
@@ -145,11 +164,15 @@ fn test_open_context_menu_closes_existing() {
     let _context_menu = test.find_open_context_menu();
 
     let captured_delegate = test.delegate.clone();
-    test.servo_test
-        .spin(move || captured_delegate.number_of_controls_hidden.get() != 1);
+    test.servo_test.spin_for(
+        || format!("the first menu to close ({})", test.state()),
+        move || captured_delegate.number_of_controls_hidden.get() != 1,
+    );
     let captured_delegate = test.delegate.clone();
-    test.servo_test
-        .spin(move || captured_delegate.number_of_controls_shown.get() != 2);
+    test.servo_test.spin_for(
+        || format!("the second menu ({})", test.state()),
+        move || captured_delegate.number_of_controls_shown.get() != 2,
+    );
 }
 
 #[test]
@@ -330,8 +353,10 @@ fn test_contextual_context_menu_select_all_and_copy() {
     context_menu.select(ContextMenuAction::Copy);
 
     let clipboard_delegate = test.clipboard_delegate.clone();
-    test.servo_test
-        .spin(move || clipboard_delegate.data().is_empty());
+    test.servo_test.spin_for(
+        || "the selection to reach the clipboard".to_owned(),
+        move || clipboard_delegate.data().is_empty(),
+    );
     assert_eq!(test.clipboard_delegate.data(), "abcdef");
     test.clipboard_delegate.clear(test.webview);
 }
@@ -368,6 +393,9 @@ impl ContextMenuTest {
             "document.querySelector('iframe').contentDocument.querySelector('a').href",
         );
         assert_eq!(result, Ok(JSValue::String("https://servo.org/".into())));
+        // The load has finished, but the screen may still show the `<iframe>`'s initial empty
+        // document, which is gone. A click there is dropped, and no menu ever opens.
+        wait_for_webview_scene_to_be_up_to_date(&test.servo_test, &test.webview);
         test
     }
 }
@@ -407,7 +435,9 @@ fn test_open_context_menu_outside_iframe_closes_menu_inside_iframe() {
     let _menu_outside = test.find_open_context_menu();
 
     let captured_delegate = test.delegate.clone();
-    test.servo_test
-        .spin(move || captured_delegate.number_of_controls_hidden.get() != 1);
+    test.servo_test.spin_for(
+        || format!("the menu in the iframe to close ({})", test.state()),
+        move || captured_delegate.number_of_controls_hidden.get() != 1,
+    );
     assert_eq!(test.delegate.number_of_controls_shown.get(), 2);
 }

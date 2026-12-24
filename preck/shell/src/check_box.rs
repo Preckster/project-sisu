@@ -170,6 +170,7 @@ impl<M> Widget<M, Theme, Renderer> for Ticked<'_, M> {
         let style = renderer::Style {
             text_color: self.paint.colour(Role::CheckMark),
         };
+        // The box's own `tree` may be handed to the picture: `Picture` keeps no state.
         Widget::<M, Theme, Renderer>::draw(
             &tick,
             tree,

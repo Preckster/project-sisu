@@ -343,7 +343,11 @@ impl App {
                 Message::HistoryAct,
                 focus == Focus::Page,
                 rows,
-                self.pixel_scale(),
+                history_view::Around {
+                    narrow,
+                    scale: self.pixel_scale(),
+                    close: Message::HistoryMenuClose,
+                },
             ),
             // The report page, drawn by the window. The engine is asked for nothing.
             Content::Report => match &state.report {

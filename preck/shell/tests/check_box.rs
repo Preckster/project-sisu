@@ -143,6 +143,20 @@ fn frame(renderer: &mut Renderer, above: f32, content: f32) -> Vec<iced_tiny_ski
     renderer.layers().to_vec()
 }
 
+/// What the window paints again for the second of two frames.
+/// As `iced_tiny_skia::window::compositor::present` finds it.
+fn changed(first: &[iced_tiny_skia::Layer], second: &[iced_tiny_skia::Layer]) -> Vec<Rectangle> {
+    damage::group(
+        damage::diff(
+            first,
+            second,
+            |layer| vec![layer.bounds],
+            iced_tiny_skia::Layer::damage,
+        ),
+        Rectangle::with_size(Size::new(SIDE as f32, SIDE as f32)),
+    )
+}
+
 /// The picture after a frame with `before` pixels of content and then one with `after`, painted
 /// as the window paints it (only what changed), and the second frame painted whole.
 fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
@@ -162,21 +176,11 @@ fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
         Color::WHITE,
     );
     let second = frame(&mut renderer, above, after);
-    // As `iced_tiny_skia::window::compositor::present` does.
-    let changed = damage::group(
-        damage::diff(
-            &first,
-            &second,
-            |layer| vec![layer.bounds],
-            iced_tiny_skia::Layer::damage,
-        ),
-        bounds,
-    );
     renderer.draw(
         &mut screen.as_mut(),
         &mut mask,
         &viewport,
-        &changed,
+        &changed(&first, &second),
         Color::WHITE,
     );
     renderer.draw(
@@ -189,11 +193,36 @@ fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
     (screen.take(), fresh.take())
 }
 
+/// How many bytes of the picture differ from one painted whole.
+fn left_over(above: f32, before: f32, after: f32) -> usize {
+    let (screen, fresh) = painted_over(above, before, after);
+    screen.iter().zip(&fresh).filter(|(a, b)| a != b).count()
+}
+
 #[test]
 fn a_scroll_bar_that_goes_leaves_nothing_behind() {
     for above in [10.0, 10.25, 10.6, 10.75] {
-        let (screen, fresh) = painted_over(above, AREA * 3.0, AREA / 2.0);
-        let left = screen.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+        let left = left_over(above, AREA * 3.0, AREA / 2.0);
         assert_eq!(left, 0, "the area begins at {above}");
+    }
+}
+
+#[test]
+fn a_scroll_bar_that_comes_is_painted() {
+    for above in [10.0, 10.25, 10.6, 10.75] {
+        let left = left_over(above, AREA / 2.0, AREA * 3.0);
+        assert_eq!(left, 0, "the area begins at {above}");
+    }
+}
+
+/// Painting a whole page is slow: a frame like the one before it paints nothing, with a
+/// scroll bar and without one.
+#[test]
+fn a_page_that_has_not_changed_is_not_painted_again() {
+    let mut renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    for content in [AREA * 3.0, AREA / 2.0] {
+        let first = frame(&mut renderer, 10.25, content);
+        let second = frame(&mut renderer, 10.25, content);
+        assert_eq!(changed(&first, &second), Vec::new(), "{content}");
     }
 }

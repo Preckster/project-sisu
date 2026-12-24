@@ -126,6 +126,30 @@ impl<'a> Window<'a> {
             .collect()
     }
 
+    /// Where the widget with `id` is.
+    fn bounds_of(&mut self, id: Id) -> Rectangle {
+        struct Find(Id, Option<Rectangle>);
+        impl Operation for Find {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+                if id == Some(&self.0) {
+                    self.1 = Some(bounds);
+                }
+            }
+        }
+        let mut find = Find(id, None);
+        self.page.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&self.node),
+            &self.renderer,
+            &mut find,
+        );
+        find.1.expect("the widget is there")
+    }
+
     /// The scrolling parts that hold more than they show.
     fn scrolls(&mut self) -> Vec<(Rectangle, Rectangle, Vector)> {
         let mut found = Scrolls::default();
@@ -222,10 +246,42 @@ fn a_line_of_history_acts_at_the_lift() {
             |stop| format!("{stop:?}"),
             true,
             None,
-            1.0,
+            crate::history_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: INSIDE.to_string(),
+            },
         )
     };
     check(make, WIDE, any);
+
+    // The whole row opens its page, and its cross does not.
+    let row = items
+        .iter()
+        .position(|item| item.kind == crate::bookmarks::describe::Kind::Row)
+        .expect("a row");
+    let mut window = Window::new(make(), WIDE);
+    let row = window.bounds_of(crate::history_view::item_id(row));
+    let said = |at: Point| {
+        let mut window = Window::new(make(), WIDE);
+        window.down(at);
+        window.up(at);
+        window.acts()
+    };
+    let y = row.center_y();
+    for x in [row.x + 4.0, row.center_x()] {
+        let acts = said(Point::new(x, y));
+        assert!(
+            acts.len() == 1 && acts[0].starts_with("Open("),
+            "{x}: {acts:?}"
+        );
+    }
+    let cross = row.x + row.width - crate::look::ROW_SIDE - 4.0;
+    let acts = said(Point::new(cross, y));
+    assert!(
+        acts.len() == 1 && acts[0].starts_with("Delete("),
+        "the cross: {acts:?}"
+    );
 }
 
 #[test]
