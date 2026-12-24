@@ -55,7 +55,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 **What is not asked, and why:**
 
 - `HideEmbedderControl`, `StopGeolocationWatch`, `StopGamepadHapticEffect`: they take away what the page itself began.
-- `RegisterCursor`, `ClearCursors`, the keys, pictures and fonts of painting (`GenerateImageKey`, `GenerateImageKeysForPipeline`, `UpdateImages`, `GenerateFontKeys`, `AddFont`, `AddSystemFont`, `AddFontInstance`, `RemoveFonts`): a page keeps them for Back, and they show nothing by themselves.
+- `RegisterCursor`, `ClearCursors`, the keys, pictures and fonts of painting (`GenerateImageKey`, `GenerateImageKeysForPipeline`, `UpdateImages`, `GenerateFontKeys`, `AddFont`, `AddFontInstance`, `RemoveFonts`): a page keeps them for Back, and they show nothing by themselves.
 - `SendInitialTransaction` gives a page its empty first list, and `PipelineExited` says that it is gone. Without the first, a frame that was made late would have none when it is shown.
 - `InputEventsHandled`: a page that is left gives back the events that it did not get to.
 - `GetWindowRect`, `GetScreenMetrics`, `ShowConsoleApiMessage`: nothing appears in the tab.

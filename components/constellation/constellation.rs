@@ -1163,6 +1163,7 @@ where
             load_data,
             viewport_details: initial_viewport_details,
             user_content_manager_id,
+            webview_hidden,
             target_snapshot_params,
             frame_name: name,
         };
@@ -6405,6 +6406,7 @@ where
         for pipeline in self.pipelines.values() {
             if pipeline.webview_id == webview_id {
                 pipeline.send_throttle_messages(hidden);
+                pipeline.send_webview_hidden(hidden);
             }
         }
     }

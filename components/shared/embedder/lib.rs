@@ -1232,6 +1232,9 @@ pub enum ScreenshotCaptureError {
     CouldNotReadImage,
     /// The WebView that this screenshot request was made for no longer exists.
     WebViewDoesNotExist,
+    /// WebRender's drawing thread has ended, and no picture is made any more. The browser has
+    /// to be started again.
+    DrawingStopped,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
