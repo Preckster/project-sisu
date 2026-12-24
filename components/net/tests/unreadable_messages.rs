@@ -37,7 +37,7 @@ use net_traits::{
     CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError, ResourceThreads,
     WebSocketDomAction, WebSocketNetworkEvent,
 };
-use preck_broker::{ProcessRecord, constellation, resource};
+use preck_broker::{ProcessRecord, admit_paint, constellation, resource};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
@@ -457,5 +457,226 @@ fn pipeline(index: u32) -> PipelineId {
     PipelineId {
         namespace_id: PipelineNamespaceId(7),
         index: servo_base::id::Index::new(index).expect("an index"),
+    }
+}
+
+/// Issue #645, point 2: a content process begins a large message in a channel that the first
+/// process reads on its router and never sends the rest. The router reads its other channels on,
+/// and what it keeps of such messages is bounded for each process by itself.
+///
+/// The test stops the thread that sends in the middle of its send, so that the rest never comes.
+#[cfg(target_os = "linux")]
+mod unfinished {
+    use std::os::unix::thread::JoinHandleExt;
+
+    use super::*;
+
+    /// The most unfinished messages of one group (`ipc-channel`, `MOST_OF_A_GROUP`).
+    const MOST_OF_A_PROCESS: usize = 8;
+
+    /// A content process that the test plays, with a page at a server that takes its uploads.
+    struct Process {
+        record: Arc<ProcessRecord>,
+        own: ServoUrl,
+    }
+
+    impl Process {
+        fn new(name: &str) -> Process {
+            let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+            let record = ProcessRecord::quiet(name);
+            hold_page(&record, &own);
+            Process { record, own }
+        }
+
+        /// The sender into the body stream of a new `POST` of the process, as the raw bytes
+        /// that a process that was taken over can write into it.
+        fn body_stream(&self, url: ServoUrl) -> IpcSender<Vec<u8>> {
+            let (stream, asked) = ipc::channel::<BodyChunkRequest>().expect("a channel");
+            let mut builder = request(&self.own, url).body(Some(RequestBody::new(
+                stream,
+                BodySource::Null,
+                None,
+            )));
+            builder.method = http::Method::POST;
+            let callback = GenericCallback::new(|_| {}).expect("a callback");
+            ask(
+                &self.record,
+                CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
+            );
+            let chunks = next_body_stream(&asked);
+            // The network asks for the first chunk just before it routes the channel.
+            assert!(matches!(
+                asked.try_recv_timeout(WAIT),
+                Ok(BodyChunkRequest::Chunk)
+            ));
+            chunks.to_opaque().to::<Vec<u8>>()
+        }
+
+        fn unread(&self) -> usize {
+            self.record
+                .refusals()
+                .iter()
+                .filter(|refusal| refusal.message == "(unreadable)")
+                .count()
+        }
+    }
+
+    extern "C" fn stay(_: libc::c_int) {
+        loop {
+            // SAFETY: `pause` may be called in a signal handler and takes nothing.
+            unsafe { libc::pause() };
+        }
+    }
+
+    /// Begin a large message in each of `senders`, and never finish one. Returns when the router
+    /// has read what there is of them.
+    fn stall(senders: Vec<IpcSender<Vec<u8>>>, other: &OtherRoute) {
+        // The router is held in a callback of its own meanwhile, so that no send can finish.
+        let (held, is_held) = unbounded();
+        let (release, released) = unbounded::<()>();
+        let holder = GenericCallback::new(move |_: Result<u32, _>| {
+            let _ = held.send(());
+            let _ = released.recv_timeout(WAIT);
+        })
+        .expect("a callback");
+        holder.send(0).expect("sent");
+        is_held.recv_timeout(WAIT).expect("the router is held");
+
+        let threads: Vec<_> = senders
+            .into_iter()
+            .map(|sender| {
+                let whole = Arc::new(AtomicBool::new(false));
+                let sent = whole.clone();
+                let thread = thread::spawn(move || {
+                    let _ = sender.send(vec![0; 4 * 1024 * 1024]);
+                    sent.store(true, Ordering::SeqCst);
+                });
+                (thread, whole)
+            })
+            .collect();
+        // Each is now in its send, and the socket holds no more.
+        thread::sleep(Duration::from_secs(1));
+        for (thread, whole) in threads {
+            assert!(!whole.load(Ordering::SeqCst), "a message was sent whole");
+            // SAFETY: the handler only calls `pause`, and the thread is alive: it is not joined.
+            unsafe {
+                libc::signal(libc::SIGUSR1, stay as *const () as libc::sighandler_t);
+                assert_eq!(libc::pthread_kill(thread.as_pthread_t(), libc::SIGUSR1), 0);
+            }
+        }
+        release.send(()).expect("the router");
+        // Twice: what was ready when the router was let go is read before the second.
+        other.gets_its_messages(2);
+        other.gets_its_messages(3);
+    }
+
+    /// Issue #771, criterion 3, for the network's `body_port`.
+    #[test]
+    fn half_a_message_in_a_body_stream_holds_up_no_other_process() {
+        let _ = network();
+        let other = OtherRoute::new();
+        let (_server, url) = make_server(move |_, _| {});
+        let process = Process::new("stalls a body");
+
+        stall(vec![process.body_stream(url.url())], &other);
+
+        assert_eq!(process.unread(), 0, "the message was given up at once");
+    }
+
+    #[test]
+    fn a_process_cannot_push_out_another_processs_unfinished_message() {
+        let _ = network();
+        let other = OtherRoute::new();
+        let (_server, url) = make_server(move |_, _| {});
+        let honest = Process::new("slow and honest");
+        let hostile = Process::new("begins too many");
+
+        // The honest one first: it is the one that has waited the longest.
+        stall(vec![honest.body_stream(url.url())], &other);
+        let many = (0..MOST_OF_A_PROCESS + 1)
+            .map(|_| hostile.body_stream(url.url()))
+            .collect();
+        stall(many, &other);
+
+        refused_as_unreadable(&hostile.record);
+        assert_eq!(hostile.unread(), 1, "{:?}", hostile.record.refusals());
+        assert_eq!(honest.unread(), 0, "{:?}", honest.record.refusals());
+    }
+
+    /// The process has as many unfinished messages in body streams as it may; one more in the
+    /// channel that `last` gives must count with them.
+    fn counts_with_the_bodies(last: impl FnOnce(&Process) -> IpcSender<Vec<u8>>) {
+        let _ = network();
+        let other = OtherRoute::new();
+        let (_server, url) = make_server(move |_, _| {});
+        let process = Process::new("one more elsewhere");
+
+        let bodies = (0..MOST_OF_A_PROCESS)
+            .map(|_| process.body_stream(url.url()))
+            .collect();
+        stall(bodies, &other);
+        assert_eq!(process.unread(), 0, "{:?}", process.record.refusals());
+
+        stall(vec![last(&process)], &other);
+
+        refused_as_unreadable(&process.record);
+        assert_eq!(process.unread(), 1, "{:?}", process.record.refusals());
+    }
+
+    #[test]
+    fn a_processs_websocket_actions_count_with_its_bodies() {
+        // The server never answers: the network waits in the handshake.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let (accepted, connection) = unbounded();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a connection");
+            let _ = accepted.send(());
+            thread::sleep(WAIT);
+            drop(stream);
+        });
+        counts_with_the_bodies(move |process| {
+            let url = ServoUrl::parse(&format!("ws://{address}/")).expect("an address");
+            let builder = request(&process.own, url.clone()).mode(RequestMode::WebSocket {
+                protocols: vec![],
+                original_url: url,
+            });
+            let event_sender = ProfileGenericCallback::new(|_| {}).expect("a callback");
+            let (actions, action_receiver) = actions_of_a_websocket();
+            ask(
+                &process.record,
+                CoreResourceMsg::Fetch(
+                    builder,
+                    FetchChannels::WebSocket {
+                        event_sender,
+                        action_receiver,
+                    },
+                ),
+            );
+            connection.recv_timeout(WAIT).expect("the network connects");
+            actions.to_opaque().to::<Vec<u8>>()
+        });
+    }
+
+    /// What a content process is given as its way to painting: a sender of its messages.
+    #[derive(Deserialize, Serialize)]
+    enum SenderOfPaint {
+        Ipc(IpcSender<Vec<u8>>),
+    }
+
+    #[test]
+    fn a_processs_paint_messages_count_with_its_bodies() {
+        counts_with_the_bodies(|process| {
+            let (painting, _painted) = unbounded();
+            let api = admit_paint(&process.record, painting, Box::new(NoWaker));
+            let (carrier, carried) = ipc::channel().expect("a channel");
+            carrier.send(api).expect("sent");
+            let SenderOfPaint::Ipc(sender) = carried
+                .to_opaque()
+                .to::<SenderOfPaint>()
+                .recv()
+                .expect("a sender");
+            sender
+        });
     }
 }

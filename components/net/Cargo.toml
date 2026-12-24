@@ -123,6 +123,10 @@ rustls = { workspace = true, features = ["aws-lc-rs"] }
 servo-default-resources = { workspace = true }
 fonts = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests of an unfinished message stop a thread in the middle of its send (issue #645).
+libc = { workspace = true }
+
 [lints]
 workspace = true
 

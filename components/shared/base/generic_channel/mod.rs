@@ -20,6 +20,12 @@ use malloc_size_of_derive::MallocSizeOf;
 use serde::de::{DeserializeOwned, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// Whom an unfinished message of a route counts against (issue #645): the process that writes the
+/// channel. The router keeps a message whose rest has not come and reads its other channels, and
+/// the bounds on what it keeps hold for each group, so that one process cannot push out the
+/// messages of another. Linux so far: on Windows the router still waits for the rest.
+pub use ipc_channel::ipc::Group as RouterGroup;
+
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
