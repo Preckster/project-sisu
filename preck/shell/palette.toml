@@ -146,6 +146,12 @@ panel_width = 380.0
 question_width = 540.0
 find_field_width = 320.0
 find_count_width = 96.0
+# The least the field gives way to before the buttons of the find bar go under it (issue #1144).
+find_field_least = 64.0
+# The smallest size of the window. At the largest text size, 200%, the width is 160 of the
+# window's own pixels, which still holds the widest button of the find bar.
+window_min_width = 320.0
+window_min_height = 200.0
 downloads_line_height = 3.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.

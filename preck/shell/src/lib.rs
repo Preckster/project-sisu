@@ -107,6 +107,8 @@ pub mod download_transfer;
 pub mod ellipsis;
 pub mod field;
 pub mod find;
+#[cfg(feature = "window")]
+pub mod find_row;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;

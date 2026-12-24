@@ -832,16 +832,22 @@ pub fn run(options: Options) -> iced::Result {
         .font(fonts::BOLD_BYTES)
         .default_font(fonts::REGULAR)
         .scale_factor(|app: &App| app.text_scale)
-        .window(window::Settings {
-            size: Size::new(width as f32, height as f32),
-            // AccessKit's adapter must be attached before the window is first shown, so on a
-            // system that has one the window is opened hidden and shown once it is attached.
-            visible: !bridge::HIDE_UNTIL_INSTALLED,
-            // The window draws its own title bar unless the system's is asked for.
-            decorations: system_title_bar,
-            ..window::Settings::default()
-        })
+        .window(window_settings(width, height, system_title_bar))
         .run()
+}
+
+/// How the window is opened.
+fn window_settings(width: u32, height: u32, system_title_bar: bool) -> window::Settings {
+    window::Settings {
+        size: Size::new(width as f32, height as f32),
+        min_size: Some(Size::new(look::WINDOW_MIN_WIDTH, look::WINDOW_MIN_HEIGHT)),
+        // AccessKit's adapter must be attached before the window is first shown, so on a
+        // system that has one the window is opened hidden and shown once it is attached.
+        visible: !bridge::HIDE_UNTIL_INSTALLED,
+        // The window draws its own title bar unless the system's is asked for.
+        decorations: system_title_bar,
+        ..window::Settings::default()
+    }
 }
 
 impl App {
