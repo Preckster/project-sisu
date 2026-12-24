@@ -707,6 +707,7 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 | `cargo test -p preck-shaping-check` | Linux and Windows | The shaping check of issue #53 ([`design/shaping-harfrust.md`](design/shaping-harfrust.md)). |
 | `cargo test -p preck-shell --lib` | Linux and Windows | The unit tests of the browser window that need the feature `window`, which is on by default (issue #848): the keys of the window and of the page, the drawing, the focus ring, the downloads panel and the rest of what is compiled only with the window and the engine. It runs the library's other unit tests a second time. It needs no display. On Linux it is in the part of the page tests, which builds the engine; on Windows in the part of the window, and only there the tests for Windows run. |
 | `cargo test -p preck-shell --no-default-features` | Linux and Windows | The unit tests of the browser window's parts that need neither the window nor the engine. One item for each test file [below](#cargo-test--p-preck-shell---no-default-features). |
+| `cargo test -p preck-shell --test animating_page` | Linux | The page test of what script animations cost. More [below](#cargo-test--p-preck-shell---test-animating_page). |
 | `cargo test -p preck-shell --test blocker_no_tab` | Linux | The page test of the requests that the content blocker could miss. More [below](#cargo-test--p-preck-shell---test-blocker_no_tab). |
 | `cargo test -p preck-shell --test blocker_page` | Linux | The page test of the content blocker. More [below](#cargo-test--p-preck-shell---test-blocker_page). |
 | `cargo test -p preck-shell --test check_limit` | Linux | The time limit of a run of the window's program (issues #646 and #701, `preck/shell/tests/check_limit.rs`): a step that hangs on purpose ends the program and is named, and, with the built program, a run for a picture prints its steps from the start on. It needs no display. |
@@ -943,6 +944,16 @@ the Windows job does not build Boa.
   an entry of the file that is not used is listed;
   a word of a setting's sentence finds it;
   and a file of settings that cannot be read is left exactly as it was, with the page saying so.
+
+#### `cargo test -p preck-shell --test animating_page`
+
+The page test of what script animations cost (issue #663, `preck/shell/tests/animating_page.rs`).
+The engine loads an empty page from a server on the loopback address, and the test runs scripts in it and looks whether the page still asks for rendering updates.
+It must not for an animation that has ended or is paused, for one without an end whose element is not displayed, removed or never added, or for `play()` without a timeline; it must for one that moves, and again when a hidden element is shown.
+A CSS animation that the style drops must reject `finished` on a page that stands still, and an animation that changes nothing visible must still run to its end.
+200 elements that are made, animated and removed must be collected, and of 1000 filled animations on one element one must stay.
+It needs no display.
+If it fails, the printed lines say which case; the code is `components/script/dom/animations/` and `document/script_animations.rs`.
 
 #### `cargo test -p preck-shell --test blocker_no_tab`
 
