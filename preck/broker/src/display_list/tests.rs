@@ -79,7 +79,7 @@ fn check(build: impl FnOnce(&mut DisplayListBuilder)) -> Checked<Vec<(u32, u32)>
 
 /// The pages that the list embeds, by WebRender's two numbers.
 fn embedded_pages(list: &BuiltDisplayList, page: PipelineId) -> Checked<Vec<(u32, u32)>> {
-    let pages = read(list, page)?.embedded.into_iter();
+    let pages = read(list, page, |_| ())?.embedded.into_iter();
     Ok(pages.map(|(named, _)| (named.0, named.1)).collect())
 }
 
@@ -825,7 +825,7 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
     use MixBlendMode::{Multiply, Normal};
     use TransformStyle::{Flat, Preserve3D};
     let depth = |build: Step| {
-        let depth = read(&list(build), PAGE).expect("a whole list");
+        let depth = read(&list(build), PAGE, |_| ()).expect("a whole list");
         (depth.deepest, depth.embedded)
     };
     let nested = |stacking_contexts, spatial_nodes| Nesting {
@@ -857,7 +857,7 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
             push(builder);
             builder.pop_stacking_context();
         });
-        let depth = read(&whole, PAGE).expect(what);
+        let depth = read(&whole, PAGE, |_| ()).expect(what);
         assert_eq!(depth.deepest, nested(count, 2), "{what}");
     }
     // An embedded page is as deep as its place, not as the deepest that the list has.

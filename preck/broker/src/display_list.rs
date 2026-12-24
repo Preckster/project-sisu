@@ -45,10 +45,14 @@ pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
 type Checked<T = ()> = Result<T, &'static str>;
 
 /// How deep `list` goes and which pages its items embed, or what is wrong with the list, which is
-/// for `page`.
+/// for `page`. `each` is given every item that keeps to the rules.
 ///
 /// Panics, as WebRender's own reader does, if the bytes are no display list.
-pub(crate) fn read(list: &BuiltDisplayList, page: PipelineId) -> Checked<DisplayListDepth> {
+pub(crate) fn read(
+    list: &BuiltDisplayList,
+    page: PipelineId,
+    mut each: impl FnMut(&DisplayItemRef<'_, '_>),
+) -> Checked<DisplayListDepth> {
     let mut reader = Reader::new(page);
     let mut checked = Ok(());
     list.iter_spatial_tree(|node| {
@@ -60,6 +64,7 @@ pub(crate) fn read(list: &BuiltDisplayList, page: PipelineId) -> Checked<Display
     let mut items = list.iter();
     while let Some(item) = items.next_raw() {
         reader.item(&item)?;
+        each(&item);
     }
     reader.end()
 }

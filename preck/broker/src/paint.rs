@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,8 +36,9 @@ use paint_api::{
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayListPayload, FontInstanceKey, FontKey,
-    IdNamespace, ImageDescriptor, ImageKey, PipelineId as WebRenderPipelineId,
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayItemRef, DisplayListBuilder,
+    DisplayListPayload, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey,
+    PipelineId as WebRenderPipelineId,
 };
 
 use crate::gpu::interpose;
@@ -50,12 +52,18 @@ pub const CHANNEL: &str = "paint";
 /// instances that it has added to painting under them (#968). A key is forgotten when the process
 /// deletes its font or instance, so each set holds at most as many as the process was given
 /// (`MOST_FONT_KEYS`).
+///
+/// `drawable` is what the text of the process's display lists may name (#1238): every instance
+/// that the font service gave the process, of its web fonts and of system fonts. A deleted one
+/// stays in it, because a page can still draw text that it laid out before (painting leaves that
+/// text out), so it holds at most `MOST_FONT_KEYS` and `MOST_FONT_INSTANCES` together.
 #[derive(Default)]
 pub(crate) struct Fonts {
     pub(crate) given_fonts: HashSet<FontKey>,
     pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
+    pub(crate) drawable: HashSet<FontInstanceKey>,
 }
 
 /// That a key is one of the window that the message is for.
@@ -554,25 +562,40 @@ fn with_its_data(
     let checked = display_list::information(&display_list_info)
         .map_err(|what| not_whole("the information of its display list", what))
         .and_then(|()| {
-            read_display_list(
+            read_list(
+                record,
                 named,
                 display_list_data,
                 display_list_descriptor,
                 unreadable,
             )
         })
-        .and_then(|(depth, data)| {
-            may_embed(record, &display_list_info, &depth)
-                .map(|may| may.then_some((depth, data)))
+        .and_then(|list| {
+            may_embed(record, &display_list_info, &list.depth)
+                .map(|may| may.then_some(list))
                 .map_err(|reason| Refused::new("SendDisplayList", reason))
         });
-    let (display_list_depth, display_list_data) = match checked {
-        Ok(data) => data?,
+    let list = match checked {
+        Ok(list) => list?,
         Err(refused) => {
             record.turn_away(CHANNEL, &refused);
             return None;
         },
     };
+    // The list goes on without them: one refusal for the list, however many there are.
+    if list.texts_left_out > 0 {
+        record.refuse(
+            CHANNEL,
+            "SendDisplayList",
+            format!(
+                "its display list draws {} pieces of text with a font instance that it was not \
+                 given; they are left out",
+                list.texts_left_out
+            ),
+        );
+    }
+    let display_list_data = list.data;
+    let display_list_depth = list.depth;
     // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
@@ -599,45 +622,126 @@ fn not_whole(part: &str, what: &'static str) -> Refused {
         .asked_by_a_page_if(what == display_list::TOO_DEEP)
 }
 
-/// How deep a display list for `page` goes and which pages its items embed, and the data again.
-/// WebRender takes the pages from the items and from nowhere else. A list that is not as layout
-/// makes it is refused ([`crate::display_list`]).
+/// What [`read_list`] found in a display list.
+struct ReadList {
+    /// How deep it goes, and the pages that its items embed. WebRender takes them from the items
+    /// and from nowhere else.
+    depth: DisplayListDepth,
+    /// The data to pass on.
+    data: SerializableDisplayListPayload,
+    /// How many text items were taken out of it.
+    texts_left_out: usize,
+}
+
+/// Read a display list for `page`. One that is not as layout makes it is refused
+/// ([`crate::display_list`]). **Check 18, the text**: an item that draws text with a font instance
+/// that the process was not given is taken out of the data (#1238). The key of no font, which a
+/// refused request is answered with, may stay: it draws nothing.
 ///
-/// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
-/// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
-fn read_display_list(
+/// Layout never sends a list that cannot be read: once a process has sent one (`unreadable`), no
+/// other is read.
+fn read_list(
+    record: &ProcessRecord,
     page: WebRenderPipelineId,
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
-) -> Result<(DisplayListDepth, SerializableDisplayListPayload), Refused> {
+) -> Result<ReadList, Refused> {
     if *unreadable {
         return Err(Refused::new(
             "SendDisplayList",
             "it has sent a display list before that cannot be read".to_owned(),
         ));
     }
-    let list = BuiltDisplayList::from_data(
+    let mut list = BuiltDisplayList::from_data(
         DisplayListPayload {
             items_data: data.items_data,
             spatial_tree: data.spatial_tree,
         },
         descriptor,
     );
-    let depth = catch_unwind(AssertUnwindSafe(|| display_list::read(&list, page)))
+    let mut items_read = 0;
+    // Where in the data the text items are that are to be taken out, in their order.
+    let mut left_out = Vec::new();
+    let start_of_data = list.items_data().as_ptr() as usize;
+    let mut depth = read_whole(&list, page, unreadable, |item| {
+        items_read += 1;
+        if let DisplayItem::Text(text) = item.item() &&
+            text.font_key.1 != UNUSED_KEY_NUMBER &&
+            !record.may_draw_with(&text.font_key)
+        {
+            // In the data: the item, the length of its glyphs in bytes, the glyphs.
+            let glyphs = item.glyphs();
+            let glyphs = glyphs.bytes();
+            let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
+            let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
+            left_out.push(start..start_of_glyphs + glyphs.len());
+        }
+    })?;
+    if !left_out.is_empty() {
+        let (mut payload, _) = list.into_data();
+        payload.items_data = without(&payload.items_data, &left_out);
+        list = BuiltDisplayList::from_data(payload, descriptor);
+        // The gate reads the list again as painting will read it, and by every rule: an array that
+        // stood before a text belongs to the item after it now.
+        let mut items_left = 0;
+        depth = read_whole(&list, page, unreadable, |_| items_left += 1)?;
+        if items_left != items_read - left_out.len() {
+            *unreadable = true;
+            return Err(not_whole("its display list", "cannot be read"));
+        }
+    }
+    let (payload, _) = list.into_data();
+    Ok(ReadList {
+        depth,
+        data: SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        },
+        texts_left_out: left_out.len(),
+    })
+}
+
+/// [`display_list::read`], which has no way to answer with an error where the bytes make no list,
+/// so a panic of it is caught.
+fn read_whole(
+    list: &BuiltDisplayList,
+    page: WebRenderPipelineId,
+    unreadable: &mut bool,
+    each: impl FnMut(&DisplayItemRef<'_, '_>),
+) -> Result<DisplayListDepth, Refused> {
+    catch_unwind(AssertUnwindSafe(|| display_list::read(list, page, each)))
         .map_err(|_| {
             *unreadable = true;
             not_whole("its display list", "cannot be read")
         })?
-        .map_err(|what| not_whole("its display list", what))?;
-    let (payload, _) = list.into_data();
-    Ok((
-        depth,
-        SerializableDisplayListPayload {
-            items_data: payload.items_data,
-            spatial_tree: payload.spatial_tree,
-        },
-    ))
+        .map_err(|what| not_whole("its display list", what))
+}
+
+/// How many bytes `item` takes in the data of a display list: WebRender does not say where an
+/// item starts, so it is written once more and measured. Only for an item that is taken out.
+fn written_length(item: &DisplayItem) -> usize {
+    let length = |item: Option<&DisplayItem>| {
+        let mut builder = DisplayListBuilder::new(WebRenderPipelineId::dummy());
+        builder.begin();
+        if let Some(item) = item {
+            builder.push_item(item);
+        }
+        builder.end().1.items_data().len()
+    };
+    length(Some(item)) - length(None)
+}
+
+/// `data` without the parts `left_out`, which are in their order and do not overlap.
+fn without(data: &[u8], left_out: &[Range<usize>]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(data.len());
+    let mut from = 0;
+    for part in left_out {
+        kept.extend_from_slice(&data[from..part.start]);
+        from = part.end;
+    }
+    kept.extend_from_slice(&data[from..]);
+    kept
 }
 
 /// **Check 18, the embedded pages.** Whether a display list may embed the pages that its items
