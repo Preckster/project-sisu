@@ -1277,7 +1277,9 @@ mod tests {
             let parts: String = (0..count).map(part).collect();
             each("", &format!(r#"<path d="{parts}"/>"#))
         };
-        assert!(parts(&side_by_side, 50) <= 2 * parts(&side_by_side, 25));
+        // A row has no more runs than pixels, and 99 pixels are one more than twice 49.
+        let one_run_more = 100 * OPAQUE.run;
+        assert!(parts(&side_by_side, 50) <= 2 * parts(&side_by_side, 25) + one_run_more);
         assert!(parts(&below_each_other, 50) <= 2 * parts(&below_each_other, 25));
         // Curves that turn back cross their rows more than once.
         let straight = each("", r#"<path d="M0 0C50 20 50 80 50 100"/>"#);
