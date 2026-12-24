@@ -161,6 +161,8 @@ pub struct Facts {
     /// are on.
     pub field_matches: Vec<String>,
     pub field_chosen: Option<usize>,
+    /// Whether the keyboard leads, so that the ring is drawn (issue #730).
+    pub by_keyboard: bool,
     /// The place that the profile holds, as it is kept, and the same as the file of the profile
     /// has it.
     pub kept: Option<String>,
@@ -194,6 +196,8 @@ pub enum Expect {
     /// of them; the place kept before is still the one that is kept: a name that is typed and
     /// not picked chooses nothing.
     Listed(&'static str),
+    /// As `Listed`, with no ring after a press of the mouse.
+    ListedByPointer(&'static str),
     /// The arrow keys are on this town, which is the only one listed, and the place kept before
     /// is still the one that is kept.
     OnTown(&'static str),
@@ -284,9 +288,14 @@ pub fn plan() -> Vec<Step> {
              chose nothing",
         ),
         step(
+            Some(Action::Pointer),
+            Expect::ListedByPointer(KEPT_TOWN),
+            "a press of the mouse took the ring away",
+        ),
+        step(
             Some(Action::SettingsDown),
             Expect::OnTown(KEPT_TOWN),
-            "Down put the arrow keys on the town, and nothing was kept",
+            "Down put the arrow keys on the town, with the ring, and nothing was kept",
         ),
         step(
             key(false, Key::Enter),
@@ -378,8 +387,12 @@ pub fn holds(step: &Step, facts: &Facts, waited: u64) -> bool {
                 facts.field_line.is_none() &&
                 still_kept_before(facts)
         },
+        Expect::ListedByPointer(town) => {
+            !facts.by_keyboard && facts.field_matches == [town] && still_kept_before(facts)
+        },
         Expect::OnTown(town) => {
-            facts.field_open &&
+            facts.by_keyboard &&
+                facts.field_open &&
                 facts.field_matches == [town] &&
                 facts.field_chosen == Some(0) &&
                 still_kept_before(facts)
@@ -414,7 +427,7 @@ mod tests {
     #[test]
     fn the_plan_goes_from_a_page_told_nothing_to_a_page_told_the_town() {
         let plan = plan();
-        assert_eq!(plan.len(), 14);
+        assert_eq!(plan.len(), 15);
         assert_eq!(plan[0].expect, Expect::PageToldNothing);
         assert_eq!(plan[plan.len() - 1].expect, Expect::PageToldTown);
         // It asks to open Settings at the place, to type three times (coordinates beyond 90,
@@ -429,9 +442,10 @@ mod tests {
         // The town is typed and listed, then picked with the arrow key and Enter, not by typing
         // all of it.
         assert_eq!(plan[10].expect, Expect::Listed(KEPT_TOWN));
-        assert!(matches!(plan[11].ask, Some(Action::SettingsDown)));
-        assert_eq!(plan[11].expect, Expect::OnTown(KEPT_TOWN));
-        assert_eq!(plan[12].expect, Expect::KeptWhileBehind(KEPT_TOWN));
+        assert!(matches!(plan[11].ask, Some(Action::Pointer)));
+        assert!(matches!(plan[12].ask, Some(Action::SettingsDown)));
+        assert_eq!(plan[12].expect, Expect::OnTown(KEPT_TOWN));
+        assert_eq!(plan[13].expect, Expect::KeptWhileBehind(KEPT_TOWN));
         assert!(matches!(
             plan[plan.len() - 1].ask,
             Some(Action::Key(Shortcut {
@@ -567,12 +581,21 @@ mod tests {
             }
         };
         assert!(holds(&steps[10], &typed, 0));
-        assert!(!holds(&steps[11], &typed, 0));
+        assert!(!holds(&steps[12], &typed, 0));
         let on_town = Facts {
             field_chosen: Some(0),
+            by_keyboard: true,
             ..typed.clone()
         };
-        assert!(holds(&steps[11], &on_town, 0));
+        // Step 11 is the press of the mouse, after which there is no ring.
+        assert!(holds(&steps[11], &typed, 0));
+        assert!(!holds(&steps[11], &on_town, 0));
+        let no_ring = Facts {
+            by_keyboard: false,
+            ..on_town.clone()
+        };
+        assert!(!holds(&steps[12], &no_ring, 0));
+        assert!(holds(&steps[12], &on_town, 0));
         assert!(!holds(&steps[10], &on_town, 0));
         // More than the town listed, a line under the field, or the place already changed fails.
         for broken in [
@@ -603,8 +626,8 @@ mod tests {
             told_to_engine: Some(KEPT_TOWN.to_owned()),
             ..at_place()
         };
-        assert!(!holds(&steps[12], &town_kept, QUIET_REDRAWS - 1));
-        assert!(holds(&steps[12], &town_kept, QUIET_REDRAWS));
+        assert!(!holds(&steps[13], &town_kept, QUIET_REDRAWS - 1));
+        assert!(holds(&steps[13], &town_kept, QUIET_REDRAWS));
         // Back: the page is shown again and told the point of the town.
         let back = Facts {
             title: Some(title_told_town()),
@@ -612,9 +635,9 @@ mod tests {
             settings_shown: false,
             ..town_kept
         };
-        assert!(holds(&steps[13], &back, 0));
+        assert!(holds(&steps[14], &back, 0));
         assert!(!holds(
-            &steps[13],
+            &steps[14],
             &Facts {
                 settings_shown: true,
                 ..back.clone()
@@ -624,7 +647,7 @@ mod tests {
         // Told the coordinates that were kept before, or nothing, is not told the town.
         for wrong in [TITLE_TOLD, TITLE_NO_PLACE] {
             assert!(!holds(
-                &steps[13],
+                &steps[14],
                 &Facts {
                     title: Some(wrong.to_owned()),
                     ..back.clone()

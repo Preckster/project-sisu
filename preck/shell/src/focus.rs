@@ -399,6 +399,36 @@ impl Focus {
     }
 }
 
+/// Something that may change whether the ring of the keyboard is drawn.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cause {
+    /// A key the window acted on. `travels` is one whose whole work is to move the keyboard (Tab,
+    /// Shift+Tab, F6, an arrow among choices); `moved` says that the keyboard is now elsewhere,
+    /// whatever the key was (a shortcut, Escape, Enter).
+    Key { travels: bool, moved: bool },
+    /// A mouse button or a finger went down.
+    Pointer,
+    /// An assistive tool asked for the keyboard to be put on a control: the person is to see
+    /// where it went.
+    AssistiveTool,
+    /// A page of the web began or finished loading, with the keyboard here.
+    Loaded(Focus),
+}
+
+/// Whether the keyboard was the last to move the keyboard's place, after `cause`; the ring is
+/// drawn only then. `before` is what it was. A text field shows that it is in use either way
+/// (`paint.rs`, `field_ring`).
+pub fn led_by_keyboard(before: bool, cause: Cause) -> bool {
+    match cause {
+        Cause::Key { travels, moved } => before || travels || moved,
+        Cause::Pointer => false,
+        Cause::AssistiveTool => true,
+        // The ring round a page that has just arrived goes; one on a control stays, so that a
+        // page that reloads by itself takes nothing from a person at the toolbar.
+        Cause::Loaded(focus) => before && focus.is_interface(),
+    }
+}
+
 /// Where the keyboard goes when a command is run, if the command moves it. `state.focus` is where
 /// it is now.
 pub fn after(command: Command, state: &State) -> Option<Focus> {
@@ -1296,6 +1326,56 @@ mod tests {
         let entry = Focus::Side(Entry::History);
         assert_eq!(entry.settled(&with_sidebar()), entry);
         assert_eq!(entry.settled(&state()), Focus::Page);
+    }
+
+    /// A click, as the window notes it.
+    const CLICK: Cause = Cause::Pointer;
+
+    /// A key that moved the keyboard, or one whose work is to move it.
+    fn moving_key(travels: bool) -> Cause {
+        Cause::Key {
+            travels,
+            moved: !travels,
+        }
+    }
+
+    #[test]
+    fn a_press_of_the_pointer_takes_the_ring_and_a_key_that_moves_brings_it() {
+        // By mouse: none, whatever it was before.
+        assert!(!led_by_keyboard(true, CLICK));
+        // By keyboard: there, whether the key travels (Tab) or moved it (a shortcut).
+        for travels in [true, false] {
+            assert!(led_by_keyboard(false, moving_key(travels)));
+        }
+    }
+
+    #[test]
+    fn a_key_that_moves_nothing_changes_nothing() {
+        let typed = Cause::Key {
+            travels: false,
+            moved: false,
+        };
+        assert!(!led_by_keyboard(false, typed));
+        assert!(led_by_keyboard(true, typed));
+    }
+
+    #[test]
+    fn a_page_that_has_loaded_has_no_ring_and_a_button_keeps_its_own() {
+        assert!(!led_by_keyboard(true, Cause::Loaded(Focus::Page)));
+        assert!(!led_by_keyboard(true, Cause::Loaded(Focus::Stop(0))));
+        assert!(led_by_keyboard(
+            true,
+            Cause::Loaded(Focus::Button(Command::Reload))
+        ));
+        assert!(!led_by_keyboard(
+            false,
+            Cause::Loaded(Focus::Button(Command::Reload))
+        ));
+    }
+
+    #[test]
+    fn an_assistive_tool_that_moves_the_keyboard_is_shown_where_to() {
+        assert!(led_by_keyboard(false, Cause::AssistiveTool));
     }
 
     /// Three tabs, the last two in a group.

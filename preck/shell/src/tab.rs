@@ -510,6 +510,12 @@ impl Tabs {
         self.closed.pop()
     }
 
+    /// Forgets the closed tabs whose address is `gone`: their pages were taken out of the history
+    /// (rule CL2 of `docs/design/ux/history.md`), and they are not opened again.
+    pub fn forget_closed(&mut self, gone: impl Fn(&str) -> bool) {
+        self.closed.retain(|closed| !gone(&closed.address));
+    }
+
     /// How many closed tabs can be opened again.
     pub fn closed_count(&self) -> usize {
         self.closed.len()
@@ -863,6 +869,34 @@ mod tests {
             tabs.take_closed().map(|closed| closed.address),
             Some("about:settings".to_string())
         );
+    }
+
+    #[test]
+    fn closed_tabs_are_forgotten_by_their_address_and_open_tabs_stay() {
+        let mut tabs = Tabs::default();
+        for address in [
+            "https://a.test/",
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+        ] {
+            tabs.open(Tab {
+                content: Content::Web,
+                address: address.to_owned(),
+                ..Tab::default()
+            });
+        }
+        // The first tab of the window stays; the next three are closed.
+        for _ in 0..3 {
+            tabs.close(1).expect("closed");
+        }
+        tabs.forget_closed(|address| address == "https://b.test/");
+        assert_eq!(tabs.closed_count(), 2);
+        assert_eq!(tabs.len(), 2);
+        let left: Vec<String> = std::iter::from_fn(|| tabs.take_closed())
+            .map(|closed| closed.address)
+            .collect();
+        assert_eq!(left, ["https://c.test/", "https://a.test/"]);
     }
 
     #[test]

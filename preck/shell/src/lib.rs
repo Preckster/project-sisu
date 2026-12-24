@@ -107,6 +107,8 @@ pub mod ellipsis;
 pub mod field;
 pub mod find;
 pub mod focus;
+#[cfg(all(test, feature = "window"))]
+mod focus_ring_tests;
 pub mod group_row;
 pub mod history;
 pub mod icons;

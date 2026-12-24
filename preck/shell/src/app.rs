@@ -56,7 +56,7 @@ use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
 use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
 use crate::field::{self, Caret};
-use crate::focus::{self, Focus, QuestionStop};
+use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
 use crate::history::page::{Key as HistoryKey, Page as HistoryPage, Stop as HistoryStop};
 use crate::history::store::Store as HistoryStore;
@@ -129,7 +129,7 @@ mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
-use self::view::{command_button, ring};
+use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
 use crate::{frame, title_bar_view};
 
@@ -460,6 +460,8 @@ enum Message {
     OutsideQuestion,
     /// The left mouse button was pressed somewhere in the window.
     MousePressed,
+    /// Any mouse button, or a finger, went down: the ring of the keyboard goes.
+    PointerDown,
     /// Whether Iced's address field has the keyboard, which is its own doing when it is clicked.
     AddressFocused(bool),
     /// A key was pressed or released, or a mouse button was: whatever it did to the address
@@ -520,7 +522,7 @@ enum Message {
     /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>),
+    SystemContrast(Option<look::SystemColours>, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
     /// A press on an entry of the sidebar of the four pages.
@@ -671,6 +673,10 @@ struct App {
     /// The control that has the keyboard (`focus.rs`). It may name a control that has just gone;
     /// [`App::access_state`] gives the one that really has it.
     focus: Focus,
+    /// Whether the keyboard was the last to move it (`focus::led_by_keyboard`).
+    by_keyboard: bool,
+    /// Whether the system is set to show where the keyboard is at all times (Windows).
+    keyboard_cues: bool,
     /// What the system says about colours: light or dark (Iced reads it), and the contrast
     /// theme, if one is on (Windows).
     system: look::System,
@@ -888,7 +894,58 @@ impl App {
         }
     }
 
+    /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
+    /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        let travels = match &message {
+            Message::Key(shortcut) => {
+                Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
+            },
+            Message::Chord(_) | Message::SettingsInput(_) => Some(false),
+            Message::PointerDown => {
+                self.note(Cause::Pointer);
+                None
+            },
+            Message::Platform(FromPlatform::Action(request))
+                if request.action == AccessAction::Focus =>
+            {
+                self.note(Cause::AssistiveTool);
+                None
+            },
+            _ => None,
+        };
+        let Some(travels) = travels else {
+            return self.act(message);
+        };
+        let before = self.keyboard_place();
+        let task = self.act(message);
+        let moved = before != self.keyboard_place();
+        self.note(Cause::Key { travels, moved });
+        task
+    }
+
+    /// The control that has the keyboard and, on the pages with stops of their own, which.
+    fn keyboard_place(&self) -> impl PartialEq + use<> {
+        (
+            self.focus,
+            self.settings.as_ref().map(SettingsPage::keyboard_place),
+            self.bookmarks.focus.clone(),
+            self.history.focus.clone(),
+        )
+    }
+
+    fn note(&mut self, cause: Cause) {
+        self.by_keyboard = focus::led_by_keyboard(self.by_keyboard, cause);
+        self.show_rings();
+    }
+
+    fn show_rings(&mut self) {
+        self.paint = self
+            .paint
+            .with_rings(self.by_keyboard || self.keyboard_cues);
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
@@ -1019,6 +1076,8 @@ impl App {
                 Task::none()
             },
             Message::OutsideQuestion => self.press_outside_question(),
+            // Noted by `handle`.
+            Message::PointerDown => Task::none(),
             Message::MousePressed => {
                 self.panel_closed_by_page = false;
                 // What was said of the groups is over with the next press, wherever it is. A
@@ -1266,8 +1325,9 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast) => {
+            Message::SystemContrast(contrast, cues) => {
                 self.system.contrast = contrast;
+                self.keyboard_cues = cues;
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {

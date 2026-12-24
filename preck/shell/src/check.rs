@@ -97,6 +97,8 @@ pub enum Action {
     /// The Down arrow on Settings, as a person's key does (the arrow keys of Settings come from
     /// the window's own reading of the keyboard, not from a command's shortcut).
     SettingsDown,
+    /// Press a mouse button, as far as the ring of the keyboard is concerned.
+    Pointer,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -339,6 +341,36 @@ pub fn tour() -> Vec<TourStep> {
     ]
 }
 
+/// One step of the check of the ring (issue #730): what is done, where the keyboard must then
+/// be, and whether the ring must be drawn. A reload must also have finished.
+pub fn ring_steps() -> Vec<(Action, Focus, bool)> {
+    let tab = |shift| {
+        Action::Key(Shortcut {
+            shift,
+            ..press(Key::Tab)
+        })
+    };
+    let f6 = || Action::Key(press(Key::F6));
+    vec![
+        // The tour ends in the address field, brought there by Tab.
+        (Action::Pointer, Focus::Address, false),
+        (tab(true), Focus::Site, true),
+        (Action::Pointer, Focus::Site, false),
+        (tab(false), Focus::Address, true),
+        (f6(), Focus::Page, true),
+        (Action::Reload, Focus::Page, false),
+        // A shortcut that puts the keyboard somewhere.
+        (
+            Action::Key(Shortcut {
+                ctrl: true,
+                ..press(Key::Char('l'))
+            }),
+            Focus::Address,
+            true,
+        ),
+    ]
+}
+
 /// What a person calls the control, for the report.
 fn describe(focus: Focus) -> String {
     match focus {
@@ -424,6 +456,12 @@ enum Stage {
     TourShot {
         index: usize,
     },
+    /// The ring of the keyboard ([`ring_steps`]): this step is next (`asked` is empty) or was
+    /// asked when the window had been drawn so many times, with so many loads of the page.
+    Ring {
+        index: usize,
+        asked: Option<(u64, u64)>,
+    },
     /// What an assistive tool does to the address field ([`edits`]): this step is next
     /// (`asked` is empty) or was asked when the window had been drawn so many times.
     Edit {
@@ -499,6 +537,8 @@ pub struct Script {
     report: Vec<String>,
     /// What the address field holds and where its caret is, as the window last saw it.
     field: Option<(String, Option<Caret>)>,
+    /// Whether the window draws the ring of the keyboard.
+    rings: bool,
     /// What the window reported last (see [`Script::observe`]).
     requested: Vec<String>,
     shown: Option<StartPage>,
@@ -546,6 +586,7 @@ impl Script {
             screenshot,
             report: Vec::new(),
             field: None,
+            rings: false,
             requested: Vec::new(),
             shown: None,
             blank_only: false,
@@ -575,6 +616,7 @@ impl Script {
             screenshot: Some(path),
             report: Vec::new(),
             field: None,
+            rings: false,
             requested: Vec::new(),
             shown: None,
             blank_only: false,
@@ -607,6 +649,7 @@ impl Script {
             screenshot,
             report: Vec::new(),
             field: None,
+            rings: false,
             requested: Vec::new(),
             shown: None,
             blank_only: true,
@@ -636,6 +679,7 @@ impl Script {
             screenshot,
             report: Vec::new(),
             field: None,
+            rings: false,
             requested: Vec::new(),
             shown: None,
             blank_only: false,
@@ -664,6 +708,11 @@ impl Script {
         self.tree_updates = observed.tree_updates;
         self.tree_asked = observed.tree_asked;
         self.tree = observed.tree.cloned();
+    }
+
+    /// Tells the script whether the window draws the ring of the keyboard now.
+    pub fn see_rings(&mut self, drawn: bool) {
+        self.rings = drawn;
     }
 
     /// Tells the script what the address field holds and where its caret is. Call it before
@@ -707,6 +756,7 @@ impl Script {
             Stage::Tour { .. } | Stage::TourShot { .. } => {
                 "the keyboard to move through the controls"
             },
+            Stage::Ring { .. } => "the ring of the keyboard to come and go",
             Stage::Edit { .. } => "the address field to show what an assistive tool asked of it",
             Stage::NoTreeYet | Stage::TreeAsked { .. } => {
                 "the page's headings and links to be in the window's tree"
@@ -735,8 +785,11 @@ impl Script {
             // Past the last one: the next look moves on.
             Stage::Tour { index, .. } if index >= tour().len() => return None,
             Stage::Edit { index, .. } if index >= edits("").len() => return None,
+            Stage::Ring { index, .. } if index >= ring_steps().len() => return None,
             Stage::Tabbing { pressed } => (waited, pressed),
-            Stage::Tour { index, .. } | Stage::Edit { index, .. } => (waited, index + 1),
+            Stage::Tour { index, .. } | Stage::Ring { index, .. } | Stage::Edit { index, .. } => {
+                (waited, index + 1)
+            },
             Stage::TourShot { index } => ("a screenshot", index + 1),
             Stage::DownloadsShot { step } => ("a screenshot", step + 1),
             Stage::Report { step } |
@@ -1032,9 +1085,9 @@ impl Script {
             Stage::Tour { index, pressed } => {
                 let steps = tour();
                 let Some(step) = steps.get(index).copied() else {
-                    // The tour is over. The address field has the keyboard now, and an
-                    // assistive tool is to work on its text.
-                    self.stage = Stage::Edit {
+                    // The tour is over. The address field has the keyboard now; the ring is
+                    // looked at next.
+                    self.stage = Stage::Ring {
                         index: 0,
                         asked: None,
                     };
@@ -1081,6 +1134,46 @@ impl Script {
                 }
             },
             Stage::TourShot { .. } | Stage::DownloadsShot { .. } => None,
+            Stage::Ring { index, asked } => {
+                let Some((action, expect, drawn)) = ring_steps().get(index).cloned() else {
+                    // The address field has the keyboard, and an assistive tool is to work on
+                    // its text.
+                    self.stage = Stage::Edit {
+                        index: 0,
+                        asked: None,
+                    };
+                    return None;
+                };
+                let Some((since, loads)) = asked else {
+                    self.stage = Stage::Ring {
+                        index,
+                        asked: Some((redraws, page.loads)),
+                    };
+                    return Some(action);
+                };
+                let loaded = action != Action::Reload || (page.loaded && page.loads > loads);
+                if !(loaded && focus == expect && self.rings == drawn) {
+                    if redraws >= since + EDIT_PATIENCE {
+                        return Some(self.fail(&format!(
+                            "after {action:?} the keyboard should be on {} with the ring \
+                             drawn: {drawn}; it is on {} with the ring drawn: {}",
+                            describe(expect),
+                            describe(focus),
+                            self.rings
+                        )));
+                    }
+                    return None;
+                }
+                self.report.push(format!(
+                    "after {action:?} the keyboard is on {}, ring drawn: {drawn}",
+                    describe(expect)
+                ));
+                self.stage = Stage::Ring {
+                    index: index + 1,
+                    asked: None,
+                };
+                None
+            },
             Stage::Edit { index, asked } => {
                 let restored = page.url.clone().unwrap_or_default();
                 let steps = edits(&restored);
