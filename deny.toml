@@ -16,8 +16,13 @@ feature-depth = 1
 # We don't want to deny yanked crates, since it creates incentives to update
 # quickly, which could be abused by supply-chain attacks that yank old versions.
 yanked = "allow"
-# Not on the list, because the check does not report it: RUSTSEC-2026-0253, `lru` 0.16.4, a
-# use after free if the `Drop` of a key panics in `pop()`. It does not concern us:
+# Advisories of the kind "unsound" for every crate that is built. The default, "workspace", looks
+# only at the crates that our own packages name themselves, and most of ours come through others.
+unsound = "all"
+# Not on the list, because the check leaves out packages that no feature turns on, and an entry
+# that matches nothing is a warning: RUSTSEC-2026-0253, `lru` 0.16.4, a use after free if the
+# `Drop` of a key panics in `pop()`. If the check ever reports it, the GPU renderer has been
+# turned on. It does not concern us:
 # - Only `cryoglyph` uses `lru`, only `iced_wgpu` uses `cryoglyph`, and `iced_wgpu` is Iced's GPU
 #   renderer, which is turned off (preck/shell/Cargo.toml). They are in Cargo.lock and in no program.
 # - With that renderer on it could not happen either: the key (`CacheKey` of `cosmic-text`) is

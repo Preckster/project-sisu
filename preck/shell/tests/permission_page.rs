@@ -32,6 +32,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, Held, PageButton};
@@ -447,7 +450,8 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     // A failed check ends the process at once: with the page waiting for an answer, stopping the
     // engine after a panic does not come back.
     std::panic::set_hook(Box::new(|info| {
-        eprintln!("{info}");
+        // Straight to standard error, which the test harness does not hold back.
+        let _ = writeln!(std::io::stderr(), "{info}");
         std::process::exit(1);
     }));
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
@@ -461,6 +465,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     let click = format!("http://127.0.0.1:{port}/click");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
@@ -800,12 +805,16 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
         w.title() == "auto:error:NotAllowedError"
     });
     assert!(!window.asked(), "a question with no click on the page");
-    assert!(
-        window.outcomes.contains(&Outcome::NoGesture),
-        "{:?}",
-        window.outcomes
-    );
-    assert_eq!(window.row(Kind::Clipboard), Some(RowState::Asked));
+    // Not with content processes: the broker refuses such a read itself, so the window is not
+    // told and the panel has no row (issue #1061).
+    if !processes::asked() {
+        assert!(
+            window.outcomes.contains(&Outcome::NoGesture),
+            "{:?}",
+            window.outcomes
+        );
+        assert_eq!(window.row(Kind::Clipboard), Some(RowState::Asked));
+    }
 
     // 16. After a click the question comes, and the page waits for the answer. "Allow this
     // time" gives the page the text that the first page wrote after its click: the two refused
@@ -829,8 +838,9 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
         w.title() == "late:error:NotAllowedError"
     });
     assert!(!window.asked(), "a question for a read that is allowed");
+    // The broker refuses this one itself with content processes, as in step 15.
     assert!(
-        window.outcomes.contains(&Outcome::AllowedNoGesture),
+        processes::asked() || window.outcomes.contains(&Outcome::AllowedNoGesture),
         "{:?}",
         window.outcomes
     );
@@ -876,7 +886,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     });
     assert!(!window.asked(), "a question for a read in a timer");
     assert!(
-        window.outcomes.contains(&Outcome::AllowedNoGesture),
+        processes::asked() || window.outcomes.contains(&Outcome::AllowedNoGesture),
         "{:?}",
         window.outcomes
     );
