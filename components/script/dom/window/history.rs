@@ -88,6 +88,63 @@ impl History {
         Ok(())
     }
 
+    fn read_state_data(&self, state_id: HistoryStateId) -> Option<Vec<u8>> {
+        let (tx, rx) =
+            generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
+        let _ = self
+            .window
+            .as_global_scope()
+            .resource_threads()
+            .send(CoreResourceMsg::GetHistoryState(state_id, tx));
+        rx.recv().unwrap()
+    }
+
+    fn set_state(&self, cx: &mut JSContext, serialized_data: Option<Vec<u8>>) {
+        match serialized_data {
+            Some(data) => {
+                let data = StructuredSerializedData {
+                    serialized: data,
+                    ..Default::default()
+                };
+                rooted!(&in(cx) let mut state = UndefinedValue());
+                if structuredclone::read(
+                    cx,
+                    self.window.as_global_scope(),
+                    data,
+                    state.handle_mut(),
+                )
+                .is_err()
+                {
+                    warn!("Error reading structuredclone data");
+                }
+                self.state.set(state.get());
+            },
+            None => {
+                self.state.set(NullValue());
+            },
+        }
+    }
+
+    /// Gives a new document the state that history holds for it, before its scripts run. No
+    /// `popstate` is fired. Without the data (the page is in another process than the one that
+    /// saved it) the document starts with no state, under no number.
+    pub(crate) fn restore_state(&self, cx: &mut JSContext, state_id: HistoryStateId) {
+        let Some(data) = self.read_state_data(state_id) else {
+            return;
+        };
+        self.state_id.set(Some(state_id));
+        self.set_state(cx, Some(data));
+        let msg = ScriptToConstellationMessage::ReplaceHistoryState(
+            state_id,
+            self.window.Document().url(),
+        );
+        let _ = self
+            .window
+            .as_global_scope()
+            .script_to_constellation_chan()
+            .send(msg);
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#history-traversal>
     /// Steps 5-16
     pub(crate) fn activate_state(
@@ -112,43 +169,8 @@ impl History {
         // Step 11
         let state_changed = state_id != self.state_id.get();
         self.state_id.set(state_id);
-        let serialized_data = match state_id {
-            Some(state_id) => {
-                let (tx, rx) =
-                    generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
-                let _ = self
-                    .window
-                    .as_global_scope()
-                    .resource_threads()
-                    .send(CoreResourceMsg::GetHistoryState(state_id, tx));
-                rx.recv().unwrap()
-            },
-            None => None,
-        };
-
-        match serialized_data {
-            Some(data) => {
-                let data = StructuredSerializedData {
-                    serialized: data,
-                    ..Default::default()
-                };
-                rooted!(&in(cx) let mut state = UndefinedValue());
-                if structuredclone::read(
-                    cx,
-                    self.window.as_global_scope(),
-                    data,
-                    state.handle_mut(),
-                )
-                .is_err()
-                {
-                    warn!("Error reading structuredclone data");
-                }
-                self.state.set(state.get());
-            },
-            None => {
-                self.state.set(NullValue());
-            },
-        }
+        let serialized_data = state_id.and_then(|state_id| self.read_state_data(state_id));
+        self.set_state(cx, serialized_data);
 
         // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
         // Step 16.1

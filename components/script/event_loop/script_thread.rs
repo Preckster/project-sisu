@@ -1704,7 +1704,10 @@ impl ScriptThread {
                 .borrow_mut()
                 .retain(|&(id, _)| id != pipeline_id);
             // A frame of another site cannot be loaded again by itself: the whole page is asked
-            // for again. The task below is for a page that is shown again before that is heard.
+            // for again. The task below loads the frame alone. It is used for a page that is
+            // shown again before that is heard, for a page that a form was sent to (it is not
+            // discarded), and for a frame that was left alone in a shown page and is kept (one
+            // that a form was sent to; history loads other frames again).
             if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                 window.send_to_constellation(ScriptToConstellationMessage::DiscardLeftPage);
             }
@@ -4102,6 +4105,15 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+
+        // A frame that history loads again. Not after a redirect: the state is not for the page
+        // at the other address.
+        if let Some(state_id) = incomplete.load_data.history_state_id &&
+            final_url[..Position::AfterQuery] ==
+                incomplete.load_data.url[..Position::AfterQuery]
+        {
+            window.History(cx).restore_state(cx, state_id);
+        }
 
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {

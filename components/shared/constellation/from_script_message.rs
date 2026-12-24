@@ -187,6 +187,9 @@ pub struct LoadData {
     pub is_initial_about_blank: bool,
     /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
     pub has_transient_activation: bool,
+    /// Set if history loads the document of a frame again: the state that the document had,
+    /// for `history.state`.
+    pub history_state_id: Option<HistoryStateId>,
 }
 
 impl LoadData {
@@ -230,6 +233,7 @@ impl LoadData {
             container_document_encoding: None,
             is_initial_about_blank: false,
             has_transient_activation: false,
+            history_state_id: None,
         }
     }
 

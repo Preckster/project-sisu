@@ -107,6 +107,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     ] {
         report(check_back_over_a_frame(&server, first, mid, &options.load));
     }
+    for frame in ["same", "other"] {
+        report(check_frame_history(&server, frame, &options.load));
+    }
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
     if options.load.shell.multiprocess {
@@ -1135,8 +1138,8 @@ fn check_back_over_a_frame(
     };
     let wanted = format!(
         "back frame: before answer 1, document {}; during answer 3, document {}; after answer 1, \
-         document {0}; load events 1 1 1 1; kept answer 1, document {0}, load events 0, loaded \
-         again 0 times; new address going back during the load, answer 7, document {}, load \
+         document {0}; load events 1 1 1 1; one step answer 1, document {0}, load events 1, \
+         loaded again 1 times; new address going back during the load, answer 7, document {}, load \
          events 1, Back answer 6, document {}; going forward during the load, answer 10, document \
          {}, load events 1, Back answer 7, document {}; over a shown page during the load, load \
          events 1; removed during the load, load events 0.",
@@ -1166,6 +1169,57 @@ fn check_back_over_a_frame(
     });
     match page {
         Ok(page) if page.text.contains(&wanted) => {},
+        Ok(page) => result
+            .problems
+            .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// History in a frame of a page that stays loads the frame's document again, with its
+/// `history.state`, and keeps a document that a form was sent to (issue #832). `frame` says
+/// whether the frame is of the page's own origin (`same`) or of another site (`other`).
+fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!("frames: history in a frame of {frame} origin"),
+        problems: Vec::new(),
+    };
+    let url = server.url(&format!("/frame-history.html?where={frame}"));
+    let wanted = concat!(
+        "frame history: b loaded null null, 1 load; length +3; ",
+        r##"back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; typed ""; "##,
+        r##"back: a popped {"v":"one"}#one, 0 load; "##,
+        "back: a popped null, 0 load; ",
+        "forward 3: b loaded null null, 1 load; ",
+        r##"back 2: a loaded {"v":"one"} {"v":"one"}#one, 1 load; "##,
+        "forward 2: b loaded null null, 1 load; ",
+        r##"frame's back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        "length +3; ",
+        "whole page: c marked true, 0 load, 0 loaded again; ",
+        "back to the form's answer: 0 load; forward: e loaded null null, 1 load; ",
+        "after 204: g still shown; ",
+        "moved: moved loaded null null#one, 1 load.",
+    );
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(options).and_then(|mut run| {
+            // The page pauses after each step for about 25 seconds in all.
+            let page = collect_page_when(&mut run, &url, 12 * PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains(wanted) => {},
         Ok(page) => result
             .problems
             .push(format!("expected {wanted:?}, got {:?}", page.text.trim())),

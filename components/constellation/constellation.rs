@@ -5405,7 +5405,10 @@ where
         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
         let mut pipeline_changes =
             FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
-        let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
+        // The address of a document that has to load again, and its history state if one of
+        // the steps names it.
+        let mut url_to_load =
+            FxHashMap::<PipelineId, (ServoUrl, Option<Option<HistoryStateId>>)>::default();
         let webview_id = traversal_request.webview_id;
 
         {
@@ -5450,7 +5453,10 @@ where
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
+                                    url_to_load.insert(
+                                        pipeline_id,
+                                        (new_url.clone(), Some(Some(new_history_state_id))),
+                                    );
                                 },
                             },
                             SessionHistoryDiff::Hash {
@@ -5465,7 +5471,9 @@ where
                                     pipeline_changes.insert(pipeline_id, (state, new_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
+                                    let state =
+                                        url_to_load.get(&pipeline_id).and_then(|change| change.1);
+                                    url_to_load.insert(pipeline_id, (new_url.clone(), state));
                                 },
                             },
                         }
@@ -5507,7 +5515,10 @@ where
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
+                                    url_to_load.insert(
+                                        pipeline_id,
+                                        (old_url.clone(), Some(old_history_state_id)),
+                                    );
                                 },
                             },
                             SessionHistoryDiff::Hash {
@@ -5522,7 +5533,9 @@ where
                                     pipeline_changes.insert(pipeline_id, (state, old_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
+                                    let state =
+                                        url_to_load.get(&pipeline_id).and_then(|change| change.1);
+                                    url_to_load.insert(pipeline_id, (old_url.clone(), state));
                                 },
                             },
                         }
@@ -5543,9 +5556,17 @@ where
             .chain(to_load_again)
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
                 if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
-                    let Some(url) = url_to_load.get(&pipeline_id)
+                    let Some((url, history_state_id)) = url_to_load.get(&pipeline_id)
                 {
                     load_data.url = url.clone();
+                    // Only a frame is loaded again with its history state (`let_go_of_frame_document`).
+                    if let Some(history_state_id) = history_state_id &&
+                        self.browsing_contexts
+                            .get(&browsing_context_id)
+                            .is_some_and(|context| context.parent_pipeline_id.is_some())
+                    {
+                        load_data.history_state_id = *history_state_id;
+                    }
                 }
                 self.activate_history_entry_in_browsing_context(
                     browsing_context_id,
@@ -5773,6 +5794,11 @@ where
                 },
             };
 
+        // A document that was to take this one's place did not come (a `204`, a download).
+        if old_pipeline_id == new_pipeline_id {
+            return None;
+        }
+
         self.unload_document(old_pipeline_id);
 
         // The first process hears that the page has its tab again before the page wakes up.
@@ -5812,6 +5838,10 @@ where
 
         self.update_activity(old_pipeline_id);
         self.update_activity(new_pipeline_id);
+
+        // A frame can be on a page that was kept because a form was sent to it. The page that it
+        // had until now is let go of all the same.
+        self.let_go_of_frame_document(browsing_context_id, old_pipeline_id);
 
         if let Some(parent_pipeline_id) = parent_pipeline_id {
             let msg = ScriptThreadMessage::UpdatePipelineId(
@@ -6655,6 +6685,8 @@ where
                         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
                     }
                 }
+
+                self.let_go_of_frame_document(change.browsing_context_id, old_pipeline_id);
             },
         }
 
@@ -6666,6 +6698,38 @@ where
 
         self.notify_history_changed(change.webview_id);
         self.set_frame_tree_for_webview(change.webview_id);
+    }
+
+    /// Closes the document that a frame showed before, if history still names it, so that a
+    /// traversal to it loads it again, as in other browsers. The HTML standard lets a browser
+    /// destroy a document that is not fully active. A page that is left as a whole keeps the
+    /// documents that its frames show.
+    ///
+    /// A document that a form was sent to is kept: loading it again would send the form again.
+    #[servo_tracing::instrument(skip_all)]
+    fn let_go_of_frame_document(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        pipeline_id: PipelineId,
+    ) {
+        let Some(context) = self.browsing_contexts.get(&browsing_context_id) else {
+            return;
+        };
+        if context.parent_pipeline_id.is_none() ||
+            context.pipeline_id == pipeline_id ||
+            !context.pipelines.contains(&pipeline_id)
+        {
+            return;
+        }
+        let webview_id = context.webview_id;
+        let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) else {
+            return;
+        };
+        if pipeline.load_data.method.as_str() != "GET" {
+            return;
+        }
+        pipeline.load_data.history_state_id = pipeline.history_state_id;
+        self.handle_discard_document(webview_id, pipeline_id);
     }
 
     /// Update the focus state of the specified pipeline that recently became
