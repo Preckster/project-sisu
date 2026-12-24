@@ -25,6 +25,10 @@ use webrender_api::{
     SpatialId, StickyOffsetBounds, TransformStyle,
 };
 
+/// The most color stops of one gradient, so that they fit into one row of WebRender's buffer.
+/// Layout makes no gradient with more.
+pub const MOST_GRADIENT_STOPS: usize = 720;
+
 /// A scroll type, describing whether what kind of action originated this scroll request.
 /// This is a bitflag as it is also used to track what kinds of [`ScrollType`]s scroll
 /// nodes are sensitive to.
