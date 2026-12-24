@@ -510,8 +510,7 @@ impl Engine {
         let place = self.place.borrow();
         for (index, view) in self.views.iter().enumerate() {
             let tab = &view.shared.location;
-            let on_screen =
-                !self.minimised.get() && index == self.active && !tab.covered.get();
+            let on_screen = !self.minimised.get() && index == self.active && !tab.covered.get();
             if system {
                 if !on_screen {
                     continue;
