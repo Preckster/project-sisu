@@ -350,6 +350,8 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
 | "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
+| "Pages you keep. Stored on this computer." | no sentence | | #549 |
+| "Bookmarks bar", "Other bookmarks" | no parts; the folder button said "None (the top)" for the top level | The top level is "Other bookmarks" | #549 |
 
 ## 8. What the pictures do not draw
 
