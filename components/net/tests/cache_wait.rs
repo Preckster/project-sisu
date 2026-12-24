@@ -144,26 +144,44 @@ fn request(url: &ServoUrl) -> RequestBuilder {
 /// The response, and the body as it was handed over in chunks.
 type Ended = (Response, Vec<u8>);
 
-struct Target(Sender<Ended>, Vec<u8>);
+/// The last field, if set, hears when the first chunk is handed over.
+struct Target(Sender<Ended>, Vec<u8>, Option<Sender<()>>);
 
 impl FetchTaskTarget for Target {
     fn process_request_body(&mut self, _: &Request) {}
     fn process_response(&mut self, _: &Request, _: &Response) {}
     fn process_response_chunk(&mut self, _: &Request, chunk: bytes::Bytes) {
         self.1.extend_from_slice(&chunk);
+        if let Some(arrived) = self.2.take() {
+            let _ = arrived.send(());
+        }
     }
     fn process_response_eof(&mut self, _: &Request, response: &Response) {
         let _ = self.0.send((response.clone(), std::mem::take(&mut self.1)));
     }
     fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
     fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
+    /// Only asked for a request with [`BackpressureMode::Controlled`].
+    fn accept_backpressure(&mut self) -> bool {
+        true
+    }
 }
 
 fn start(request: Request, context: &FetchContext) -> Receiver<Ended> {
+    start_reporting(request, context, None)
+}
+
+/// Like [`start`], and `arrived` hears when the first chunk is handed over.
+fn start_reporting(
+    request: Request,
+    context: &FetchContext,
+    arrived: Option<Sender<()>>,
+) -> Receiver<Ended> {
     let (sender, receiver) = channel();
     let context = context.clone();
     spawn_task(async move {
-        methods::fetch(request, &mut Target(sender, Vec::new()), &context).await;
+        let mut target = Target(sender, Vec::new(), arrived);
+        methods::fetch(request, &mut target, &context).await;
     });
     receiver
 }
@@ -203,7 +221,12 @@ fn wait_for_waiting(context: &FetchContext, url: &ServoUrl, count: usize) {
 /// Start `first` and wait until its answer is in the cache.
 fn start_stored(server: &Server, first: Request, context: &FetchContext) -> Receiver<Ended> {
     let first = start(first, context);
-    // The answer is in the cache once its head has arrived.
+    wait_until_stored(server, context);
+    first
+}
+
+/// The answer to the first request is in the cache once its head has arrived.
+fn wait_until_stored(server: &Server, context: &FetchContext) {
     let deadline = Instant::now() + WAIT;
     while server.asked.load(Ordering::SeqCst) == 0 {
         assert!(Instant::now() < deadline);
@@ -219,7 +242,6 @@ fn start_stored(server: &Server, first: Request, context: &FetchContext) -> Rece
         assert!(Instant::now() < deadline, "the answer was not stored");
         std::thread::sleep(Duration::from_millis(10));
     }
-    first
 }
 
 /// Start `first`, then a second request for the same address that waits for its body.
@@ -656,15 +678,17 @@ fn ask_while_the_cancelled_load_is_held(
     server: &Server,
     first: Request,
     context: &FetchContext,
-    arrive: impl FnOnce(),
+    arrive: impl FnOnce(Receiver<()>),
 ) {
     let cancellable = cancellable(context);
     let (reached, is_held) = channel();
     let (go_on, may_go_on) = channel();
     *cancellable.cancellation_listener.hold.lock().unwrap() = Some((reached, may_go_on));
 
-    let first = start_stored(server, first, &cancellable);
-    arrive();
+    let (arrived, has_arrived) = channel();
+    let first = start_reporting(first, &cancellable, Some(arrived));
+    wait_until_stored(server, &cancellable);
+    arrive(has_arrived);
     cancellable.cancellation_listener.cancel();
     is_held
         .recv_timeout(WAIT)
@@ -686,7 +710,7 @@ fn test_a_request_during_a_cancel_does_not_get_an_empty_body() {
     let server = server(PLAIN);
     let context = new_fetch_context(None, None, None);
     let first = request(&server.url).build();
-    ask_while_the_cancelled_load_is_held(&server, first, &context, || {});
+    ask_while_the_cancelled_load_is_held(&server, first, &context, |_| {});
 }
 
 /// The load is cancelled while it waits for its reader to ask for more.
@@ -699,7 +723,9 @@ fn test_a_request_during_a_cancel_under_backpressure_does_not_get_an_empty_body(
         .backpressure_mode(BackpressureMode::Controlled { initial_bytes: 1 })
         .build();
     // The first four bytes are over the limit: the load stops reading and waits.
-    ask_while_the_cancelled_load_is_held(&server, first, &context, || {
-        std::thread::sleep(Duration::from_millis(500));
+    ask_while_the_cancelled_load_is_held(&server, first, &context, |has_arrived| {
+        has_arrived
+            .recv_timeout(WAIT)
+            .expect("the first bytes did not arrive");
     });
 }
