@@ -9,6 +9,7 @@
 //! The test plays the content process, which writes the body, and the server, which writes
 //! down every byte that it gets.
 
+use std::convert::Infallible;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -17,8 +18,9 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use http::Method;
-use http_body_util::{BodyExt, Empty};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Empty, StreamBody};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
@@ -369,9 +371,20 @@ fn test_broken_upload_not_streamed_whole() {
     is_whole(Kind::Streamed);
 }
 
-/// HTTP/2: the stream of a body that fails is reset, so that the server can tell.
-#[test]
-fn test_broken_upload_resets_an_http2_stream() {
+/// An HTTP/2 upload that is under way: the server has its first chunk.
+struct Http2Upload {
+    sender: IpcSender<BodyChunkResponse>,
+    /// Kept, so that the process still listens.
+    _asked: IpcReceiver<BodyChunkRequest>,
+    /// How the body ended at the server: whether it took it for a whole one.
+    ended: Receiver<bool>,
+    answered: Receiver<Option<NetworkError>>,
+    cancellation: Arc<CancellationListener>,
+}
+
+/// With `answer_at_once`, the server sends the headers of its answer before it reads the body,
+/// and the body of that answer never ends.
+fn http2_upload(answer_at_once: bool) -> Http2Upload {
     let certificate =
         CertificateDer::from_pem_slice(include_bytes!("self_signed_certificate_for_testing.crt"))
             .expect("a certificate");
@@ -419,8 +432,15 @@ fn test_broken_upload_resets_an_http2_stream() {
                         };
                         let _ = end.send(whole);
                     });
-                    let _ = reading.await;
-                    Ok::<_, std::convert::Infallible>(hyper::Response::new(Empty::<Bytes>::new()))
+                    let body: BoxBody<Bytes, Infallible> = if answer_at_once {
+                        let never =
+                            futures_util::stream::pending::<Result<Frame<Bytes>, Infallible>>();
+                        BoxBody::new(StreamBody::new(never))
+                    } else {
+                        let _ = reading.await;
+                        BoxBody::new(Empty::new())
+                    };
+                    Ok::<_, Infallible>(hyper::Response::new(body))
                 }
             });
             let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
@@ -436,6 +456,7 @@ fn test_broken_upload_resets_an_http2_stream() {
     let (request, _body, asked) = upload(&url, Kind::Streamed);
     let mut context = new_fetch_context(None, None, None);
     context.state.override_manager.add_override(&certificate);
+    let cancellation = context.cancellation_listener.clone();
     let (answer, answered) = unbounded();
     thread::spawn(move || {
         let response = fetch_with_context(request, &mut context);
@@ -446,15 +467,44 @@ fn test_broken_upload_resets_an_http2_stream() {
     chunk(&sender, FIRST);
     asks_for_a_chunk(&asked);
     assert_eq!(received.recv_timeout(WAIT).expect("data"), FIRST);
-    sender.send(BodyChunkResponse::Error).expect("sent");
+    Http2Upload {
+        sender,
+        _asked: asked,
+        ended,
+        answered,
+        cancellation,
+    }
+}
+
+/// HTTP/2: the stream of a body that fails is reset, so that the server can tell.
+#[test]
+fn test_broken_upload_resets_an_http2_stream() {
+    let upload = http2_upload(false);
+    upload.sender.send(BodyChunkResponse::Error).expect("sent");
 
     assert_eq!(
-        ended.recv_timeout(WAIT),
+        upload.ended.recv_timeout(WAIT),
         Ok(false),
         "the stream was not reset"
     );
     assert_eq!(
-        answered.recv_timeout(WAIT),
+        upload.answered.recv_timeout(WAIT),
         Ok(Some(NetworkError::ConnectionFailure))
+    );
+}
+
+/// HTTP/2, after the answer has begun: hyper no longer hears of the cancel, and dropping the
+/// answer does not reset the stream. The body has to end the upload itself.
+#[test]
+fn test_broken_upload_cancel_resets_an_http2_stream_that_is_answered() {
+    let upload = http2_upload(true);
+    // Nothing tells when the client has read the headers.
+    thread::sleep(SETTLE);
+    upload.cancellation.cancel();
+
+    assert_eq!(
+        upload.ended.recv_timeout(WAIT),
+        Ok(false),
+        "the stream was not reset"
     );
 }
