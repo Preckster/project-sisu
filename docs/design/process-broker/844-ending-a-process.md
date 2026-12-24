@@ -17,6 +17,8 @@ The other half of [#771](https://github.com/preck-dev/project-sisu/issues/771), 
 
 The first is needed: a process that never answers `ExitPipeline` keeps its event loop, and would never be sent `ExitScriptThread`. A new page in the process takes the first back.
 
+So **a page that is being closed makes no new page**, or a process could keep itself: an iframe (new or navigated) whose parent is closing, a window whose opener is closing, and a navigation by a closing page are dropped, and so is a traversal of the history by a process whose pages are all closing (that message names no page). The window is answered with none. This is no refusal, because an honest page may try while it unloads. The gate drops these, and the constellation drops the first three kinds once more, for a message that passed the gate just before the page was asked to close.
+
 **A process that still runs 30 seconds after it was told to end is ended** (`LifelineTimes::end_grace`). It is looked at about every 5 seconds, so it is gone after 30 to 35 seconds. When the record is closed the 30 seconds begin again: an honest process has them for `unload` (between the two steps) and again for leaving.
 
 Why 30 seconds: the `unload` of an honest page runs in this time, and a slow machine that is swapping must not lose a page's last storage writes. A process that does not end costs memory and a core, not data of another page, so there is no reason to be quick.
@@ -27,9 +29,13 @@ A tab does not show the crash page for a process that held only pages that were 
 
 ## Refusals
 
-**A process with 1,000 refusals within 60 seconds is ended** (`MOST_REFUSALS_IN_WINDOW`, `REFUSAL_WINDOW`). Every kind of refusal counts. (A refusal about the lifeline ends the process at once, as before.)
+**A process with 1,000 refusals within 60 seconds is ended** (`MOST_REFUSALS_IN_WINDOW`, `REFUSAL_WINDOW`). Every kind of refusal counts, but one. (A refusal about the lifeline ends the process at once, as before.)
 
-Why not fewer, or only some kinds: an honest process can be refused. A page can ask for what it may not (a `fetch` of a `file:` address reaches the first process), a limit of the first process can be reached by a heavy page (bottles, memory reporters, WebGL contexts), and a late message can be counted. These are a few, or some tens. A rule that chose kinds would have to be right about each of the many messages, and a wrong one closes a person's tab. A process that asks in a loop reaches 1,000 in seconds. One that stays below the rate (16 a second for ever) is not ended: every one of its requests is still refused, and the log stops after 100 lines, so it costs little.
+**Not counted:** what a worker's manager sends to the constellation for a page that connected to it and has gone. A shared worker speaks for the page that made it for as long as it runs. When that page is closed and another still uses the worker, every message that the worker sends to the constellation is refused after `RELEASED_GRACE` (10 seconds), as often as it sends: an honest manager gets to 1,000 in under a minute with 17 messages a second. The message is still refused, only not held against the process. A record remembers the last 16,384 pages that have gone. (That such a worker can no longer answer the other pages is a fault of its own, which this check neither makes nor mends.)
+
+Why not fewer than 1,000, or only some kinds: an honest process can be refused. A page can ask for what it may not (a `fetch` of a `file:` address reaches the first process), and a late message can be counted. These are a few, or some tens. A rule that chose kinds would have to be right about each of the many messages, and a wrong one closes a person's tab.
+
+**Accepted:** a refusal of a limit of the first process counts too (bottles, memory reporters, WebGL contexts, canvases). A page at the limit of canvases that asks for one in every frame is refused about 60 times a second, and loses its tab after some 17 seconds, where without this check it only gets no canvas. Such a page is at a limit that is set far above what pages need, and does not work as it is. A process that asks in a loop reaches 1,000 in seconds. One that stays below the rate (16 a second for ever) is not ended: every one of its requests is still refused, and the log stops after 100 lines, so it costs little.
 
 The number of refusals is looked at by the same thread, so the process is gone within about 5 seconds of the thousandth.
 
@@ -40,7 +46,7 @@ The tab of a process that was ended shows the page for a crashed tab and can be 
 * **How long an honest process takes to end.** In the web platform tests `workers`, `webstorage`, `html/browsers/history` and `html/browsers/browsing-the-web/unloading-documents`, run with `--multiprocess` on Linux, 1,314 processes ended after they were told to: median 0.038 s, 99th percentile 0.080 s, longest 0.100 s. None was ended by the first process. These pages do little in `unload`; a page with 10 seconds of it is the engine test below. The results of the tests were not compared with a run without this check.
 * **Refusals in the same web platform tests:** 12, at most 3 of one process.
     * 2 `resource::Fetch`: a content process asked for `file:///static-import-worker.js` and holds no `file:` page. The refusal is right.
-    * 8 `RemoveMessagePortRouter` and 2 `RemoveBroadcastChannelRouter`, all of a shared worker's manager: it spoke for a page that the first process had not put in it. These read as late messages of an honest manager (found by reading, not reproduced): the constellation takes a closed page out of the manager's record, and a worker that ends afterwards still removes its routers in that page's name. This check does not change that. A few of them are far from 1,000 in 60 seconds.
+    * 8 `RemoveMessagePortRouter` and 2 `RemoveBroadcastChannelRouter`, all of a shared worker's manager: it spoke for a page that the first process had not put in it. These are of an honest manager: the constellation takes a closed page out of the manager's record, and the worker goes on to speak in that page's name. A worker that ends removes its routers like this; a worker that other pages still use sends much more (see "Not counted" above). When these tests ran, such refusals still counted.
 * **Smoke tests** (Linux and Windows): the only refusals are of the `fetch` of a `file:` address that the smoke test makes on purpose.
 * **Heavy sites.** The recorded scripts of 190 sites (8,406 scripts) were loaded into local pages with `--multiprocess` in a release build on Linux, 20 seconds each, with nothing else reachable. 172 pages reached `load`. No process was ended. On 9 pages one content process was refused twice: a refresh and a revocation of a `blob:` URL's file token that the first process has no record of giving it. All 9 pages start a shared worker. The lines match the fault of #788: the gate that read the request for a shared worker dropped its own copy of the claim on the `blob:` URL, which revoked the token that the worker's manager then used through the page's gates. The build of this run did not have the fix (pull request 974). The sites were not counted again with it.
 
@@ -57,6 +63,7 @@ The process is collected, so its memory and its descriptors or handles go. The f
 | One that asks for ever for what it may not is ended; 999 refusals do not end one | `a_process_that_keeps_asking_for_what_it_may_not_is_ended`, `a_process_that_is_refused_less_often_is_left_to_go_on` |
 | Threads, descriptors and handles of the first process do not grow with ended processes | `what_an_ended_process_held_is_given_back` |
 | The count and its window; which pages make a process told to end | the unit tests `check_44_…` of `preck/broker/src/record.rs` |
+| A page that is being closed makes no new page; a manager is not ended for a page that has gone | `check_44_…` of `preck/broker/tests/pages.rs` and `workers.rs`. The constellation's second drop has no test: it needs a message that is between the gate and the constellation |
 | In the engine: a closed tab, or a removed frame, whose script never returns; a closed tab with 10 seconds of `unload`; a page that is refused in a loop, its crash and its reload | `test_a_content_process_…` (`components/servo/tests/multiprocess.rs`, Linux and Windows) |
 
 ## What is left

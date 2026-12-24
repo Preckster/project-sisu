@@ -2171,13 +2171,15 @@ where
                 history_handling,
                 target_snapshot_params,
             ) => {
-                self.schedule_navigation(
-                    webview_id,
-                    source_pipeline_id,
-                    load_data,
-                    history_handling,
-                    target_snapshot_params,
-                );
+                if !self.was_asked_to_close(source_pipeline_id) {
+                    self.schedule_navigation(
+                        webview_id,
+                        source_pipeline_id,
+                        load_data,
+                        history_handling,
+                        target_snapshot_params,
+                    );
+                }
             },
             ScriptToConstellationMessage::AbortLoadUrl => {
                 self.handle_abort_load_url_msg(webview_id, source_pipeline_id);
@@ -4738,6 +4740,12 @@ where
             );
         }
 
+        // The gate dropped what it could. A message that passed it just before the page was
+        // asked to close is dropped here (check 44).
+        if self.was_asked_to_close(parent_pipeline_id) {
+            return;
+        }
+
         // A frame has the kind of its parent, whatever the parent's process says.
         let is_private = {
             let parent_browsing_context_id = match self.pipelines.get(&parent_pipeline_id) {
@@ -4829,6 +4837,10 @@ where
             ..
         } = load_info.info;
 
+        if self.was_asked_to_close(parent_pipeline_id) {
+            return;
+        }
+
         let (script_sender, parent_browsing_context_id) =
             match self.pipelines.get(&parent_pipeline_id) {
                 Some(pipeline) => (pipeline.event_loop.clone(), pipeline.browsing_context_id),
@@ -4898,6 +4910,11 @@ where
             opener_pipeline_id,
             response_sender,
         } = load_info;
+
+        if self.was_asked_to_close(opener_pipeline_id) {
+            let _ = response_sender.send(None);
+            return;
+        }
 
         let Some(browsing_context_group) =
             self.browsing_context_group_for_webview_id(&opener_webview_id)
@@ -8023,6 +8040,14 @@ where
             standing: Standing::Pending,
             parent,
         })
+    }
+
+    /// Whether `pipeline_id`, of a process of its own, was asked to close: it makes no new
+    /// pages, or its process could keep itself after it was told to end (check 44).
+    fn was_asked_to_close(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines
+            .get(&pipeline_id)
+            .is_some_and(|pipeline| pipeline.event_loop.is_closing_pipeline(pipeline_id))
     }
 
     /// Whether `pipeline_id` gives its process its web view (docs/design/process-broker.md, check

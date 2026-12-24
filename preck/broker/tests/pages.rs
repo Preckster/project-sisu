@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
@@ -2225,4 +2226,79 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 1);
     assert_eq!(victim.refused(), 0);
+}
+
+/// Issue #844: a new page takes back that a process was told to end. A page that is being closed
+/// makes none, or a process could keep itself. It is no refusal: an honest page may try while it
+/// unloads.
+#[test]
+fn check_44_a_page_that_is_being_closed_makes_no_new_page() {
+    let world = world();
+    let (sender, receiver) = channel().expect("a channel");
+    let iframe = || {
+        M::ScriptNewIFrame(iframe_load(
+            world.page,
+            world.webview,
+            PipelineId::new(),
+            BrowsingContextId::new(),
+            url("about:blank"),
+        ))
+    };
+    let navigated_iframe = || {
+        M::ScriptLoadedURLInIFrame(iframe_load(
+            world.page,
+            world.webview,
+            PipelineId::new(),
+            BrowsingContextId::new(),
+            own(),
+        ))
+    };
+    let auxiliary = || {
+        M::CreateAuxiliaryWebView(
+            servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                load_data: load_of(own(), Some(world.page)),
+                opener_webview_id: world.webview,
+                opener_pipeline_id: world.page,
+                response_sender: sender.clone(),
+            },
+        )
+    };
+    let navigation = || {
+        M::LoadUrl(
+            load_of(own(), Some(world.page)),
+            NavigationHistoryBehavior::Push,
+            Default::default(),
+        )
+    };
+    let traversal = || {
+        M::TraverseHistory(SessionHistoryTraversalRequest::new(
+            world.webview,
+            TraversalDirection::Back(1),
+            HistoryTraversalSource::Script,
+        ))
+    };
+    let passes = |message| {
+        let said = (world.webview, world.page, message);
+        constellation::rule(&world.record, said).is_some()
+    };
+
+    // While the page is open, all of them pass (the control).
+    assert!(passes(iframe()));
+    assert!(passes(navigated_iframe()));
+    assert!(passes(auxiliary()));
+    assert!(passes(navigation()));
+    assert!(passes(traversal()));
+
+    world.record.close_pipeline(world.page);
+    assert!(!passes(iframe()));
+    assert!(!passes(navigated_iframe()));
+    assert!(!passes(auxiliary()));
+    assert!(
+        receiver.recv().expect("an answer").is_none(),
+        "the page waits for a window for ever"
+    );
+    assert!(!passes(navigation()));
+    assert!(!passes(traversal()));
+    assert_eq!(world.record.refused(), 0);
+    assert!(world.record.why_to_end(Duration::ZERO).is_some());
 }

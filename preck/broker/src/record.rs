@@ -75,9 +75,9 @@ const MOST_ALLOWED_FEATURES: usize = 1024;
 pub const MOST_REFUSALS_LOGGED: usize = 100;
 
 /// A process with this many refusals within [`REFUSAL_WINDOW`] is ended (check 44). Every kind
-/// of refusal counts. An honest process has none but for a late message or a limit that one of
-/// its pages ran into, which are a few; this is far above that, and a process that asks in a loop
-/// for what it may not reaches it in seconds.
+/// of refusal counts, but for a worker's manager that speaks for a page that has gone, which an
+/// honest one does for as long as its worker lives. A process that asks in a loop for what it may
+/// not reaches this in seconds.
 pub const MOST_REFUSALS_IN_WINDOW: usize = 1000;
 
 /// The time that [`MOST_REFUSALS_IN_WINDOW`] is counted in.
@@ -102,6 +102,13 @@ const MOST_UNFOLLOWED_ANSWERS: usize = 256;
 /// speaking for another's page, and must not be refused. The oldest is forgotten first. This
 /// bounds the memory; [`RELEASED_GRACE`] bounds the time.
 const MOST_RELEASED_PIPELINES: usize = 1024;
+
+/// How many closed pipelines a record remembers for longer than [`RELEASED_GRACE`], to tell a
+/// refusal about a page that has gone from one about a page that it never held (check 44). The
+/// oldest is forgotten first. A shared worker speaks for the page that made it for as long as it
+/// runs, so this is how many pages may connect and go after that one before what the worker says
+/// counts.
+const MOST_GONE_PIPELINES: usize = 16_384;
 
 /// How many web views a record remembers that a page of the process has left (check 42). The
 /// oldest is forgotten first, and a request that names it is then refused. The constellation puts
@@ -636,6 +643,8 @@ struct Held {
     /// The ones that it closed lately, the oldest first. One that was closed longer than
     /// [`RELEASED_GRACE`] ago is not one any more.
     released: VecDeque<Released>,
+    /// The pages that it closed, however long ago, at most [`MOST_GONE_PIPELINES`] (check 44).
+    gone: VecDeque<PipelineId>,
     /// The web views of the pages that it closed, however long ago, the one that a page left last
     /// at the end (check 42).
     left_webviews: VecDeque<WebViewId>,
@@ -1116,6 +1125,7 @@ impl ProcessRecord {
             });
             held.left_webviews.retain(|left| *left != gone.webview_id);
             keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
+            keep_newest(&mut held.gone, MOST_GONE_PIPELINES, pipeline);
             // What is left may all be on its way out.
             held.note_if_told_to_end();
         }
@@ -1138,6 +1148,12 @@ impl ProcessRecord {
             .pipelines
             .get(&pipeline)
             .is_some_and(|info| info.closing)
+    }
+
+    /// Whether the record held `pipeline` once, and the constellation closed it so long ago that
+    /// the process may not name it any more.
+    pub(crate) fn has_gone(&self, pipeline: PipelineId) -> bool {
+        !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
     }
 
     /// Since when the process has been told to end, if it has been.
@@ -2440,6 +2456,18 @@ impl ProcessRecord {
 
     /// Say that a message was not passed on: keep it, count it, and write it to the log.
     pub fn refuse(&self, channel: &'static str, message: &'static str, reason: String) {
+        self.refuse_as(channel, message, reason, true);
+    }
+
+    /// As [`refuse`](ProcessRecord::refuse). With `breaks_a_rule` false, the refusal is not one
+    /// of those that end a process (check 44): an honest process runs into it.
+    pub(crate) fn refuse_as(
+        &self,
+        channel: &'static str,
+        message: &'static str,
+        reason: String,
+        breaks_a_rule: bool,
+    ) {
         let refusal = Refusal {
             process: self.label.clone(),
             channel,
@@ -2449,7 +2477,9 @@ impl ProcessRecord {
         let number = {
             let mut held = self.held();
             held.refused += 1;
-            held.note_refusal_at(Instant::now());
+            if breaks_a_rule {
+                held.note_refusal_at(Instant::now());
+            }
             if held.refusals.len() < MOST_REFUSALS_KEPT {
                 held.refusals.push(refusal.clone());
             }

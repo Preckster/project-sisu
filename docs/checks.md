@@ -797,7 +797,7 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
 - `tests/media_process.rs` (check 19, issue #460) holds what a content process may ask about its media process: one at a time, a new one only after the last has ended, at most six starts in a minute, a report only while it has one, and the event loop and number are those that the first process wrote.
 - `tests/memory_profiler.rs`: check 31 against the real memory profiler, which a dead or silent reporter must not stop.
 - `tests/namespace_descriptors.rs`: check 31 and the first process's descriptors (issue #400).
-- `tests/pages.rs`: what a content process may say to the constellation and to painting (checks 13 to 17, issue #396).
+- `tests/pages.rs`: what a content process may say to the constellation and to painting (checks 13 to 17, issue #396). Issue #844: a page that is being closed makes no new page.
 - `tests/profilers.rs`: checks 30 and 31: the profilers, the hang monitor, the namespace request and the threads of the client-storage gate (issue #400).
 - `tests/request_marks.rs` (check 43, issue #877) sends a request in every way there is with each value that only the first process or the network writes: the mark of the window's own download and the two other marks, a tainting, each header that no script may write, and each method that no script may use, also when a header asks for it.
 - `tests/request_tabs.rs` (check 42, issue #717) sends a request in every way there is, for a tab that the process holds, for one that it never held and for none: from a page, a frame of another site, a shared worker whose first page is gone, a service worker's manager, a page that was just closed and one that stays in the session history, whose navigations go on for no tab.
@@ -816,7 +816,7 @@ On Linux the fork's code is ipc-channel's, and whoever changes the fork runs its
 - `tests/webxr_main_thread.rs` (check 38, Linux only: IPC on) runs the real `MainThreadRegistry` on a thread that makes a frame every 5 milliseconds, with a device of its own that grants inline sessions as `Paint`'s fallback does and counts the ones that are alive: a process that never reads the reply to its request, or its callback for `devicechange`, with the socket full, does not stop the frames (more than 20 in a second) or another process's answers;
   at most 4 sessions are granted, the fifth is answered as no device, a session that the process ends itself leaves room for another, the sessions end when the process ends, and one that was being made when the process ended is ended when it is made;
   and the thread of the gate that tells a process's callbacks ends with the process.
-- `tests/workers.rs`: what the first process lets a worker's manager say to the constellation (check 37, issue #400).
+- `tests/workers.rs`: what the first process lets a worker's manager say to the constellation (check 37, issue #400). Issue #844: what a manager says for a page that has gone does not count towards the end of its process.
 
 #### `cargo test -p preck-fonts-check`
 
