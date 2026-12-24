@@ -887,6 +887,9 @@ pub enum ScriptToConstellationMessage {
     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
     /// Abort loading after sending a LoadUrl message.
     AbortLoadUrl,
+    /// The answer to `ScriptThreadMessage::Stop`: every navigation that the page asked for
+    /// before it was stopped has been sent.
+    Stopped,
     /// Post a message to the currently active window of a given browsing context.
     PostMessage {
         /// The target of the posted message.
