@@ -170,7 +170,8 @@ fn painter(
         message,
         format!("it named {painter}, and the first process put no page of its window in it"),
     )
-    // A service worker's fonts are of the window of the page that registered it (check 50).
+    // A service worker's fonts are of the window of the page that registered it (check 50). The
+    // other messages that name only a painter share this rule, and the excuse with it.
     .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 

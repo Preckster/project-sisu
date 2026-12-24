@@ -574,8 +574,12 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
             // A service worker asks in the name of the page that registered it, for as long as
             // it runs (check 50).
+            // Only for the window of that page, and for a site that the process holds.
             let outlived = |refused: Refused| {
-                refused.asked_by_a_page_if(record.service_worker_outlived(source.pipeline_id))
+                refused.asked_by_a_page_if(
+                    record.service_worker_outlived_in(source.pipeline_id, *webview) &&
+                        record.holds_site_of_serialised_origin(&source.origin),
+                )
             };
             window_held(record, name, *webview)
                 .and_then(|()| document_that_asks(record, name, *webview, source))

@@ -113,6 +113,9 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
 
+/// The most pages that the record remembers to have registered a service worker (check 50).
+const MOST_SERVICE_WORKER_REGISTRATIONS: usize = 1024;
+
 /// How many web views a record remembers that a page of the process has left (check 42). The
 /// oldest is forgotten first, and a request that names it is then refused. The constellation puts
 /// the pages into the process, so this is not a way to fill the record.
@@ -792,9 +795,10 @@ struct Held {
     /// (check 50): see the methods of these names.
     forgot_a_name: bool,
     refused_a_reporter: bool,
-    /// Whether a page of the process has registered a service worker (check 50): the worker
-    /// keeps that page's channels, and speaks in its name also after the page has closed.
-    registered_a_service_worker: bool,
+    /// The pages of the process that have registered a service worker, each with its window, at
+    /// most [`MOST_SERVICE_WORKER_REGISTRATIONS`] (check 50): the worker keeps that page's
+    /// channels, and speaks in its name also after the page has closed.
+    service_worker_registrations: VecDeque<(PipelineId, WebViewId)>,
     /// The answers that the network keeps for the process (check 12).
     kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
@@ -1325,42 +1329,80 @@ impl ProcessRecord {
         !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
     }
 
-    /// The constellation's gate passed on the registration of a service worker.
-    pub(crate) fn note_service_worker_registration(&self) {
-        self.held().registered_a_service_worker = true;
+    /// The constellation's gate passed on the registration of a service worker by `pipeline`,
+    /// of `webview`.
+    pub(crate) fn note_service_worker_registration(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) {
+        let registration = (pipeline, webview);
+        let mut held = self.held();
+        if !held.service_worker_registrations.contains(&registration) {
+            keep_newest(
+                &mut held.service_worker_registrations,
+                MOST_SERVICE_WORKER_REGISTRATIONS,
+                registration,
+            );
+        }
     }
 
-    /// Whether what is said for `pipeline` may be from a service worker that has outlived the
-    /// page: a page of the process registered one, and `pipeline` has gone. It is refused as for
-    /// any closed page, and is not one of the refusals that end a process (check 50).
+    /// Whether `pipeline` has been closed, and so long ago that only a service worker can still
+    /// speak for it.
     ///
     /// Not [`has_gone`](ProcessRecord::has_gone): the number of an iframe's page is in the
     /// process's own namespace, and the process holds such a number for ever.
+    fn closed_for_good(held: &Held, pipeline: PipelineId) -> bool {
+        held.gone.contains(&pipeline) &&
+            !held.pipelines.contains_key(&pipeline) &&
+            !Self::recently_released(held).any(|(id, _)| id == pipeline)
+    }
+
+    /// Whether what is said for `pipeline` may be from a service worker that has outlived the
+    /// page: the page registered one, and has gone. It is refused as for any closed page, and is
+    /// not one of the refusals that end a process (check 50).
     pub(crate) fn service_worker_outlived(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
-        held.registered_a_service_worker &&
-            held.gone.contains(&pipeline) &&
-            !held.pipelines.contains_key(&pipeline) &&
-            !Self::recently_released(&held).any(|(id, _)| id == pipeline)
+        held.service_worker_registrations
+            .iter()
+            .any(|(page, _)| *page == pipeline) &&
+            Self::closed_for_good(&held, pipeline)
     }
 
-    /// The same for a message that names a web view and no page: every page that the process
-    /// had in `webview` has gone.
+    /// As [`service_worker_outlived`](ProcessRecord::service_worker_outlived), for a message
+    /// that names the page and its web view: `webview` is the one the page registered from.
+    pub(crate) fn service_worker_outlived_in(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) -> bool {
+        let held = self.held();
+        held.service_worker_registrations
+            .contains(&(pipeline, webview)) &&
+            Self::closed_for_good(&held, pipeline)
+    }
+
+    /// The same for a message that names a web view and no page: a page of `webview` registered
+    /// a service worker, and every page that the process had in it has gone.
     pub(crate) fn service_worker_outlived_window(&self, webview: WebViewId) -> bool {
-        self.held().registered_a_service_worker &&
-            !self.holds_webview(webview) &&
-            self.has_held_webview(webview)
+        let held = self.held();
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| *view == webview) &&
+            !Self::knows_webview(&held, webview) &&
+            held.left_webviews.contains(&webview)
     }
 
-    /// The same for a message that names a painter: the process had a page in a window of
-    /// `painter`, and every such page has gone.
+    /// The same for a message that names a painter: that of a window in which a page registered
+    /// a service worker, and the process holds no page of the painter any more.
     pub(crate) fn service_worker_outlived_painter(&self, painter: PainterId) -> bool {
-        self.held().registered_a_service_worker &&
-            !self.holds_painter(painter) &&
-            self.held()
-                .left_webviews
-                .iter()
-                .any(|view| PainterId::from(*view) == painter)
+        if self.holds_painter(painter) {
+            return false;
+        }
+        let held = self.held();
+        held.service_worker_registrations.iter().any(|(_, view)| {
+            PainterId::from(*view) == painter && held.left_webviews.contains(view)
+        })
     }
 
     /// Since when the process has been told to end, if it has been.

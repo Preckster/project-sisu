@@ -283,7 +283,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
                 message.1, message.0
             ),
-        ));
+        )
+        // As in check 13.
+        .asked_by_a_page_if(record.service_worker_outlived(message.1)));
     }
     Ok(())
 }
@@ -317,7 +319,9 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
-        ));
+        )
+        // A service worker speaks in the name of the page that registered it (check 50).
+        .asked_by_a_page_if(record.service_worker_outlived(pipeline)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -986,10 +990,13 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
-            // The worker goes on to speak for the page after it has closed (check 50).
-            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
+            // The worker goes on to speak for the page after it has closed (check 50). With
+            // service workers off, no honest engine registers one.
+            if servo_config::pref!(dom_serviceworker_enabled) &&
+                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
+                    &message.2
             {
-                record.note_service_worker_registration();
+                record.note_service_worker_registration(message.1, message.0);
             }
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
@@ -1030,7 +1037,7 @@ fn rule_as(
                 CHANNEL,
                 refused.message,
                 refused.reason,
-                breaks_a_rule && refused.counts && !record.service_worker_outlived(message.1),
+                breaks_a_rule && refused.counts,
             );
             answer_refusal(message.2);
             None
