@@ -276,6 +276,12 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
         run: xvfb-run ./mach smoketest
 
+      # Closing a tab ends its endless script, and no other tab's (issue #855). It takes a few seconds and writes
+      # nothing to the build cache.
+      - name: A tab with an endless script is closed (tests/boa/tab-close)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
+
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
@@ -1127,7 +1133,7 @@ jobs:
       # Closing a tab ends its endless script (issue #855). It takes a few seconds.
       - name: A tab with an endless script is closed on the Boa build (tests/boa/tab-close)
         if: ${{ !cancelled() && matrix.group == 'boa' }}
-        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
+        run: python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
 
       - name: Hand the Boa build's pictures to the last job
         if: ${{ !cancelled() && matrix.group == 'boa' }}

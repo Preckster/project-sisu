@@ -900,7 +900,10 @@ mod tests {
             });
             microtasks::run_jobs(cx, |_| panic!("no job throws"));
             asking.join().expect("the thread ends");
-            assert!(context.take_interrupt_request(), "the checkpoint ended by itself");
+            assert!(
+                context.take_interrupt_request(),
+                "the checkpoint ended by itself"
+            );
             assert_eq!(microtasks::pending(cx), 0);
         });
     }

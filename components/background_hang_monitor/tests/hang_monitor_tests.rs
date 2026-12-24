@@ -267,9 +267,7 @@ fn test_hang_monitoring_exit_signal_inner(
         },
         &mut || {
             // Send the exit message.
-            control_sender
-                .send(message.clone())
-                .unwrap();
+            control_sender.send(message.clone()).unwrap();
         },
     );
 

@@ -101,8 +101,8 @@ use std::{process, thread};
 
 use accesskit::{ActionRequest, TreeId};
 use background_hang_monitor_api::{
-    BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert, MonitoredComponentId,
-    MonitoredComponentType,
+    BackgroundHangMonitorControlMsg, BackgroundHangMonitorRegister, HangAlert,
+    MonitoredComponentId, MonitoredComponentType,
 };
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::{Receiver, Select, Sender, unbounded};
@@ -4291,9 +4291,10 @@ where
         for (id, event_loop) in event_loops {
             // No new page may go to a thread that is exiting.
             if let Some(group) = &browsing_context_group {
-                group.borrow_mut().event_loops.retain(|_, other| {
-                    other.upgrade().is_none_or(|other| other.id() != id)
-                });
+                group
+                    .borrow_mut()
+                    .event_loops
+                    .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
             }
             let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
                 id,

@@ -7,10 +7,14 @@
 """Closes a tab whose script never ends, and fails unless that script ends (issue #855). Linux only.
 
     python3 tests/boa/tab-close/run.py target/debug/servoshell
+    python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
 
 The script is in a tab of its own, on an origin of its own, and is driven through WebDriver. That it runs, and that
 it has ended, is read from the processor time of the program: the script ends without running its `finally`, so it
 cannot say so itself.
+
+Then a tab opens a second one on its own thread with `window.open`, the second is closed, and the first must still run
+script. `--one-tab` leaves this out, for the Boa build, which has no `window.open` yet.
 """
 
 import http.server
@@ -121,7 +125,7 @@ def wait_for_share(pid: int, wanted: Callable[[float], bool]) -> tuple[bool, flo
     return wanted(share), share
 
 
-def check(driver: str, pid: int, page: str) -> str:
+def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
     """Gives what is wrong, or an empty text."""
     deadline = time.monotonic() + TIMEOUT
     while True:
@@ -147,7 +151,7 @@ def check(driver: str, pid: int, page: str) -> str:
     quiet, share = wait_for_share(pid, lambda share: share <= QUIET)
     if not quiet:
         return f"the script goes on after its tab was closed: the program takes {share:.2f} of a processor"
-    return check_that_the_others_go_on(base, first, page)
+    return "" if one_tab else check_that_the_others_go_on(base, first, page)
 
 
 def title_count(base: str) -> int:
@@ -177,14 +181,18 @@ def check_that_the_others_go_on(base: str, first: str, page: str) -> str:
 
 
 def main() -> int:
+    arguments = sys.argv[1:]
+    one_tab = "--one-tab" in arguments
+    if one_tab:
+        arguments.remove("--one-tab")
     page = serve()
     port = free_port()
     with tempfile.TemporaryFile("w+") as log:
         program = subprocess.Popen(
-            [sys.argv[1], "--headless", f"--webdriver={port}", "about:blank"], stdout=log, stderr=subprocess.STDOUT
+            [arguments[0], "--headless", f"--webdriver={port}", "about:blank"], stdout=log, stderr=subprocess.STDOUT
         )
         try:
-            problem = check(f"http://127.0.0.1:{port}", program.pid, page)
+            problem = check(f"http://127.0.0.1:{port}", program.pid, page, one_tab)
             if not problem and program.poll() is not None:
                 problem = f"servoshell ended with status {program.returncode}"
         except (OSError, urllib.error.URLError) as error:
