@@ -10,7 +10,8 @@ use std::path::PathBuf;
 
 use crate::look::{Choice, Scheme};
 
-pub const USAGE: &str = "\
+pub const USAGE: &str = concat!(
+    "\
 preck-shell: a minimal browser window, with an address bar, back, forward and reload.
 
 Usage:
@@ -122,11 +123,14 @@ Options:
 
 Exit code 2: the command line was wrong, or the window could not be opened.
 
-Source code: https://github.com/Preckster/project-sisu
+Source code: ",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\n\
 Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0.
 `--licences` shows the licences of the packages it is built from, and the tag or commit that its
 source is at.
-";
+"
+);
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Eq, PartialEq)]

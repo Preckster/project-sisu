@@ -17,11 +17,12 @@
 //!    process** (or that the process made a number for, for an iframe of a page that it holds),
 //!    the pipelines that a message gives as the sender's own are the sender's, and the addresses
 //!    and origins that it names are of sites that it holds.
-//! 2. [`check_named`], on the constellation's thread, with what only the constellation knows (the
+//! 2. [`rule_named`], on the constellation's thread, with what only the constellation knows (the
 //!    pages of other processes): **a pipeline or browsing context that a message names must be in
 //!    the browsing context group of the web view that it is sent for**, which is as far as a page
 //!    can reach another by the web platform's own rules (a parent, a child, an opener, a window
-//!    that it opened); an iframe is one that a page of the sender's process embeds; and only a
+//!    that it opened); a page whose origin is asked is one of the sender's process, or is above
+//!    one of them; an iframe is one that a page of the sender's process embeds; and only a
 //!    top-level page closes its web view.
 //!
 //! `check` and `named` have no wildcard arm: a new kind of message in
@@ -323,6 +324,24 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
         },
         M::MediaSessionEvent(named, _) => own_pipeline(record, "MediaSessionEvent", *named),
         M::TitleChanged(named, _) => own_pipeline(record, "TitleChanged", *named),
+        // Check 41: a visible part is a rectangle. Which frames the sender may say it of is
+        // the constellation's to check ([`named`]).
+        M::IFrameVisibleParts(parts) => {
+            let is_rectangle = parts.iter().filter_map(|part| part.visible_part).all(|rect| {
+                [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+                    .iter()
+                    .all(|value| value.is_finite()) &&
+                    rect.size.width >= 0. &&
+                    rect.size.height >= 0.
+            });
+            if is_rectangle {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "IFrameVisibleParts",
+                "it gave a visible part that is not a rectangle".to_owned(),
+            ))
+        },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)
@@ -416,6 +435,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
 pub enum Named {
     /// A pipeline, in the browsing context group of the web view that the message is for.
     Pipeline(PipelineId),
+    /// A pipeline whose origin is asked: a page of the sender's process, or one above such a page
+    /// (a parent, the parent of that one, and so on).
+    OwnOrAncestor(PipelineId),
     /// A browsing context, in that group.
     BrowsingContext(BrowsingContextId),
     /// An iframe's browsing context, whose parent page is in the sender's process.
@@ -439,14 +461,19 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::GetChildBrowsingContextId(context, ..) => vec![Named::BrowsingContext(*context)],
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
-        M::GetDocumentOrigin(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::GetDocumentOriginDetails(pipeline, _) |
         M::ForwardKeyboardScroll(pipeline, _) => vec![Named::Pipeline(*pipeline)],
+        M::GetDocumentOrigin(pipeline, _) | M::GetDocumentOriginDetails(pipeline, _) => {
+            vec![Named::OwnOrAncestor(*pipeline)]
+        },
         M::RemoveIFrame(context, _) => vec![Named::IFrameOfProcess(*context)],
         M::IFrameSizes(sizes) => sizes
             .iter()
             .map(|size| Named::IFrameOfProcess(size.browsing_context_id))
+            .collect(),
+        M::IFrameVisibleParts(parts) => parts
+            .iter()
+            .map(|part| Named::IFrameOfProcess(part.browsing_context_id))
             .collect(),
         M::ScriptLoadedURLInIFrame(load) => {
             let mut named = vec![Named::IFrameOfProcess(load.info.browsing_context_id)];
@@ -525,6 +552,13 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
 pub trait Pages {
     /// Whether `pipeline` is in the browsing context group of `source`.
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool>;
+    /// Whether `pipeline` is a page of the process of `source`, or is above a page of that
+    /// process: the page that holds its frame, the page that holds that one's, and so on.
+    fn pipeline_in_process_or_above(
+        &self,
+        source: PipelineId,
+        pipeline: PipelineId,
+    ) -> Option<bool>;
     /// Whether browsing context `context` is in the browsing context group of `source`.
     fn browsing_context_in_group(
         &self,
@@ -538,6 +572,9 @@ pub trait Pages {
     /// Whether the constellation knows the page `pipeline` (it has not closed it, and it has put
     /// it somewhere). A message that names other pages is sent by a page that it knows.
     fn knows_page(&self, pipeline: PipelineId) -> bool;
+    /// Whether `pipeline` is a page that is being closed: its browsing context is gone, and with
+    /// it what is above the page, but its process has not said yet that the page has exited.
+    fn is_being_closed(&self, pipeline: PipelineId) -> bool;
 }
 
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
@@ -565,6 +602,12 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
                     "the page {pipeline:?}, which is not in the browsing context group of {source:?}"
                 ),
             ),
+            Named::OwnOrAncestor(pipeline) => (
+                pages.pipeline_in_process_or_above(*source, pipeline),
+                format!(
+                    "the page {pipeline:?} to learn its origin, which is neither a page of the process of {source:?} nor above one"
+                ),
+            ),
             Named::BrowsingContext(context) => (
                 pages.browsing_context_in_group(*source, context),
                 format!(
@@ -590,6 +633,71 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
         }
     }
     Ok(())
+}
+
+/// Check a message with [`check_named`] and give it back, or refuse it, record the refusal and
+/// answer it. `record` is that of the process that sent it.
+///
+/// A page that a process has just made an iframe for asks before the constellation has heard of
+/// the iframe (its first message comes before the one that introduces it, on the same channel). It
+/// is judged as a page of the process that the constellation does know, in the web view that the
+/// message is for, which the gate has checked is one of the process's: it may name what that page
+/// may, and no more. If the web view that it names is none that the process holds, any web view
+/// that it holds will do; a process that holds no page is refused.
+///
+/// A page that is being closed may still ask for the origin of the page above it: it was loading
+/// when its frame was removed or its tab was closed. Nothing is above it any more, so it is told
+/// `None`, as for a page that is gone, and that is no refusal: the process did nothing wrong.
+pub fn rule_named(
+    record: &ProcessRecord,
+    pages: &impl Pages,
+    mut message: Message,
+) -> Option<Message> {
+    use ScriptToConstellationMessage as M;
+    let sender = message.1;
+    let known = pages.knows_page(sender);
+    let judged_as = if known {
+        vec![sender]
+    } else {
+        match record.a_pipeline_of(message.0) {
+            Some(held) => vec![held],
+            None => record.a_pipeline_of_each_webview(),
+        }
+    };
+    let mut verdict = check_named(pages, &message);
+    if !known {
+        verdict = judged_as
+            .iter()
+            .map(|page| {
+                message.1 = *page;
+                check_named(pages, &message)
+            })
+            .find(Result::is_ok)
+            .unwrap_or(verdict);
+        message.1 = sender;
+    }
+    let asks_origin = matches!(
+        message.2,
+        M::GetDocumentOrigin(..) | M::GetDocumentOriginDetails(..)
+    );
+    // An iframe that the constellation has not heard of is not itself being closed, so it is told
+    // what it may be told.
+    if asks_origin &&
+        (known || verdict.is_err()) &&
+        !judged_as.is_empty() &&
+        judged_as.iter().all(|page| pages.is_being_closed(*page))
+    {
+        answer_refusal(message.2);
+        return None;
+    }
+    match verdict {
+        Ok(()) => Some(message),
+        Err(refused) => {
+            record.refuse(CHANNEL, refused.message, refused.reason);
+            answer_refusal(message.2);
+            None
+        },
+    }
 }
 
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
@@ -738,6 +846,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::GetDocumentOriginDetails(..) |
         M::RemoveIFrame(..) |
         M::IFrameSizes(_) |
+        M::IFrameVisibleParts(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext |
         M::PostMessage { .. } => false,

@@ -153,6 +153,8 @@ pub mod bookmarks_view;
 #[cfg(feature = "window")]
 pub mod bridge;
 #[cfg(feature = "window")]
+pub mod check_box;
+#[cfg(feature = "window")]
 pub mod check_location;
 #[cfg(feature = "window")]
 pub mod check_system_location;
@@ -190,6 +192,8 @@ pub mod popup;
 pub mod press_watch;
 #[cfg(feature = "window")]
 pub mod question_view;
+#[cfg(feature = "window")]
+pub mod repaint;
 #[cfg(feature = "window")]
 pub mod report_view;
 #[cfg(feature = "window")]

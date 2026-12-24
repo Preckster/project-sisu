@@ -120,6 +120,7 @@ pub fn check_web_storage(
         WebStorageThreadMsg::ListOrigins(..) => first_process_only("ListOrigins"),
         WebStorageThreadMsg::ClearDataForSites(..) => first_process_only("ClearDataForSites"),
         WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
+        WebStorageThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
 
         // Copies the session storage of one top-level page into another: only for a window that a
@@ -244,6 +245,7 @@ pub fn check_indexed_db(
     message: &IndexedDBThreadMsg,
 ) -> Result<(), Refused> {
     match message {
+        IndexedDBThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         IndexedDBThreadMsg::Sync(operation) => check_sync_operation(record, operation),
         IndexedDBThreadMsg::Async(origin, ..) => storage_of(record, "Async", origin),
         IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } => {
@@ -298,6 +300,7 @@ pub fn check_client_storage(
         // a content process does not approve its own.
         ClientStorageThreadMessage::NewConnection { .. } => first_process_only("NewConnection"),
         ClientStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        ClientStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 
@@ -450,6 +453,7 @@ pub fn check_cache_storage(
             storage_of(record, "CacheNames", origin)
         },
         CacheStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        CacheStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 

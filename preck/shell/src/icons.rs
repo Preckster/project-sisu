@@ -84,10 +84,14 @@ icons! {
     Filter => "funnel",
     Opens => "chevron-right",
     OpensDown => "chevron-down",
+    Tick => "check",
     More => "ellipsis",
     Site => "globe",
     OpenOutside => "external-link",
     Delete => "trash",
+    Folder => "folder",
+    NewFolder => "folder-plus",
+    Upload => "upload",
 }
 
 impl From<Shape> for Icon {

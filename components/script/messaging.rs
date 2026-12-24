@@ -70,6 +70,7 @@ impl MixedMessage {
                 ScriptThreadMessage::Resize(id, ..) => Some(*id),
                 ScriptThreadMessage::UpdateWebViewState(..) => None,
                 ScriptThreadMessage::ResizeInactive(id, ..) => Some(*id),
+                ScriptThreadMessage::SetVisiblePart(id, ..) => Some(*id),
                 ScriptThreadMessage::UnloadDocument(id) => Some(*id),
                 ScriptThreadMessage::ExitPipeline(_webview_id, id, ..) => Some(*id),
                 ScriptThreadMessage::ExitScriptThread => None,
