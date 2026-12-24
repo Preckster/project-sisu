@@ -122,6 +122,7 @@ pub fn watch_reading<L, R, F>(
     // The process is handed over only once the thread is there, so that it is still here to be
     // ended if there is none.
     let (hand_over, handed_over) = mpsc::channel::<(ChildProcess, R, F)>();
+    let unwatched = record.clone();
     let spawned = thread::Builder::new()
         .name(format!("Lifeline:{pid}"))
         .spawn(move || {
@@ -144,6 +145,9 @@ pub fn watch_reading<L, R, F>(
             let mut process = process;
             release();
             process.kill();
+            if let Some(record) = &unwatched {
+                record.process_ended();
+            }
             ended();
         },
     }

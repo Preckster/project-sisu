@@ -2517,6 +2517,9 @@ impl HTMLMediaElement {
                 .add(self.current_playback_position.get(), end);
             self.current_playback_position.set(end);
             self.official_playback_position.set(end);
+            // The position changed, so time marches on: a cue that lasts until the end is left
+            // before `ended`, and no later position of the player would do it.
+            self.time_marches_on(cx, PlaybackPositionWasMoved::NormalPlayback);
         }
 
         // Step 2. As defined above, the ended IDL attribute starts returning true once the event

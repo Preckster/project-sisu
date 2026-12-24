@@ -931,9 +931,10 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
     result
 }
 
-/// A short clip plays to its end, its events and its position are what they should be and its
-/// frame reaches the screenshot (issue #460). Under `--sandbox` it plays in a media process: the
-/// rules are the same as without the lockdown.
+/// A short clip begins to play, with the events and the size that it should have, and its frame
+/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
+/// report it (issue #1270). Under `--sandbox` it plays in a media process: the rules are the same
+/// as without the lockdown.
 #[cfg(target_os = "linux")]
 fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
