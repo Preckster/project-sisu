@@ -750,7 +750,9 @@ fn a_process_with_many_threads_within_its_limit_is_left() {
 
 #[cfg(target_os = "linux")]
 fn the_wait_for_a_process_without_a_lifeline_counts_its_threads() {
-    let mut over = with_threads(40, 100).0;
+    // All three are kept: without the sender the child would end by itself, and without the
+    // receiver its lifeline would not be what a running process has.
+    let (mut over, _lifeline_of_over, _end_of_over) = with_threads(40, 100);
     let since = Instant::now();
     wait_within_thread_limit(&over, TIMES.tick, |tick| {
         thread::sleep(tick);
