@@ -6,12 +6,14 @@ use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
-    InputEvent, InputEventAndId, InputEventId, InputEventResult, PaintHitTestResult,
-    ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
+    EventLoopWaker, InputEvent, InputEventAndId, InputEventId, InputEventResult,
+    PaintHitTestResult, ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
@@ -62,7 +64,7 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::font_resources::transaction_adding_font;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
-use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
+use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
@@ -124,6 +126,10 @@ pub(crate) struct Painter {
     /// arrive before requesting a new frame, as these happen asynchronously with
     /// `ScriptThread` display list construction.
     pub(crate) frame_delayer: FrameDelayer,
+
+    /// Wakes the event loop when a frame may have waited [`CANVAS_IMAGE_WAIT`] for its canvas
+    /// images.
+    canvas_image_timer: CanvasImageTimer,
 
     /// The channel on which messages can be sent to the constellation.
     embedder_to_constellation_sender: Sender<EmbedderToConstellationMessage>,
@@ -295,6 +301,11 @@ impl Painter {
             webrender_gl,
             last_mouse_move_position: None,
             frame_delayer: Default::default(),
+            canvas_image_timer: CanvasImageTimer {
+                event_loop_waker: paint.event_loop_waker.clone_box(),
+                timer_refresh_driver: (*timer_refresh_driver).clone(),
+                scheduled: Default::default(),
+            },
             animation_image_cache: FxHashMap::default(),
             web_content_animator: WebContentAnimator::new(
                 paint.event_loop_waker.clone_box(),
@@ -333,6 +344,20 @@ impl Painter {
             dynamic_properties_updated,
             scroll_offset_updates,
         );
+
+        self.stop_waiting_for_late_canvas_images();
+    }
+
+    /// Draw the frame that waits for canvas images without them, if it has waited for
+    /// [`CANVAS_IMAGE_WAIT`]. Otherwise make sure that this is looked at again by then.
+    fn stop_waiting_for_late_canvas_images(&mut self) {
+        let now = Instant::now();
+        if self.frame_delayer.give_up_on_late_images(now) {
+            warn!("Drawing a frame without its canvas images: none in {CANVAS_IMAGE_WAIT:?}");
+            self.generate_frame_for_script();
+        } else if let Some(deadline) = self.frame_delayer.deadline() {
+            self.canvas_image_timer.schedule(deadline - now);
+        }
     }
 
     #[track_caller]
@@ -1643,6 +1668,37 @@ impl Painter {
     }
 }
 
+/// How long a frame waits for the canvas images that belong to it, at most. After that it is drawn
+/// with the pictures that the canvases had before, and the new ones are drawn when they come. The
+/// images come from other threads, at the word of a page's process: a process that announces an
+/// image and does not send it must not stop the window, which other pages share.
+const CANVAS_IMAGE_WAIT: Duration = Duration::from_secs(1);
+
+/// A timer that wakes the event loop, so that [`Painter::perform_updates`] looks at how long a
+/// frame has waited. At most one is under way.
+struct CanvasImageTimer {
+    event_loop_waker: Box<dyn EventLoopWaker>,
+    timer_refresh_driver: Rc<TimerRefreshDriver>,
+    scheduled: Arc<AtomicBool>,
+}
+
+impl CanvasImageTimer {
+    fn schedule(&self, after: Duration) {
+        if self.scheduled.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let scheduled = self.scheduled.clone();
+        let event_loop_waker = self.event_loop_waker.clone_box();
+        self.timer_refresh_driver.queue_timer(
+            after,
+            Box::new(move || {
+                scheduled.store(false, Ordering::Relaxed);
+                event_loop_waker.wake();
+            }),
+        );
+    }
+}
+
 /// A struct that is reponsible for delaying frame requests until all new canvas images
 /// for a particular "update the rendering" call in the `ScriptThread` have been
 /// sent to WebRender.
@@ -1651,7 +1707,8 @@ impl Painter {
 /// is then requested if:
 ///
 ///  - The renderer has received a GenerateFrame message from a `ScriptThread`.
-///  - All pending image updates have finished and have been noted in the [`FrameDelayer`].
+///  - All pending image updates have finished and have been noted in the [`FrameDelayer`], or
+///    the frame has waited for them for [`CANVAS_IMAGE_WAIT`].
 #[derive(Default)]
 pub(crate) struct FrameDelayer {
     /// The latest [`Epoch`] of canvas images that have been sent to WebRender. Note
@@ -1660,8 +1717,13 @@ pub(crate) struct FrameDelayer {
     image_epochs: FxHashMap<ImageKey, Epoch>,
     /// A map of all pending canvas images
     pending_canvas_images: FxHashMap<ImageKey, Epoch>,
+    /// The canvas images that a frame was drawn without, because they did not come in time. When
+    /// one comes, it needs a frame of its own.
+    late_canvas_images: FxHashMap<ImageKey, Epoch>,
     /// Whether or not we have a pending frame.
     pub(crate) pending_frame: bool,
+    /// Since when we have a pending frame.
+    pending_since: Option<Instant>,
     /// A list of pipelines that should be notified when we are no longer waiting for
     /// canvas images.
     waiting_pipelines: FxHashSet<PipelineId>,
@@ -1671,10 +1733,19 @@ impl FrameDelayer {
     pub(crate) fn delete_image(&mut self, image_key: ImageKey) {
         self.image_epochs.remove(&image_key);
         self.pending_canvas_images.remove(&image_key);
+        self.late_canvas_images.remove(&image_key);
     }
 
     pub(crate) fn update_image(&mut self, image_key: ImageKey, epoch: Epoch) {
         self.image_epochs.insert(image_key, epoch);
+        if self
+            .late_canvas_images
+            .get(&image_key)
+            .is_some_and(|late| *late <= epoch)
+        {
+            self.late_canvas_images.remove(&image_key);
+            self.set_pending_frame(true);
+        }
         let Entry::Occupied(entry) = self.pending_canvas_images.entry(image_key) else {
             return;
         };
@@ -1713,6 +1784,27 @@ impl FrameDelayer {
 
     pub(crate) fn set_pending_frame(&mut self, value: bool) {
         self.pending_frame = value;
+        // What is asked for while a frame waits does not make it wait for longer.
+        self.pending_since = value.then(|| self.pending_since.unwrap_or_else(Instant::now));
+    }
+
+    /// When a frame that waits for canvas images is to be drawn without them.
+    fn deadline(&self) -> Option<Instant> {
+        if self.pending_canvas_images.is_empty() {
+            return None;
+        }
+        self.pending_since.map(|since| since + CANVAS_IMAGE_WAIT)
+    }
+
+    /// Stop waiting for the pending canvas images, if a frame has waited for them for
+    /// [`CANVAS_IMAGE_WAIT`]. Returns whether that is so: the frame is then ready.
+    fn give_up_on_late_images(&mut self, now: Instant) -> bool {
+        if self.deadline().is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+        self.late_canvas_images
+            .extend(self.pending_canvas_images.drain());
+        true
     }
 
     pub(crate) fn take_waiting_pipelines(&mut self) -> Vec<PipelineId> {
@@ -1796,6 +1888,7 @@ fn animation_frame(
 
 #[cfg(test)]
 mod tests {
+    use servo_base::id::TEST_PIPELINE_ID;
     use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
 
     use super::*;
@@ -1816,5 +1909,69 @@ mod tests {
         assert!(!has_frame_at(key, 17));
         assert!(!has_frame_at(key, -1));
         assert!(!has_frame_at(ImageKey::new(IdNamespace(1), 2), 0));
+    }
+
+    /// A delayer with a frame that waits for the image `key`, of epoch 2.
+    fn delayer_waiting_for(key: ImageKey) -> FrameDelayer {
+        let mut delayer = FrameDelayer::default();
+        delayer.add_delay(TEST_PIPELINE_ID, Epoch(2), vec![key]);
+        delayer.set_pending_frame(true);
+        assert!(!delayer.ready_to_generate_frame());
+        delayer
+    }
+
+    #[test]
+    fn a_frame_waits_for_a_canvas_image_for_a_second_and_not_longer() {
+        assert_eq!(CANVAS_IMAGE_WAIT, Duration::from_secs(1));
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let mut delayer = delayer_waiting_for(key);
+        let since = delayer.pending_since.expect("a frame waits");
+        let after = |milliseconds| since + Duration::from_millis(milliseconds);
+
+        assert!(!delayer.give_up_on_late_images(after(999)));
+        assert!(!delayer.ready_to_generate_frame());
+
+        // More of the same does not put it off.
+        let other = ImageKey::new(IdNamespace(1), 2);
+        delayer.add_delay(TEST_PIPELINE_ID, Epoch(3), vec![key, other]);
+        delayer.set_pending_frame(true);
+        assert_eq!(delayer.deadline(), Some(after(1000)));
+
+        assert!(delayer.give_up_on_late_images(after(1000)));
+        assert!(delayer.ready_to_generate_frame());
+        assert_eq!(delayer.take_waiting_pipelines(), vec![TEST_PIPELINE_ID]);
+
+        // The next frame has a second of its own.
+        delayer.set_pending_frame(false);
+        assert_eq!(delayer.pending_since, None);
+        assert!(!delayer.give_up_on_late_images(after(5000)));
+    }
+
+    #[test]
+    fn a_canvas_image_that_comes_late_is_drawn() {
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let late = || {
+            let mut delayer = delayer_waiting_for(key);
+            let deadline = delayer.deadline().expect("a frame waits");
+            assert!(delayer.give_up_on_late_images(deadline));
+            delayer.set_pending_frame(false);
+            delayer
+        };
+        let mut delayer = late();
+        delayer.update_image(key, Epoch(1));
+        assert!(!delayer.ready_to_generate_frame(), "an older picture");
+        delayer.update_image(key, Epoch(2));
+        assert!(delayer.ready_to_generate_frame());
+
+        // Once.
+        delayer.set_pending_frame(false);
+        delayer.update_image(key, Epoch(3));
+        assert!(!delayer.ready_to_generate_frame());
+
+        // One that is deleted does not come any more.
+        let mut delayer = late();
+        delayer.delete_image(key);
+        delayer.update_image(key, Epoch(2));
+        assert!(!delayer.ready_to_generate_frame());
     }
 }
