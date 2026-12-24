@@ -363,6 +363,87 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
     browser.shows(&child, &browser.one("/child"));
     assert_eq!(browser.ask(&child, "window.opener === null"), "true");
 
+    // The same, with a page of the new page's own site: it is not made in the new page's event
+    // loop, which the cut would then hit.
+    let later = browser.tab(browser.one("/later"));
+    let before = content_processes();
+    later.load(slow.clone());
+    let count = browser.opened.borrow().len();
+    later.evaluate_javascript(
+        format!("window.child = open('{}')", browser.other("/child")),
+        |_| {},
+    );
+    browser.servo_test.spin_for(
+        || "a tab from a page that is being left".to_owned(),
+        || browser.opened.borrow().len() == count,
+    );
+    let child = browser.opened.borrow()[count].clone();
+    browser.shows(&later, &slow);
+    browser.shows(&child, &browser.other("/child"));
+    assert_eq!(
+        browser.ask(
+            &later,
+            "[window.closed, window.top === window, window.opener === null]"
+        ),
+        "false,true,true"
+    );
+    assert_eq!(browser.ask(&child, "window.opener === null"), "true");
+    if multiprocess {
+        // One for the new page, and one for the child, which is of the same site.
+        assert_eq!(content_processes(), before + 2);
+    }
+
+    // A page that has been left opens no tab, and neither does a frame of it.
+    for (path, script) in [
+        ("/left", "open('', 'afterwards')"),
+        ("/left-frame", "frames[0].open('', 'afterwards')"),
+    ] {
+        let left = browser.tab(browser.one(path));
+        browser.run(
+            &left,
+            "document.body.append(document.createElement('iframe'))",
+        );
+        let count = browser.opened.borrow().len();
+        left.load(slow.clone());
+        left.evaluate_javascript(
+            format!("const end = Date.now() + 6000; while (Date.now() < end) {{}} {script}"),
+            |_| {},
+        );
+        browser.shows(&left, &slow);
+        browser.wait(Duration::from_secs(7));
+        assert_eq!(browser.opened.borrow().len(), count, "{script}");
+    }
+
+    // A `window.opener` that a page of another site kept is cut too, also while that page is
+    // too busy to have been told.
+    let fifth = browser.tab(browser.one("/fifth"));
+    let keeper = browser.popup(&fifth, &browser.other("/keeper"), "keeper");
+    browser.run(
+        &keeper,
+        "window.saved = window.opener; setTimeout(() => { \
+         const end = Date.now() + 6000; while (Date.now() < end) {} \
+         window.seen = saved.length }, 0)",
+    );
+    browser.wait(Duration::from_millis(500));
+    browser.types(&fifth, &browser.other("/typed"));
+    browser.run(
+        &fifth,
+        "document.body.append(document.createElement('iframe'))",
+    );
+    browser.until(&keeper, "window.seen", "0");
+    assert_eq!(
+        browser.ask(&keeper, "[saved.closed, saved.length]"),
+        "true,0"
+    );
+
+    // After a cut the tab has no ties left: the next address of another site keeps its pages.
+    let once = browser.popup(&opener, &browser.one("/popup"), "once");
+    browser.types(&once, &browser.other("/between"));
+    browser.types(&once, &browser.one("/onwards"));
+    once.go_back(1);
+    browser.shows(&once, &browser.other("/between"));
+    assert_eq!(browser.requests("GET /between"), 1);
+
     // What a form sent is not sent again by going back to its answer.
     let fourth = browser.tab(browser.one("/fourth"));
     let form = browser.opens(&fourth, "window.form = open('', 'form')");
@@ -384,6 +465,16 @@ pub(crate) fn test(multiprocess: bool, content_processes: impl Fn() -> usize) {
     // A tab with no ties keeps its pages for going back, as before.
     let alone = browser.tab(browser.one("/alone"));
     browser.types(&alone, &browser.other("/typed"));
+    // A frame of the page's own origin is in the page's event loop.
+    browser.run(
+        &alone,
+        "const f = document.createElement('iframe'); f.src = '/frame'; document.body.append(f)",
+    );
+    browser.until(
+        &alone,
+        "frames[0].document && frames[0].document.body && frames[0].document.body.textContent",
+        "page",
+    );
     alone.go_back(1);
     browser.shows(&alone, &browser.one("/alone"));
     assert_eq!(browser.requests("GET /alone"), 1);

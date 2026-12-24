@@ -2211,8 +2211,8 @@ impl ScriptThread {
             ) => {
                 self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, discard_browsing_context)
             },
-            ScriptThreadMessage::SeverBrowsingContext(browsing_context_id) => {
-                self.handle_sever_browsing_context(cx, browsing_context_id)
+            ScriptThreadMessage::SeverBrowsingContext(webview_id) => {
+                self.window_proxies.sever(cx, webview_id)
             },
             ScriptThreadMessage::PaintMetric(pipeline_id, event) => {
                 self.handle_paint_metric(cx, pipeline_id, event)
@@ -3652,19 +3652,6 @@ impl ScriptThread {
             return warn!("Message sent to closed pipeline {pipeline_id}.");
         };
         document.send_title_to_embedder();
-    }
-
-    /// Makes what this thread holds of a browsing context report `closed`, and forgets it, so
-    /// that no name finds it. A later page of the tab is in another thread and gets a new one.
-    fn handle_sever_browsing_context(
-        &self,
-        cx: &mut JSContext,
-        browsing_context_id: BrowsingContextId,
-    ) {
-        if let Some(window_proxy) = self.window_proxies.find_window_proxy(browsing_context_id) {
-            window_proxy.discard_browsing_context();
-            self.window_proxies.remove(cx, browsing_context_id);
-        }
     }
 
     /// Handles a request to exit a pipeline and shut down layout.

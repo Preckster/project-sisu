@@ -2281,10 +2281,17 @@ where
                 focused_browsing_context_id,
                 remote_focus_operation,
             ) => {
-                self.handle_focus_remote_browsing_context(
-                    focused_browsing_context_id,
-                    remote_focus_operation,
-                );
+                // Not through a handle from before the person sent the tab to another site.
+                if self
+                    .browsing_contexts
+                    .get(&focused_browsing_context_id)
+                    .is_some_and(|target| self.tabs_share_group(webview_id, target.webview_id))
+                {
+                    self.handle_focus_remote_browsing_context(
+                        focused_browsing_context_id,
+                        remote_focus_operation,
+                    );
+                }
             },
             ScriptToConstellationMessage::RemoveIFrame(browsing_context_id, response_sender) => {
                 let removed_pipeline_ids =
@@ -2337,6 +2344,7 @@ where
                 let count = self
                     .browsing_contexts
                     .get(&browsing_context_id)
+                    .filter(|target| self.tabs_share_group(webview_id, target.webview_id))
                     .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id))
                     .map(|pipeline| pipeline.children.len())
                     .unwrap_or_default();
@@ -2353,6 +2361,7 @@ where
                 let result = self
                     .browsing_contexts
                     .get(&browsing_context_id)
+                    .filter(|target| self.tabs_share_group(webview_id, target.webview_id))
                     .and_then(|bc| self.pipelines.get(&bc.pipeline_id))
                     .and_then(|pipeline| pipeline.children.get(index))
                     .copied();
@@ -4935,6 +4944,13 @@ where
             return;
         };
 
+        // A page that has been left, or a frame of one, opens nothing: what it opened would
+        // have a hold on the page that the tab shows now.
+        if self.get_activity(opener_pipeline_id) != DocumentActivity::FullyActive {
+            let _ = response_sender.send(None);
+            return;
+        }
+
         let Some((webview_id_sender, webview_id_receiver)) = generic_channel::channel() else {
             warn!("Failed to create channel");
             let _ = response_sender.send(None);
@@ -5652,10 +5668,11 @@ where
                 };
 
                 let new_pipeline_id = PipelineId::new();
-                // A tab with no ties loads as ever. It may get some before the page is there,
-                // which is looked at then.
+                // The tab may have ties, or get some before the page is there, which is looked
+                // at then. So the page gets an event loop that the tab's group does not know:
+                // a page of the same site that the old page opens meanwhile must not share it.
                 let cuts_ties = cuts_ties.then(|| TiesCut {
-                    group: self.has_ties(webview_id, opener).then(Default::default),
+                    group: Default::default(),
                 });
                 // Report the navigation before creating the pipeline.
                 self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
@@ -5670,7 +5687,7 @@ where
                     is_private,
                     target_snapshot_params,
                     None,
-                    cuts_ties.as_ref().and_then(|cut| cut.group.as_ref()),
+                    cuts_ties.as_ref().map(|cut| &cut.group),
                 );
 
                 // An address given while history loads the tab's page again ends that traversal:
@@ -5727,33 +5744,29 @@ where
         }
     }
 
+    /// The tab shows `new_pipeline_id`, a page of another site that the person asked for, and
+    /// has no ties to cut. It stays in its group, which gets to know the page's event loop only
+    /// now.
+    fn keep_group(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
+        if let Some(group) = self.browsing_context_group_for_webview_id(&webview_id) &&
+            let Some(pipeline) = self.pipelines.get(&new_pipeline_id)
+        {
+            group
+                .borrow_mut()
+                .add_event_loop(&pipeline.event_loop, &pipeline.load_data.url);
+        }
+    }
+
     /// The tab shows `new_pipeline_id`, a page of another site that the person asked for. End
     /// every tie between the tab and other tabs
     /// (<https://html.spec.whatwg.org/multipage/#browsing-context-group-switches-due-to-cross-origin-opener-policy>,
     /// which allows it for what the browser's own controls ask for).
     #[servo_tracing::instrument(skip_all)]
     fn cut_ties(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId, cut: TiesCut) {
-        let Some(url) = self
-            .pipelines
-            .get(&new_pipeline_id)
-            .map(|pipeline| pipeline.load_data.url.clone())
-        else {
-            return;
-        };
-        let Some(event_loop) = self
-            .pipelines
-            .get(&new_pipeline_id)
-            .map(|pipeline| pipeline.event_loop.clone())
-        else {
-            return;
-        };
-
-        let group = cut.group.unwrap_or_default();
-        group.borrow_mut().add_event_loop(&event_loop, &url);
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
         };
-        let old_group = webview.set_browsing_context_group(group);
+        let old_group = webview.set_browsing_context_group(cut.group);
 
         // The pages that the tab has left, and keeps for going back, were made with the ties.
         // End them; going back loads them again, in the new group and with no opener.
@@ -5803,7 +5816,7 @@ where
             }
             if let Err(error) = pipeline
                 .event_loop
-                .send(ScriptThreadMessage::SeverBrowsingContext(top_level))
+                .send(ScriptThreadMessage::SeverBrowsingContext(webview_id))
             {
                 warn!("Could not tell an event loop that a tab has left it ({error}).");
             }
@@ -7347,11 +7360,10 @@ where
             };
 
         // Looked at before the history changes: whether the tab has ties now.
-        let cut = change.cuts_ties.filter(|_| {
+        let tied = change.cuts_ties.is_some() &&
             old_pipeline_id
                 .and_then(|id| self.pipelines.get(&id))
-                .is_some_and(|old| self.has_ties(change.webview_id, old.opener))
-        });
+                .is_some_and(|old| self.has_ties(change.webview_id, old.opener));
 
         if let Some(old_pipeline_id) = old_pipeline_id {
             // A window shows another page than its first one: nothing may be copied into its
@@ -7487,8 +7499,12 @@ where
                     }
                 }
 
-                if let Some(cut) = cut {
-                    self.cut_ties(change.webview_id, change.new_pipeline_id, cut);
+                if let Some(cut) = change.cuts_ties {
+                    if tied {
+                        self.cut_ties(change.webview_id, change.new_pipeline_id, cut);
+                    } else {
+                        self.keep_group(change.webview_id, change.new_pipeline_id);
+                    }
                 }
             },
         }

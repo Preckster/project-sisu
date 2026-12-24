@@ -200,8 +200,8 @@ pub enum ScriptThreadMessage {
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
     /// The person sent a tab to another site: what this thread holds of the tab's browsing
-    /// context is of no use from now on. The handle says `closed`, and no name finds it.
-    SeverBrowsingContext(BrowsingContextId),
+    /// contexts is of no use from now on. The handles say `closed`, and no name finds them.
+    SeverBrowsingContext(WebViewId),
     /// Notifies the script that the whole thread should be closed.
     ExitScriptThread,
     /// Sends a DOM event.

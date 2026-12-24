@@ -188,9 +188,9 @@ pub struct SessionHistoryChange {
 /// See [`SessionHistoryChange::cuts_ties`].
 #[derive(Debug)]
 pub(crate) struct TiesCut {
-    /// The browsing context group that the new page was made in. `None` if the tab had no ties
-    /// when the load was asked for, so that the page was made as any other.
-    pub(crate) group: Option<Rc<RefCell<BrowsingContextGroup>>>,
+    /// The browsing context group that the new page was made in. The tab moves to it if it has
+    /// ties when the page is there.
+    pub(crate) group: Rc<RefCell<BrowsingContextGroup>>,
 }
 
 /// Who asks for a load.

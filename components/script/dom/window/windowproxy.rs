@@ -674,20 +674,27 @@ impl WindowProxy {
                     sender_pipeline_id,
                     opener_id,
                 ) {
-                    Some(opener_top_id) => {
-                        let global_to_clone_from = GlobalScope::from_current_realm(cx);
-                        let creator =
-                            CreatorBrowsingContextInfo::from(parent_browsing_context, None);
-                        WindowProxy::new_dissimilar_origin(
-                            cx,
-                            &global_to_clone_from,
-                            opener_id,
-                            opener_top_id,
-                            None,
-                            None,
-                            creator,
-                        )
-                    },
+                    Some(opener_top_id) => self
+                        .script_window_proxies
+                        .find_opener_proxy(opener_id)
+                        .filter(|proxy| proxy.webview_id() == opener_top_id)
+                        .unwrap_or_else(|| {
+                            let global_to_clone_from = GlobalScope::from_current_realm(cx);
+                            let creator =
+                                CreatorBrowsingContextInfo::from(parent_browsing_context, None);
+                            let proxy = WindowProxy::new_dissimilar_origin(
+                                cx,
+                                &global_to_clone_from,
+                                opener_id,
+                                opener_top_id,
+                                None,
+                                None,
+                                creator,
+                            );
+                            self.script_window_proxies
+                                .insert_opener_proxy(cx, opener_id, &proxy);
+                            proxy
+                        }),
                     None => return retval.set(NullValue()),
                 }
             },
