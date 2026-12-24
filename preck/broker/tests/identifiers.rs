@@ -1733,7 +1733,10 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
 /// would leave the manager with a token that the network has revoked.
 #[test]
 fn check_24_a_token_that_is_revoked_while_it_is_handed_over_goes_one_way_only() {
-    const ROUNDS: usize = 200_000;
+    // Not more than `MOST_FILE_TOKENS`: every round gives the same token again, so the record's
+    // list of the order in which tokens were given grows by one each round, and past twice that
+    // number every further gift would go through the whole list.
+    const ROUNDS: usize = 60_000;
     let (page, manager) = (holding_one_site(), holding_one_site());
     let blob = Uuid::new_v4();
     let address = url(&format!(
