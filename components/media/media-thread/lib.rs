@@ -16,8 +16,8 @@ use paint_api::{
     ExternalImageSource, WebRenderExternalImageApi, WebRenderExternalImageHandlers,
     WebRenderImageHandlerType,
 };
-use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, GenericSender};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_config::pref;
 pub use servo_media::player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
 
@@ -79,7 +79,12 @@ pub enum GLPlayerMsg {
 /// A [`PlayerGLContext`] that renders to a window. Note that if the background
 /// thread is not started for this context, then it is inactive (returning
 /// `Unknown` values in the trait implementation).
-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
+///
+/// It does not leave its process: serialized, it is nothing, and it is read back as
+/// [`WindowGLContext::inactive`]. The context and the display are addresses in the memory of the
+/// process that made them, and the thread that paints waits for the answer of every player that is
+/// registered with the GLPlayer thread. In another process video is drawn from raw frames.
+#[derive(Clone, Debug, MallocSizeOf)]
 pub struct WindowGLContext {
     /// Application's GL Context
     pub context: GlContext,
@@ -89,6 +94,18 @@ pub struct WindowGLContext {
     pub display: NativeDisplay,
     /// A channel to the GLPlayer thread.
     pub glplayer_thread_sender: Option<GenericSender<GLPlayerMsg>>,
+}
+
+impl Serialize for WindowGLContext {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowGLContext {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <()>::deserialize(deserializer).map(|()| Self::inactive())
+    }
 }
 
 impl WindowGLContext {
@@ -194,20 +211,28 @@ struct GLPlayerExternalImages {
     // added
     // webrender_gl: Rc<dyn gl::Gl>,
     glplayer_channel: GenericSender<GLPlayerMsg>,
-    // Used to avoid creating a new channel on each received WebRender
-    // request.
-    lock_channel: (
-        GenericSender<(u32, Size2D<i32>, usize)>,
-        GenericReceiver<(u32, Size2D<i32>, usize)>,
-    ),
 }
 
 impl GLPlayerExternalImages {
     fn new(sender: GenericSender<GLPlayerMsg>) -> Self {
         Self {
             glplayer_channel: sender,
-            lock_channel: generic_channel::channel().unwrap(),
         }
+    }
+
+    /// Ask the player `id` for its texture and wait for the answer. `None` if there is no such
+    /// player any more, or if it has no frame.
+    ///
+    /// Each request has a channel of its own, whose only sender goes with the request. So whoever
+    /// drops the request, as the GLPlayer thread does if it does not know the player, ends the
+    /// wait.
+    fn lock_player(&self, id: u64) -> Option<(u32, Size2D<i32>)> {
+        let (sender, receiver) = generic_channel::channel()?;
+        self.glplayer_channel
+            .send(GLPlayerMsg::Lock(id, sender))
+            .ok()?;
+        let (image_id, size, _gl_sync) = receiver.recv().ok()?;
+        Some((image_id, size))
     }
 }
 
@@ -215,10 +240,10 @@ impl WebRenderExternalImageApi for GLPlayerExternalImages {
     fn lock(&mut self, id: u64) -> (ExternalImageSource<'_>, Size2D<i32>) {
         // The GLPlayerMsgForward::Lock message inserts a fence in the
         // GLPlayer command queue.
-        self.glplayer_channel
-            .send(GLPlayerMsg::Lock(id, self.lock_channel.0.clone()))
-            .unwrap();
-        let (image_id, size, _gl_sync) = self.lock_channel.1.recv().unwrap();
+        let Some((image_id, size)) = self.lock_player(id) else {
+            warn!("Leaving out the frame of a video player that is gone or has none");
+            return (ExternalImageSource::Invalid, Size2D::zero());
+        };
         // The next glWaitSync call is run on the WR thread and it's
         // used to synchronize the two flows of OpenGL commands in
         // order to avoid WR using a semi-ready GLPlayer texture.
@@ -230,6 +255,8 @@ impl WebRenderExternalImageApi for GLPlayerExternalImages {
     }
 
     fn unlock(&mut self, id: u64) {
-        self.glplayer_channel.send(GLPlayerMsg::Unlock(id)).unwrap();
+        if let Err(error) = self.glplayer_channel.send(GLPlayerMsg::Unlock(id)) {
+            warn!("Could not unlock the frame of a video player: {error}");
+        }
     }
 }

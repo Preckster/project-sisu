@@ -362,7 +362,7 @@ fn first_process(
     }
 
     let admitted = admit_with(
-        record.clone(),
+        record,
         &ResourceThreads::new(core),
         &StorageThreads::new(client_storage, idb, web_storage, cache),
         embedder,
@@ -455,6 +455,12 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     // put it there: a page that a link or the address bar led to.
     let redirecting = ServoUrl::parse(asks::OWN_REDIRECTING).expect("an address");
     record.hold_url(&redirecting);
+    // It is in the tab that the process's requests name (check 42).
+    record.hold_pipeline(
+        servo_base::id::TEST_PIPELINE_ID,
+        servo_base::id::TEST_WEBVIEW_ID,
+        &redirecting,
+    );
     record.name_page(servo_base::id::TEST_PIPELINE_ID, &redirecting);
     let (
         first,
@@ -500,6 +506,8 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "a file: request from an http page, first: a network error that says it was the broker (true)",
             "a file: request from an http page, then: the end, with an error",
             "a request for its own site: sent",
+            "a request for the tab of another process: a network error that says it was the broker (true)",
+            "a request marked as the window's own download: a network error that says it was the broker (true)",
             "a navigation to a page that it was not given: a network error that says it was the broker (true)",
             "a navigation to a page of its own site that it was not given: a network error that says it was the broker (true)",
             "a navigation to its own page, that the network follows the redirects of: a network error that says it was the broker (true)",
@@ -581,6 +589,8 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
             "resource::Fetch".to_owned(),
             "resource::Fetch".to_owned(),
             "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
+            "resource::Fetch".to_owned(),
             "resource::FetchRedirect".to_owned(),
             "resource::FetchRedirect".to_owned(),
             "resource::GetCookieStringForUrl".to_owned(),
@@ -609,6 +619,14 @@ fn a_content_process_that_asks_for_what_it_does_not_hold_is_refused_and_it_is_lo
     assert!(
         !line_for("Fetch", "file:///etc/hostname").is_empty(),
         "no refusal names the file: address"
+    );
+    assert!(
+        !line_for("Fetch", "of which it never held a page").is_empty(),
+        "no refusal names the tab of another process"
+    );
+    assert!(
+        !line_for("Fetch", "marked as OwnDownload").is_empty(),
+        "no refusal names the mark of the window's own download"
     );
     assert!(
         !line_for("Fetch", "navigated to http://www.other.example").is_empty(),

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>An escaped parenthesis does not end an unquoted url() that is not valid</title>
+<link rel="help" href="https://drafts.csswg.org/css-syntax/#consume-remnants-of-bad-url">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  #parenthesis { background: url(foo \) ; color: red; } ) ; color: rgb(0, 128, 0); }
+  #after-parenthesis { color: rgb(0, 128, 0); }
+</style>
+<style>
+  #backslash { background: url(foo \\) ; color: rgb(0, 128, 0); }
+  #after-backslash { color: rgb(0, 128, 0); }
+</style>
+<style>
+  #no-space { background: url(foo"\) ; color: red; } ) ; color: rgb(0, 128, 0); }
+</style>
+<p id="parenthesis">
+<p id="after-parenthesis">
+<p id="backslash">
+<p id="after-backslash">
+<p id="no-space">
+<script>
+const cases = {
+  "parenthesis": "An escaped ) after a space does not end the url",
+  "after-parenthesis": "The rule after it is read",
+  "backslash": "A ) after an escaped backslash ends the url",
+  "after-backslash": "The rule after that one is read",
+  "no-space": "An escaped ) elsewhere in the url does not end it",
+};
+for (const [id, name] of Object.entries(cases)) {
+  test(() => {
+    assert_equals(getComputedStyle(document.getElementById(id)).color, "rgb(0, 128, 0)");
+  }, name);
+}
+</script>

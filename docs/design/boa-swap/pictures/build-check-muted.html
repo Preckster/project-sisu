@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     Muted errors and code made from a string (issue #767): the page hears of rejections in what its own timers and
+     jobs compile, before and after a muted script, and of none in what the muted script's compile. The page must
+     show what build-check-muted-expected.html shows. `reftest-wait` holds the picture back until the end. -->
+<html class="reftest-wait">
+<title>Build check</title><pre id="log"></pre>
+<script>
+function log(text) { document.getElementById("log").textContent += text + "\n"; }
+addEventListener("unhandledrejection", event => log("unhandled " + event.reason));
+setTimeout(eval, 0, "globalThis.before = () => { Promise.reject('page timeout before'); }");
+</script>
+<script src="build-check-muted.js"></script>
+<script>
+setTimeout(eval, 0, "globalThis.after = () => { Promise.reject('page timeout after'); }");
+var pageInterval = setInterval(eval, 0,
+    "clearInterval(pageInterval); globalThis.byInterval = () => { Promise.reject('page interval'); }");
+Promise.resolve("globalThis.job = () => { Promise.reject('page job'); }; 0").then(eval);
+setTimeout(mutedQueues, 0);
+setTimeout(() => {
+    for (const call of [before, mutedTimeout, after, mutedByInterval, byInterval, mutedJob, job, mutedMicrotask]) {
+        call();
+    }
+    log("all called");
+    setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 100);
+}, 100);
+</script>
+</html>

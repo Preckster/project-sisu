@@ -41,7 +41,9 @@ MAX_MINUTES = 300
 # A matrix has at most 256 entries, and a concurrency group holds at most 100 waiting jobs.
 MAX_PARTS = 100
 # The jobs of all runs share this many concurrency groups, and a group runs one job at a time.
-SLOTS = 10
+SLOTS = 16
+# The places of a branch whose job.yml is older and names no place: its job_run.py took the run number in these.
+OLD_SLOTS = 10
 # What the job takes besides the script (tools, system packages, cache, upload). GitHub ends a job after 360.
 SETUP_MINUTES = 45
 TIMED_OUT = 124
@@ -51,8 +53,8 @@ NUMBER = re.compile(r"[0-9]{1,4}")
 SUMMARY_BYTES = 20000
 LAST_LINES = 30
 # The name job.yml gives a part; the place and the job's time limit are how later runs see what waits where.
-# A branch with an older job.yml names its parts `Part <n>`, and their place follows from the run number.
-PART_NAME = re.compile(r"Part ([0-9]{1,3})(?: \(place ([0-9]), ([0-9]{1,3}) min\))?")
+# A branch with an older job.yml names its parts `Part <n>`, and their place follows from the run number (OLD_SLOTS).
+PART_NAME = re.compile(r"Part ([0-9]{1,3})(?: \(place ([0-9]{1,2}), ([0-9]{1,3}) min\))?")
 # The limit taken for a part that does not say it: a script's default of 60 minutes and the set-up.
 UNKNOWN_MINUTES = 60 + SETUP_MINUTES
 # The states of a run that is not over.
@@ -87,8 +89,8 @@ def queued_work(get) -> list[int]:
                 continue
             part, place, minutes = name.groups()
             if place is None:
-                work[(number + int(part)) % SLOTS] += UNKNOWN_MINUTES
-            else:
+                work[(number + int(part)) % OLD_SLOTS] += UNKNOWN_MINUTES
+            elif int(place) < SLOTS:  # A branch writes its own names; one must not stop the reading.
                 work[int(place)] += int(minutes)
     return work
 
@@ -324,7 +326,7 @@ def self_test() -> int:
     outputs = plan(**good)
     matrix = json.loads(outputs["matrix"])["include"]
     expect("parts", [entry["part"] for entry in matrix], list(range(1, 13)))
-    expect("slots", [entry["slot"] for entry in matrix], [8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect("slots", [entry["slot"] for entry in matrix], [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3])
     expect("runner", outputs["runner"], "ubuntu-24.04")
     expect("minutes of the job", outputs["job_minutes"], "105")
     expect("Windows", plan(**{**good, "system": "windows"})["runner"], "windows-2022")
@@ -350,10 +352,17 @@ def self_test() -> int:
         outputs = plan(**{**good, "parts": parts, "run_number": run_number}, queue=lambda: work)
         return [entry["slot"] for entry in json.loads(outputs["matrix"])["include"]]
 
+    def busy(**empty: int) -> list[int]:
+        """900 minutes in every place but the ones named (`p4=0`)."""
+        return [empty.get(f"p{place}", 900) for place in range(16)]
+
     # A part of 60 minutes counts 105. Place 4 is empty and takes two parts before place 2 (150) gets one.
-    expect("the places with the least work", slots_of([900, 900, 150, 900, 0, 200, 900, 900, 900, 900]), [4, 4, 2])
-    expect("one part to each empty place", slots_of([0] * 10, "12"), [8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
-    expect("no list", slots_of(None), [8, 9, 0])
+    expect("the places with the least work", slots_of(busy(p2=150, p4=0, p5=200)), [4, 4, 2])
+    expect("places of two digits", slots_of(busy(p10=105, p15=0)), [15, 10, 15])
+    wanted = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect("one part to each empty place", slots_of([0] * 16, "18"), wanted)
+    expect("no list", slots_of(None), [8, 9, 10])
+    expect("no list, a later run", slots_of(None, run_number="17"), [2, 3, 4])
 
     # Two pages of runs, then the states one by one; run 1 is seen twice, as when it starts between two requests.
     runs = {
@@ -368,8 +377,11 @@ def self_test() -> int:
             {"name": "Part 1 (place 3, 345 min)", "status": "in_progress"},
             {"name": "Part 2 (place 3, 105 min)", "status": "pending"},
             {"name": "Part 3 (place 5, 105 min)", "status": "completed"},
+            {"name": "Part 4 (place 12, 200 min)", "status": "pending"},
+            # There is no such place.
+            {"name": "Part 5 (place 16, 10 min)", "status": "pending"},
         ],
-        # A branch with the older job.yml.
+        # A branch with the older job.yml: (12 + 4) % 10 is place 6.
         2: [{"name": "Part 4", "status": "queued"}],
         3: [{"name": "Part 1 (place 9, 60 min)", "status": "pending"}],
         100: [{"name": "Plan", "status": "queued"}],
@@ -380,21 +392,26 @@ def self_test() -> int:
             return {"workflow_runs": runs.get(path.split("=", 1)[1], [])}
         return {"jobs": jobs.get(int(path.split("/")[2]), [])}
 
-    expect("the work in the queue", queued_work(answer), [0, 0, 0, 450, 0, 0, 105, 0, 0, 60])
+    expect("the work in the queue", queued_work(answer), [0, 0, 0, 450, 0, 0, 105, 0, 0, 60, 0, 0, 200, 0, 0, 0])
 
     # The names that job.yml gives its parts are the ones that are read.
     workflow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".github", "workflows", "job.yml")
     with open(workflow, encoding="utf-8") as file:
-        named = re.search(r"^    name: (Part .*)$", file.read(), re.MULTILINE)
+        text = file.read()
+    # Without these two lines of the job `plan` the list cannot be read, and only its log would say so.
+    planning = text.partition("\n  plan:\n")[2].partition("\n  part:\n")[0]
+    for line in ("      actions: read", "          GITHUB_TOKEN: ${{ github.token }}"):
+        expect(f"the job `plan` has `{line.strip()}`", line in planning.splitlines(), True)
+    named = re.search(r"^    name: (Part .*)$", text, re.MULTILINE)
     name = named.group(1) if named else ""
     for expression, value in (
         ("matrix.part", "2"),
-        ("matrix.slot", "7"),
+        ("matrix.slot", "12"),
         ("needs.plan.outputs.job_minutes", "195"),
     ):
         name = name.replace("${{ " + expression + " }}", value)
     read = PART_NAME.fullmatch(name)
-    expect("the name of a part in job.yml", read.groups() if read else name, ("2", "7", "195"))
+    expect("the name of a part in job.yml", read.groups() if read else name, ("2", "12", "195"))
 
     unreadable = {"GITHUB_API_URL": "http://127.0.0.1:1", "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "x"}
     for what, environment in (("no token", {}), ("no server", unreadable)):

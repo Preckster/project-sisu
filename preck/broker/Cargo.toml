@@ -27,6 +27,12 @@ name = "preck-broker-test-child"
 path = "test-support/asking_child.rs"
 test = false
 
+# The lifeline tests (issue #771) start this test program again as their content processes, so it
+# has a `main` of its own.
+[[test]]
+name = "lifeline"
+harness = false
+
 [features]
 # Messages that exist only with WebGPU: `ScriptToConstellationMessage::RequestAdapter` and
 # `GetWebGPUChan`. The rules have no wildcard arm, so they must know of them.
@@ -46,7 +52,7 @@ fonts_traits = { workspace = true }
 http = { workspace = true }
 ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
-media = { workspace = true }
+log = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
@@ -71,6 +77,7 @@ cookie = { workspace = true }
 hyper_serde = { workspace = true }
 # The tests that fill what a process may have raise the limit on descriptors as the engine does.
 libc = { workspace = true }
+media = { workspace = true }
 pixels = { workspace = true }
 profile = { workspace = true }
 servo-default-resources = { workspace = true }

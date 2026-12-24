@@ -238,7 +238,10 @@ impl Shell {
             .arg(dir_of("config"))
             // As in the browser window: sites stay empty without it (issue #656).
             .arg("--pref")
-            .arg("dom_intersection_observer_enabled");
+            .arg("dom_intersection_observer_enabled")
+            // Sites do not show dialogues and menus without it (issue #663).
+            .arg("--pref")
+            .arg("dom_web_animations_enabled");
         for preference in &options.preferences {
             command.arg("--pref").arg(preference);
         }
@@ -377,13 +380,13 @@ impl Shell {
     fn wait_until_ready(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Err(Error::new(format!(
-                        "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
-                        self.log_tail()
-                    )));
-                }
+            if let Some(child) = self.child.as_mut() &&
+                let Ok(Some(status)) = child.try_wait()
+            {
+                return Err(Error::new(format!(
+                    "servoshell ended before its WebDriver server was ready ({status}). Its output:\n{}",
+                    self.log_tail()
+                )));
             }
             if TcpStream::connect(self.address()).is_ok() {
                 // The port is open. Ask for the status to be sure the server answers.
@@ -482,6 +485,8 @@ impl Shell {
         let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
         for line in text.lines().filter(|line| {
             line.starts_with("preck-lockdown:") ||
+                // Developer builds, with PRECK_LOCKDOWN_LOG set (issue #935).
+                line.starts_with("preck-lockdown-log:") ||
                 line.contains("panicked at") ||
                 (stacks && line.contains(" [0x"))
         }) {

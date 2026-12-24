@@ -62,7 +62,7 @@ Tabs in the one row can be put in a group. A group has a name, one of six colour
   #end
   ```
 
-  `<tab>` stands for one tab character. The second field is `open` or `folded`, the last is the name and may be empty. Only tabs with a page of the web are written (TB11), and a group with none of them is not written. At the start the window shows the first tab that is in no folded group; if there is none, it shows the first tab and opens its group. (Today rule TB11 shows the first address of the file; it changes with the build.) A file without such lines is read as before. A line that is not understood is passed over, and the addresses are still opened. Nothing about groups is sent anywhere. The groups of a private window, when there is one, are never written, as its tabs are not.
+  `<tab>` stands for one tab character. The second field is `open` or `folded`, the last is the name and may be empty. Only tabs with a page of the web are written (TB11), and a group with none of them is not written. At the start the window shows the first tab that is in no folded group; if there is none, it shows the first tab and opens its group. A file without such lines is read as before. A line that is not understood is passed over, and the addresses are still opened. Nothing about groups is sent anywhere. The groups of a private window, when there is one, are never written, as its tabs are not.
 
 **Look**
 

@@ -13,9 +13,12 @@
 
 use std::sync::Arc;
 
+use http::{HeaderName, HeaderValue};
+use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId, RequestMode,
+    RequestPurpose, ResponseTainting,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -581,8 +584,8 @@ fn every_field_is_known(builder: &RequestBuilder) {
     let RequestBuilder {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
-        // its answer is kept under (12, `number_kept_answers`), and the sender in its body (39,
-        // `replace_body_stream`).
+        // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
+        // `replace_body_stream`), and its tab (42).
         id: _,
         url: _,
         url_list: _,
@@ -593,11 +596,17 @@ fn every_field_is_known(builder: &RequestBuilder) {
         pipeline_id: _,
         preload_id: _,
         body: _,
-        // No rule looks at these. None of them holds a sender or a number that the first process
-        // gave to another process, but for the tab (`target_webview_id`, F47).
         target_webview_id: _,
-        method: _,
+        // The first process's or the network's to say, and refused if the process says it (43,
+        // `nothing_that_the_first_process_says`): why the request is made, how its answer is
+        // filtered, the headers that only the network writes, and a method that no script may use.
+        purpose: _,
+        response_tainting: _,
         headers: _,
+        method: _,
+        // No rule looks at these. None of them holds a sender or a number that the first process
+        // gave to another process. Section 4.1x of `docs/design/process-broker.md` says of each
+        // what a process gains by writing it.
         unsafe_request: _,
         reload_navigation: _,
         history_navigation: _,
@@ -617,27 +626,162 @@ fn every_field_is_known(builder: &RequestBuilder) {
         cryptographic_nonce_metadata: _,
         parser_metadata: _,
         initiator: _,
-        response_tainting: _,
         crash: _,
         is_internal_request: _,
         backpressure_mode: _,
-        purpose: _,
     } = builder;
     if let Some(client) = client {
         let RequestClient {
-            // Looked at: the origin (7), and the answers that were kept (12,
+            // Looked at: the origin (7), whether the page is a frame (42), and the answers that
+            // were kept (12,
             // `a_navigation_names_no_kept_answer` and `number_kept_answers`).
             origin: _,
             preloaded_resources: _,
+            is_nested_browsing_context: _,
             // No rule looks at these.
             policy_container: _,
-            is_nested_browsing_context: _,
             insecure_requests_policy: _,
             upgrade_insecure_navigations_set: _,
             has_trustworthy_ancestor_origin: _,
             network_partition_key: _,
             top_level_url: _,
         } = client;
+    }
+}
+
+/// The headers that the network writes, and that no script may: the names of the Fetch Standard's
+/// "forbidden request-header", with the one that Private Network Access adds. The script crate
+/// keeps the same list for `Headers` and `XMLHttpRequest` (`is_forbidden_request_header`), so a
+/// page's script gets none of them into a request. The names that begin with `sec-` and `proxy-`
+/// are in [`only_the_network_writes`].
+const HEADERS_OF_THE_NETWORK: [&str; 22] = [
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "access-control-request-private-network",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+/// Whether only the network writes a header of this name (a [`HeaderName`] is in small letters).
+fn only_the_network_writes(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    HEADERS_OF_THE_NETWORK.contains(&name) || name.starts_with("sec-") || name.starts_with("proxy-")
+}
+
+/// The headers that ask a server to take the request for one of another method. A script may write
+/// them, but not with a method that it may not use itself.
+const HEADERS_THAT_NAME_A_METHOD: [&str; 3] = [
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
+/// Whether a header asks for a method that no script may use: the third step of the Fetch
+/// Standard's "forbidden request-header", as in the script crate's `is_forbidden_request_header`.
+fn names_a_forbidden_method(name: &HeaderName, value: &HeaderValue) -> bool {
+    HEADERS_THAT_NAME_A_METHOD.contains(&name.as_str()) &&
+        get_decode_and_split_header_value(value.as_bytes().to_vec())
+            .iter()
+            .any(|method| is_forbidden_method(method.as_bytes()))
+}
+
+/// **Check 43, what only the first process says of a request.** The content process writes the
+/// whole request, also what is not its to say. The engine's own code in a content process never
+/// writes any of these, so a request that has one is refused and not mended:
+///
+/// - **Why it is made** (`purpose`). The window's own download is marked so, and the content
+///   blocker is not asked about it; the network marks what is read ahead and what refreshes a
+///   kept copy, and the blocker does not count what it stops of these.
+/// - **How its answer is filtered** (`response_tainting`), which the network works out.
+/// - **A header that only the network writes** ([`only_the_network_writes`]). The network does not
+///   write each of them on every request (a `GET` that is not for CORS has no `Origin`), and what
+///   the process wrote would go out: another origin than the one that check 7 looked at, or a
+///   cookie of its choice. A **navigation** may have them: the window can give a load any header
+///   (`UrlRequest::headers`), and it is the page's process that sends it.
+/// - **A method that no script may use** (`CONNECT`, `TRACE` and `TRACK`, in any case), or a
+///   header that asks for one ([`names_a_forbidden_method`]). The network does not look at the
+///   method. A navigation may have neither: it is a `GET` or a `POST`.
+fn nothing_that_the_first_process_says(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.purpose != RequestPurpose::Normal {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with a request marked as {:?}, which only the first process says",
+                fetched_address(builder),
+                builder.purpose
+            ),
+        ));
+    }
+    if builder.response_tainting != ResponseTainting::Basic {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} and said how its answer is to be filtered ({:?}), which the \
+                 network works out",
+                fetched_address(builder),
+                builder.response_tainting
+            ),
+        ));
+    }
+    if is_forbidden_method(builder.method.as_str().as_bytes()) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the method {}, which no script may use",
+                fetched_address(builder),
+                builder.method
+            ),
+        ));
+    }
+    if let Some((name, _)) = builder
+        .headers
+        .iter()
+        .find(|(name, value)| names_a_forbidden_method(name, value))
+    {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name} and a method that no script may use",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    if builder.mode == RequestMode::Navigate {
+        return Ok(());
+    }
+    match builder
+        .headers
+        .keys()
+        .find(|name| only_the_network_writes(name))
+    {
+        None => Ok(()),
+        Some(name) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} with the header {name}, which only the network writes",
+                fetched_address(builder)
+            ),
+        )),
     }
 }
 
@@ -649,12 +793,121 @@ fn request_rules(
     channels: &FetchChannels,
 ) -> Result<(), Refused> {
     every_field_is_known(builder);
+    nothing_that_the_first_process_says(message, builder)?;
     no_address_of_the_browser(message, builder)?;
     file_request(record, message, builder)?;
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
-    websocket_mode_is_a_websockets(message, builder, channels)
+    websocket_mode_is_a_websockets(message, builder, channels)?;
+    tab_of_the_process(record, message, builder)
+}
+
+/// **Check 42, the tab that a request is for.** The network tells the window of a request, and
+/// asks it about the request, for the tab that the request names (`target_webview_id`); the
+/// question for a password and a download go to that tab as well.
+///
+/// - A **navigation** names the tab of the page that it is for, and the page is one that the
+///   process holds in that tab. A navigation that names no tab is refused: Servo's own always
+///   name one (`components/script/navigation.rs`). What its client says of the page, that it is a
+///   frame or the tab's own page, must be what the constellation made it: the network hands a file
+///   to the tab as its download, and the window lets a request go as the tab's own document, only
+///   for a navigation that says it is no frame's (`net::download::is_navigation_of_a_tab`).
+/// - Any **other request** may name a tab that the process holds a page of, and one that it held
+///   a page of before: the second is not passed on as it is ([`for_a_tab_of_the_process`]).
+/// - A request that is no navigation may name **no tab**, as Servo's own does for the script of a
+///   service worker. The network asks no password for it, gives it to no tab as a download, and
+///   asks the window about it for no tab.
+fn tab_of_the_process(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    let (tab, page) = (builder.target_webview_id, builder.pipeline_id);
+    if builder.mode == RequestMode::Navigate {
+        if let (Some(tab), Some(page)) = (tab, page) &&
+            record.holds_pipeline_of(page, tab)
+        {
+            return a_navigation_says_what_its_page_is(record, message, builder, page);
+        }
+        return Err(Refused::new(
+            message,
+            format!(
+                "it navigated to {} for the page {page:?} in the tab {tab:?}, which is not a page \
+                 of its own in that tab",
+                fetched_address(builder)
+            ),
+        ));
+    }
+    match tab {
+        Some(tab) if !record.has_held_webview(tab) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} for the tab {tab:?}, of which it never held a page",
+                fetched_address(builder)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The second half of the rule for a navigation, see [`tab_of_the_process`]. A navigation with no
+/// client passes: the network takes it for no tab's own.
+fn a_navigation_says_what_its_page_is(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+    page: PipelineId,
+) -> Result<(), Refused> {
+    let Some(client) = &builder.client else {
+        return Ok(());
+    };
+    if record.was_made_as_frame(page) == Some(client.is_nested_browsing_context) {
+        return Ok(());
+    }
+    let (said, made) = if client.is_nested_browsing_context {
+        ("a frame", "the page of its tab")
+    } else {
+        ("the page of its tab", "a frame")
+    };
+    Err(Refused::new(
+        message,
+        format!(
+            "it navigated to {} and said that the page {page:?} is {said}, and the constellation \
+             made it {made}",
+            fetched_address(builder)
+        ),
+    ))
+}
+
+/// **Check 42, a tab that the process has left.** A request that [`tab_of_the_process`] let
+/// through may name a tab that has shown no page of this process for a while: the page was closed,
+/// or stays in the session history, and the tab may show another site by now. It goes on for a tab
+/// whose page is the process's now, or for none ([`ProcessRecord::webview_for_a_request`]). It is
+/// not refused, because a shared worker outlives the page that made it and goes on naming its tab.
+///
+/// A **navigation**, the first request (`Fetch`) and each redirect that the process follows
+/// (`FetchRedirect`), goes by its own page: it is for the tab while the page belongs to what the
+/// tab shows, and else for none, never for another tab
+/// ([`ProcessRecord::webview_for_a_navigation`]). A process could otherwise hold a redirect back
+/// until the tab shows another site, and have its server's question for a password asked there. It
+/// is not refused, because a frame that a page makes while it is unloaded honestly loads.
+fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    let Some(named) = builder.target_webview_id else {
+        return;
+    };
+    builder.target_webview_id = if builder.mode == RequestMode::Navigate {
+        builder
+            .pipeline_id
+            .and_then(|page| record.webview_for_a_navigation(page, named))
+    } else {
+        record.webview_for_a_request(named)
+    };
 }
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
@@ -1042,7 +1295,12 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             Some(CoreResourceMsg::FetchRedirect(builder, answer, callback))
         },
         CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) => {
-            match watching(record, callback.clone(), Watching::Opaque(Box::default())) {
+            let blocking = OpaqueResponseBlocking::new(&builder.method, &record.media);
+            match watching(
+                record,
+                callback.clone(),
+                Watching::Opaque(Box::new(blocking)),
+            ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
@@ -1173,6 +1431,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
         Ok(()) => {
             number_kept_answers(record, &mut message);
             note_passed(record, &message);
+            for_a_tab_of_the_process(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");
