@@ -512,11 +512,10 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::GetWindowRect(webview, _) |
         EmbedderMsg::GetScreenMetrics(webview, _) |
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview)?,
-        // What is the window's own, not an iframe's or a history page's: the title, the icon and
-        // the load status of the tab (check 26).
+        // What is the window's own, not an iframe's or a history page's: the title and the icon
+        // of the tab (check 26).
         EmbedderMsg::ChangePageTitle(webview, _) |
-        EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, _) => {
+        EmbedderMsg::SetFavicon(webview, _) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
         },
@@ -627,7 +626,10 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 ));
             }
         },
-        // Check 27: the first process starts these, not a content process.
+        // Check 27: the first process starts these, not a content process. The load status of a
+        // tab is the constellation's to say; a page tells it with `TopLevelHeadParsed` and
+        // `LoadFinished`.
+        EmbedderMsg::NotifyLoadStatusChanged(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |
         EmbedderMsg::GetSelectedBluetoothDevice(..) => first_process_only(name)?,

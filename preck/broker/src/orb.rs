@@ -414,6 +414,9 @@ fn what_goes_on(metadata: Metadata) -> Metadata {
         redirected,
         tls_security_info,
         redirect_taint,
+        // The handle of an answer that is kept for the Cache API: with it the process would ask
+        // for the body itself, past this filter (section 6.0a).
+        cache_response: _,
     } = metadata;
     if let Some(headers) = &mut headers {
         headers.0.remove(SET_COOKIE);
@@ -432,6 +435,7 @@ fn what_goes_on(metadata: Metadata) -> Metadata {
         redirected,
         tls_security_info,
         redirect_taint,
+        cache_response: None,
     }
 }
 
