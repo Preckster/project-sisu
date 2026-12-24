@@ -578,13 +578,7 @@ fn check_15_only_a_load_that_the_constellation_asked_about_is_answered_and_once(
     let world = world();
     let frame = context(1, 77);
     let answer = |context: BrowsingContextId, request: Option<u64>| {
-        let mut loaded = iframe_load(
-            world.page,
-            world.webview,
-            PipelineId::new(),
-            context,
-            own(),
-        );
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, own());
         loaded.info.frame_request = request;
         M::ScriptLoadedURLInIFrame(loaded)
     };

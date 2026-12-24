@@ -5229,7 +5229,7 @@ where
                         AskedFrameLoad {
                             request,
                             load_data,
-                            history_handling,
+                            history_handling: history_handling.clone(),
                             target_snapshot_params,
                         },
                     );
