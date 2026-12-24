@@ -102,7 +102,8 @@
 | "Open in a new tab" | Open in a new tab | `main-window.md` section 5 | **not built, no code** | | `external-link` | #549 |
 | Downloaded file, its kind | A text or PDF file; an archive; any other | `main-window.md` section 5 | **not built, no code** | | `file-text`, `archive`, `file` | #549 |
 | Panel, clear the site's data | "Clear this site's cookies and data" | [Site button](site-button.md) SD2; sketches 3 | **not built, no code** | | `trash` | #552 |
-| Panel, settings for all sites | "Settings for all sites" | [Site button](site-button.md) SD8; sketches 3 | **not built, no code** | | `settings` | #552. `panel.rs` leaves it out until the panel can lead to the settings |
+| Panel, settings for all sites | "Settings for all sites" | [Site button](site-button.md) SD8; sketches 3 | **yes**: `site_view.rs` `rows` | Lucide, 15, before the words. Button colours | `settings` | #552 |
+| Permission question, what is asked for | None: the sentence says it | [Permission questions](permission-prompts.md) PQ5; sketches 4 | **yes**: `question_view.rs` `card` | Lucide, 18, `text` | `map-pin`, `video`, `mic`, `bell`, `clipboard` | Camera and microphone together have `video` |
 | Downloads row, try again | "Retry" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | `rotate-cw` | The design says "Try again" (#549) |
 | Cookies | Cookies and site data | `main-window.md` section 5 (palettes page) | **not built, no code** | | `cookie` | |
 

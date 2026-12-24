@@ -326,7 +326,7 @@ A page that was allowed to show notifications has them shown, in a card over the
 target/debug/preck-shell --profile profile-folder about:settings
 ```
 
-The page of settings ([`design/ux/settings.md`](design/ux/settings.md), issue #79) is one of the window's own pages, as the new tab page is: Iced draws it, the engine is asked for nothing, and its address is `about:settings`. It is opened by the command "Settings" (Ctrl+, until the person gives it other keys, [`design/ux/commands.md`](design/ux/commands.md), note 9), by typing `about:settings` in the address bar, or as an address on the command line. The panel of the site button has no "Open settings" row yet (follow-up).
+The page of settings ([`design/ux/settings.md`](design/ux/settings.md), issue #79) is one of the window's own pages, as the new tab page is: Iced draws it, the engine is asked for nothing, and its address is `about:settings`. It is opened by the command "Settings" (Ctrl+, until the person gives it other keys, [`design/ux/commands.md`](design/ux/commands.md), note 9), by typing `about:settings` in the address bar, or as an address on the command line. The last line of the panel of the site button, "Settings for all sites", opens it at "Privacy and protection"; the panel has no "Open settings" row beside the line about blocking being off for all sites yet (follow-up).
 
 The code is in `preck/shell/src/settings/` and needs neither Iced nor the engine, so `cargo test -p preck-shell --no-default-features` runs its tests:
 

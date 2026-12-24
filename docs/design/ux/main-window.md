@@ -305,7 +305,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [G9, G10](address-field.md#41-the-rules) | "Each kind also has its own icon shape" | A row's icon is the site's own; the words at its end say the kind. Title and address stand side by side | #551 |
 | [PQ5](permission-prompts.md#32-the-rules) | A label beside the site button | Drawn as a button with an edge; the question has an icon of its kind and three buttons of equal width | #552 |
 | [Site panel 5.1](site-button.md#51-what-it-looks-like) | The drawing in text | The layout of sketch 3, with a switch and icons on the last two buttons | #552 |
-| [SP6](site-button.md#52-the-rules) | The panel is 360 wide | 440 wide | #552 |
+| [SP6](site-button.md#52-the-rules) | The panel is 360 wide | 440 wide, at most 600 high before it scrolls | #552 |
 | [MN12](menu.md#2-what-we-do-and-why) | The menu is as wide as its longest entry and key need | 330 wide, and never wider than the window | #547 |
 | [NM3](broken-site.md#41-the-rules) | "The line has no icon that carries meaning" | An information icon, which carries none, on Surface | #552 |
 | [Broken site 5](broken-site.md#5-a-page-that-could-not-be-loaded) | Four parts | The same four in a centred column under an icon | #552 |

@@ -443,7 +443,7 @@ impl App {
                     .on_press(Message::ClosePanel),
             );
             page = page.push(
-                container(site_view::panel(paint, open, focus, Message::PanelPressed))
+                container(site_view::panel(paint, open, scale, focus, Message::PanelPressed))
                     .padding(look::GAP)
                     .align_left(Fill)
                     .align_top(Fill),
@@ -456,6 +456,7 @@ impl App {
                 container(question_view::card(
                     paint,
                     question,
+                    scale,
                     focus,
                     Message::QuestionAnswer,
                 ))

@@ -302,6 +302,10 @@ pub const STEP_ONE_NOT_ON: &str = "1. Blocking is not on.";
 pub const STEP_TWO_BESIDE: &str = "2. Still not working?";
 pub const STEP_TWO_BUTTON: &str = "Tell us about it";
 
+/// The name of the last part of the panel, and its one button (rule SD8).
+pub const SECTION_SETTINGS: &str = "Settings";
+pub const SETTINGS_FOR_ALL: &str = "Settings for all sites";
+
 // The list behind "Show" (section 8).
 pub const LIST_TITLE: &str = "Blocked on this page";
 pub const UPDATE_LIST: &str = "Update list";

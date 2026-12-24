@@ -87,6 +87,10 @@ icons! {
     Site => "globe",
     OpenOutside => "external-link",
     Delete => "trash",
+    Location => "map-pin",
+    Microphone => "mic",
+    Notifications => "bell",
+    Clipboard => "clipboard",
 }
 
 impl From<Shape> for Icon {
