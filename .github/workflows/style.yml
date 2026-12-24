@@ -109,15 +109,14 @@ jobs:
       - name: Wait for a server of a check (etc/ci/wait_for_server.py)
         run: python3 etc/ci/wait_for_server.py --self-test
 
-      # Reads the workflows as text: every action pinned to a full commit, the build cache saved
+      # Reads the workflows as text: every action pinned to a full commit, a part's store uploaded
       # only by a push to dev, none in the release build, no secret, `actions: write` only for the
-      # jobs that delete older caches, and a part's store only from a push to dev. The first command
+      # jobs that delete older stores, and a store for every part. The first command
       # breaks the workflows in memory and checks that the second would fail each time.
       - name: Rules of the build cache (etc/ci/check_build_cache.py)
         run: |
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
-          python3 etc/ci/prune_build_caches.py --self-test
           python3 etc/ci/build_store.py --self-test
 
       # The program that runs the script of a job started by hand (job.yml, issue #758): what it refuses,

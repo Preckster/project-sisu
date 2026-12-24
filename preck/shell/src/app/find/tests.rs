@@ -79,7 +79,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
         .expect("the fonts")
         .load_font(Cow::Borrowed(crate::fonts::REGULAR_BYTES));
     let mut page: Element<'_, Message> = column![element].padding(look::GAP).width(Fill).into();
-    let renderer = iced::Renderer::new(crate::fonts::REGULAR, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(16.0));
     let mut tree = Tree::new(&page);
     // The window's edge, where it draws its own title bar.
     let room = Size::new(width - 2.0 * look::EDGE_WIDTH, 2000.0);
@@ -244,7 +244,7 @@ fn the_field_keeps_the_keyboard_when_the_shape_of_the_bar_changes() {
         count: "No matches".to_owned(),
     };
     let bar = |width| find_bar(paint(), &facts, Focus::Find, [true; 3], width, 1.0);
-    let renderer = iced::Renderer::new(crate::fonts::REGULAR, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(16.0));
     let limits = layout::Limits::new(Size::ZERO, Size::new(1000.0, 2000.0));
     for (from, to) in [(400.0, 300.0), (300.0, 400.0), (700.0, 600.0)] {
         let mut before = bar(from);
