@@ -357,23 +357,29 @@ fn test_theme_change_media_query_event() {
         )
         .build();
 
-    // Check that we increment mediaQueryChanges each time the theme changes.
-
+    // Check that we increment mediaQueryChanges each time the theme changes. The `change` event
+    // is fired by a later "update the rendering" of the page, and a new frame alone does not say
+    // that this one has run: an earlier one may still be on its way. So wait for the page to
+    // report the change (issue #1084).
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
     assert_eq!(result, Ok(JSValue::Number(0.0)));
 
-    webview.notify_theme_change(Theme::Dark);
+    servo_test.set_deadline(Duration::from_secs(15));
+    let wait_for_changes = |count: usize| {
+        servo_test.spin_for(
+            || format!("change number {count} of the media query"),
+            || delegate.console_messages.borrow().len() < count,
+        );
+        let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
+        assert_eq!(result, Ok(JSValue::Number(count as f64)));
+    };
 
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    webview.notify_theme_change(Theme::Dark);
+    wait_for_changes(1);
 
     webview.notify_theme_change(Theme::Light);
-
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(2.0)));
+    wait_for_changes(2);
 }
 
 #[test]

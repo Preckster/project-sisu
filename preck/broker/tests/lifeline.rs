@@ -51,6 +51,27 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// What another process's message may take.
 const AT_ONCE: Duration = Duration::from_secs(2);
 
+/// What the lifeline of these tests carries.
+#[derive(Default, Deserialize, Serialize)]
+struct Bytes {
+    bytes: Vec<u8>,
+    end: End,
+}
+
+/// Set when a `Bytes` has been serialised to its end.
+static SERIALISED: AtomicBool = AtomicBool::new(false);
+
+/// The last field of `Bytes`: when it is serialised, what stands before it has been.
+#[derive(Default, Deserialize)]
+struct End;
+
+impl Serialize for End {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SERIALISED.store(true, Ordering::SeqCst);
+        serializer.serialize_unit()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 enum How {
     /// Keeps the lifeline open for longer than two silences, then ends.
@@ -68,7 +89,7 @@ enum Role {
     /// The lifeline carries bytes here, so that a large message can be begun in it; the first
     /// process does with it what it does with the engine's `()`.
     Lifeline {
-        lifeline: GenericSender<Vec<u8>>,
+        lifeline: GenericSender<Bytes>,
         how: How,
         ready: IpcSender<()>,
     },
@@ -125,7 +146,7 @@ fn child(token: String) {
                 thread::sleep(TIMES.silence * 3);
             },
             How::Sends => {
-                lifeline.send(Vec::new()).expect("sent");
+                lifeline.send(Bytes::default()).expect("sent");
                 ready.send(()).expect("the test");
                 run_on();
             },
@@ -152,16 +173,25 @@ fn child(token: String) {
 
 /// Begin a large message in `lifeline` and never finish it. Then say so in `stalled`. Nobody
 /// may read the lifeline until then.
-fn send_half(lifeline: GenericSender<Vec<u8>>, stalled: &IpcSender<()>) -> ! {
+fn send_half(lifeline: GenericSender<Bytes>, stalled: &IpcSender<()>) -> ! {
     // Nobody can have read it all at once, so the send stops part of the way; then the thread
     // that sends is stopped where it is, and the rest is never sent.
     let whole = Arc::new(AtomicBool::new(false));
     let sent = whole.clone();
     let sender = thread::spawn(move || {
-        let _ = lifeline.send(vec![0; 32 * 1024 * 1024]);
+        let _ = lifeline.send(Bytes {
+            bytes: vec![0; 32 * 1024 * 1024],
+            end: End,
+        });
         sent.store(true, Ordering::SeqCst);
         run_on();
     });
+    // Making the message ready to send comes before the write of its first part, and may take
+    // long on a busy machine (issue #1084). A thread stopped before the write has sent nothing,
+    // and then nothing is refused. So the second is counted from here.
+    while !SERIALISED.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
     thread::sleep(Duration::from_secs(1));
     assert!(!whole.load(Ordering::SeqCst), "the message was sent whole");
     stop_thread(&sender);
@@ -232,8 +262,8 @@ fn number_is_held(_pid: u32) -> bool {
 }
 
 /// A content process that holds the other end of a lifeline and does `how`.
-fn started(how: How) -> (ChildProcess, GenericReceiver<Vec<u8>>, IpcReceiver<()>) {
-    let (lifeline, receiver): (GenericSender<Vec<u8>>, GenericReceiver<Vec<u8>>) =
+fn started(how: How) -> (ChildProcess, GenericReceiver<Bytes>, IpcReceiver<()>) {
+    let (lifeline, receiver): (GenericSender<Bytes>, GenericReceiver<Bytes>) =
         channel().expect("a channel");
     let (ready, is_ready) = ipc::channel().expect("a channel");
     let process = start(Role::Lifeline {
