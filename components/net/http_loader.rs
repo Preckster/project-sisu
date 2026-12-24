@@ -2548,9 +2548,7 @@ async fn handle_response_stream(
 
             if let ResponseBody::Receiving(ref mut body) = *response_body2.lock() {
                 body.extend_from_slice(&chunk);
-                let guard = backpressure_state
-                    .as_mut()
-                    .and_then(|s| s.guard.take());
+                let guard = backpressure_state.as_mut().and_then(|s| s.guard.take());
                 let _ = done_sender2.send(Data::Payload(chunk, guard));
             }
 
@@ -2607,58 +2605,60 @@ async fn handle_response_stream(
             Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Fetch given up"))
         },
     };
-    let _ = result.map(|_| {
-        debug!("successfully finished response for {:?}", url);
-        let mut body = response_body.lock();
-        let mut completed_body = match *body {
-            ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-            _ => vec![],
-        };
-        // This allocation may be retained by the http-cache.
-        completed_body.shrink_to_fit();
-        // If devtools is disabled avoid cloning, since the result would
-        // be unused anyway.
-        #[cfg(feature = "devtools")]
-        let devtools_response_body = if devtools_context.devtools_chan.is_some() {
-            let (data, truncated, content_size) = body_for_devtools(&completed_body);
-            Some(DevtoolsHttpResponseBody {
-                data: data.into(),
-                truncated,
-                content_size,
-            })
-        } else {
-            None
-        };
-        *body = ResponseBody::Done(completed_body);
-        #[cfg(feature = "devtools")]
-        send_response_values_to_devtools(
-            Some(devtools_context.headers),
-            devtools_context.status,
-            devtools_response_body,
-            CacheState::None,
-            &devtools_context.request,
-            devtools_context.devtools_chan,
-        );
-        timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
-    }).map_err(|error| {
-        if let std::io::ErrorKind::InvalidData = error.kind() {
-            debug!("Content decompression error for {:?}", url);
-            let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));
+    let _ = result
+        .map(|_| {
+            debug!("successfully finished response for {:?}", url);
             let mut body = response_body.lock();
+            let mut completed_body = match *body {
+                ResponseBody::Receiving(ref mut body) => std::mem::take(body),
+                _ => vec![],
+            };
+            // This allocation may be retained by the http-cache.
+            completed_body.shrink_to_fit();
+            // If devtools is disabled avoid cloning, since the result would
+            // be unused anyway.
+            #[cfg(feature = "devtools")]
+            let devtools_response_body = if devtools_context.devtools_chan.is_some() {
+                let (data, truncated, content_size) = body_for_devtools(&completed_body);
+                Some(DevtoolsHttpResponseBody {
+                    data: data.into(),
+                    truncated,
+                    content_size,
+                })
+            } else {
+                None
+            };
+            *body = ResponseBody::Done(completed_body);
+            #[cfg(feature = "devtools")]
+            send_response_values_to_devtools(
+                Some(devtools_context.headers),
+                devtools_context.status,
+                devtools_response_body,
+                CacheState::None,
+                &devtools_context.request,
+                devtools_context.devtools_chan,
+            );
+            timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
+            let _ = done_sender.send(Data::Done);
+        })
+        .map_err(|error| {
+            if let std::io::ErrorKind::InvalidData = error.kind() {
+                debug!("Content decompression error for {:?}", url);
+                let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));
+                let mut body = response_body.lock();
 
-            *body = ResponseBody::Done(vec![]);
-        }
-        debug!("finished response for {:?}", url);
-        let mut body = response_body.lock();
-        let completed_body = match *body {
-            ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-            _ => vec![],
-        };
-        *body = ResponseBody::Done(completed_body);
-        timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
-    });
+                *body = ResponseBody::Done(vec![]);
+            }
+            debug!("finished response for {:?}", url);
+            let mut body = response_body.lock();
+            let completed_body = match *body {
+                ResponseBody::Receiving(ref mut body) => std::mem::take(body),
+                _ => vec![],
+            };
+            *body = ResponseBody::Done(completed_body);
+            timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
+            let _ = done_sender.send(Data::Done);
+        });
 }
 
 struct BackpressureState {

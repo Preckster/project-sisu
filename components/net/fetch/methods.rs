@@ -241,7 +241,11 @@ impl CancellationListener {
     /// complete it.
     pub(crate) async fn given_up(&self) {
         // The sender is ours, so the channel cannot close while we wait.
-        let _ = self.given_up.subscribe().wait_for(|given_up| *given_up).await;
+        let _ = self
+            .given_up
+            .subscribe()
+            .wait_for(|given_up| *given_up)
+            .await;
     }
 }
 
