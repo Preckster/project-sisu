@@ -37,6 +37,7 @@ use style::properties::animated_properties::AnimationValue;
 use style::servo_arc::Arc as ServoArc;
 use style::values::distance::ComputeSquaredDistance;
 
+use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMode, SlotAssignmentMode,
 };
@@ -412,12 +413,7 @@ impl UsedCopy {
             );
         }
         for (key, transitions) in sets {
-            animations
-                .sets
-                .write()
-                .entry(key)
-                .or_default()
-                .transitions = transitions;
+            animations.sets.write().entry(key).or_default().transitions = transitions;
         }
         Some(animations)
     }
