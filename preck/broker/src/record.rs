@@ -3099,7 +3099,11 @@ impl ProcessRecord {
     /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
     /// the text names (check 25). The page's process may be given them, once. What an earlier
     /// command named for the page is forgotten.
-    pub fn name_files(&self, pipeline: PipelineId, paths: Vec<PathBuf>) {
+    ///
+    /// Only absolute paths are kept: a word typed into a text field is not to name a file or a
+    /// folder in the first process's working directory.
+    pub fn name_files(&self, pipeline: PipelineId, mut paths: Vec<PathBuf>) {
+        paths.retain(|path| path.is_absolute());
         if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
             info.named_files = paths;
         }

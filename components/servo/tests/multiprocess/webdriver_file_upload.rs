@@ -55,7 +55,8 @@ where
 
 fn file_holding(text: &str) -> NamedTempFile {
     let mut file = NamedTempFile::new().expect("a file");
-    file.write_all(text.as_bytes()).expect("the file is written");
+    file.write_all(text.as_bytes())
+        .expect("the file is written");
     file
 }
 

@@ -1876,6 +1876,15 @@ fn check_24_the_oldest_token_is_forgotten_first() {
 // ---------------------------------------------------------------------------------------------
 // Check 25: the file picker.
 
+/// `name` as a path. One that begins with `/` is absolute, also on Windows.
+fn path(name: &str) -> PathBuf {
+    if cfg!(windows) && name.starts_with('/') {
+        PathBuf::from(format!("C:{name}"))
+    } else {
+        PathBuf::from(name)
+    }
+}
+
 fn picker(
     control: EmbedderControlId,
     of: &ImmutableOrigin,
@@ -1892,7 +1901,7 @@ fn picker(
         origin: of.clone(),
         // A picker without the flag names no paths.
         current_paths: if for_testing {
-            vec![PathBuf::from("/etc/passwd")]
+            vec![path("/etc/passwd")]
         } else {
             Vec::new()
         },
@@ -2001,7 +2010,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
         let record = holding_one_site();
         record.hold_pipeline(page, page_view, &own());
         if named {
-            record.name_files(page, vec![PathBuf::from("/etc/passwd")]);
+            record.name_files(page, vec![path("/etc/passwd")]);
         }
         let (message, answer) = picker(control, &of, naming_paths);
         let CoreResourceMsg::ToFileManager(inner) = &message else {
@@ -2035,7 +2044,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
 fn check_25_a_process_is_given_only_the_files_that_webdriver_named() {
     let view = webview();
     let (page, other_page) = (pipeline(1), pipeline(2));
-    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let paths = |names: &[&str]| names.iter().copied().map(path).collect::<Vec<_>>();
     let asks = |record: &Arc<ProcessRecord>, for_testing: bool, names: &[&str]| {
         let control = EmbedderControlId {
             webview_id: view,
@@ -2076,6 +2085,10 @@ fn check_25_a_process_is_given_only_the_files_that_webdriver_named() {
     record.name_files(page, paths(&["/d"]));
     assert!(!asks(&record, true, &["/a", "/b"]));
     assert!(asks(&record, true, &["/d"]));
+
+    // A relative path is not named: it would be read from the first process's working directory.
+    record.name_files(page, paths(&["a"]));
+    assert!(!asks(&record, true, &["a"]), "a relative path");
 
     // A picker for a person has no paths selected already, named or not.
     record.name_files(page, paths(&["/a"]));
