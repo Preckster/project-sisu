@@ -116,9 +116,7 @@ impl PictureStyles {
         let uses = uses_in_page(&nodes)
             .into_iter()
             .map(|used| {
-                let style = nodes[used.index]
-                    .downcast::<Element>()
-                    .and_then(Element::style_without_reflow);
+                let style = style_or_that_around(&nodes[used.index]);
                 let copy = style.and_then(|style| picture.show(cx, &used, &style).copy);
                 ShownCopy {
                     use_index: used.index,
@@ -132,6 +130,14 @@ impl PictureStyles {
             copies: picture.copies,
         }
     }
+}
+
+/// The style of an element of the page. One that is in something with `display: none` has none, and
+/// gets that of the nearest element around it: a `<clipPath>` or the like works there too, and what
+/// is in it inherits.
+fn style_or_that_around(node: &Node) -> Option<ServoArc<ComputedValues>> {
+    node.inclusive_ancestors(ShadowIncluding::No)
+        .find_map(|node| node.downcast::<Element>()?.style_without_reflow())
 }
 
 /// A `<use>` in the page or in the tree of a [`UsedCopy`].
@@ -175,11 +181,24 @@ fn is_in_clip_path(node: &Node) -> bool {
         .is_some_and(|parent| &**parent.local_name() == "clipPath")
 }
 
-/// Whether there is a `<symbol>` around `node` that is inside of `root`.
+/// Whether there is a `<symbol>` around `node` that is inside of `root`, so that `node` is not shown
+/// where it is written. What is in a `<clipPath>` or the like in that `<symbol>` does not count,
+/// because `url(#id)` reaches it there.
 fn is_in_inner_symbol(node: &Node, root: &Node) -> bool {
     node.ancestors()
         .take_while(|ancestor| &**ancestor != root)
-        .any(|ancestor| ancestor.is::<SVGSymbolElement>())
+        .find(|ancestor| ancestor.is::<SVGSymbolElement>() || is_reached_by_url(ancestor))
+        .is_some_and(|ancestor| ancestor.is::<SVGSymbolElement>())
+}
+
+/// Whether this is an element with content that others show with `url(#id)`.
+fn is_reached_by_url(node: &Node) -> bool {
+    node.downcast::<Element>().is_some_and(|element| {
+        matches!(
+            &**element.local_name(),
+            "clipPath" | "mask" | "pattern" | "marker"
+        )
+    })
 }
 
 /// The element that a `<use>` refers to.
@@ -336,19 +355,26 @@ impl UsedCopy {
         }
     }
 
-    /// The styles for a `<use>` with this style, and their place in [`Self::styles`].
-    fn styles_for(
+    /// The styles for a `<use>` with this style, and their place in [`Self::styles`], if they were
+    /// computed before.
+    fn known_styles_for(
+        &self,
+        use_style: &ServoArc<ComputedValues>,
+    ) -> Option<(usize, Rc<CopyStyles>)> {
+        let known = self.styles.borrow();
+        let index = known
+            .iter()
+            .position(|styles| passes_the_same_on(&styles.use_style, use_style))?;
+        Some((index, known[index].clone()))
+    }
+
+    /// Compute the styles for a `<use>` with this style, which are not known yet. This gives them
+    /// with their place in [`Self::styles`].
+    fn compute_styles_for(
         &self,
         document: &Document,
         use_style: &ServoArc<ComputedValues>,
     ) -> (usize, Rc<CopyStyles>) {
-        let mut known = self.styles.borrow_mut();
-        let same = known
-            .iter()
-            .position(|styles| passes_the_same_on(&styles.use_style, use_style));
-        if let Some(index) = same {
-            return (index, known[index].clone());
-        }
         let query_styles = |animations: DocumentAnimationSet| {
             document.window().layout().query_styles_of_detached_tree(
                 self.root().to_trusted_node_address(),
@@ -370,6 +396,7 @@ impl UsedCopy {
                 .map(|used| styles[used.index].clone())
                 .collect(),
         });
+        let mut known = self.styles.borrow_mut();
         known.push(copy_styles.clone());
         (known.len() - 1, copy_styles)
     }
@@ -664,18 +691,23 @@ impl Picture<'_> {
         let Some(copy) = self.used_copies.get_or_make(cx, &document, &source, target) else {
             return Shown::NOTHING;
         };
-        let (styles_index, styles) = copy.styles_for(&document, use_style);
-        let key = (source, styles_index);
-        if let Some(index) = self.finished.get(&key) {
+        let known_styles = copy.known_styles_for(use_style);
+        if let Some((styles_index, _)) = &known_styles &&
+            let Some(index) = self.finished.get(&(source.clone(), *styles_index))
+        {
             return Shown {
                 copy: Some(*index),
                 depends_on: None,
             };
         }
+        // This comes before new styles are computed, so that the limits hold for that work too.
         if copy.nodes.len() > self.elements_left || copy.source_size > self.source_left {
             warn!("The <use> elements of an inline SVG show too much");
             return CUT_OFF;
         }
+        let (styles_index, styles) =
+            known_styles.unwrap_or_else(|| copy.compute_styles_for(&document, use_style));
+        let key = (source, styles_index);
         self.elements_left -= copy.nodes.len();
         self.source_left -= copy.source_size;
 
