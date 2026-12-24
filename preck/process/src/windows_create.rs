@@ -50,7 +50,7 @@ use windows_sys::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-use crate::command_line::{command_line, command_line_quoted_as_needed};
+use crate::command_line::{command_line, command_line_as_written};
 
 /// The value of the attribute that keeps a process from making child processes
 /// (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`).
@@ -354,7 +354,24 @@ pub(crate) fn start_inheriting_nothing(
         .iter()
         .map(|argument| argument.encode_wide().collect())
         .collect();
-    let mut line = command_line_quoted_as_needed(&program[..program.len() - 1], &arguments)?;
+    let line = command_line(&program[..program.len() - 1], &arguments)?;
+    run_inheriting_nothing(&program, line)
+}
+
+/// [`start_inheriting_nothing`] with the arguments as they are written
+/// ([`command_line_as_written`]).
+pub(crate) fn start_inheriting_nothing_as_written(
+    program: &OsStr,
+    arguments: &OsStr,
+) -> io::Result<OwnedHandle> {
+    let program = wide(program)?;
+    let arguments: Vec<u16> = arguments.encode_wide().collect();
+    let line = command_line_as_written(&program[..program.len() - 1], &arguments)?;
+    run_inheriting_nothing(&program, line)
+}
+
+/// `program` ends in a zero, as does `line`.
+fn run_inheriting_nothing(program: &[u16], mut line: Vec<u16>) -> io::Result<OwnedHandle> {
     // SAFETY: both structures are plain numbers and pointers, and all zero is a valid value.
     #[allow(unsafe_code)]
     let (mut startup, mut made): (STARTUPINFOW, PROCESS_INFORMATION) =

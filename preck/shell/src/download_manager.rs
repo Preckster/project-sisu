@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -372,7 +374,7 @@ impl Manager {
 /// never opened by itself.
 fn open_file(path: &Path) {
     #[cfg(windows)]
-    start(&explorer(), &[path.as_os_str()]);
+    start_explorer(&for_explorer("", path));
     #[cfg(target_os = "macos")]
     start(Path::new("open"), &[path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -382,10 +384,7 @@ fn open_file(path: &Path) {
 /// Asks the system to show a file in its folder (rule DL8).
 fn show_in_folder(path: &Path) {
     #[cfg(windows)]
-    start(
-        &explorer(),
-        &[OsStr::new(&format!("/select,{}", path.display()))],
-    );
+    start_explorer(&for_explorer("/select,", path));
     #[cfg(target_os = "macos")]
     start(Path::new("open"), &[OsStr::new("-R"), path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -395,6 +394,18 @@ fn show_in_folder(path: &Path) {
     }
 }
 
+/// What Windows' file manager reads after its name: `switch` and then `path`, always in quotes,
+/// also when it holds no space. The file manager cuts its line into arguments by rules of its
+/// own, so the line is passed as written. A path on Windows holds no quotation mark.
+#[cfg(any(windows, test))]
+fn for_explorer(switch: &str, path: &Path) -> OsString {
+    let mut line = OsString::from(switch);
+    line.push("\"");
+    line.push(path);
+    line.push("\"");
+    line
+}
+
 /// Windows' file manager, by its path: nothing is searched for.
 #[cfg(windows)]
 fn explorer() -> PathBuf {
@@ -402,9 +413,33 @@ fn explorer() -> PathBuf {
     PathBuf::from(windows).join("explorer.exe")
 }
 
+#[cfg(windows)]
+fn start_explorer(arguments: &OsStr) {
+    let _ = preck_process::start_program_with_line(&explorer(), arguments);
+}
+
 /// Starts a program of the system. Not with Rust's `Command`: on Windows a program that it
 /// starts while a content process is starting can inherit that process's first channels (issue
 /// #1066). A failure is that nothing opens.
+#[cfg(not(windows))]
 fn start(program: &Path, arguments: &[&OsStr]) {
     let _ = preck_process::start_program(program, arguments);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::for_explorer;
+
+    #[test]
+    fn the_file_manager_gets_a_path_always_in_quotes() {
+        for path in [r"C:\d\a,b.txt", r"C:\d e\a;b=c.txt"] {
+            assert_eq!(for_explorer("", Path::new(path)), *format!("\"{path}\""));
+            assert_eq!(
+                for_explorer("/select,", Path::new(path)),
+                *format!("/select,\"{path}\"")
+            );
+        }
+    }
 }

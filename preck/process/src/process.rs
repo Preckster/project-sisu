@@ -31,15 +31,19 @@ pub struct ChildProcess {
 enum Started {
     /// By Rust's `Command::spawn`.
     ByRust(Child),
-    /// By the Windows lockdown, which has to make the process itself
+    /// By `windows_create`, which makes the process itself: for the Windows lockdown, and since
+    /// issue #1066 also with no lockdown
     /// (`docs/design/process-lockdown-windows.md`).
     #[cfg(windows)]
     ByTheLockdown(crate::windows_create::MadeProcess),
 }
 
 impl ChildProcess {
-    /// Start `command` as Rust's `Command::spawn` does. This is what
+    /// Start `command` as Rust's `Command::spawn` does. Outside Windows this is what
     /// [`Lockdown::start`](crate::Lockdown::start) does unless a lockdown starts the child itself.
+    ///
+    /// On Windows it does not: a child that is started here inherits every handle of this process
+    /// that may be inherited, so a content process is not to be started with it (issue #1066).
     pub fn spawn(kind: ChildKind, command: &mut Command) -> io::Result<ChildProcess> {
         Ok(ChildProcess {
             child: Started::ByRust(command.spawn()?),

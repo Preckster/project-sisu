@@ -22,7 +22,6 @@ use std::io;
 const QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;
 const SPACE: u16 = b' ' as u16;
-const TAB: u16 = b'\t' as u16;
 
 /// The command line for `program` and `arguments`, ending in the zero that Windows wants.
 ///
@@ -30,56 +29,51 @@ const TAB: u16 = b'\t' as u16;
 /// to check than two. A zero inside the program's name or an argument would cut the line short,
 /// so it is an error.
 pub(crate) fn command_line(program: &[u16], arguments: &[Vec<u16>]) -> io::Result<Vec<u16>> {
-    line(program, arguments, |_| true)
+    let mut line = program_name(program)?;
+    for argument in arguments {
+        refuse_a_zero(argument)?;
+        line.push(SPACE);
+        append_argument(&mut line, argument);
+    }
+    line.push(0);
+    Ok(line)
 }
 
-/// [`command_line`] with an argument in quotes only where it needs them: when it is empty or
-/// holds a space, a tab or a quotation mark. This is what Rust's `Command` writes for a path,
-/// and it is for a program that reads its command line itself, as Windows' file manager does.
-pub(crate) fn command_line_quoted_as_needed(
-    program: &[u16],
-    arguments: &[Vec<u16>],
-) -> io::Result<Vec<u16>> {
-    line(program, arguments, |argument| {
-        argument.is_empty() ||
-            argument
-                .iter()
-                .any(|&unit| [SPACE, TAB, QUOTE].contains(&unit))
-    })
+/// The command line for `program` with `arguments` as they are written, which nothing here
+/// quotes or changes. It is for a program that cuts its command line into arguments by rules of
+/// its own, as Windows' file manager does: the caller writes what that program reads.
+pub(crate) fn command_line_as_written(program: &[u16], arguments: &[u16]) -> io::Result<Vec<u16>> {
+    refuse_a_zero(arguments)?;
+    let mut line = program_name(program)?;
+    line.push(SPACE);
+    line.extend_from_slice(arguments);
+    line.push(0);
+    Ok(line)
 }
 
-fn line(
-    program: &[u16],
-    arguments: &[Vec<u16>],
-    quoted: impl Fn(&[u16]) -> bool,
-) -> io::Result<Vec<u16>> {
+/// The first part of a line, the program's name, which the start-up code reads by a simpler
+/// rule: everything between the quotes, with no backslash meaning anything.
+fn program_name(program: &[u16]) -> io::Result<Vec<u16>> {
     if program.contains(&0) || program.contains(&QUOTE) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the name of the program holds a zero or a quotation mark",
         ));
     }
-    // The first part is the program's name, which the start-up code reads by a simpler rule:
-    // everything between the quotes, with no backslash meaning anything.
     let mut line = vec![QUOTE];
     line.extend_from_slice(program);
     line.push(QUOTE);
-    for argument in arguments {
-        if argument.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "an argument holds a zero",
-            ));
-        }
-        line.push(SPACE);
-        if quoted(argument) {
-            append_argument(&mut line, argument);
-        } else {
-            line.extend_from_slice(argument);
-        }
-    }
-    line.push(0);
     Ok(line)
+}
+
+fn refuse_a_zero(argument: &[u16]) -> io::Result<()> {
+    if argument.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an argument holds a zero",
+        ));
+    }
+    Ok(())
 }
 
 fn append_argument(line: &mut Vec<u16>, argument: &[u16]) {
@@ -106,27 +100,23 @@ fn append_argument(line: &mut Vec<u16>, argument: &[u16]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, command_line_quoted_as_needed};
+    use super::{command_line, command_line_as_written};
 
-    /// The file manager is given `/select,` and a path as Rust's `Command` gave it: in quotes
-    /// only if it holds a space.
+    /// The lines that the browser window gives Windows' file manager, to open a file and to
+    /// show it in its folder. The arguments arrive as the window wrote them.
     #[test]
-    fn an_argument_is_quoted_only_where_it_needs_it() {
+    fn a_line_as_written_is_not_quoted_again() {
         let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
-        let line = command_line_quoted_as_needed(
-            &wide("e.exe"),
-            &[
-                wide(r"/select,C:\a\b"),
-                wide(r"C:\a b\"),
-                wide(""),
-                wide("x\ty"),
-            ],
-        )
-        .expect("a line");
-        assert_eq!(
-            String::from_utf16(&line).expect("text"),
-            "\"e.exe\" /select,C:\\a\\b \"C:\\a b\\\\\" \"\" \"x\ty\"\0"
-        );
+        let program = wide(r"C:\Windows\explorer.exe");
+        for path in [r"C:\d\a,b.txt", r"C:\d e\a;b=c.txt"] {
+            for arguments in [format!("\"{path}\""), format!("/select,\"{path}\"")] {
+                let line = command_line_as_written(&program, &wide(&arguments)).expect("a line");
+                assert_eq!(
+                    String::from_utf16(&line).expect("text"),
+                    format!("\"C:\\Windows\\explorer.exe\" {arguments}\0")
+                );
+            }
+        }
     }
 
     /// Cut a command line into its arguments by the rules of Microsoft's C run-time library
@@ -264,5 +254,7 @@ mod tests {
         assert!(command_line(&wide("a\"b.exe"), &[]).is_err());
         assert!(command_line(&wide("a.exe"), &[wide("one\0two")]).is_err());
         assert!(command_line(&wide("a.exe"), &[wide("one\"two")]).is_ok());
+        assert!(command_line_as_written(&wide("a.exe"), &wide("one\0two")).is_err());
+        assert!(command_line_as_written(&wide("a\"b.exe"), &wide("one")).is_err());
     }
 }

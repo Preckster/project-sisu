@@ -13,6 +13,8 @@
 #[test]
 fn the_download_manager_starts_no_program_with_rusts_command() {
     let source = include_str!("../src/download_manager.rs");
+    // Not on Windows, and on Windows.
     assert!(source.contains("preck_process::start_program("));
+    assert!(source.contains("preck_process::start_program_with_line("));
     assert!(!source.contains("Command::new"));
 }

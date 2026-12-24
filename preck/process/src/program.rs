@@ -28,6 +28,15 @@ pub fn start_program(program: &Path, arguments: &[&OsStr]) -> io::Result<Started
         .map(|process| StartedProgram { process })
 }
 
+/// [`start_program`] for a program that cuts its command line into arguments by rules of its
+/// own, as Windows' file manager does: `arguments` is the rest of the line after the program's
+/// name, and is passed as it is written.
+#[cfg(windows)]
+pub fn start_program_with_line(program: &Path, arguments: &OsStr) -> io::Result<StartedProgram> {
+    crate::windows_create::start_inheriting_nothing_as_written(program.as_os_str(), arguments)
+        .map(|process| StartedProgram { process })
+}
+
 /// Start `program` with `arguments` and do not wait for it. Here a program inherits no
 /// descriptor that is marked to be closed when a program is run, as Rust and `ipc-channel` mark
 /// theirs.
