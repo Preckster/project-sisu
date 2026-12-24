@@ -1209,8 +1209,8 @@ jobs:
           $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
           "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
 
-      # Issue #879: a test has now and then stood still until nextest ended it, after 20 seconds
-      # (.config/nextest.toml). While the tests run, the call stacks of a test that has run for 12
+      # Issue #879: a test has now and then stood still until nextest ended it (here after 60
+      # seconds, .config/nextest.toml). While the tests run, the call stacks of a test that has run for 12
       # seconds, and of its content processes, are read, and kept if it did not then end by itself.
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}

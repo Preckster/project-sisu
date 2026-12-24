@@ -16,7 +16,7 @@
 #                                                       Tests that has run for After seconds, and of
 #                                                       the processes it started, at once. They are
 #                                                       kept only if it then ran for KeepFrom seconds
-#                                                       (nextest ends it after 20). The watcher ends
+#                                                       (nextest ends it after 60 on Windows). The watcher ends
 #                                                       when the file out\stop appears.
 #
 # The program ends itself after 180 seconds where it has a time limit (preck/shell/src/limit.rs),
