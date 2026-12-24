@@ -94,12 +94,18 @@ fn value_of(item: &Item) -> Value {
             "url": link.url,
             "added": link.added,
         }),
-        Item::Folder(folder) => json!({
-            "type": "folder",
-            "name": folder.name,
-            "added": folder.added,
-            "items": folder.items.iter().map(value_of).collect::<Vec<_>>(),
-        }),
+        Item::Folder(folder) => {
+            let mut value = json!({
+                "type": "folder",
+                "name": folder.name,
+                "added": folder.added,
+                "items": folder.items.iter().map(value_of).collect::<Vec<_>>(),
+            });
+            if folder.bar {
+                value["bar"] = Value::Bool(true);
+            }
+            value
+        },
     }
 }
 
@@ -145,6 +151,8 @@ fn items_of(value: Option<&Value>, depth: usize) -> Result<Vec<Item>, String> {
                 })),
                 "folder" => Ok(Item::Folder(Folder {
                     name: text_field(object, "name")?.to_owned(),
+                    // One folder, at the top. The mark anywhere else says nothing.
+                    bar: depth == 0 && object.get("bar").and_then(Value::as_bool) == Some(true),
                     added,
                     items: items_of(object.get("items"), depth + 1)?,
                 })),
@@ -164,9 +172,17 @@ pub fn parse(text: &str) -> Result<Bookmarks, String> {
             form.map_or("none".to_owned(), |form| form.to_string())
         ));
     }
-    Ok(Bookmarks {
-        items: items_of(value.get("items"), 0)?,
-    })
+    let mut items = items_of(value.get("items"), 0)?;
+    let mut bars = 0;
+    for item in &mut items {
+        if let Item::Folder(folder) = item &&
+            folder.bar
+        {
+            bars += 1;
+            folder.bar = bars == 1;
+        }
+    }
+    Ok(Bookmarks { items })
 }
 
 #[cfg(test)]
@@ -222,6 +238,35 @@ mod tests {
         let why =
             parse("{\"form\": 1, \"items\": [{\"type\": \"link\", \"title\": 3}]}").unwrap_err();
         assert!(why.contains("title"), "{why}");
+    }
+
+    #[test]
+    fn the_folder_of_the_bar_is_read_back_and_only_one_at_the_top_is_it() {
+        let mut bookmarks = sample();
+        let bar = bookmarks.ensure_bar("Bookmarks bar", 8);
+        bookmarks.add_link(&bar, "On the bar", "https://example.com/", 9);
+        assert_eq!(parse(&text_of(&bookmarks)), Ok(bookmarks));
+        let folder = |inner: &str| {
+            format!(
+                "{{\"type\": \"folder\", \"name\": \"a\", \"bar\": true, \"items\": [{inner}]}}"
+            )
+        };
+        let text = format!(
+            "{{\"form\": 1, \"items\": [{}, {}]}}",
+            folder(&folder("")),
+            folder("")
+        );
+        let read = parse(&text).unwrap();
+        assert_eq!(read.bar(), Some(0));
+        let marks: Vec<bool> = read
+            .walk()
+            .into_iter()
+            .filter_map(|(_, _, item)| match item {
+                Item::Folder(folder) => Some(folder.bar),
+                Item::Link(_) => None,
+            })
+            .collect();
+        assert_eq!(marks, [true, false, false]);
     }
 
     #[test]

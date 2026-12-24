@@ -11,7 +11,6 @@ use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
@@ -811,28 +810,16 @@ impl ResourceChannelManager {
                     cancellation_listener.cancel_for_page();
                 }
             },
-            CoreResourceMsg::PageGone(request_ids) => {
-                // Weak, so that a fetch which ends before the limit leaves nothing behind.
-                let listeners: Vec<_> = request_ids
-                    .into_iter()
-                    .filter_map(|id| self.cancellation_listeners.get(&id).cloned())
-                    .collect();
-                let limit = Duration::from_millis(servo_config::pref!(
-                    network_keepalive_page_gone_timeout_ms
-                ));
-                spawn_task(async move {
-                    tokio::time::sleep(limit).await;
-                    for listener in listeners.iter().filter_map(Weak::upgrade) {
-                        listener.cancel_for_page();
-                    }
-                });
-            },
             CoreResourceMsg::SetResponseBackpressure(request_id, num_bytes) => {
                 if let Some(sender) = self.backpressure_sender(request_id) {
                     let _ = sender.send(num_bytes);
                 }
             },
             CoreResourceMsg::ForgetPreloadsOfPage(pipeline_id) => {
+                self.resource_manager
+                    .in_flight_keep_alive_records
+                    .lock()
+                    .page_gone(pipeline_id);
                 self.resource_manager
                     .preloaded_resources
                     .lock()
@@ -1053,14 +1040,9 @@ impl ResourceChannelManager {
                     .resource_manager
                     .in_flight_keep_alive_records
                     .lock()
-                    .get(&pipeline_id)
-                    .map(|records| {
-                        records
-                            .iter()
-                            .map(|record| record.keep_alive_body_length)
-                            .sum()
-                    })
-                    .unwrap_or_default();
+                    .of_page(pipeline_id)
+                    .map(|record| record.keep_alive_body_length)
+                    .sum();
                 sender.send_or_ignore(total);
             },
             CoreResourceMsg::Exit(sender) => {

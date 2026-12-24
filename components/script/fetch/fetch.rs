@@ -24,7 +24,7 @@ use net_traits::request::{
 use net_traits::{
     CoreResourceMsg, CoreResourceThread, ExposedMetadata, FetchMetadata, FetchResponseMsg,
     FilteredMetadata, Metadata, NetworkError, ResourceFetchTiming, fetch_async,
-    limit_fetches_of_gone_page, send_blocking_fetch,
+    send_blocking_fetch,
 };
 use pixels::CorsStatus;
 use rustc_hash::FxHashMap;
@@ -228,25 +228,6 @@ impl FetchGroup {
         cancelled_any
     }
 
-    /// The page is gone: nothing else ends the fetches that may outlive it (`keepalive`), so net
-    /// gives them a time limit.
-    pub(crate) fn page_is_gone(&self) {
-        let request_ids: Vec<RequestId> = self
-            .fetch_records
-            .iter()
-            .filter(|(_, record)| {
-                record
-                    .controller
-                    .as_ref()
-                    .is_some_and(FetchController::keep_alive)
-            })
-            .map(|(id, _)| id.0)
-            .collect();
-        if !request_ids.is_empty() {
-            limit_fetches_of_gone_page(request_ids, &self.core_resource_thread);
-        }
-    }
-
     /// <https://fetch.spec.whatwg.org/#process-deferred-fetches>
     pub(crate) fn process_deferred_fetches(&mut self, global: &GlobalScope) {
         // Step 1. For each deferred fetch record deferredRecord of fetchGroup’s
@@ -311,13 +292,13 @@ pub(crate) fn request_init_from_request(request: NetTraitsRequest) -> RequestBui
     .referrer_policy(request.referrer_policy)
     .pipeline_id(request.pipeline_id)
     .redirect_mode(request.redirect_mode)
-    .keep_alive(request.keep_alive)
     .integrity_metadata(request.integrity_metadata)
     .cryptographic_nonce_metadata(request.cryptographic_nonce_metadata)
     .parser_metadata(request.parser_metadata)
     .initiator(request.initiator)
     .response_tainting(request.response_tainting);
     builder.id = request.id;
+    builder.keep_alive = request.keep_alive;
     builder.reload_navigation = request.reload_navigation;
     builder.history_navigation = request.history_navigation;
     builder

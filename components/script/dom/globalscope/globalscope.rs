@@ -360,7 +360,6 @@ impl GlobalScope {
     /// Terminate any ongoing fetches, close event source, and clear loaded script modules.
     pub(crate) fn tear_down(&self) {
         self.fetch_group_mut().terminate(self);
-        self.fetch_group().page_is_gone();
         self.close_event_sources();
         if let Some(window) = self.downcast::<Window>() &&
             let Some(cookie_store) = window.cookie_store()

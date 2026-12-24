@@ -1096,8 +1096,6 @@ fn check_using(
         // The identifiers that a process made (F1): the requests, the history states and the pages'
         // keep-alive records. The cookie listeners are with the cookies, above.
         CoreResourceMsg::Cancel(ids) => requests_of_the_process(record, "Cancel", ids),
-        // It ends in a cancel, so it may name no more than `Cancel` may.
-        CoreResourceMsg::PageGone(ids) => requests_of_the_process(record, "PageGone", ids),
         CoreResourceMsg::SetResponseBackpressure(id, _) => {
             requests_of_the_process(record, "SetResponseBackpressure", std::slice::from_ref(id))
         },
