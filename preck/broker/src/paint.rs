@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,9 +36,9 @@ use paint_api::{
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListPayload,
-    ExternalScrollId, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey,
-    PipelineId as WebRenderPipelineId,
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListBuilder,
+    DisplayListPayload, ExternalScrollId, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor,
+    ImageKey, PipelineId as WebRenderPipelineId,
 };
 
 use crate::Refused;
@@ -51,12 +52,18 @@ pub const CHANNEL: &str = "paint";
 /// instances that it has added to painting under them (#968). A key is forgotten when the process
 /// deletes its font or instance, so each set holds at most as many as the process was given
 /// (`MOST_FONT_KEYS`).
+///
+/// `drawable` is what the text of the process's display lists may name (#1238): every instance
+/// that the font service gave the process, of its web fonts and of system fonts. A deleted one
+/// stays in it, because a page can still draw text that it laid out before (painting leaves that
+/// text out), so it holds at most `MOST_FONT_KEYS` and `MOST_FONT_INSTANCES` together.
 #[derive(Default)]
 pub(crate) struct Fonts {
     pub(crate) given_fonts: HashSet<FontKey>,
     pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
+    pub(crate) drawable: HashSet<FontInstanceKey>,
 }
 
 /// That a key is one of the window that the message is for.
@@ -585,18 +592,35 @@ fn with_its_data(
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
-    let checked = embedded_pages(display_list_data, display_list_descriptor, unreadable).and_then(
-        |(embedded, data)| {
-            may_embed(record, &display_list_info, &embedded).map(|may| may.then_some(data))
-        },
-    );
-    let display_list_data = match checked {
-        Ok(data) => data?,
+    let checked = read_list(
+        record,
+        display_list_data,
+        display_list_descriptor,
+        unreadable,
+    )
+    .and_then(|list| {
+        may_embed(record, &display_list_info, &list.embedded).map(|may| may.then_some(list))
+    });
+    let list = match checked {
+        Ok(list) => list?,
         Err(reason) => {
             record.refuse(CHANNEL, "SendDisplayList", reason);
             return None;
         },
     };
+    // The list goes on without them: one refusal for the list, however many there are.
+    if list.texts_left_out > 0 {
+        record.refuse(
+            CHANNEL,
+            "SendDisplayList",
+            format!(
+                "its display list draws {} pieces of text with a font instance that it was not \
+                 given; they are left out",
+                list.texts_left_out
+            ),
+        );
+    }
+    let display_list_data = list.data;
     // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
@@ -615,17 +639,30 @@ fn with_its_data(
     })
 }
 
-/// The pages that the items of a display list embed, by WebRender's two numbers, and the data
-/// again. WebRender takes them from the items and from nowhere else. A list that asks for something
-/// that layout never makes is refused.
+/// What [`read_list`] found in a display list.
+struct ReadList {
+    /// The pages that the items embed, by WebRender's two numbers. WebRender takes them from the
+    /// items and from nowhere else.
+    embedded: Vec<(u32, u32)>,
+    /// The data to pass on.
+    data: SerializableDisplayListPayload,
+    /// How many text items were taken out of it.
+    texts_left_out: usize,
+}
+
+/// Read the items of a display list: the pages that they embed, and **check 18, the text**: an
+/// item that draws text with a font instance that the process was not given is taken out of the
+/// data (#1238). The key of no font, which a refused request is answered with, may stay: it
+/// draws nothing. A list that asks for something that layout never makes is refused.
 ///
 /// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
 /// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
-fn embedded_pages(
+fn read_list(
+    record: &ProcessRecord,
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
-) -> Result<(Vec<(u32, u32)>, SerializableDisplayListPayload), String> {
+) -> Result<ReadList, String> {
     if *unreadable {
         return Err("it has sent a display list before that cannot be read".to_owned());
     }
@@ -636,11 +673,16 @@ fn embedded_pages(
         },
         descriptor,
     );
-    let (embedded, has_snapshot) = catch_unwind(AssertUnwindSafe(|| {
+    let (embedded, has_snapshot, left_out, items_read) = catch_unwind(AssertUnwindSafe(|| {
         let mut embedded = Vec::new();
+        let mut items_read = 0;
         let mut has_snapshot = false;
+        // Where in the data the text items are that are to be taken out, in their order.
+        let mut left_out = Vec::new();
+        let start_of_data = list.items_data().as_ptr() as usize;
         let mut items = list.iter();
         while let Some(item) = items.next_raw() {
+            items_read += 1;
             match item.item() {
                 DisplayItem::Iframe(frame) => {
                     embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
@@ -648,10 +690,21 @@ fn embedded_pages(
                 DisplayItem::PushStackingContext(context) => {
                     has_snapshot |= context.snapshot.is_some();
                 },
+                DisplayItem::Text(text)
+                    if text.font_key.1 != UNUSED_KEY_NUMBER &&
+                        !record.may_draw_with(&text.font_key) =>
+                {
+                    // In the data: the item, the length of its glyphs in bytes, the glyphs.
+                    let glyphs = item.glyphs();
+                    let glyphs = glyphs.bytes();
+                    let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
+                    let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
+                    left_out.push(start..start_of_glyphs + glyphs.len());
+                },
                 _ => {},
             }
         }
-        (embedded, has_snapshot)
+        (embedded, has_snapshot, left_out, items_read)
     }))
     .map_err(|_| {
         *unreadable = true;
@@ -660,14 +713,59 @@ fn embedded_pages(
     if has_snapshot {
         return Err("its display list asks for something that layout never makes".to_owned());
     }
-    let (payload, _) = list.into_data();
-    Ok((
+    let (mut payload, _) = list.into_data();
+    if !left_out.is_empty() {
+        payload.items_data = without(&payload.items_data, &left_out);
+        // The gate reads the list again as painting will read it.
+        let cut = BuiltDisplayList::from_data(payload, descriptor);
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            let mut items = cut.iter();
+            let mut count = 0;
+            while items.next_raw().is_some() {
+                count += 1;
+            }
+            count
+        }));
+        if read.ok() != Some(items_read - left_out.len()) {
+            *unreadable = true;
+            return Err("its display list cannot be read".to_owned());
+        }
+        payload = cut.into_data().0;
+    }
+    Ok(ReadList {
         embedded,
-        SerializableDisplayListPayload {
+        data: SerializableDisplayListPayload {
             items_data: payload.items_data,
             spatial_tree: payload.spatial_tree,
         },
-    ))
+        texts_left_out: left_out.len(),
+    })
+}
+
+/// How many bytes `item` takes in the data of a display list: WebRender does not say where an
+/// item starts, so it is written once more and measured. Only for an item that is taken out.
+fn written_length(item: &DisplayItem) -> usize {
+    let length = |item: Option<&DisplayItem>| {
+        let mut builder = DisplayListBuilder::new(WebRenderPipelineId::dummy());
+        builder.begin();
+        if let Some(item) = item {
+            builder.push_item(item);
+        }
+        builder.end().1.items_data().len()
+    };
+    length(Some(item)) - length(None)
+}
+
+/// `data` without the parts `left_out`, which are in their order and do not overlap.
+fn without(data: &[u8], left_out: &[Range<usize>]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(data.len());
+    let mut from = 0;
+    for part in left_out {
+        kept.extend_from_slice(&data[from..part.start]);
+        from = part.end;
+    }
+    kept.extend_from_slice(&data[from..]);
+    kept
 }
 
 /// **Check 18, the embedded pages.** Whether a display list may embed the pages that its items
