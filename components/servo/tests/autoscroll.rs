@@ -71,12 +71,19 @@ impl Page {
         Self::open_url(Url::parse(&url).unwrap())
     }
 
-    fn open_url(url: Url) -> Self {
-        let servo_test = ServoTest::new_with_builder(|builder| {
+    fn engine() -> ServoTest {
+        ServoTest::new_with_builder(|builder| {
             let mut preferences = Preferences::default();
             preferences.network_proxy_mode = "none".into();
             builder.preferences(preferences)
-        });
+        })
+    }
+
+    fn open_url(url: Url) -> Self {
+        Self::open_in(Self::engine(), url)
+    }
+
+    fn open_in(servo_test: ServoTest, url: Url) -> Self {
         servo_test.set_deadline(Duration::from_secs(60));
         let delegate = Rc::new(WebViewDelegateImpl::default());
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -212,6 +219,9 @@ fn a_link_in_a_frame_is_told_of_with_the_address_of_the_frame() {
 
 #[test]
 fn a_file_link_in_a_frame_of_the_web_is_told_of_with_the_address_of_the_frame() {
+    // The engine first: a server made before it starts the async runtime that the engine
+    // then cannot start again.
+    let servo_test = Page::engine();
     let (server, frame) = make_server(
         |_: HyperRequest<Incoming>, response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             response
@@ -236,7 +246,8 @@ fn a_file_link_in_a_frame_of_the_web_is_told_of_with_the_address_of_the_frame() 
         ),
     )
     .expect("the page");
-    let page = Page::open_url(Url::from_file_path(file.path()).expect("an address"));
+    let url = Url::from_file_path(file.path()).expect("an address");
+    let page = Page::open_in(servo_test, url);
     page.middle_click(ON_PAGE);
     let links = page.delegate.middle_links.borrow();
     let [(link, document)] = links.as_slice() else {
