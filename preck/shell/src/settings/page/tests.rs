@@ -745,3 +745,53 @@ fn a_private_window_has_the_same_setting() {
         &p.profile, &p.context
     ));
 }
+
+/// The two states in which the value of the proxy in force is not one of the list: a settings
+/// file that could not be read, and on Windows a stored "the system's" with no variable.
+fn proxy_not_in_the_list() -> [Page; 2] {
+    let unreadable = fresh().with_own(&[(proxy::CHOICE, proxy::UNCHOSEN)]);
+    let mut context = Context::model();
+    context.system.windows = true;
+    context.system.named = None;
+    let system = fresh().with_own(&[(proxy::CHOICE, proxy::SYSTEM)]);
+    [
+        page(unreadable, OpenAt::Proxy),
+        Page::open(
+            context,
+            Keymap::model(),
+            system,
+            Facts::default(),
+            OpenAt::Proxy,
+        ),
+    ]
+}
+
+#[test]
+fn a_proxy_that_is_not_in_the_list_is_not_chosen_by_opening_and_closing_the_list() {
+    for by_click in [false, true] {
+        for mut p in proxy_not_in_the_list() {
+            let before = p.profile.clone();
+            for open in [true, false] {
+                if by_click {
+                    p.click(Stop::Thing(proxy::CHOICE));
+                } else {
+                    keys(&mut p, &["Enter"]);
+                }
+                assert_eq!(p.open, open, "by click: {by_click}");
+            }
+            assert_eq!(p.profile, before, "by click: {by_click}");
+        }
+    }
+}
+
+#[test]
+fn from_a_proxy_that_is_not_in_the_list_down_goes_to_the_first_value_and_up_to_the_last() {
+    for (arrow, value) in [("Down", proxy::NONE), ("Up", proxy::MANUAL)] {
+        for mut p in proxy_not_in_the_list() {
+            keys(&mut p, &["Enter", arrow]);
+            assert_eq!(p.on.as_deref(), Some(value), "{arrow}");
+            keys(&mut p, &["Enter"]);
+            assert_eq!(p.value(proxy::CHOICE), value, "{arrow}");
+        }
+    }
+}

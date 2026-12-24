@@ -460,3 +460,78 @@ impl App {
         self.set_default_zoom();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+    use crate::settings::page::ServerField;
+
+    /// A window with two tabs on a profile folder: the first shows the settings, where a proxy
+    /// server has been typed and not yet taken.
+    fn typing_a_server(folder: &Path) -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let options = Options {
+            profile: Some(folder.to_owned()),
+            ..Options::default()
+        };
+        let (mut app, _) = App::without_engine(options, system);
+        // A page of the web: showing it leaves the keyboard on the page.
+        app.tabs.open(Tab {
+            content: Content::Web,
+            address: "https://example.org/".to_owned(),
+            ..Tab::default()
+        });
+        let second = app.tabs.iter().nth(1).expect("a second tab").id;
+        app.permissions.open_tab(second);
+        let _ = app.open_settings(OpenAt::Proxy);
+        let page = app.settings.as_mut().expect("the page of settings");
+        page.choose(proxy::CHOICE, proxy::MANUAL);
+        page.focus_stop(SettingsStop::Field(ServerField::Host));
+        page.type_server("proxy.example");
+        assert!(page.draft.is_some());
+        assert!(!server_of(&app.loaded.profile).contains("proxy.example"));
+        app
+    }
+
+    fn server_of(profile: &crate::settings::profile::Profile) -> String {
+        profile.own.get(proxy::SERVER).cloned().unwrap_or_default()
+    }
+
+    fn server_on_disk(folder: &Path) -> String {
+        let loaded = crate::settings::window::load(Some(folder), None, &BTreeSet::new());
+        server_of(&loaded.profile)
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_another_tab_is_shown() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.show_tab(1);
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_its_tab_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.close_tab(0);
+        assert!(app.settings.is_none());
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_written_when_the_window_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let app = typing_a_server(folder.path());
+        drop(app);
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+}

@@ -899,13 +899,15 @@ impl Page {
         let values = self.context.values_of(thing(id));
         let at = values
             .iter()
-            .position(|(stored, _)| Some(stored) == self.on.as_ref())
-            .unwrap_or(0);
+            .position(|(stored, _)| Some(stored) == self.on.as_ref());
         let count = values.len();
-        let next = if down {
-            (at + 1) % count
-        } else {
-            (at + count - 1) % count
+        // Where the value in force is not one of the list (a proxy that could not be read),
+        // down goes to the first and up to the last.
+        let next = match at {
+            Some(at) if down => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None if down => 0,
+            None => count.saturating_sub(1),
         };
         self.on = values.get(next).map(|(stored, _)| stored.clone());
     }
@@ -1000,13 +1002,17 @@ impl Page {
                 self.change_setting(id, &next, Stop::Thing(id));
             },
             Control::Choice => {
-                if self.context.values_of(target).is_empty() {
+                let values = self.context.values_of(target);
+                if values.is_empty() {
                     return;
                 }
                 if self.open {
                     let value = self.on.clone().unwrap_or_else(|| self.value(id));
                     self.open = false;
-                    self.change_setting(id, &value, Stop::Thing(id));
+                    // The value in force need not be one of the list: then nothing was chosen.
+                    if values.iter().any(|(stored, _)| *stored == value) {
+                        self.change_setting(id, &value, Stop::Thing(id));
+                    }
                 } else {
                     self.open = true;
                 }
