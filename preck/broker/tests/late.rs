@@ -22,7 +22,10 @@ use embedder_traits::EventLoopWaker;
 use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    BodyChunkRequest, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
+    RequestMode,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use pixels::SharedSnapshot;
@@ -433,6 +436,72 @@ fn a_late_keepalive_fetch_is_passed_on() {
     }
     assert_eq!(passed, sent[..64]);
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+}
+
+/// A request with no reply sender is not turned away by the gate, and is held to the same bound
+/// (issue #1061): with a kept body, with one whose stream is gone, and with none.
+#[test]
+fn a_late_request_with_no_reply_sender_is_held_to_the_bound() {
+    for (body, stream) in [(true, true), (true, false), (false, false)] {
+        let (record, webview) = process();
+        let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+        let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+        record.close();
+
+        let send = |keep_alive: bool, kept: bool| {
+            let mut builder = fetch_builder(webview, RequestMode::NoCors);
+            builder.keep_alive = keep_alive;
+            if body {
+                let (sender, _unread) =
+                    ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+                let body = RequestBody::new(sender, BodySource::Object, Some(1));
+                if kept {
+                    body.keep(b"x");
+                }
+                if !stream {
+                    body.clone_stream().lock().take();
+                }
+                builder.body = Some(body);
+            }
+            let id = builder.id;
+            gate.send(CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch))
+                .expect("the gate takes it");
+            id
+        };
+        send(false, true);
+        if body {
+            // Nobody is left to read this body from.
+            send(true, false);
+        }
+        let sent: Vec<_> = (0..65).map(|_| send(true, true)).collect();
+        let mut passed = Vec::new();
+        while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
+            match message {
+                CoreResourceMsg::Fetch(builder, _) => passed.push(builder.id),
+                _ => panic!("only fetches are passed on"),
+            }
+        }
+        assert_eq!(passed, sent[..64], "a body {body}, a stream {stream}");
+        assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    }
+}
+
+/// Check 50 holds for a late request with no reply sender too.
+#[test]
+fn a_late_request_with_no_reply_sender_of_a_rule_breaker_is_dropped() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        record.refuse("CoreResourceMsg", "Fetch", "on purpose".to_owned());
+    }
+    record.close();
+
+    let mut builder = fetch_builder(webview, RequestMode::NoCors);
+    builder.keep_alive = true;
+    gate.send(CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch))
+        .expect("the gate takes it");
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
 }
 
 /// What was ended for breaking the rules (check 50) gets nothing more passed on.

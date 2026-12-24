@@ -459,7 +459,7 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
 
 /// The body of a `keepalive` request comes with the request (issue #1061), so the request of a
 /// process that has ended since it sent it is passed on, with its stream closed. Without the kept
-/// bytes, or without `keepalive`, there is nobody to read the body from, and it is refused.
+/// bytes, or without `keepalive`, there is nobody to read the body from, and it is dropped.
 #[test]
 fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
     ipc();

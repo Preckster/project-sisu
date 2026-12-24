@@ -113,6 +113,9 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
 
+/// The `keepalive` requests of one process that are passed on after its record was closed.
+const MOST_PASSED_AFTER_CLOSE: u32 = 64;
+
 /// How many web views a record remembers that a page of the process has left (check 42). The
 /// oldest is forgotten first, and a request that names it is then refused. The constellation puts
 /// the pages into the process, so this is not a way to fill the record.
@@ -713,6 +716,8 @@ struct Held {
     recent_refusals: VecDeque<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
+    /// How many requests were passed on after the record was closed (#1061).
+    passed_after_close: u32,
     /// The process's media process (check 19).
     media: Media,
     /// How many media processes the process has been given, and when the last of them were,
@@ -2336,9 +2341,15 @@ impl ProcessRecord {
         true
     }
 
-    /// Whether the process has been ended for breaking the rules (check 50).
-    pub(crate) fn broke_the_rules(&self) -> bool {
-        self.held().broke_the_rules
+    /// Whether one more request of a record that is closed may be passed on, and if so counts
+    /// it (#1061): none for a process that was ended for breaking the rules (check 50).
+    pub(crate) fn admit_after_close(&self) -> bool {
+        let mut held = self.held();
+        if held.broke_the_rules || held.passed_after_close >= MOST_PASSED_AFTER_CLOSE {
+            return false;
+        }
+        held.passed_after_close += 1;
+        true
     }
 
     /// The person's read of the clipboard: whether a page of `webview` was given a paste command

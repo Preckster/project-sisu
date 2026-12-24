@@ -11,7 +11,6 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
-use std::cell::Cell;
 use std::sync::Arc;
 
 use http::{HeaderName, HeaderValue};
@@ -1143,18 +1142,33 @@ pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> boo
     honest
 }
 
-/// The `keepalive` requests of one process that are passed on after its record was closed.
-const MOST_LATE_KEEP_ALIVE: u32 = 64;
+/// Whether `message`, which [`check`] allows, may be passed on now that `record` may be closed.
+/// Every request is decided here, whatever it is answered into (issue #1061): after the close
+/// only a `keepalive` request that is no navigation and whose body, if it has one, came with it,
+/// and only as many as [`ProcessRecord::admit_after_close`] counts.
+fn may_be_passed_on(record: &ProcessRecord, message: &CoreResourceMsg) -> bool {
+    let builder = match message {
+        CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => builder,
+        _ => return true,
+    };
+    !record.is_closed() ||
+        (builder.keep_alive &&
+            builder.mode != RequestMode::Navigate &&
+            builder
+                .body
+                .as_ref()
+                .is_none_or(|body| body.kept().is_some()) &&
+            record.admit_after_close())
+}
 
 /// [`late`] for the gate of `record`'s process, which passes into `network`. A `keepalive`
 /// request outlives its page, and the process may have been collected by the time the gate reads
-/// it (issue #1061): an honest one is not dropped but passed on by the rules, with nobody to
-/// answer. Its body must have come with it.
+/// it (issue #1061): an honest one is not dropped but passed on by the [`rule`], with nobody to
+/// answer.
 pub(crate) fn late_keeping_alive(
     record: Arc<ProcessRecord>,
     network: GenericSender<CoreResourceMsg>,
 ) -> impl Fn(&ProcessRecord, &mut CoreResourceMsg) -> bool + Send {
-    let passed_on = Cell::new(0);
     move |_, message| {
         if !late(&record, message) {
             return false;
@@ -1162,19 +1176,6 @@ pub(crate) fn late_keeping_alive(
         let CoreResourceMsg::Fetch(builder, _) = message else {
             return true;
         };
-        // Nothing is passed on for a process that was ended for breaking the rules (check 50).
-        if record.broke_the_rules() ||
-            !builder.keep_alive ||
-            builder.mode == RequestMode::Navigate ||
-            builder
-                .body
-                .as_ref()
-                .is_some_and(|body| body.kept().is_none()) ||
-            passed_on.get() >= MOST_LATE_KEEP_ALIVE
-        {
-            return true;
-        }
-        passed_on.set(passed_on.get() + 1);
         // A callback of the first process: the network never waits for the process.
         let Ok(nobody) = GenericCallback::new(|_| {}) else {
             return true;
@@ -1527,6 +1528,12 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
                 if files::too_late(record, message)) =>
         {
             answer_refusal(message, "the page has been left");
+            None
+        },
+        // Dropped and not counted, as a late message is: nobody is left to answer. The number
+        // of the request is noted, so that the `Cancel` that follows it is not counted either.
+        Ok(()) if !may_be_passed_on(record, &message) => {
+            note_passed(record, &message);
             None
         },
         Ok(()) => {
