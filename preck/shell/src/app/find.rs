@@ -259,14 +259,14 @@ fn find_bar<'a>(
         }
     });
     let items = row![field, count].spacing(look::GAP).align_y(iced::Center);
-    let items: Element<'a, Message> = if shape == FindShape::TwoRows {
+    // Iced keeps the field's keyboard and cursor by its place in the tree, so the field is at
+    // the same place in every shape: in the first row of a column.
+    let items = if shape == FindShape::TwoRows {
         column![items, row(buttons).spacing(look::GAP)]
-            .spacing(look::GAP)
-            .into()
     } else {
-        items.extend(buttons).into()
+        column![items.extend(buttons)]
     };
-    container(items)
+    container(items.spacing(look::GAP))
         .padding(look::PANEL_PADDING)
         .width(Fill)
         .style(paint.panel())

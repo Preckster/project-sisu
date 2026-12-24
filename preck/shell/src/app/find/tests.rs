@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::operation::TextInput;
+use iced::advanced::widget::operation::{Focusable, TextInput, focusable};
 use iced::advanced::widget::{Id, Operation, Tree};
 use iced::widget::column;
 use iced::{Pixels, Rectangle};
@@ -216,5 +216,53 @@ fn the_question_of_a_site_is_in_the_window() {
             // Wide enough for its words on one line: "Allow this time" is the longest.
             assert!(place.width >= 110.0, "{answer:?} at {width}: {place:?}");
         }
+    }
+}
+
+/// Whether a field of the tree has the keyboard.
+#[derive(Default)]
+struct Focused(bool);
+
+impl Operation for Focused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        if id == Some(&Id::new(FIELD_ID)) {
+            self.0 = state.is_focused();
+        }
+    }
+}
+
+/// The window is made wider or narrower while the keyboard is in the field.
+#[test]
+fn the_field_keeps_the_keyboard_when_the_shape_of_the_bar_changes() {
+    let facts = crate::find::Facts {
+        query: "needle".to_owned(),
+        count: "No matches".to_owned(),
+    };
+    let bar = |width| find_bar(paint(), &facts, Focus::Find, [true; 3], width, 1.0);
+    let renderer = iced::Renderer::new(crate::fonts::REGULAR, Pixels(16.0));
+    let limits = layout::Limits::new(Size::ZERO, Size::new(1000.0, 2000.0));
+    for (from, to) in [(400.0, 300.0), (300.0, 400.0), (700.0, 600.0)] {
+        let mut before = bar(from);
+        let mut tree = Tree::new(&before);
+        let node = before.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        before.as_widget_mut().operate(
+            &mut tree,
+            Layout::new(&node),
+            &renderer,
+            &mut focusable::focus::<()>(Id::new(FIELD_ID)),
+        );
+
+        let mut after = bar(to);
+        tree.diff(after.as_widget());
+        let node = after.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut focused = Focused::default();
+        after
+            .as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut focused);
+        assert!(focused.0, "the keyboard is lost from {from} to {to}");
     }
 }
