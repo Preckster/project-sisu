@@ -25,7 +25,8 @@ branch `dev` (or the file given with `--lock`) and compares it with:
 * the advisories of the projects in `REPOSITORIES`, which appear there on the day of the release;
 * the database osv.dev (RustSec and GitHub's advisories), for every package of `Cargo.lock`.
 
-A source that cannot be read is named in the output, once a day: silence has to mean that there is nothing new.
+A source that cannot be read, or one of Mozilla's advisories, is named in the first run of the day (UTC) that fails
+there. Later runs of that day do not repeat it, so their silence says nothing about that source.
 Only what was reported is remembered, so a later run reports what this one missed.
 
 GitHub answers 60 questions an hour without a token, which is enough for one run. GITHUB_TOKEN or GH_TOKEN is used if
@@ -33,7 +34,11 @@ it is set. The program only reads.
 """
 
 import argparse
+import contextlib
 import datetime
+import email.message
+import functools
+import io
 import json
 import os
 import re
@@ -232,26 +237,55 @@ def scalar(text: str) -> str:
 
 
 def read_advisory(text: str) -> dict[str, Any]:
-    """The parts that we need of one of Mozilla's advisories. Python has no reader for YAML of its own."""
+    """The parts that we need of one of Mozilla's advisories. Python has no reader for YAML of its own.
+
+    People type these files, so entries may be indented by any width. A line that does not fit is an error.
+    """
     advisory: dict[str, Any] = {"announced": None, "impact": "", "fixed_in": [], "faults": []}
-    top = ""
+    top = key = ""
+    entry = field = 0  # How far the names of the entries are indented, and the fields of this entry.
     for line in text.splitlines():
+        words = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if not words or words.startswith("#"):
+            continue
         if found := re.fullmatch(r"(\w+):(.*)", line):
             top = found[1]
             if top == "announced":
-                date = datetime.datetime.strptime(scalar(found[2]), "%B %d, %Y")
-                advisory["announced"] = date.replace(tzinfo=datetime.timezone.utc)
+                date = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", scalar(found[2]))
+                advisory["announced"] = datetime.datetime.strptime(date, "%B %d, %Y").replace(
+                    tzinfo=datetime.timezone.utc
+                )
             elif top == "impact":
                 advisory["impact"] = scalar(found[2])
-        elif top == "fixed_in" and (found := re.fullmatch(r"\s*- (.+)", line)):
+        elif top == "fixed_in" and (found := re.fullmatch(r"- (.+)", words)):
             advisory["fixed_in"].append(scalar(found[1]))
         elif top == "advisories":
-            if found := re.fullmatch(r"  ([\w-]+):\s*", line):
-                advisory["faults"].append({"id": found[1], "title": "", "impact": "", "bugs": []})
-            elif found := re.fullmatch(r"    (title|impact):(.*)", line):
-                advisory["faults"][-1][found[1]] = scalar(found[2])
-            elif found := re.fullmatch(r"\s+- url:(.*)", line):
-                advisory["faults"][-1]["bugs"] += re.findall(r"\d{5,}", found[1])
+            entry = entry or indent
+            if indent <= entry:
+                found = re.fullmatch(r"([\w-]+):", words)
+                if indent < entry or not found:
+                    raise ValueError(f"a line among the entries that cannot be read: {words[:60]}")
+                advisory["faults"].append({"id": found[1], "title": [], "impact": [], "bugs": []})
+                key, field = "", 0
+                continue
+            fault = advisory["faults"][-1]
+            field = field or indent
+            if key == "bugs" and (found := re.fullmatch(r"- url:(.*)", words)):
+                fault["bugs"] += re.findall(r"\d{5,}", found[1])
+            elif indent == field and (found := re.fullmatch(r"(\w+):(.*)", words)):
+                key = found[1]
+                if key in ("title", "impact"):
+                    fault[key].append(found[2].strip())
+            elif indent <= field:
+                raise ValueError(f"a line of {fault['id']} that cannot be read: {words[:60]}")
+            elif key in ("title", "impact"):
+                fault[key].append(words)
+    for fault in advisory["faults"]:
+        for key in ("title", "impact"):
+            lines = fault[key]
+            block = bool(lines) and re.fullmatch(r"[|>][+-]?", lines[0])
+            fault[key] = " ".join(lines[1:]) if block else scalar(" ".join(lines))
     if not advisory["announced"] or not advisory["fixed_in"]:
         raise ValueError("an advisory without a date or a product")
     if any(not fault["title"] for fault in advisory["faults"]) or (top == "advisories" and not advisory["faults"]):
@@ -278,6 +312,8 @@ class Check:
         self.files: dict[str, str] = dict(state.get("advisories", {}))
         # Until they have been read once, old entries are left out.
         self.first = not self.files
+        # Those that the first run could not read, with its time: their old entries are still left out later.
+        self.unread: dict[str, str] = dict(state.get("unread", {}))
         self.items: list[Item] = []
         self.packages: dict[str, list[str]] = {}
         self.servo: dict[str, list[str]] | None = None
@@ -404,23 +440,36 @@ class Check:
         if self.first:
             to_read = [listed[number] for number in order[-FIRST_ADVISORIES:]]
         ref = self.ref_of(ADVISORIES, "main")
-        oldest = self.now
-        for path, _sha in to_read:
+        dates = [self.now]
+
+        def read(path: str, sha: str) -> None:
             # In a replay the list is today's, and an advisory that is newer than the replay does not exist yet.
             try:
                 advisory = read_advisory(self.text(ADVISORIES, ref, path))
             except urllib.error.HTTPError as error:
                 if self.replay and error.code == 404:
-                    continue
+                    return
                 raise
-            oldest = min(oldest, advisory["announced"])
-            if advisory["announced"] <= self.now:
-                self.advisory(os.path.basename(path).removesuffix(".yml"), advisory)
-        if self.replay and oldest > self.now - WINDOW:
-            raise ValueError(f"a replay of {day(self.now)} is too far back: raise FIRST_ADVISORIES")
-        self.files = {path: sha for path, sha in listed.values()}
+            dates.append(advisory["announced"])
+            if advisory["announced"] > self.now:
+                return  # It is read again when its day has come.
+            first = moment(self.unread[path]) if path in self.unread else self.now if self.first else None
+            self.advisory(os.path.basename(path).removesuffix(".yml"), advisory, first and first - WINDOW)
+            self.files[path] = sha
 
-    def advisory(self, name: str, advisory: dict[str, Any]) -> None:
+        # Only what has been read is remembered, so one that cannot be read is tried again and hides no other.
+        self.files = {path: sha for path, sha in listed.values() if (path, sha) not in to_read}
+        failed = {}
+        for path, sha in to_read:
+            if not self.source(f"Mozilla's advisory {path}", functools.partial(read, path, sha)):
+                if self.first or path in self.unread:
+                    failed[path] = self.unread.get(path, stamp(self.now))
+        self.unread = failed
+        if self.replay and min(dates) > self.now - WINDOW:
+            raise ValueError(f"a replay of {day(self.now)} is too far back: raise FIRST_ADVISORIES")
+
+    def advisory(self, name: str, advisory: dict[str, Any], after: datetime.datetime | None) -> None:
+        """Reports the entries. Those of an advisory that is not from `after` a time are old."""
         mine = self.spidermonkey()
         esr, product = None, ""
         for text in advisory["fixed_in"]:
@@ -432,7 +481,7 @@ class Check:
                     esr, product = version, text
         if not product:
             return
-        recent = not self.first or advisory["announced"] > self.now - WINDOW
+        recent = after is None or advisory["announced"] > after
         for fault in advisory["faults"]:
             component = component_of(fault["title"])
             shared = next((part for name_of, part in SHARED_COMPONENTS if component and name_of.match(component)), None)
@@ -605,7 +654,7 @@ class Check:
         return "\n".join(lines) + "\n"
 
     def state(self) -> dict[str, Any]:
-        return {"seen": sorted(self.seen), "advisories": self.files}
+        return {"seen": sorted(self.seen), "advisories": self.files, "unread": self.unread}
 
 
 def read_state(path: str) -> dict[str, Any] | None:
@@ -696,24 +745,32 @@ THUNDERBIRD = MAINLINE.replace("Firefox 162", "Thunderbird 162").replace("CVE-20
 
 
 def lock_of(changes: dict[str, str]) -> str:
+    """All that is watched, in version 1.0.0 or the versions given, which may be several or none."""
     text = LOCK
     for name in WATCHED:
-        version = changes.get(name, "1.0.0")
-        text += f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "registry+x"\n'
+        for version in changes.get(name, "1.0.0").split():
+            text += f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "registry+x"\n'
     return text
 
 
 class FakeNetwork:
-    """Answers as the real addresses do, from the data above. `broken` are parts of addresses that fail."""
+    """Answers as the real addresses do, from the data above.
+
+    `broken` are parts of addresses that fail, `missing` those that do not exist, and `altered` holds changes to answers.
+    """
 
     def __init__(self, pins: dict[str, str]) -> None:
         self.lock = lock_of(pins)
+        self.servo = lock_of(OLD_PINS)
         self.broken: set[str] = set()
+        self.missing: set[str] = set()
+        self.altered: dict[str, Callable[[Any], Any]] = {}
+        self.asked: list[str] = []
         old = MAINLINE.replace("December 08", "September 08").replace("CVE-2026-", "CVE-2026-8")
         self.files = {"mfsa2026-138.yml": ESR, "mfsa2026-136.yml": MAINLINE, "mfsa2026-140.yml": THUNDERBIRD}
         self.files["mfsa2026-100.yml"] = old
-        self.commits = {
-            "gfx/wr": [("a" * 40, "2026-12-08T10:00:00Z", "Bug 2099999 - Clamp.  a=RyanVM\n\nMore.")],
+        self.commits: dict[str, list[tuple[str, str, str]]] = {
+            "gfx/wr": [("a" * 40, "2026-12-08T10:00:00Z", "Bug 2099999 - Clamp.  a=RyanVM\n\nAfter bug 2000003.")],
             "servo": [("b" * 40, "2026-11-01T10:00:00Z", "Bug 2000002.  a=RyanVM")],
         }
         self.faults: dict[str, dict[str, Any]] = {}
@@ -726,8 +783,18 @@ class FakeNetwork:
 """
 
     def __call__(self, url: str, data: bytes | None = None) -> bytes:
+        self.asked.append(url)
         if any(part in url for part in self.broken):
             raise urllib.error.URLError("broken")
+        if any(part in url for part in self.missing):
+            raise urllib.error.HTTPError(url, 404, "Not Found", email.message.Message(), None)
+        answer = self.answer(url, data)
+        for part, change in self.altered.items():
+            if part in url:
+                answer = json.dumps(change(json.loads(answer))).encode()
+        return answer
+
+    def answer(self, url: str, data: bytes | None) -> bytes:
         address = urllib.parse.urlsplit(url)
         query = dict(urllib.parse.parse_qsl(address.query))
         last = address.path.rsplit("/", 1)[-1]
@@ -737,7 +804,7 @@ class FakeNetwork:
             return "\n".join([*lines, json.dumps({"vers": "999.0.0", "yanked": True})]).encode()
         if address.netloc == "raw.githubusercontent.com":
             if last == "Cargo.lock":
-                return (lock_of(OLD_PINS) if "servo/servo" in url else self.lock).encode()
+                return (self.servo if "servo/servo" in url else self.lock).encode()
             if last == "deny.toml":
                 return b'[advisories]\nignore = ["RUSTSEC-2026-0001"]'
             return (self.workflow if last == "release-build.yml" else self.files[last]).encode()
@@ -761,6 +828,8 @@ class FakeNetwork:
         if "path" in query:
             assert query["sha"] == "esr153"
             found = [c for c in self.commits.get(query["path"], []) if query["since"] <= c[1] <= query["until"]]
+            size = int(query["per_page"])
+            found = found[size * (int(query["page"]) - 1) :][:size]
             return json.dumps(
                 [{"sha": s, "commit": {"message": m, "committer": {"date": d}}} for s, d, m in found]
             ).encode()
@@ -888,9 +957,142 @@ def self_test() -> int:
     ), said
     network.broken = set()
     assert run(network, "2026-12-09T22:30:00Z", state)[0] == "", "what was found beside a failure is remembered"
+
+    # One advisory that cannot be read is named and hides no other. It is tried again, and what it has is said then.
+    broken = ESR.replace("    title: 'Site", "    name: 'Site")
+    unreadable = "Could not read Mozilla's advisory announce/2026/mfsa2026-138.yml: ValueError"
     network = FakeNetwork(OLD_PINS)
-    network.files["mfsa2026-138.yml"] = ESR.replace("    title: 'Site", "    name: 'Site")
-    assert "Could not read Mozilla's advisories: ValueError" in run(network, "2026-12-09T22:30:00Z")[0]
+    network.files["mfsa2026-138.yml"] = broken
+    old = network.files["mfsa2026-100.yml"]
+    network.files["mfsa2026-100.yml"] = old.replace("announced: ", "announced: on ")
+    said, state = run(network, "2026-12-09T22:30:00Z")
+    assert unreadable in said and "mfsa2026-100.yml: ValueError" in said and "CVE-2026-5," in said, said
+    assert run(network, "2026-12-09T23:30:00Z", state)[0] == "", "the same day"
+    said, state = run(network, "2026-12-25T22:30:00Z", state)
+    assert unreadable in said and "CVE-2026-5," not in said, said
+    # Mended weeks later: what was new at the first run is said, and what was old then is not.
+    network.files.update({"mfsa2026-138.yml": ESR, "mfsa2026-100.yml": old})
+    said, state = run(network, "2026-12-30T22:30:00Z", state)
+    assert "- mozjs: CVE-2026-1," in said and "- webrender: CVE-2026-135502," in said, said
+    assert "CVE-2026-85" not in said and "NOT CHECKED" not in said and not state["unread"], said
+    # What has been read is not read again.
+    network.asked.clear()
+    assert run(network, "2026-12-30T23:30:00Z", state)[0] == ""
+    assert not [url for url in network.asked if "/main/announce/" in url], network.asked
+    # The same after the first run, with a new one that cannot be read beside a new one that can.
+    network.files["mfsa2026-151.yml"] = broken.replace("CVE-2026-", "CVE-2026-6").replace("138", "151")
+    network.files["mfsa2026-152.yml"] = MAINLINE.replace("CVE-2026-", "CVE-2026-7")
+    said, state = run(network, "2026-12-31T05:30:00Z", state)
+    assert "announce/2026/mfsa2026-151.yml: ValueError" in said and "CVE-2026-75," in said, said
+    network.files["mfsa2026-151.yml"] = ESR.replace("CVE-2026-", "CVE-2026-6")
+    said, state = run(network, "2026-12-31T11:30:00Z", state)
+    assert "- mozjs: CVE-2026-61," in said and "- webrender: CVE-2026-6135502," in said, said
+    assert "CVE-2026-75," not in said, said
+    # One that is there before its day is read again on that day.
+    network.files["mfsa2027-1.yml"] = MAINLINE.replace("December 08, 2026", "January 02, 2027").replace(
+        "2026-", "2027-"
+    )
+    said, state = run(network, "2027-01-01T11:30:00Z", state)
+    assert said == "", said
+    assert "CVE-2027-5," in run(network, "2027-01-02T11:30:00Z", state)[0]
+
+    # The forms in which these files are typed.
+    typed = read_advisory(ESR)
+    assert [fault["bugs"] for fault in typed["faults"]] == [["2000001"], ["2054707"], ["2000002"], ["2000003"]]
+    head, entries = ESR.split("advisories:\n")
+    deeper = entries.replace("\n    ", "\n     ")
+    assert deeper != entries and read_advisory(f"{head}advisories:\n{deeper}") == typed, "fields with 5 spaces"
+    mixed = deeper.replace("     title: 'Use", "    title: 'Use", 1).replace("     impact", "    impact", 1)
+    mixed = mixed.replace("     reporter", "    reporter", 1).replace("     bugs", "    bugs", 1)
+    assert read_advisory(f"{head}advisories:\n{mixed}") == typed, "one entry with 4 spaces, the others with 5"
+    wide = "".join(f"  {line}\n" for line in entries.splitlines())
+    assert read_advisory(f"{head}advisories:\n{wide}") == typed, "names with 4 spaces"
+    for date in ("December 8th, 2026", "December 08, 2026"):
+        assert read_advisory(ESR.replace("December 08, 2026", date)) == typed, date
+    for date, number in (("1st", 1), ("2nd", 2), ("3rd", 3), ("15th", 15)):
+        assert read_advisory(ESR.replace("08", date, 1))["announced"].day == number, date
+    title = "title: Incorrect boundary conditions in the Layout component"
+    for form in (
+        "title: |\n      Incorrect boundary conditions in the Layout component",
+        title.replace(" in ", "\n      in "),
+    ):
+        assert read_advisory(ESR.replace(title, form)) == typed, form
+    said_so = "    description: |\n      A text.\n      title: Not the title\n    bugs:\n"
+    assert read_advisory(ESR.replace("    bugs:\n", said_so)) == typed, "a description that looks like a field"
+    for right, wrong in (
+        ("  CVE-2026-2:", "  CVE-2026-2: x"),
+        ("  CVE-2026-2:", " CVE-2026-2:"),
+        ("    reporter: Mozilla", "    reporter Mozilla"),
+    ):
+        try:
+            read_advisory(ESR.replace(right, wrong))
+        except ValueError:
+            continue
+        raise AssertionError(f"a line that cannot be read was passed over: {wrong}")
+
+    # In January the folder of the year may not be there yet. Any other folder that is missing is a failure.
+    network = FakeNetwork(OLD_PINS)
+    network.missing = {"/contents/announce/2027"}
+    said, _ = run(network, "2027-01-01T05:30:00Z")
+    assert "NOT CHECKED" not in said and "- mozjs: CVE-2026-1," in said, said
+    assert "advisories: HTTPError" in run(network, "2027-02-01T05:30:00Z")[0]
+    network.missing = {"/contents/announce/2026"}
+    assert "advisories: HTTPError" in run(network, "2027-01-01T05:30:00Z")[0]
+
+    # A change to a Rust package that Firefox has a copy of.
+    network = FakeNetwork(OLD_PINS)
+    network.commits["third_party/rust"] = [("d" * 40, "2026-12-01T10:00:00Z", "Bug 2000003 - Update.")]
+    said, _ = run(network, "2026-12-09T22:30:00Z")
+    assert "- a Rust package that Firefox has a copy of: CVE-2026-3," in said, said
+
+    # Commits on the second page.
+    network = FakeNetwork(OLD_PINS)
+    network.commits["servo"] = [(f"{n:040}", "2026-12-08T10:00:00Z", f"Change {n}.") for n in range(101)]
+    assert "Change 100." in run(network, "2026-12-09T22:30:00Z")[0]
+
+    # Several versions of one package: each is looked at.
+    network = FakeNetwork({**OLD_PINS, "wasmtime": "52.0.0 48.0.11"})
+    network.projects["bytecodealliance/wasmtime"] = [wasmtime("GHSA-in", ">= 37.0.0, < 48.0.12")]
+    said, _ = run(network, "2026-12-23T22:30:00Z")
+    assert "- wasmtime 48.0.12 of" in said and "we have 52.0.0, 48.0.11" in said, said
+    assert "GHSA-in of 17 December 2026, high: Winch 7. It concerns the version" in said, said
+
+    # What Servo has.
+    network = FakeNetwork(OLD_PINS)
+    network.servo = lock_of({"wasmtime": "52.0.0"})
+    said, _ = run(network, "2026-12-23T22:30:00Z")
+    assert "- wasmtime 52.0.0 of 21 December 2026 (WebAssembly for Boa): we have 48.0.11. Servo has it too." in said, (
+        said
+    )
+    assert "- wasmtime 48.0.12 of 17 December 2026 (WebAssembly for Boa): we have 48.0.11. Servo has 52.0.0." in said, (
+        said
+    )
+
+    # A watched package that is gone from Cargo.lock.
+    network = FakeNetwork({**OLD_PINS, "gif": ""})
+    assert "gif (ValueError: it is watched and is not in Cargo.lock" in run(network, "2026-12-09T22:30:00Z")[0]
+
+    # Advisories that were taken back, and one of Servo's own packages, which are not from somewhere else.
+    network = FakeNetwork(OLD_PINS)
+    network.projects["bytecodealliance/wasmtime"] = [
+        {**wasmtime("GHSA-back", "< 48.0.12"), "withdrawn_at": "2026-12-18T00:00:00Z"}
+    ]
+    network.projects["servo/servo"] = [wasmtime("GHSA-servo", "< 0.9.0", "servo-net")]
+    network.faults = {
+        "GHSA-gone": {**fault("GHSA-gone", []), "withdrawn": "2026-12-02T00:00:00Z"},
+        "GHSA-stays": fault("GHSA-stays", []),
+    }
+    said, _ = run(network, "2026-12-18T12:00:00Z")
+    assert "GHSA-back" not in said and "GHSA-gone" not in said and "GHSA-stays" in said, said
+    assert "GHSA-servo" in said and "The versions do not say" in said, said
+
+    # Answers of osv.dev that are not whole.
+    network.altered = {"querybatch": lambda answer: {"results": answer["results"][:-1]}}
+    assert "osv.dev did not answer for every package" in run(network, "2026-12-18T12:00:00Z")[0]
+    network.altered = {
+        "querybatch": lambda answer: {"results": [{**r, "next_page_token": "x"} for r in answer["results"]]}
+    }
+    assert "than one answer holds" in run(network, "2026-12-18T12:00:00Z")[0]
 
     # A published build with decoders of sound and video.
     network = FakeNetwork(OLD_PINS)
@@ -921,12 +1123,20 @@ def self_test() -> int:
             pass
         else:
             raise AssertionError("a file without a state was taken for one")
+        # The program itself, twice: the second run knows what the first one said.
+        os.remove(path)
+        outputs = []
+        for _ in range(2):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                assert main(["--state", path], FakeNetwork(OLD_PINS)) == 0
+            outputs.append(output.getvalue())
+        assert "mozjs_sys 153.9.0-1" in outputs[0] and outputs[1] == "", outputs
 
     print("OK: the self-test of security_releases.py passed.")
     return 0
 
 
-def main(arguments: list[str]) -> int:
+def main(arguments: list[str], fetch: Fetch = fetch_from_network) -> int:
     parser = argparse.ArgumentParser(description="Says which security releases of the code that we pin are new.")
     parser.add_argument("--state", metavar="FILE", help="what has been reported; made by the first run")
     parser.add_argument("--lock", metavar="FILE", help="this Cargo.lock instead of the one on dev")
@@ -943,7 +1153,7 @@ def main(arguments: list[str]) -> int:
     if options.lock:
         with open(options.lock, encoding="utf-8") as file:
             lock = file.read()
-    check = Check(fetch_from_network, now, read_state(options.state) if options.state else None, bool(options.as_of))
+    check = Check(fetch, now, read_state(options.state) if options.state else None, bool(options.as_of))
     check.run(lock)
     sys.stdout.write(check.report())
     sys.stdout.flush()

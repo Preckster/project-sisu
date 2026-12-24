@@ -34,7 +34,7 @@ It is a goal for ourselves and no promise to users; [SECURITY.md](../SECURITY.md
 
 **Sound and video.** Published builds are made with `--media-stack dummy` and hold no decoder for them ([licences-native.md](licences-native.md#4-gstreamer-the-decision)), so there is none to watch. The check reads the release workflow and reports if that changes.
 
-**A source that cannot be read** is reported once a day under `NOT CHECKED`. No output means that everything was read and nothing is new.
+**A source that cannot be read** is named under `NOT CHECKED`, in the first run of the day (UTC) in which it fails. Later runs of that day do not repeat it, so their silence says nothing about that source: no output means that nothing is new in what could be read, and that every failure has been named that day. Each of Mozilla's advisories counts as a source of its own here. People type these files, so one may be written in a way that the check cannot read; the others are read all the same, and that one is tried again in every run until it can be read.
 
 ### Running it
 
@@ -44,7 +44,7 @@ python3 etc/ci/security_releases.py --state FILE                 # only what thi
 python3 etc/ci/security_releases.py --as-of 2026-12-09T22:30:00Z # what a first run at that moment would have said
 ```
 
-The scheduled job uses `--state`. The file holds what has been reported; delete it and the next run starts again as a first run, which leaves out advisories and commits older than 14 days, except those for a SpiderMonkey that we do not have yet. Without a token GitHub allows 60 questions an hour, and a run needs about 20, a few more on the day of an advisory; the script uses `GITHUB_TOKEN` or `GH_TOKEN` if one is set.
+The scheduled job uses `--state`. The file holds what has been reported; delete it and the next run starts again as a first run, which leaves out advisories and commits older than 14 days, except those for a SpiderMonkey that we do not have yet. It does not say that it left them out; if Mozilla edits such an advisory later, its entries are reported then, as new. Without a token GitHub allows 60 questions an hour, and a run needs about 20, a few more on the day of an advisory; the script uses `GITHUB_TOKEN` or `GH_TOKEN` if one is set.
 
 **Run it at least once in the late evening, UTC+1.** 153.9 appeared on crates.io at 19:31 on 9 December. A run in the morning would have found it on the 10th.
 
@@ -65,4 +65,4 @@ The scheduled job uses `--state`. The file holds what has been reported; delete 
 
 The `Style` check runs `python3 etc/ci/security_releases.py --self-test`, without a network. Its first test is the case that the issue is about: with the pins `mozjs` 0.29.0 and `mozjs_sys` 153.8.0-1, a run in the evening of 9 December reports 153.9 and its faults, a run an hour before the release reports the advisory alone, and a run on 7 December reports nothing.
 
-The same was tried on the real sources on 24 December 2026 with `--as-of 2026-12-09T22:30:00Z`, which takes `Cargo.lock` as it was on `dev` that evening. It reported `mozjs` 0.29.1 and `mozjs_sys` 153.9.0-0 as new, and 11 entries for SpiderMonkey in advisory mfsa2026-138.
+The same was tried on the real sources on 24 December 2026 with `--as-of 2026-12-09T22:30:00Z`, which takes `Cargo.lock` as it was on `dev` that evening. It reported `mozjs` 0.29.1 and `mozjs_sys` 153.9.0-0 as new, and 11 entries for SpiderMonkey in advisory mfsa2026-138. The 240 advisories of 2025 and 2026 that Mozilla had published by 15 December 2026 were all read, with the same names, titles, impacts and bug numbers that a full reader of YAML finds.
