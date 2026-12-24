@@ -17,7 +17,8 @@ use preck_headless::shell::{Shell, ShellOptions};
 use preck_headless::smoke::{self, SmokeOptions};
 use preck_headless::{licences, signal};
 
-const USAGE: &str = "\
+const USAGE: &str = concat!(
+    "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
 
 Usage:
@@ -74,12 +75,15 @@ Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
                        run with the same DIR sees what this one left. For testing only.
 
-Source code: https://github.com/Preckster/project-sisu
+Source code: ",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\n\
 Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0. The
 command `licences` writes the page of the licences of the packages it is built from, with the tag or
 commit that its source is at. The engine is the servoshell that this program starts; it carries a
 page of its own.
-";
+"
+);
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
