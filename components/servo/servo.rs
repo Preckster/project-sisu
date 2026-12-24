@@ -1162,10 +1162,9 @@ impl Servo {
 
         prefs::add_observer(Box::new(ProxyPreferences(constellation_proxy.clone())));
 
-        #[cfg(feature = "multiprocess")]
-        if opts::get().multiprocess {
-            prefs::add_observer(Box::new(constellation_proxy.clone()));
-        }
+        // Also with one process: there the event loops share the preferences, but their
+        // documents still have to be told of a change.
+        prefs::add_observer(Box::new(constellation_proxy.clone()));
 
         Servo(Rc::new(ServoInner {
             delegate: RefCell::new(Rc::new(DefaultServoDelegate)),
