@@ -687,6 +687,15 @@ fn test_cookies_cached_files_and_local_storage() {
     }
 }
 
+/// Wait until the page's document is the one at `url` and has loaded. While one document
+/// replaces another, a script is refused.
+fn wait_for_document(servo_test: &ServoTest, webview: &WebView, url: &Url) {
+    let script = format!("location.href === '{url}' && document.readyState === 'complete'");
+    spin(servo_test, url.as_str(), || {
+        evaluate_javascript(servo_test, webview.clone(), &script) == Ok(JSValue::Boolean(true))
+    });
+}
+
 /// Keeps the pages that a page opens.
 #[derive(Default)]
 struct OpenerDelegate {
@@ -739,10 +748,10 @@ fn test_opened_pages() {
         spin(&servo_test, "the opened page", || {
             !delegate.opened.borrow().is_empty()
         });
-        let (opened, opened_delegate) = delegate.opened.borrow()[0].clone();
-        spin(&servo_test, "the opened page to load", || {
-            opened_delegate.load_status_changed.get()
-        });
+        let opened = delegate.opened.borrow()[0].0.clone();
+        // A new page is complete once while it is still the empty one that it starts as, so
+        // wait until the document at the address says that it is complete.
+        wait_for_document(&servo_test, &opened, &url);
         let read = "String(localStorage.getItem('k'))";
         assert_eq!(
             evaluate_javascript(&servo_test, opened.clone(), read),
@@ -758,11 +767,8 @@ fn test_opened_pages() {
         elsewhere.set_host(Some("127.0.0.1")).unwrap();
         let same_kind = Page::open(&servo_test, &elsewhere, from);
         same_kind.run("localStorage.setItem('k', 'there')");
-        opened_delegate.load_status_changed.set(false);
         opened.load(elsewhere.clone());
-        spin(&servo_test, "the opened page on another host", || {
-            opened_delegate.load_status_changed.get()
-        });
+        wait_for_document(&servo_test, &opened, &elsewhere);
         assert_eq!(
             evaluate_javascript(&servo_test, opened, read),
             Ok(JSValue::String("there".into())),
