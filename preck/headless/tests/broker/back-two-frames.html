@@ -37,9 +37,16 @@
     const answers = [];
     for (const frame of frames_) {
       heard = heard.filter(said => said.kind !== "answer");
-      frame.contentWindow.postMessage("ping", "*");
-      await until(() => heard.some(said => said.kind === "answer"));
-      answers.push(heard.filter(said => said.kind === "answer").map(said => said.n).join() || "none");
+      const given = () => heard.filter(said => said.kind === "answer");
+      // As in back-frames.html: a page that history leaves just then does not answer, so the
+      // message is sent again, every half second (issue #1027).
+      for (let i = 0; i < 200 && given().length === 0; i++) {
+        if (i % 10 === 0) {
+          frame.contentWindow.postMessage("ping", "*");
+        }
+        await sleep(50);
+      }
+      answers.push(Array.from(new Set(given().map(said => said.n))).join() || "none");
     }
     return answers.join(" and ");
   }
