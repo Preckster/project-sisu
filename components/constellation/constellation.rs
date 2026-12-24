@@ -4397,12 +4397,14 @@ where
             ctx.is_private
         };
 
-        let Some(browsing_context) = self.browsing_contexts.get_mut(&browsing_context_id) else {
+        // The context's params are not taken from this message: they were taken when the frame
+        // was made and are sent again at each change of its attributes, and this load may have
+        // been asked for before the last change.
+        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return warn!(
                 "{browsing_context_id}: Script loaded url in iframe with closed browsing context",
             );
         };
-        browsing_context.target_snapshot_params = target_snapshot_params;
 
         let replace = if history_handling == NavigationHistoryBehavior::Replace {
             Some(NeedsToReload::No(browsing_context.pipeline_id))
