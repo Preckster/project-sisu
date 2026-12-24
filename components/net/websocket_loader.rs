@@ -213,7 +213,11 @@ fn setup_dom_listener(
 /// closes the connection or an error occurs. Since this is an async
 /// function that uses the select operation, it will run as a task
 /// on the WS tokio runtime.
+///
+/// The loop holds the state that its connection was made with. A change of the proxy closes the
+/// connections of the states that are still held (XP10), also those of an ended private session.
 async fn run_ws_loop(
+    _http_state: Arc<HttpState>,
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
     mut stream: WebSocketStream<ClientStream<Guarded>>,
@@ -222,6 +226,8 @@ async fn run_ws_loop(
     let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
         select! {
+            // The cancellation goes first: once it can be seen, nothing more is written.
+            biased;
             _ = &mut cancelled => {
                 let _ = resource_event_sender.send(WebSocketNetworkEvent::Fail);
                 break;
@@ -395,6 +401,7 @@ pub(crate) async fn start_websocket(
 
         trace!("about to start ws loop for {}", url);
         spawn_task(run_ws_loop(
+            http_state,
             dom_receiver,
             resource_event_sender,
             stream,

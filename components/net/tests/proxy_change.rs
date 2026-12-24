@@ -20,8 +20,8 @@ use net::resource_thread::new_resource_threads;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{
-    CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, NetworkError,
-    WebSocketDomAction, WebSocketNetworkEvent,
+    CookieSource, CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg,
+    MessageData, NetworkError, WebSocketDomAction, WebSocketNetworkEvent,
 };
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
@@ -199,7 +199,7 @@ fn end(response: &Receiver<FetchResponseMsg>) -> Result<(), NetworkError> {
 struct Socket {
     events: Receiver<WebSocketNetworkEvent>,
     // Without it the page would seem to have closed the socket.
-    _actions: LazyCallback<WebSocketDomAction>,
+    actions: LazyCallback<WebSocketDomAction>,
 }
 
 fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {
@@ -233,7 +233,7 @@ fn open_websocket(thread: &CoreResourceThread, url: &str) -> Socket {
     );
     Socket {
         events,
-        _actions: actions,
+        actions,
     }
 }
 
@@ -409,4 +409,45 @@ fn test_a_change_of_the_proxy_closes_the_old_connections() {
     // And a change closes its connections too.
     set_proxy("refuse", "", "");
     assert_eq!(closed(&later, 1), ["GET http://session.invalid/idle"]);
+
+    // An open WebSocket of a private session that has ended is closed by a change as well, also
+    // before its task has seen that it was cancelled.
+    let (last_address, last) = server();
+    set_proxy("manual", &format!("http://{last_address}"), "");
+    let socket = open_websocket(&private_thread, "ws://ended.invalid/socket");
+    assert!(request_of(&last).starts_with("CONNECT ended.invalid:80 "));
+    assert!(request_of(&last).starts_with("GET /socket "));
+    let hold = held.write().unwrap();
+    for _ in 0..1000 {
+        let held = held.clone();
+        spawn_task(async move {
+            drop(held.read());
+        });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    private_thread
+        .send(CoreResourceMsg::EndPrivateSession)
+        .unwrap();
+    // Answered after the end of the session, since the thread takes its messages in order.
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    private_thread
+        .send(CoreResourceMsg::GetCookiesForUrl(
+            ServoUrl::parse("http://ended.invalid/").unwrap(),
+            sender,
+            CookieSource::HTTP,
+        ))
+        .unwrap();
+    receiver.recv().unwrap();
+    nothing_happens(&last);
+    set_proxy("refuse", "", "");
+    assert_eq!(closed(&last, 1), ["GET /socket"]);
+    socket
+        .actions
+        .send(WebSocketDomAction::SendMessage(MessageData::Text(
+            "too late".into(),
+        )))
+        .unwrap();
+    drop(hold);
+    socket.failed();
+    nothing_happens(&last);
 }
