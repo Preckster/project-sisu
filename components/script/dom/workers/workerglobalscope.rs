@@ -1279,7 +1279,19 @@ impl WorkerGlobalScope {
         if !self.wait_until_resumed() {
             return false;
         }
+        self.run_event(msg, cx);
+        true
+    }
 
+    /// Run what has come for a load that the running script waits for. `close()` lets that script
+    /// go on, so this runs also when the worker is closing.
+    pub(crate) fn process_event_of_running_script(&self, msg: CommonScriptMsg, cx: &mut JSContext) {
+        // This waits while the worker is suspended. Its `false` means that the worker is closing.
+        self.wait_until_resumed();
+        self.run_event(msg, cx);
+    }
+
+    fn run_event(&self, msg: CommonScriptMsg, cx: &mut JSContext) {
         let mut realm = enter_auto_realm(cx, self);
         let cx = &mut realm;
 
@@ -1297,7 +1309,6 @@ impl WorkerGlobalScope {
                     .report_csp_violations(cx, violations, None, None);
             },
         }
-        true
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-a-worker>
@@ -1323,6 +1334,9 @@ impl WorkerGlobalScope {
         self.upcast::<GlobalScope>()
             .task_manager()
             .cancel_all_tasks_and_ignore_future_tasks();
+        // The tasks that would have passed these on are gone. The messages are for event loops
+        // of others, which `close()` leaves alone.
+        self.upcast::<GlobalScope>().send_held_port_messages();
 
         // From <https://w3c.github.io/IndexedDB/#database-connection>
         // > The connection can be closed through several means. If the execution context where
