@@ -80,7 +80,6 @@ use tokio::sync::mpsc::{
     unbounded_channel,
 };
 use tokio::sync::oneshot;
-use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
 use uuid::Uuid;
@@ -89,7 +88,7 @@ use crate::async_runtime::spawn_task;
 use crate::connections;
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
-    Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    RequestBoxedBody, Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
@@ -513,9 +512,9 @@ enum BodyChunk {
 
 /// The stream side of the body passed to hyper.
 enum BodyStream {
-    /// A receiver that can be used in Body::wrap_stream,
-    /// for streaming the request over the network.
-    Chunked(TokioReceiver<Result<Frame<Bytes>, hyper::Error>>),
+    /// A receiver for [`streamed_body`], for streaming the request over the network,
+    /// and whether all of the body was put into it.
+    Chunked(TokioReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A body whose bytes are buffered
     /// and sent in one chunk over the network.
     Buffered(UnboundedReceiver<BodyChunk>),
@@ -524,8 +523,9 @@ enum BodyStream {
 /// The sink side of the body passed to hyper,
 /// used to enqueue chunks.
 enum BodySink {
-    /// A Tokio sender used to feed chunks to the network stream.
-    Chunked(TokioSender<Result<Frame<Bytes>, hyper::Error>>),
+    /// A Tokio sender used to feed chunks to the network stream,
+    /// and the flag that says that the body is whole.
+    Chunked(TokioSender<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A Crossbeam sender used to send chunks to the fetch worker,
     /// where they will be buffered
     /// in order to ensure they are not streamed them over the network.
@@ -535,11 +535,11 @@ enum BodySink {
 impl BodySink {
     fn transmit_bytes(&self, bytes: GenericSharedMemory) {
         match self {
-            BodySink::Chunked(sender) => {
+            BodySink::Chunked(sender, _) => {
                 let sender = sender.clone();
                 spawn_task(async move {
                     let _ = sender
-                        .send(Ok(Frame::data(Bytes::copy_from_slice(&bytes))))
+                        .send(Frame::data(Bytes::copy_from_slice(&bytes)))
                         .await;
                 });
             },
@@ -549,14 +549,49 @@ impl BodySink {
         }
     }
 
+    /// The body is whole. A sink that is dropped without this gives the body up: what is left
+    /// of it is not sent, and the server can tell that it did not get all of it.
     fn close(self) {
         match self {
-            BodySink::Chunked(_) => {},
+            // Before the sender goes, which ends the stream once every chunk is in it.
+            BodySink::Chunked(_, whole) => whole.store(true, Ordering::SeqCst),
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Done);
             },
         }
     }
+}
+
+/// The body of a streamed request. It ends as a whole body only if the sink said that it is
+/// one. A body that ends in any other way, or whose fetch is cancelled first, ends in an error:
+/// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
+fn streamed_body(
+    receiver: TokioReceiver<Frame<Bytes>>,
+    whole: StdArc<AtomicBool>,
+    cancelled: OwnedNotified,
+    broken_off: StdArc<AtomicBool>,
+) -> RequestBoxedBody {
+    let state = Some((receiver, Box::pin(cancelled)));
+    let frames = futures::stream::unfold(state, move |state| {
+        let whole = whole.clone();
+        let broken_off = broken_off.clone();
+        async move {
+            let (mut receiver, mut cancelled) = state?;
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {},
+                frame = receiver.recv() => match frame {
+                    Some(frame) => return Some((Ok(frame), Some((receiver, cancelled)))),
+                    None if whole.load(Ordering::SeqCst) => return None,
+                    None => {},
+                },
+            }
+            broken_off.store(true, Ordering::SeqCst);
+            let error = std::io::Error::other("The request body broke off.");
+            Some((Err(error), None))
+        }
+    });
+    BoxBody::new(http_body_util::StreamBody::new(frames))
 }
 
 fn request_body_stream_closed_error(action: &str) -> NetworkError {
@@ -630,6 +665,9 @@ async fn obtain_response(
     // https://url.spec.whatwg.org/#percent-encoded-bytes
     let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
 
+    // Set by a streamed body that ends before it is whole.
+    let broken_off = StdArc::new(AtomicBool::new(false));
+
     let request = if let Some(bytes) = kept {
         #[cfg(feature = "devtools")]
         devtools_bytes.lock().extend_from_slice(&bytes);
@@ -645,7 +683,11 @@ async fn obtain_response(
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
 
             let (sender, receiver) = channel(1);
-            (BodySink::Chunked(sender), BodyStream::Chunked(receiver))
+            let whole = StdArc::new(AtomicBool::new(false));
+            (
+                BodySink::Chunked(sender, whole.clone()),
+                BodyStream::Chunked(receiver, whole),
+            )
         } else {
             // Note: Hyper seems to already buffer bytes when the request appears not stream-able,
             // see https://github.com/hyperium/hyper/issues/2232#issuecomment-644322104
@@ -676,10 +718,15 @@ async fn obtain_response(
         )?;
 
         let body = match stream {
-            BodyStream::Chunked(receiver) => {
-                let stream = ReceiverStream::new(receiver);
-                BoxBody::new(http_body_util::StreamBody::new(stream))
-            },
+            BodyStream::Chunked(receiver, whole) => streamed_body(
+                receiver,
+                whole,
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified(),
+                broken_off.clone(),
+            ),
             BodyStream::Buffered(mut receiver) => {
                 // Accumulate bytes received over IPC into a vector.
                 let mut body = vec![];
@@ -870,6 +917,11 @@ async fn obtain_response(
     let client_future = client_future.instrument(trace_span!("HyperRequest"));
     let result = client_future.await;
 
+    // hyper failed because of us: the page gets the error of the upload, not hyper's.
+    if result.is_err() && broken_off.load(Ordering::SeqCst) {
+        return Err(NetworkError::ConnectionFailure);
+    }
+
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
     // is not built.
     if forwarded &&
@@ -957,7 +1009,7 @@ fn obtain_response_setup_router_callback(
                     unreadable_report.tell(&error.to_string());
                     // Before the sink goes: the answer must not be taken for a whole one.
                     let _ = fetch_terminated.send(true);
-                    // Not `close`: a buffered body that is not whole is not sent.
+                    // Not `close`: the body is not whole.
                     sink = None;
                     return;
                 },
@@ -989,9 +1041,8 @@ fn obtain_response_setup_router_callback(
                             "handling request body stream error",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    // Not `close`: the body is not whole.
+                    sink = None;
 
                     return;
                 },
@@ -1026,9 +1077,7 @@ fn obtain_response_setup_router_callback(
                             "handling failure to request the next request body chunk",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    sink = None;
                 }
             } else {
                 log_request_body_stream_closed("request the next request body chunk", None);
@@ -1038,9 +1087,7 @@ fn obtain_response_setup_router_callback(
                         "handling a closed request body stream while requesting the next chunk",
                     );
                 }
-                if let Some(sink) = sink.take() {
-                    sink.close();
-                }
+                sink = None;
             }
         }),
     );

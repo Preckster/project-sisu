@@ -1717,9 +1717,18 @@ impl XMLHttpRequest {
                         message => message.unwrap(),
                     },
                 };
-                if !global.process_event(cx, message) {
-                    // We're exiting.
-                    return Err(Error::Abort(None));
+                match worker {
+                    Some(worker) => {
+                        if !worker.process_event_of_running_script(message, cx) {
+                            return Err(Error::Abort(Some("The worker is closing".into())));
+                        }
+                    },
+                    None => {
+                        if !global.process_event(cx, message) {
+                            // We're exiting.
+                            return Err(Error::Abort(None));
+                        }
+                    },
                 }
                 if let Some(ref status) = *sync_status.borrow() {
                     return status.clone();
