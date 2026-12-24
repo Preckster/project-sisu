@@ -17,6 +17,21 @@ use servo_constellation_traits::ServiceWorkerManagerFactory;
 use crate::Constellation;
 use crate::event_loop::EventLoop;
 
+/// [`Pages::iframe_in_process_of`]. `parent` is the parent page of the browsing context that the
+/// message names, `None` if the constellation does not know the context, and `Some(None)` if it
+/// is a top-level one. A top-level browsing context is the iframe of no process: to answer
+/// `None` for it ("no effect") would let a process name another window's.
+fn embedded_in_process_of<Id: Eq>(
+    parent: Option<Option<PipelineId>>,
+    source: PipelineId,
+    process_of: impl Fn(PipelineId) -> Option<Id>,
+) -> Option<bool> {
+    let Some(parent) = parent? else {
+        return Some(false);
+    };
+    Some(process_of(parent)? == process_of(source)?)
+}
+
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
     fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool> {
         let named = self.pipelines.get(&pipeline)?;
@@ -33,10 +48,17 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
     }
 
     fn iframe_in_process_of(&self, source: PipelineId, context: BrowsingContextId) -> Option<bool> {
-        let parent = self.browsing_contexts.get(&context)?.parent_pipeline_id?;
-        let parent = self.pipelines.get(&parent)?;
-        let source = self.pipelines.get(&source)?;
-        Some(parent.event_loop.id() == source.event_loop.id())
+        embedded_in_process_of(
+            self.browsing_contexts
+                .get(&context)
+                .map(|context| context.parent_pipeline_id),
+            source,
+            |pipeline| {
+                self.pipelines
+                    .get(&pipeline)
+                    .map(|pipeline| pipeline.event_loop.id())
+            },
+        )
     }
 
     fn is_top_level_page(&self, source: PipelineId) -> Option<bool> {
@@ -133,5 +155,35 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
                 None
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{PipelineId, PipelineNamespace, PipelineNamespaceId};
+
+    use super::embedded_in_process_of;
+
+    #[test]
+    fn an_iframe_is_one_that_a_page_of_the_process_embeds() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+        let (source, sibling, other) = (PipelineId::new(), PipelineId::new(), PipelineId::new());
+        let process_of = |page: PipelineId| {
+            if page == source || page == sibling {
+                Some(1)
+            } else if page == other {
+                Some(2)
+            } else {
+                None
+            }
+        };
+        let answer = |parent| embedded_in_process_of(parent, source, process_of);
+        assert_eq!(answer(Some(Some(sibling))), Some(true));
+        assert_eq!(answer(Some(Some(other))), Some(false));
+        // A top-level browsing context, such as another window's.
+        assert_eq!(answer(Some(None)), Some(false));
+        // A browsing context or a parent page that has closed.
+        assert_eq!(answer(None), None);
+        assert_eq!(answer(Some(Some(PipelineId::new()))), None);
     }
 }

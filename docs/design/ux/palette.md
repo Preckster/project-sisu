@@ -44,7 +44,7 @@ The twelve colours of a palette are **background, surface, raised, border, text,
 
 **The border is exempt from 3 to 1.** It is about 1.5 to 1 against its background, and is used only where what is inside is recognised by its own words or icon: dividing lines, cards, fields and buttons. Whatever a person can only recognise by its outline (an empty radio circle, a check box, a switch that is off) has the muted text's colour, and the ring of the keyboard has the accent; both are measured at 3 to 1. The script lets only the role `edge` be exempt, and requires `edge`, `outline` and `ring` to be the border, the muted text and the accent.
 
-**Tab groups** have six colours (blue, green, orange, purple, pink, teal), the same in all four palettes: a name in the strong colour on a pale band in light, and the reverse pair in dark and Kaamos. The window has no tab groups yet.
+**Tab groups** have six colours (blue, green, orange, purple, pink, teal), the same in all four palettes: a name in the strong colour on a pale band in light, and the reverse pair in dark and Kaamos. The tabs of a group stand on its band, so the palette's text and the ring of the keyboard are read on the band too.
 
 The sizes are in `[sizes]`: the smallest control is 32 logical pixels high (WCAG 2.2 asks for 24, success criterion 2.5.8, and the UX direction prefers 32), and a control inside another one 24; the ring is 2 wide with 2 of clear space round the control.
 
@@ -81,6 +81,8 @@ A contrast theme beats light and dark. `look::variant` is the whole rule, and a 
 - a pair of `[line-pairs]` is under 3 to 1 in high contrast. In the palettes these pairs, the borders, are listed as exempt;
 - in a palette, a text colour, muted text, success, warning, danger or info is under 4.5 to 1 on background or surface, or on accent on accent;
 - a name of a tab group is under 4.5 to 1 on its band, or the two tables of groups do not have the same six;
+- the text of a palette, which is what a tab in a group is written in, is under 4.5 to 1 on a group's band;
+- the ring of the keyboard, which is the accent, is under 3 to 1 on a group's band;
 - a size is wrong: a control under 24 logical pixels high (2.5.8), or the ring under 2 wide (the UX direction, and WCAG 2.2, 2.4.13 for the measure);
 - the file itself is wrong: a colour that is not `#RRGGBB` or `#RRGGBBAA`, a palette without exactly the twelve, a role that takes none of them, a border, outline or ring tied to another colour, a status colour as text on anything but background and surface, a third colour in `[fixed]`, or **a role that no pair measures**;
 - `[system-colours]` does not give every role a Windows colour, names one that is not on the list, or makes a pair of two Windows colours that Microsoft does not name as a pair.

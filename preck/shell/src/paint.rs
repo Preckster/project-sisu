@@ -18,6 +18,7 @@ use iced::widget::{button, checkbox, container, radio, text_editor, text_input, 
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::look::{self, Colours, Role};
+use crate::tab::group::Colour;
 
 #[cfg(test)]
 thread_local! {
@@ -172,6 +173,50 @@ impl Paint {
                 .then(|| Background::Color(self.colour(Role::Edge))),
             ..container::Style::default()
         }
+    }
+
+    /// The band of an open group of tabs, in the group's pale colour. In high contrast there is
+    /// no colour: the group has an edge round it (rule GR12).
+    pub fn group_band(self, colour: Colour) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style::default();
+            if self.colours.high_contrast() {
+                style.border = self.edge(Role::Edge, look::GROUP_RADIUS);
+            } else {
+                style.background = Some(Background::Color(self.group_colour(colour, 1)));
+                style.border.radius = look::GROUP_RADIUS.into();
+            }
+            style
+        }
+    }
+
+    /// The label of a group: its name in the strong colour. A folded one has the pale colour
+    /// behind it, as it has no band. In high contrast the name is in the text's colour.
+    pub fn group_label(self, colour: Colour, folded: bool) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style {
+                text_color: Some(self.colour(Role::Text)),
+                border: Border {
+                    radius: look::BUTTON_RADIUS.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            };
+            if !self.colours.high_contrast() {
+                style.text_color = Some(self.group_colour(colour, 0));
+                if folded {
+                    style.background = Some(Background::Color(self.group_colour(colour, 1)));
+                }
+            } else if folded {
+                style.border = self.edge(Role::Edge, look::BUTTON_RADIUS);
+            }
+            style
+        }
+    }
+
+    fn group_colour(&self, colour: Colour, which: usize) -> Color {
+        let [red, green, blue, opaque] = self.colours.group(colour as usize)[which];
+        Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
     }
 
     /// A tab of the row. The one that is shown is raised out of the band, in the colour of the
@@ -349,6 +394,15 @@ impl Paint {
                 border: self.edge(edge, radius),
                 ..button::Style::default()
             }
+        }
+    }
+
+    /// A link among words: no face and no line, in the colour of the text.
+    pub fn link(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, _| button::Style {
+            background: None,
+            text_color: self.colour(Role::Text),
+            ..button::Style::default()
         }
     }
 
