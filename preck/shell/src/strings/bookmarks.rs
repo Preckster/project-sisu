@@ -11,6 +11,12 @@
 pub const TITLE: &str = "Bookmarks";
 /// The address that the field shows on the page, and that a person types to reach it.
 pub const ADDRESS: &str = "about:bookmarks";
+/// The sentence under the heading. True: the bookmarks are one file in the profile folder
+/// (rule BK9), and nothing sends them anywhere.
+pub const SENTENCE: &str = "Pages you keep. Stored on this computer.";
+/// The two parts of the page.
+pub const BAR: &str = "Bookmarks bar";
+pub const OTHER: &str = "Other bookmarks";
 pub const SEARCH_LABEL: &str = "Search bookmarks";
 pub const NEW_FOLDER: &str = "New folder";
 /// The name a new folder has until it is changed.
@@ -26,8 +32,6 @@ pub const CANCEL: &str = "Cancel";
 pub const NAME_FIELD: &str = "Name";
 pub const ADDRESS_FIELD: &str = "Address";
 pub const FOLDER_BUTTON: &str = "Folder";
-/// What the folder button says when the bookmark is at the top.
-pub const TOP: &str = "None (the top)";
 pub const NO_NAME: &str = "A bookmark needs a name.";
 pub const REFUSED: &str =
     "That address cannot be bookmarked. Use the address of a web page or of a file.";
@@ -59,6 +63,16 @@ pub fn folder_description(count: usize) -> String {
     }
 }
 
+/// The line under the name of a folder.
+pub fn folder_line(count: usize) -> String {
+    format!("Folder · {}", bookmarks_count(count))
+}
+
+/// The name of the three dots of a row.
+pub fn more_of(name: &str) -> String {
+    format!("More for {name}")
+}
+
 /// "In Reading, Later": where a result of a search is.
 pub fn in_folders(folders: &[String]) -> String {
     format!("In {}", folders.join(", "))
@@ -74,7 +88,7 @@ pub fn delete_of(name: &str) -> String {
 
 pub fn folder_choice(folders: &[String]) -> String {
     if folders.is_empty() {
-        format!("{FOLDER_BUTTON}: {TOP}")
+        format!("{FOLDER_BUTTON}: {OTHER}")
     } else {
         format!("{FOLDER_BUTTON}: {}", folders.join(" / "))
     }

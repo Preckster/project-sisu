@@ -127,9 +127,52 @@ fn is_allowed_feature(plugin: &str, feature: &gstreamer::PluginFeature) -> bool 
         .is_some_and(|klass| klass.contains("Network"))
 }
 
+/// The allowed plugins that open a device of this computer. A media process has none of them.
+const DEVICE_PLUGINS: &[&str] = &[
+    "alsa",
+    "nvcodec",
+    "oss4",
+    "ossaudio",
+    "pipewire",
+    "pulseaudio",
+    "v4l2codecs",
+    "video4linux2",
+];
+
+pub(crate) fn remove_devices() {
+    let registry = gstreamer::Registry::get();
+    for plugin in registry.plugins() {
+        if DEVICE_PLUGINS.contains(&plugin.plugin_name().as_str()) {
+            registry.remove_plugin(&plugin);
+        }
+    }
+}
+
+/// Loads the library of every plugin that is in the registry, and takes out one that cannot be
+/// loaded.
+pub(crate) fn load_all() {
+    let registry = gstreamer::Registry::get();
+    for plugin in registry.plugins() {
+        if plugin.load().is_err() {
+            registry.remove_plugin(&plugin);
+        }
+    }
+    // Loading registers a plugin's elements again.
+    remove_all_others();
+}
+
 /// Takes everything that is not allowed out of the registry. To be called after `gstreamer::init`
 /// and after any plugin has been loaded, and before the first element is made.
 pub(crate) fn remove_all_others() {
+    remove(true);
+}
+
+/// As [`remove_all_others`], for a process that makes no element: no plugin is loaded.
+pub(crate) fn remove_all_others_without_loading() {
+    remove(false);
+}
+
+fn remove(load: bool) {
     let registry = gstreamer::Registry::get();
     for plugin in registry.plugins() {
         let name = plugin.plugin_name();
@@ -146,7 +189,7 @@ pub(crate) fn remove_all_others() {
         }
         // GStreamer reads a plugin's library at the first use of one of its elements, and the
         // library then registers all of them again. So it is loaded before anything is taken out.
-        if plugin.load().is_err() {
+        if load && plugin.load().is_err() {
             registry.remove_plugin(&plugin);
             continue;
         }
@@ -224,6 +267,27 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// The table of `canPlayType` that the first process makes (issue #460) is what a media
+    /// process, which has loaded its plug-ins, can play.
+    #[test]
+    fn the_table_made_without_loading_is_that_of_a_media_process() {
+        let table = crate::type_table_without_loading().unwrap();
+        let devices: Vec<_> = gstreamer::Registry::get()
+            .plugins()
+            .into_iter()
+            .map(|plugin| plugin.plugin_name().to_string())
+            .filter(|name| DEVICE_PLUGINS.contains(&name.as_str()))
+            .collect();
+        assert!(
+            devices.is_empty(),
+            "a media process has none of {devices:?}"
+        );
+        load_all();
+        let loaded = crate::registry_scanner::GStreamerRegistryScanner::new().supported_types();
+        assert!(!loaded.0.is_empty() && !loaded.1.is_empty());
+        assert_eq!(table, loaded);
     }
 
     /// Windows and macOS builds ship the plugins on these lists. One that the list above refuses
