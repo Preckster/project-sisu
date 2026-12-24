@@ -79,7 +79,9 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
+use script_traits::{
+    ConstellationInputEvent, ScriptThreadMessage, WebViewState, visible_part_within_viewport,
+};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
@@ -153,6 +155,7 @@ use crate::dom::bindings::weakref::DOMTracker;
 #[cfg(feature = "bluetooth")]
 use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
+use crate::dom::console::Console;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
@@ -170,7 +173,6 @@ use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
-use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::location::Location;
@@ -364,6 +366,12 @@ pub(crate) struct Window {
     #[no_trace]
     unhandled_resize_event: DomRefCell<Option<(ViewportDetails, WindowSizeType)>>,
 
+    /// The part of this window's viewport that can be seen, as a parent page that runs in
+    /// another script thread said. See [`Window::visible_part`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+
     /// The viewport at the time of the last "run the resize steps".
     ///
     /// This allows us to detect ABA changes, and suppress firing the event in that case.
@@ -473,6 +481,10 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// Whether the `WebView` that contains this [`Window`] is hidden. Unlike `throttled`,
+    /// this says nothing about whether the [`Document`] is active.
+    webview_hidden: Cell<bool>,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -897,9 +909,13 @@ impl Window {
 
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
-        no_gc: &NoGC,
+        cx: &mut JSContext,
         response: RasterizationCompleteResponse,
     ) {
+        if let Some(refusal) = response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal);
+        }
+
         let mut images = self.pending_images_for_rasterization.borrow_mut();
         let nodes = images.entry((response.image_id, response.requested_size));
         let nodes = match nodes {
@@ -907,7 +923,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Other);
         }
         nodes.remove();
     }
@@ -917,6 +933,10 @@ impl Window {
         response: PendingImageResponse,
         cx: &mut JSContext,
     ) {
+        if let Some(refusal) = &response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal.clone());
+        }
+
         // We take the images here, in order to prevent maintaining a mutable borrow when
         // image callbacks are called. These, in turn, can trigger garbage collection.
         // Normally this shouldn't trigger more pending image notifications, but just in
@@ -2513,19 +2533,18 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         }
         let document = self.Document();
 
-        // https://html.spec.whatwg.org/multipage/#document-tree-child-browsing-context-name-property-set
-        let iframes: Vec<_> = document
+        // https://html.spec.whatwg.org/multipage/#document-tree-child-navigable-target-name-property-set
+        // Step 2. The first child navigable whose target name is `name`, in tree order. The standard's set of
+        // supported names leaves out a frame of another origin; Chrome, Firefox and Safari all give it (WPT
+        // frameElement.sub.html), and sites expect that, so its origin is not asked.
+        let frame = document
             .iframes()
             .iter()
-            .filter(|iframe| {
-                if let Some(window) = iframe.GetContentWindow() {
-                    return window.get_name() == name;
-                }
-                false
-            })
-            .collect();
-
-        let iframe_iter = iframes.iter().map(|iframe| iframe.upcast::<Element>());
+            .filter_map(|iframe| iframe.GetContentWindow())
+            .find(|window| window.get_name() == name);
+        if let Some(frame) = frame {
+            return Some(NamedPropertyValue::WindowProxy(frame));
+        }
 
         let name = Atom::from(name);
 
@@ -2542,21 +2561,11 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .map(|element| &**element)
             .filter(|elem| is_named_element_with_id_attribute(elem));
 
-        // Step 2.
-        for elem in iframe_iter.clone() {
-            if let Some(nested_window_proxy) = elem
-                .downcast::<HTMLIFrameElement>()
-                .and_then(|iframe| iframe.GetContentWindow())
-            {
-                return Some(NamedPropertyValue::WindowProxy(nested_window_proxy));
-            }
-        }
-
-        let mut elements = iframe_iter.chain(name_iter).chain(id_iter);
-
+        let mut elements = name_iter.chain(id_iter);
         let first = elements.next()?;
 
-        if elements.next().is_none() {
+        // The same element can be in both lists, by its `name` and by its `id`.
+        if elements.all(|other| other == first) {
             // Step 3.
             return Some(NamedPropertyValue::Element(DomRoot::from_ref(first)));
         }
@@ -3841,6 +3850,21 @@ impl Window {
         self.dom_static.windowproxy_handler
     }
 
+    /// The part of this window's viewport that the person can see, as the page that embeds it
+    /// said, when that page runs in another script thread. `None` if no part is, or if nothing
+    /// has been said yet.
+    ///
+    /// It is cut to the viewport here, at the time of use, so that a resize that is still on
+    /// its way does not cut off what the embedding page said for good.
+    pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.visible_part.get()?, self.viewport_details().size)
+    }
+
+    /// Set [`Self::visible_part`]. Returns whether it changed.
+    pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.visible_part.replace(part) != part
+    }
+
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
         if self.viewport_details() == event {
             return;
@@ -4013,6 +4037,14 @@ impl Window {
 
     pub(crate) fn throttled(&self) -> bool {
         self.throttled.get()
+    }
+
+    pub(crate) fn set_webview_hidden(&self, hidden: bool) {
+        self.webview_hidden.set(hidden);
+    }
+
+    pub(crate) fn webview_hidden(&self) -> bool {
+        self.webview_hidden.get()
     }
 
     pub(crate) fn local_script_source(&self) -> &Option<String> {
@@ -4510,6 +4542,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
+            visible_part: Cell::new(None),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -4538,6 +4571,7 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            webview_hidden: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

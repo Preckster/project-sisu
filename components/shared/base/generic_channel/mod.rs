@@ -13,6 +13,11 @@ use std::time::Duration;
 use std::{fmt, io};
 
 use crossbeam_channel::RecvTimeoutError;
+/// Whom an unfinished message of a route counts against (issue #645): the process that writes the
+/// channel. The router keeps a message whose rest has not come and reads its other channels, and
+/// the bounds on what it keeps hold for each group, so that one process cannot push out the
+/// messages of another. Linux so far: on Windows the router still waits for the rest.
+pub use ipc_channel::ipc::Group as RouterGroup;
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -462,6 +467,21 @@ impl<T> GenericReceiver<T>
 where
     T: for<'de> Deserialize<'de> + Serialize,
 {
+    /// A receiver for a channel to another process, an IPC one in every mode. A plain
+    /// `IpcReceiver` cannot be in an answer that the first process queues (see `answers`); this
+    /// can.
+    pub fn from_ipc(receiver: ipc_channel::ipc::IpcReceiver<T>) -> Self {
+        GenericReceiver(GenericReceiverVariants::Ipc(receiver))
+    }
+
+    /// The IPC receiver, or `None` if the channel stays within this process.
+    pub fn into_ipc(self) -> Option<ipc_channel::ipc::IpcReceiver<T>> {
+        match self.0 {
+            GenericReceiverVariants::Ipc(receiver) => Some(receiver),
+            GenericReceiverVariants::Crossbeam(_) => None,
+        }
+    }
+
     #[inline]
     pub fn recv(&self) -> ReceiveResult<T> {
         match &self.0 {

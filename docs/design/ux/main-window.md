@@ -182,7 +182,7 @@ In logical pixels, from the numbered pages. A radius is that of a corner. #544 p
 | Button that opens a tab | 28; icon 16 |
 | Window buttons | 32; icons 12 to 15; 8 before them and 6 after |
 | Gap between tabs / inside a group | 4 / 2 |
-| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side; a folded label 30 high |
+| Group | band with 2 around, radius 10; label 26 high, 12 bold, 10 at each side, no wider than a tab; a folded label is 30 high, has the pale colour behind it and no band. In high contrast an edge takes the place of the colour ([tab groups](tab-groups.md), GR12) |
 
 ### Toolbar and address field (#545)
 
@@ -350,6 +350,8 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
 | "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
+| "Pages you keep. Stored on this computer." | no sentence | | #549 |
+| "Bookmarks bar", "Other bookmarks" | no parts; the folder button said "None (the top)" for the top level | The top level is "Other bookmarks" | #549 |
 
 ## 8. What the pictures do not draw
 

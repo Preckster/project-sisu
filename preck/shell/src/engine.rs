@@ -33,9 +33,9 @@ use servo::{
     EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
     LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
     NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
-    WheelEvent, WheelMode,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -372,9 +372,20 @@ struct Delegate(Rc<Shared>, Option<Hook>);
 /// too (issue #787). There is no page on screen for which a stop would be counted. The page of
 /// the closed tab is remembered for them (`crate::closed_tabs`): a frame of another site does
 /// not know it.
-struct NoTab(Option<Hook>, Rc<RefCell<ClosedTabs<WebViewId>>>);
+struct NoTab(
+    Option<Hook>,
+    Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Set when the engine says that it draws no more.
+    Rc<Cell<bool>>,
+);
 
 impl ServoDelegate for NoTab {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.2.set(true);
+        }
+    }
+
     fn load_web_resource(&self, load: WebResourceLoad) {
         if let Some(hook) = &self.0 {
             let tab = load.request().webview_id.and_then(|id| {
@@ -864,6 +875,8 @@ pub struct Engine {
     blocker: Option<Hook>,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
+    /// Whether the engine draws no more: the window says that it has to be started again.
+    drawing_stopped: Rc<Cell<bool>>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -924,7 +937,12 @@ impl Engine {
             .build();
         servo.setup_logging();
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
-        servo.set_delegate(Rc::new(NoTab(blocker.clone(), closed.clone())));
+        let drawing_stopped: Rc<Cell<bool>> = Rc::default();
+        servo.set_delegate(Rc::new(NoTab(
+            blocker.clone(),
+            closed.clone(),
+            drawing_stopped.clone(),
+        )));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
         for name in [
@@ -949,6 +967,7 @@ impl Engine {
             context,
             blocker,
             closed,
+            drawing_stopped,
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
@@ -1179,6 +1198,8 @@ impl Engine {
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
         let events = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
+            // The window has no private pages yet (issue #554).
+            private_session: None,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
@@ -1219,6 +1240,19 @@ impl Engine {
         self.servo.spin_event_loop();
         self.run_find_steps();
         self.follow_location();
+    }
+
+    /// Whether the engine draws no more, so that the browser has to be started again
+    /// (issue #968).
+    pub fn drawing_stopped(&self) -> bool {
+        self.drawing_stopped.get()
+    }
+
+    /// Ends the thread that draws the shown page, for the test of what follows.
+    #[doc(hidden)]
+    pub fn break_drawing_for_testing(&self) {
+        self.servo
+            .break_drawing_thread_for_testing(&self.view().webview);
     }
 
     /// What the engine knows about the page now.

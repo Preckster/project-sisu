@@ -74,19 +74,41 @@ pub trait Lockdown: Send + Sync {
 /// On Windows these are the three handles of `docs/decisions/0004-windows-transport.md`: the
 /// child's control pipe, and its ends of the two first channels, the one on which it reports
 /// and the one on which it is told things (issue #271). The launcher has made them inheritable
-/// for the length of the call. On the other systems a child inherits nothing that the launcher
+/// for the length of the call. The launcher also names the pipes for the child's standard output
+/// and standard error (issue #936), which the lockdowns of this crate give to the child they
+/// make. On the other systems a child inherits nothing that the launcher
 /// has to name, and this is empty.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Inherited {
     #[cfg(windows)]
     handles: Vec<std::os::windows::io::RawHandle>,
+    #[cfg(windows)]
+    output: Option<[std::os::windows::io::RawHandle; 2]>,
 }
 
 #[cfg(windows)]
 impl Inherited {
     /// The handles that a child is to inherit. Each must be inheritable when the child is made.
     pub fn new(handles: Vec<std::os::windows::io::RawHandle>) -> Inherited {
-        Inherited { handles }
+        Inherited {
+            handles,
+            output: None,
+        }
+    }
+
+    /// The same, with the handles that are the child's standard output and standard error. They
+    /// need not be inheritable.
+    pub(crate) fn with_output(
+        mut self,
+        output: std::os::windows::io::RawHandle,
+        error: std::os::windows::io::RawHandle,
+    ) -> Inherited {
+        self.output = Some([output, error]);
+        self
+    }
+
+    pub(crate) fn output(&self) -> Option<[std::os::windows::io::RawHandle; 2]> {
+        self.output
     }
 
     pub fn handles(&self) -> &[std::os::windows::io::RawHandle] {
