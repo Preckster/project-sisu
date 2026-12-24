@@ -8,6 +8,19 @@
 
 use super::*;
 
+/// The physical pixels of the engine's first page, for a window opened at `window` with the text
+/// size `text_scale`: what the window's first layout will give it. A page that runs before that
+/// layout reads the same size as after it (issue #1310). Iced makes the window `text_scale` times
+/// as large, so the room for the page in logical pixels does not change with the text size. The
+/// system's own scale is not known yet and does not change the size in the page's pixels.
+fn first_page_size((width, height): (u32, u32), text_scale: f32) -> PhysicalSize<u32> {
+    let physical = |logical: u32| (logical.max(1) as f32 * text_scale).round() as u32;
+    PhysicalSize::new(
+        physical(width),
+        physical(height.saturating_sub(look::CHROME_HEIGHT)),
+    )
+}
+
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
         let (sender, receiver) = mpsc::unbounded();
@@ -25,17 +38,10 @@ impl App {
         let (mut app, hook) = App::without_engine(options, system);
 
         let start = app.choose_start_page();
-        let size = PhysicalSize::new(
-            app.options.size.0,
-            app.options
-                .size
-                .1
-                .saturating_sub(look::CHROME_HEIGHT)
-                .max(1),
-        );
+        let size = first_page_size(app.options.size, app.text_scale);
         limit::step("starting the engine");
         let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, less_motion) {
+        match Engine::with_blocker(wake, size, app.text_scale, start, hook, less_motion) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);
@@ -451,5 +457,92 @@ impl App {
                 None => eprintln!("preck-shell: the engine would not build the page's tree"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout};
+    use iced::time::Instant;
+    use iced::{Event, Font, Pixels, Rectangle, mouse, window};
+
+    use super::*;
+    use crate::page_view::PageEvent;
+
+    /// The size the window's first layout gives the page, in logical pixels.
+    fn laid_out(app: &App) -> Size {
+        let size = Size::new(app.options.size.0 as f32, app.options.size.1 as f32);
+        let mut view = app.view();
+        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let mut tree = Tree::new(&view);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut said = Vec::new();
+        view.as_widget_mut().update(
+            &mut tree,
+            &Event::Window(window::Event::RedrawRequested(Instant::now())),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut said),
+            &Rectangle::with_size(size),
+        );
+        said.into_iter()
+            .find_map(|message| match message {
+                Message::Page(PageEvent::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .expect("the page says its size")
+    }
+
+    /// Issues #550 and #1310: in every palette and variant, and with either title bar, the page
+    /// gets the size the engine was started with.
+    #[test]
+    fn the_first_page_has_the_size_the_window_will_give_it() {
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        for system_title_bar in [false, true] {
+            let options = Options {
+                system_title_bar,
+                ..Options::default()
+            };
+            let (mut app, _) = App::without_engine(options, system);
+            app.tabs.active_mut().content = Content::Web;
+            let guess = first_page_size(app.options.size, 1.0);
+            for scheme in [
+                look::Scheme::Fjord,
+                look::Scheme::Birch,
+                look::Scheme::Aurora,
+                look::Scheme::Kaamos,
+            ] {
+                for variant in [
+                    look::Variant::Light,
+                    look::Variant::Dark,
+                    look::Variant::HighContrast,
+                ] {
+                    app.paint = Paint::new(look::Colours::new(scheme, variant, &system));
+                    let size = laid_out(&app);
+                    assert_eq!(
+                        (size.width, size.height),
+                        (guess.width as f32, guess.height as f32),
+                        "{scheme:?} {variant:?} {system_title_bar}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_page_grows_with_the_text_size() {
+        let chrome = look::CHROME_HEIGHT;
+        assert_eq!(
+            first_page_size((1000, chrome + 400), 1.5),
+            PhysicalSize::new(1500, 600)
+        );
+        assert_eq!(first_page_size((0, 0), 1.0), PhysicalSize::new(1, 1));
     }
 }
