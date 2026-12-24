@@ -143,7 +143,11 @@ mod tests {
 
     #[test]
     fn a_cut_name_has_no_tooltip_over_an_open_menu() {
-        assert_ne!(kind(Some("A long name"), true), kind(None, true), "a tooltip");
+        assert_ne!(
+            kind(Some("A long name"), true),
+            kind(None, true),
+            "a tooltip"
+        );
         assert_eq!(kind(Some("A long name"), false), kind(None, false), "none");
     }
 }
