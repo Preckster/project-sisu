@@ -156,6 +156,8 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::document::named_access::NamedAccessCache;
 use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
@@ -493,6 +495,9 @@ pub(crate) struct Document {
     embedder_controls: DocumentEmbedderControls,
     id_map: TreeOrderedIndexMap,
     name_map: TreeOrderedIndexMap,
+    /// Lets compiled code cache members of `document` although an element's name could hide them.
+    #[cfg(feature = "spidermonkey")]
+    named_access: NamedAccessCache,
     tag_map: DomRefCell<HashMapTracedValues<LocalName, Dom<HTMLCollection>, FxBuildHasher>>,
     tagns_map: DomRefCell<HashMapTracedValues<QualName, Dom<HTMLCollection>, FxBuildHasher>>,
     classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>, FxBuildHasher>>,
@@ -1509,6 +1514,8 @@ impl Document {
     /// Associate an element present in this document with the provided id.
     pub(crate) fn register_element_id(&self, cx: &mut JSContext, element: &Element, id: &Atom) {
         self.id_map.add(id, element);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
@@ -1520,6 +1527,8 @@ impl Document {
     /// Associate an element present in this document with the provided name.
     pub(crate) fn register_element_name(&self, element: &Element, name: &Atom) {
         self.name_map.add(name, element);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(name);
     }
 
     pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
@@ -3654,6 +3663,16 @@ impl Document {
         result
     }
 
+    #[cfg(feature = "spidermonkey")]
+    pub(crate) fn named_access(&self) -> &NamedAccessCache {
+        &self.named_access
+    }
+
+    /// Whether any element of the document has `name` as its `id` or `name`.
+    pub(crate) fn has_element_with_id_or_name(&self, name: &Atom) -> bool {
+        self.id_map.contains(name) || self.name_map.contains(name)
+    }
+
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
         &self.id_map
     }
@@ -4667,6 +4686,8 @@ impl Document {
             embedder_controls: DocumentEmbedderControls::new(window),
             id_map: TreeOrderedIndexMap::id(),
             name_map: TreeOrderedIndexMap::name(),
+            #[cfg(feature = "spidermonkey")]
+            named_access: Default::default(),
             // https://dom.spec.whatwg.org/#concept-document-encoding
             encoding: Cell::new(encoding),
             is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
@@ -7422,10 +7443,15 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tree-accessors:dom-document-nameditem-filter>
     fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
-        if name.is_empty() {
+        // A read of a member of the document that no compiled code has cached comes here, mostly with a name that no
+        // element has: answer that first, and with no names at all without making the atom.
+        if name.is_empty() || (self.id_map.is_empty() && self.name_map.is_empty()) {
             return None;
         }
         let name = Atom::from(name);
+        if !self.has_element_with_id_or_name(&name) {
+            return None;
+        }
 
         // Step 1. Let elements be the list of named elements with the name name that are in a document tree
         // with the Document as their root.

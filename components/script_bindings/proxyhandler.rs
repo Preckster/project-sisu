@@ -4,10 +4,12 @@
 
 //! Utilities for the implementation of JSAPI proxy handlers.
 
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::os::raw::c_char;
 use std::ptr;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 
 use js::context::{JSContext, RawJSContext};
 use js::conversions::{ToJSValConvertible, jsstr_to_string};
@@ -16,7 +18,7 @@ use js::glue::{
     SetProxyPrivate, SetProxyReservedSlot, UncheckedUnwrapObject,
 };
 use js::jsapi::{
-    DOMProxyShadowsResult, GetObjectRealmOrNull, GetRealmPrincipals, GetStaticPrototype,
+    DOMProxyShadowsResult, GetObjectRealmOrNull, GetRealmPrincipals, GetStaticPrototype, Heap,
     Handle as RawHandle, HandleId as RawHandleId, HandleObject as RawHandleObject,
     HandleValue as RawHandleValue, HandleValueArray, IsWeakMapObject, IsWindowProxy,
     JS_IsDeadWrapper, JSErrNum, JSFunctionSpec, JSITER_HIDDEN, JSITER_OWNONLY, JSITER_SYMBOLS,
@@ -26,7 +28,7 @@ use js::jsapi::{
     SetDOMProxyInformation, SymbolCode, jsid,
 };
 use js::jsid::SymbolId;
-use js::jsval::{ObjectValue, UndefinedValue};
+use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
 use js::realm::{AutoRealm, CurrentRealm};
 use js::rust::wrappers2::{
     AppendToIdVector, Call, GetObjectProto, GetRealmKeyObject, GetWeakMapEntry, GetWellKnownSymbol,
@@ -42,6 +44,7 @@ use js::rust::{
 };
 
 use crate::DomTypes;
+use crate::codegen::PrototypeList;
 use crate::conversions::{is_dom_proxy, jsid_to_string, native_from_object};
 use crate::error::Error;
 use crate::interfaces::{DomHelpers, GlobalScopeHelpers};
@@ -59,6 +62,57 @@ use crate::utils::DOMClass;
 /// and a property holder which stores objects that are used in cross origin
 /// realms.
 pub const CROSS_ORIGIN_PROPERTY_HOLDER_WEAK_MAP_SLOT: u32 = 1;
+
+/// SpiderMonkey's `JS::ExpandoAndGeneration` (`js/friend/DOMProxy.h`): what the private slot of a proxy points at when
+/// compiled code may cache what it reads from the prototype chain, although a name of the object could hide it. A
+/// cached read asks whether `generation` is still what it was.
+#[repr(C)]
+#[derive(Default, JSTraceable, MallocSizeOf)]
+pub struct ExpandoAndGeneration {
+    /// The expando object, or `undefined`.
+    #[ignore_malloc_size_of = "defined in mozjs"]
+    expando: Heap<JSVal>,
+    /// Raised to make every cached read of the object ask the proxy again.
+    generation: Cell<u64>,
+}
+
+// The compiled code reads both fields at these places.
+const _: () = assert!(std::mem::offset_of!(ExpandoAndGeneration, expando) == 0);
+const _: () = assert!(std::mem::offset_of!(ExpandoAndGeneration, generation) == 8);
+
+impl ExpandoAndGeneration {
+    pub fn invalidate(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+    }
+}
+
+/// Asked about a `Document` and a property id. `None`: an element of the document has that name, so it hides the
+/// prototype chain. Otherwise the document's [`ExpandoAndGeneration`], whose owner will invalidate it when an element
+/// gets the name. The value lives as long as the document object and does not move.
+pub type DocumentShadowCheck =
+    unsafe fn(&mut JSContext, *mut JSObject, HandleId) -> Option<*const ExpandoAndGeneration>;
+
+static DOCUMENT_SHADOW_CHECK: OnceLock<DocumentShadowCheck> = OnceLock::new();
+
+/// Only `script` knows the names in a document.
+pub fn set_document_shadow_check(check: DocumentShadowCheck) {
+    let _ = DOCUMENT_SHADOW_CHECK.set(check);
+}
+
+/// Move the expando of `proxy` into `target` and point the private slot at it, once.
+///
+/// # Safety
+/// `proxy` must be a DOM proxy, and `target` must live as long as it and not move.
+unsafe fn use_expando_and_generation(proxy: *mut JSObject, target: *const ExpandoAndGeneration) {
+    unsafe {
+        let mut private = UndefinedValue();
+        GetProxyPrivate(proxy, &mut private);
+        if private.is_object() || private.is_undefined() {
+            (*target).expando.set(private);
+            SetProxyPrivate(proxy, &PrivateValue(target.cast()));
+        }
+    }
+}
 
 /// Determine if this id shadows any existing properties for this proxy.
 ///
@@ -85,17 +139,43 @@ pub(crate) unsafe extern "C" fn shadow_check_callback(
         }
 
         if has_own {
-            return DOMProxyShadowsResult::ShadowsViaDirectExpando;
+            let mut private = UndefinedValue();
+            unsafe { GetProxyPrivate(object.get(), &mut private) };
+            return if private.is_object() {
+                DOMProxyShadowsResult::ShadowsViaDirectExpando
+            } else {
+                DOMProxyShadowsResult::ShadowsViaIndirectExpando
+            };
         }
     }
 
     // With `[LegacyOverrideBuiltIns]` a name hides a member of the prototype chain, and a name can appear at any
-    // time: say "shadows" so that the compiled code asks the proxy's traps each time.
+    // time. A document tells the compiled code when it does (its generation), so its members can be cached. For the
+    // other interfaces say "shadows", so that the compiled code asks the proxy's traps each time.
     // SAFETY: the engine calls this for proxies of the DOM's handler family only, whose extra is the `DOMClass`
     // or null.
     let dom_class = unsafe { GetProxyHandlerExtra(object.get()) } as *const DOMClass;
-    if unsafe { dom_class.as_ref() }.is_some_and(|dom_class| dom_class.override_builtins) {
-        return DOMProxyShadowsResult::Shadows;
+    if let Some(dom_class) = unsafe { dom_class.as_ref() } &&
+        dom_class.override_builtins
+    {
+        if !dom_class
+            .interface_chain
+            .contains(&PrototypeList::ID::Document)
+        {
+            return DOMProxyShadowsResult::Shadows;
+        }
+        // SAFETY: the engine's handle outlives this call.
+        let id = unsafe { Handle::from_raw(id) };
+        let target = DOCUMENT_SHADOW_CHECK
+            .get()
+            // SAFETY: the object is the proxy of a `Document`, checked above.
+            .and_then(|check| unsafe { check(cx, object.get(), id) });
+        let Some(target) = target else {
+            return DOMProxyShadowsResult::Shadows;
+        };
+        // SAFETY: the check's value lives as long as the document and does not move.
+        unsafe { use_expando_and_generation(object.get(), target) };
+        return DOMProxyShadowsResult::DoesntShadowUnique;
     }
 
     // Our expando, if any, didn't shadow, so we're not shadowing at all.
@@ -231,6 +311,12 @@ pub(crate) fn get_expando_object(obj: HandleObject, mut expando: MutableHandleOb
         assert!(is_dom_proxy(obj.get()));
         let val = &mut UndefinedValue();
         GetProxyPrivate(obj.get(), val);
+        if !val.is_object() && !val.is_undefined() {
+            // The slot points at an `ExpandoAndGeneration`.
+            *val = (*(val.to_private() as *const ExpandoAndGeneration))
+                .expando
+                .get();
+        }
         expando.set(if val.is_undefined() {
             ptr::null_mut()
         } else {
@@ -253,7 +339,15 @@ pub(crate) fn ensure_expando_object(
             expando.set(JS_NewObjectWithGivenProto(cx, None, HandleObject::null()));
             assert!(!expando.is_null());
 
-            SetProxyPrivate(obj.get(), &ObjectValue(expando.get()));
+            let mut private = UndefinedValue();
+            GetProxyPrivate(obj.get(), &mut private);
+            if private.is_undefined() {
+                SetProxyPrivate(obj.get(), &ObjectValue(expando.get()));
+            } else {
+                (*(private.to_private() as *const ExpandoAndGeneration))
+                    .expando
+                    .set(ObjectValue(expando.get()));
+            }
         }
     }
 }

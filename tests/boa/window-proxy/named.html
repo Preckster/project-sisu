@@ -131,7 +131,7 @@ tried("a name hides a member of the document", () => {
 });
 tried("a name hides a member that compiled code has read many times", () => {
   const read = () => document.compatMode;
-  for (let i = 0; i < 20000; i++) if (read() !== "CSS1Compat") return false;
+  for (let i = 0; i < 5000; i++) if (read() !== "CSS1Compat") return false;
   const form = added("compatMode");
   const there = read() === form;
   form.remove();
@@ -155,6 +155,68 @@ tried("a data attribute hides a member of the dataset", () => {
   const element = document.createElement("div");
   element.setAttribute("data-to-string", "mine");
   return element.dataset.toString === "mine";
+});
+// Issue #1147: compiled code keeps what it read from the document until an element gets that name. `hot` reads with
+// the same code often enough to be cached, and says whether every read gave `expected`.
+function hot(read, expected) {
+  for (let i = 0; i < 5000; i++) if (read() !== expected) return false;
+  return true;
+}
+function made(tag, attributes) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  document.body.appendChild(element);
+  return element;
+}
+tried("a cached member is hidden by an id, again and again", () => {
+  const read = () => document.characterSet;
+  let ok = hot(read, "UTF-8");
+  for (let i = 0; i < 3; i++) {
+    const element = made("object", { id: "characterSet" });
+    ok = ok && hot(read, element);
+    element.remove();
+    ok = ok && hot(read, "UTF-8");
+  }
+  return ok;
+});
+tried("a cached member is hidden when an attribute changes", () => {
+  const read = () => document.contentType;
+  const element = made("form", { name: "other" });
+  let ok = hot(read, "text/html");
+  element.setAttribute("name", "contentType");
+  ok = ok && hot(read, element);
+  element.remove();
+  return ok && hot(read, "text/html");
+});
+tried("an img that gets a name hides a cached member by its id", () => {
+  const read = () => document.readyState;
+  const before = document.readyState;
+  let ok = hot(read, before);
+  const image = made("img", { id: "readyState" });
+  ok = ok && hot(read, before);
+  image.name = "anything";
+  ok = ok && hot(read, image);
+  image.remove();
+  return ok && hot(read, before);
+});
+tried("a member that was not there is found once an element has its name", () => {
+  const read = () => document.notThereYet;
+  let ok = hot(read, undefined);
+  const form = made("form", { name: "notThereYet" });
+  ok = ok && hot(read, form);
+  form.remove();
+  return ok && hot(read, undefined);
+});
+tried("what script put on the document stays through cached reads and collections", () => {
+  document.kept = { value: 7 };
+  const read = () => document.kept.value;
+  let ok = hot(() => document.nodeType, 9) && hot(read, 7);
+  for (let i = 0; i < 200000; i++) ({ i, list: [i] });
+  document.keptLater = 8;
+  ok = ok && hot(read, 7) && document.keptLater === 8 && typeof document.location.href === "string";
+  delete document.kept;
+  delete document.keptLater;
+  return ok && !("kept" in document);
 });
 tried("two of a name on the document", () => {
   const forms = [document.createElement("form"), document.createElement("form")];
