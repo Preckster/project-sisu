@@ -19,6 +19,7 @@ pub(crate) mod favicon;
 pub(crate) mod focus;
 mod iframe_collection;
 mod interactive_element_command;
+mod name_filter;
 #[cfg(feature = "spidermonkey")]
 mod named_access;
 pub(crate) mod script_animations;
