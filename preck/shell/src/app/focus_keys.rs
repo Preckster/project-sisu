@@ -18,11 +18,7 @@ pub(super) fn question_reveal(stop: QuestionStop) -> Reveal {
         QuestionStop::Sentence => widget::Id::new(question_view::SENTENCE_ID),
         QuestionStop::Answer(answer) => question_view::answer_id(answer),
     };
-    Reveal::new(
-        id.clone(),
-        id,
-        widget::Id::new(question_view::SCROLL_ID),
-    )
+    Reveal::new(id.clone(), id, widget::Id::new(question_view::SCROLL_ID))
 }
 
 impl App {

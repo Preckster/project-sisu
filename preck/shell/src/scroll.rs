@@ -101,7 +101,15 @@ mod tests {
     #[test]
     fn a_stretch_that_only_just_fits_is_brought_whole_into_view() {
         // 420 high in the content from 600, in a part of 440: 10 of room on each side.
-        let at = offset_to_show(Part { height: 440.0, ..PART }, 900.0, 1320.0).expect("a scroll");
+        let at = offset_to_show(
+            Part {
+                height: 440.0,
+                ..PART
+            },
+            900.0,
+            1320.0,
+        )
+        .expect("a scroll");
         assert_eq!(at, 590.0);
         // As high as the part: from its top to its bottom.
         assert_eq!(offset_to_show(PART, 900.0, 1300.0), Some(600.0));

@@ -154,8 +154,7 @@ fn paint() -> Paint {
 fn under_toolbar(window: Size) -> Size {
     let ring = look::RING_WIDTH + look::RING_GAP;
     let tabs = 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * ring;
-    let toolbar =
-        2.0 * look::TOOLBAR_PADDING + look::FIELD_HEIGHT + 2.0 * look::RING_WIDTH;
+    let toolbar = 2.0 * look::TOOLBAR_PADDING + look::FIELD_HEIGHT + 2.0 * look::RING_WIDTH;
     Size::new(
         window.width - 2.0 * look::EDGE_WIDTH,
         window.height - tabs - toolbar - 3.0 * look::EDGE_WIDTH,
@@ -202,7 +201,12 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
 }
 
 fn question() -> Question {
-    Question::new(&[Kind::Location], "a-rather-long-name.example", true, Some(8))
+    Question::new(
+        &[Kind::Location],
+        "a-rather-long-name.example",
+        true,
+        Some(8),
+    )
 }
 
 fn stops() -> [(QuestionStop, Id); 4] {
@@ -213,10 +217,7 @@ fn stops() -> [(QuestionStop, Id); 4] {
         )
     });
     [
-        (
-            QuestionStop::Sentence,
-            Id::new(question_view::SENTENCE_ID),
-        ),
+        (QuestionStop::Sentence, Id::new(question_view::SENTENCE_ID)),
         block,
         once,
         always,
@@ -341,10 +342,7 @@ fn the_tree_has_the_places_as_they_have_scrolled() {
     let (_, _, shown) = places.scroll.expect("the part that scrolls");
     assert!(shown > 0.0);
     let mut survey = Survey {
-        wanted: vec![(
-            question_view::answer_id(last),
-            Part::QuestionAnswer(last),
-        )],
+        wanted: vec![(question_view::answer_id(last), Part::QuestionAnswer(last))],
         found: Surveyed::default(),
         scrolled: Default::default(),
         scroll: 0.0,
