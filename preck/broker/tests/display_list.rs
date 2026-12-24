@@ -596,6 +596,59 @@ fn a_display_list_for_another_processes_page_is_refused() {
     assert_eq!(sender.record.refused(), 1);
 }
 
+/// Check 44 (issue #802): the page that a list is for comes with its information, so what the
+/// window shows is asked again when the list is there. The process has another page in the window
+/// all the time, so the message itself passes.
+#[test]
+fn a_display_list_for_a_page_that_was_left_is_not_painted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    let url = ServoUrl::parse("http://www.own.example/next").expect("an address");
+    let next_page = PipelineId {
+        namespace_id: PipelineNamespaceId(1),
+        index: Index::new(2).expect("an index"),
+    };
+    process
+        .record
+        .hold_pipeline(next_page, process.webview, &url);
+    let arrived = |epoch| {
+        // Something after the list that is always painted: the list has been dealt with then.
+        process
+            .api
+            .update_epoch(process.webview, next_page, Epoch(epoch));
+        next(&painted, LONG)
+    };
+
+    // The page is left while the data of its list is on the way: the list is late, not refused.
+    let announced = announce(&process);
+    process.record.leave_tab(process.page);
+    announced
+        .info
+        .send(info(&process, 1))
+        .expect("the information");
+    announced.data.send(payload(b"late")).expect("the data");
+    assert_eq!(arrived(11), Painted::UpdateEpoch(11));
+    assert_eq!(process.record.refused(), 0);
+
+    // In the session history for longer than the grace.
+    process.record.enter_tab(process.page);
+    process
+        .record
+        .leave_tab_at(process.page, Instant::now() - Duration::from_secs(11));
+    send_list(&process, info(&process, 2), b"history");
+    assert_eq!(arrived(12), Painted::UpdateEpoch(12));
+    assert_eq!(process.record.refused(), 1);
+
+    // The person goes back.
+    process.record.enter_tab(process.page);
+    send_list(&process, info(&process, 3), b"back");
+    assert_eq!(
+        next(&painted, LONG),
+        Painted::DisplayList(3, b"back".to_vec())
+    );
+    assert_eq!(process.record.refused(), 1);
+}
+
 /// How long the window's thread is busy with taking a display list's data, and how long a list
 /// takes from the sender to the window's thread. Run by hand, with `--release`:
 /// `cargo test --release -p preck-broker --test display_list figures -- --ignored --nocapture`
