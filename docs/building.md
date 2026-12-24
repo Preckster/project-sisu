@@ -61,7 +61,7 @@ The commands are for Debian and Ubuntu. On another distribution, only step 1 dif
 5. Clone the repository. `--filter=blob:none` downloads the full history but leaves the contents of old files on the server until they are needed.
 
    ```sh
-   git clone --filter=blob:none https://github.com/Preckster/project-sisu.git
+   git clone --filter=blob:none https://github.com/preck-dev/project-sisu.git
    cd project-sisu
    ```
 
@@ -239,6 +239,17 @@ The `Dependencies` check runs the second command on every pull request ([checks.
 **The tag in the page.** The template's opening paragraph has a place for the tag or commit that the source is at. In the pages that are checked in it says "named in the release that holds this build". A release build puts its tag there before it compiles, with `python3 etc/ci/licence_pages.py fill <tag>`, which needs no `cargo-about`; `docs/releasing.md` has the step.
 
 **A package with no licence text of its own.** A package whose published files hold no licence file (the `iced_*` packages that preck-shell is built from are examples) would get the licence's standard wording with a blank for the copyright notice. `about.toml` has an entry for each, which takes the text from the package's repository, at the commit named in the package, and checks it against a SHA-256 sum. Add an entry in the same way when a page shows `<year> <copyright holders>` for a package whose licence needs the notice.
+
+## Running pages in content processes
+
+The window, `preck-shell`, runs its pages in its own process unless it is started with `--multiprocess`:
+
+```sh
+./mach build -p preck-shell
+target/debug/preck-shell --multiprocess
+```
+
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are **not locked down**, and nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
 
 ## Building with GStreamer
 

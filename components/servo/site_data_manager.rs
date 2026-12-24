@@ -10,12 +10,37 @@ use log::warn;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::{CookieOperationId, ResourceThreads, SiteDescriptor};
 use rustc_hash::FxHashMap;
+use servo_constellation::PrivateSessionThreads;
 use servo_url::ServoUrl;
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::{OriginDescriptor, WebStorageType};
 use url::Url;
 
 use crate::CookieSource;
+
+/// Whose data a call of [`SiteDataManager`] or [`crate::NetworkManager`] is about: the two are
+/// kept apart (`docs/design/ux/windows.md`, PV2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageKind {
+    /// Ordinary pages.
+    Ordinary,
+    /// Private pages, of the private session now.
+    Private,
+    /// Both, as "clear browsing data" does (PV6).
+    Both,
+}
+
+impl PageKind {
+    /// The things of this kind, out of those for ordinary and for private pages.
+    pub(crate) fn of<T>(self, ordinary: T, private: T) -> impl Iterator<Item = T> {
+        let (ordinary, private) = match self {
+            PageKind::Ordinary => (Some(ordinary), None),
+            PageKind::Private => (None, Some(private)),
+            PageKind::Both => (Some(ordinary), Some(private)),
+        };
+        ordinary.into_iter().chain(private)
+    }
+}
 
 bitflags! {
     /// Identifies categories of site data associated with a site.
@@ -97,9 +122,8 @@ enum CookieOperationCallback {
 /// handled by `SiteDataManager`. That functionality lives in `NetworkManager`.
 pub struct SiteDataManager {
     public_resource_threads: ResourceThreads,
-    private_resource_threads: ResourceThreads,
     public_storage_threads: StorageThreads,
-    private_storage_threads: StorageThreads,
+    private: PrivateSessionThreads,
     next_cookie_op_id: Cell<u64>,
     pending_cookie_callbacks: RefCell<FxHashMap<CookieOperationId, CookieOperationCallback>>,
 }
@@ -107,18 +131,43 @@ pub struct SiteDataManager {
 impl SiteDataManager {
     pub(crate) fn new(
         public_resource_threads: ResourceThreads,
-        private_resource_threads: ResourceThreads,
         public_storage_threads: StorageThreads,
-        private_storage_threads: StorageThreads,
+        private: PrivateSessionThreads,
     ) -> Self {
         Self {
             public_resource_threads,
-            private_resource_threads,
             public_storage_threads,
-            private_storage_threads,
+            private,
             next_cookie_op_id: Cell::new(0),
             pending_cookie_callbacks: RefCell::new(FxHashMap::default()),
         }
+    }
+
+    /// The network threads of the pages of `kind`.
+    fn resource_threads(&self, kind: PageKind) -> impl Iterator<Item = ResourceThreads> {
+        kind.of(
+            self.public_resource_threads.clone(),
+            self.private.resource_threads(),
+        )
+    }
+
+    /// Call `send` with each set of network threads of `kind`, for a message that is answered
+    /// later. A private session that ends now still reads it, so the answer comes.
+    fn send_to_resource_threads(&self, kind: PageKind, send: impl Fn(&ResourceThreads)) {
+        if kind != PageKind::Private {
+            send(&self.public_resource_threads);
+        }
+        if kind != PageKind::Ordinary {
+            self.private.send_to_resource_threads(send);
+        }
+    }
+
+    /// The storage threads of the pages of `kind`.
+    fn storage_threads(&self, kind: PageKind) -> impl Iterator<Item = StorageThreads> {
+        kind.of(
+            self.public_storage_threads.clone(),
+            self.private.storage_threads(),
+        )
     }
 
     /// Return a list of sites that have associated site data.
@@ -130,8 +179,8 @@ impl SiteDataManager {
     ///
     /// The returned list is sorted by site name.
     ///
-    /// Both public and private storage are included in the result.
-    pub fn site_data(&self, storage_types: StorageType) -> Vec<SiteData> {
+    /// Only the data of the pages of `kind` is included.
+    pub fn site_data(&self, kind: PageKind, storage_types: StorageType) -> Vec<SiteData> {
         let mut all_sites: FxHashMap<String, StorageType> = FxHashMap::default();
 
         let mut add_sites = |sites: Vec<SiteDescriptor>, storage_type: StorageType| {
@@ -144,11 +193,9 @@ impl SiteDataManager {
         };
 
         if storage_types.contains(StorageType::Cookies) {
-            let public_cookies = self.public_resource_threads.cookies();
-            add_sites(public_cookies, StorageType::Cookies);
-
-            let private_cookies = self.private_resource_threads.cookies();
-            add_sites(private_cookies, StorageType::Cookies);
+            for threads in self.resource_threads(kind) {
+                add_sites(threads.cookies(), StorageType::Cookies);
+            }
         }
 
         let mut add_origins = |origins: Vec<OriginDescriptor>, storage_type: StorageType| {
@@ -169,28 +216,15 @@ impl SiteDataManager {
             }
         };
 
-        if storage_types.contains(StorageType::Local) {
-            let public_origins = self
-                .public_storage_threads
-                .webstorage_origins(WebStorageType::Local);
-            add_origins(public_origins, StorageType::Local);
-
-            let private_origins = self
-                .private_storage_threads
-                .webstorage_origins(WebStorageType::Local);
-            add_origins(private_origins, StorageType::Local);
-        }
-
-        if storage_types.contains(StorageType::Session) {
-            let public_origins = self
-                .public_storage_threads
-                .webstorage_origins(WebStorageType::Session);
-            add_origins(public_origins, StorageType::Session);
-
-            let private_origins = self
-                .private_storage_threads
-                .webstorage_origins(WebStorageType::Session);
-            add_origins(private_origins, StorageType::Session);
+        for (storage_type, web_storage_type) in [
+            (StorageType::Local, WebStorageType::Local),
+            (StorageType::Session, WebStorageType::Session),
+        ] {
+            if storage_types.contains(storage_type) {
+                for threads in self.storage_threads(kind) {
+                    add_origins(threads.webstorage_origins(web_storage_type), storage_type);
+                }
+            }
         }
 
         let mut result: Vec<SiteData> = all_sites
@@ -205,86 +239,92 @@ impl SiteDataManager {
 
     /// Clear site data for the given sites.
     ///
-    /// The clearing is restricted to the provided `storage_types` bitflags.
-    /// Both public and private browsing data are affected.
-    pub fn clear_site_data(&self, sites: &[&str], storage_types: StorageType) {
+    /// The clearing is restricted to the provided `storage_types` bitflags, and to the data of
+    /// the pages of `kind`.
+    pub fn clear_site_data(&self, kind: PageKind, sites: &[&str], storage_types: StorageType) {
         if storage_types.contains(StorageType::Cookies) {
-            self.public_resource_threads.clear_cookies_for_sites(sites);
-            self.private_resource_threads.clear_cookies_for_sites(sites);
+            for threads in self.resource_threads(kind) {
+                threads.clear_cookies_for_sites(sites);
+            }
         }
 
-        if storage_types.contains(StorageType::Local) {
-            self.public_storage_threads
-                .clear_webstorage_for_sites(WebStorageType::Local, sites);
-            self.private_storage_threads
-                .clear_webstorage_for_sites(WebStorageType::Local, sites);
-        }
-
-        if storage_types.contains(StorageType::Session) {
-            self.public_storage_threads
-                .clear_webstorage_for_sites(WebStorageType::Session, sites);
-            self.private_storage_threads
-                .clear_webstorage_for_sites(WebStorageType::Session, sites);
+        for (storage_type, web_storage_type) in [
+            (StorageType::Local, WebStorageType::Local),
+            (StorageType::Session, WebStorageType::Session),
+        ] {
+            if storage_types.contains(storage_type) {
+                for threads in self.storage_threads(kind) {
+                    threads.clear_webstorage_for_sites(web_storage_type, sites);
+                }
+            }
         }
     }
 
-    /// Clears all cookies from both the public and private cookie jars.
+    /// Clears all cookies of the pages of `kind`.
     ///
     /// An optional callback is provided for async operation.
-    pub fn clear_cookies(&self, callback: Option<Box<dyn FnOnce()>>) {
+    pub fn clear_cookies(&self, kind: PageKind, callback: Option<Box<dyn FnOnce()>>) {
         match callback {
             None => {
-                self.public_resource_threads.clear_cookies();
-                self.private_resource_threads.clear_cookies();
+                for threads in self.resource_threads(kind) {
+                    threads.clear_cookies();
+                }
             },
             Some(callback) => {
-                let id = self.next_operation_id();
-                self.pending_cookie_callbacks.borrow_mut().insert(
-                    id,
-                    CookieOperationCallback::DoneAfterResponses {
-                        remaining_responses: 2,
-                        callback,
-                    },
-                );
-                self.public_resource_threads.clear_cookies_async(id);
-                self.private_resource_threads.clear_cookies_async(id);
+                let id = self.expect_responses(kind, callback);
+                self.send_to_resource_threads(kind, |threads| threads.clear_cookies_async(id));
             },
         }
     }
 
-    /// Delete all session cookies (cookies that have no expiry or max-age).
+    /// Delete all session cookies (cookies that have no expiry or max-age) of the pages of
+    /// `kind`.
     ///
-    /// Session cookies from both the public and private browsing session cookies are removed.
     /// An optional callback is provided for async operation.
-    pub fn clear_session_cookies(&self, callback: Option<Box<dyn FnOnce()>>) {
+    pub fn clear_session_cookies(&self, kind: PageKind, callback: Option<Box<dyn FnOnce()>>) {
         match callback {
             None => {
-                self.public_resource_threads.clear_session_cookies();
-                self.private_resource_threads.clear_session_cookies();
+                for threads in self.resource_threads(kind) {
+                    threads.clear_session_cookies();
+                }
             },
             Some(callback) => {
-                let id = self.next_operation_id();
-                self.pending_cookie_callbacks.borrow_mut().insert(
-                    id,
-                    CookieOperationCallback::DoneAfterResponses {
-                        remaining_responses: 2,
-                        callback,
-                    },
-                );
-                self.public_resource_threads.clear_session_cookies_async(id);
-                self.private_resource_threads
-                    .clear_session_cookies_async(id);
+                let id = self.expect_responses(kind, callback);
+                self.send_to_resource_threads(kind, |threads| {
+                    threads.clear_session_cookies_async(id)
+                });
             },
         }
     }
 
-    /// Returns the cookies for the domain associated with the given [`Url`].
-    pub fn cookies_for_url(&self, url: Url, source: CookieSource) -> Vec<Cookie<'static>> {
-        self.public_resource_threads
-            .cookies_for_url(url.into(), source)
+    /// An operation that is done when each set of `kind` has answered.
+    fn expect_responses(&self, kind: PageKind, callback: Box<dyn FnOnce()>) -> CookieOperationId {
+        let id = self.next_operation_id();
+        self.pending_cookie_callbacks.borrow_mut().insert(
+            id,
+            CookieOperationCallback::DoneAfterResponses {
+                remaining_responses: kind.of((), ()).map(|_| 1).sum(),
+                callback,
+            },
+        );
+        id
     }
 
-    /// Asynchronously returns the cookies for the domain associated with the given [`Url`].
+    /// Returns the cookies of the pages of `kind` for the domain associated with the given
+    /// [`Url`].
+    pub fn cookies_for_url(
+        &self,
+        kind: PageKind,
+        url: Url,
+        source: CookieSource,
+    ) -> Vec<Cookie<'static>> {
+        self.resource_threads(kind)
+            .flat_map(|threads| threads.cookies_for_url(url.clone().into(), source))
+            .collect()
+    }
+
+    /// Asynchronously returns the cookies of ordinary pages for the domain associated with the
+    /// given [`Url`].
     pub fn cookies_for_url_async(
         &self,
         url: Url,

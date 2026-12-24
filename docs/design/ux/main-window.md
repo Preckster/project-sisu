@@ -327,6 +327,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
 
+**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages and the panels and cards that hang over the page keep their 6 and the ring's 4 from the edges. The line under the toolbar and the find bar go to the edges too, and the page starts right under their line (#552). In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
+
 **Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
 
 ### Words
@@ -350,6 +352,8 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
 | "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
+| "Pages you keep. Stored on this computer." | no sentence | | #549 |
+| "Bookmarks bar", "Other bookmarks" | no parts; the folder button said "None (the top)" for the top level | The top level is "Other bookmarks" | #549 |
 
 ## 8. What the pictures do not draw
 
