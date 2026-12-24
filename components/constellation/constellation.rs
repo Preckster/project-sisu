@@ -207,7 +207,7 @@ use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Pipeline, TabPage};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
@@ -2311,7 +2311,7 @@ where
             ScriptToConstellationMessage::SetFinalUrl(final_url) => {
                 // The script may have finished loading after we already started shutting down.
                 if let Some(ref mut pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
-                    pipeline.url = final_url;
+                    pipeline.set_url(final_url);
                 } else {
                     warn!("constellation got set final url message for dead pipeline");
                 }
@@ -2881,6 +2881,12 @@ where
                     is_frame,
                     self.belongs_to_its_tab(pipeline_id),
                 );
+                if let Some(tab_page) = &pipeline.tab_page {
+                    channels
+                        .admitted
+                        .record
+                        .set_page_of(pipeline_id, tab_page.address().clone());
+                }
             }
             return channels.script_to_constellation.clone();
         }
@@ -5062,6 +5068,7 @@ where
             // An iframe that a page of the process made.
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
+            self.tab_page_of(parent_pipeline_id),
         );
         pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
             self.sandboxing_flags_of(parent_pipeline_id),
@@ -5215,6 +5222,7 @@ where
             // A window that a page opened is the top of its own web view, and belongs to it.
             false,
             true,
+            None,
         );
         pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
@@ -6060,7 +6068,7 @@ where
             self.end_traversal_of_frames(pipeline_id);
         let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                let old_url = replace(&mut pipeline.url, new_url.clone());
+                let old_url = pipeline.set_url(new_url.clone());
                 (pipeline.webview_id, pipeline.history_state_id, old_url)
             },
             None => {
@@ -6807,7 +6815,7 @@ where
     ) {
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.history_state_id = history_state_id;
-            pipeline.url = url.clone();
+            pipeline.set_url(url.clone());
         }
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
@@ -6838,7 +6846,7 @@ where
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
-                let old_url = replace(&mut pipeline.url, url.clone());
+                let old_url = pipeline.set_url(url.clone());
                 pipeline.history_state_id = Some(history_state_id);
                 (pipeline.webview_id, old_history_state_id, old_url)
             },
@@ -6978,7 +6986,7 @@ where
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 pipeline.history_state_id = Some(history_state_id);
-                pipeline.url = url.clone();
+                pipeline.set_url(url.clone());
                 pipeline.webview_id
             },
             None => {
@@ -8597,6 +8605,11 @@ where
             standing: Standing::Pending,
             parent,
         })
+    }
+
+    /// The address of the tab that `pipeline_id` is in (check 45).
+    pub(crate) fn tab_page_of(&self, pipeline_id: PipelineId) -> Option<TabPage> {
+        self.pipelines.get(&pipeline_id)?.tab_page.clone()
     }
 
     /// Whether `pipeline_id`, of a process of its own, was asked to close: it makes no new
