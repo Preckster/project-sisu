@@ -693,7 +693,7 @@ In the order of expected gain for the work. An estimate is an estimate until its
 | 5 | Interpreter: cheaper calls (no environment for a function that needs none), a collector that starts later, names of the global object found once, inline caches for more kinds of access | hot loops, and the running part of pages | 2 to 4 times on `fib`, `sieve`, `objects` | SpiderMonkey's interpreter is 1.7 to 3.4 times faster on them without making machine code. Running is 29% of the list now and is most of it after step 3. **Partly done:** the collector, and calls and variables: with step 3, 2.46 times on eight heavy sites, 1.26 of it without step 3 (section 5) |
 | 6 | Parse and compile on other threads while the page downloads | first, on the clock | the check is 13.5% of a first visit's instructions, and only it can move; the gain on the clock is not measured | Boa's interner and strings belong to one thread. The checker of step 3 needs neither, so it is what can move first |
 | 7 | Compiled code kept between visits, per site, never from a private window | later | to be measured now that step 3 is done, which takes away much of what it would save | Needs a form of the bytecode that is read in place, a design, and the Senior's review of the cache on disk |
-| 8 | A baseline compiler | hot loops | up to the 56 times of section 4 | **A design first.** Content processes may not make machine code |
+| 8 | A baseline compiler | hot loops | counted: 1.5 to 1.7 times on the sum of the six, 6 times on `fib`; the 56 times of section 4 need an optimising compiler | **The design is written, and it says not now** ([boa-machine-code.md](boa-machine-code.md)): on a first visit a compiler brings 1.2 to 1.3 times. Content processes may not make machine code, and would not have to |
 
 After step 3 the profile is taken again and the rest is put in order again.
 
@@ -753,7 +753,7 @@ The right column is the honest one: twelve domains of one company are not twelve
 
 **The same a day later:** the sites were recorded again on 23 December 2026, about a day after the first time. 54.8% of the bytes were the same file on the same site, and 58.7% without the five sites that gave no scripts on the second day (positions 46, 99, 131, 167 and 170). On the middle site it is 57.4%; two sites had not changed at all, and on 40 less than half was the same. The figures come from the SHA-256 sums of all scripts of both days, compared by a small script; neither the full list of sums of the second day nor the script is in the repository. The two `frozen` lists hold the sums of the heavy sites of each day only. So code that is kept between visits by whole files (step 7 of the plan) can serve little more than half of a site's script on the next day. How much single functions would add is not known: the texts of the first recording are lost.
 
-**Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E and F are not tried.
+**Where they stand:** A as a whole picture is dead, with holes it is open. B is proved in its first half and became step 3. C and D are not worth their cost. E is not tried. F has a design and an experiment, and is not worth it for pages now.
 
 **A. A picture of the memory after start-up** (later visit). *Most:* the only way past the 4 to 6 times of kept code, because the scripts do not run; the cost becomes reading the picture, a few milliseconds for each 10 MB. *What could break:* the page would get another result if a script had read something that has changed: the time, a random number, a cookie, storage, the size of the window, the answer of a server. So each script is recorded with what it read, and its part of the picture is used only when every one of those reads gives the same again; from the first script that differs on, everything runs. It is kept per site and never made in a private window.
 
@@ -797,7 +797,7 @@ It is not dead by the rule that was set before (a few percent for 10,000 functio
 
 **E. Compiled code kept in memory for the length of a visit.** The second page of a site loads mostly the scripts of the first. Nothing is written to disk, it is dropped with the site's last tab, and it works in a private window. *Most:* the 4 to 6 times, from the second page on. *What could break:* memory. *Smallest experiment:* record three pages of 20 sites and count the bytes of script that the second and third share with the first. The benchmark has no such measure, and it would get a line of its own and not change the three.
 
-**F. The compiler in a process of its own** that hands finished machine code to the content process. *Most:* that of any compiler, section 4. *What could break:* the content process must be able to map code that it cannot write, which is what the ban is about. *Smallest experiment:* a design for the Senior, before any code.
+**F. The compiler in a process of its own** that hands finished machine code to the content process. *Most:* that of any compiler, section 4. *What could break:* the content process must be able to map code that it cannot write, which is what the ban is about. *Smallest experiment:* a design for the Senior, before any code. That is [boa-machine-code.md](boa-machine-code.md).
 
 ## 8. Step 3: check a function, and parse it when it is called
 
