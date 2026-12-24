@@ -190,7 +190,14 @@ fn a_switch_and_the_rest_of_its_row_are_pressed_when_the_press_lifts() {
         fixed: false,
         disabled: false,
     }];
-    let control = switch(paint(), true, "On".to_owned(), false, Act::None);
+    let control = switch(
+        paint(),
+        true,
+        "On".to_owned(),
+        false,
+        Act::None,
+        "Block ads",
+    );
     let rows = cards_of(paint(), &items, vec![Some(control)], |act| act, None);
     let mut card: Element<'_, Act> = column(rows).into();
     let name = place(&mut card, "Block ads");
