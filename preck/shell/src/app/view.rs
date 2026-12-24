@@ -673,7 +673,11 @@ impl App {
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
-        self.with_edges(layers.into())
+        let window = self.with_edges(layers.into());
+        match &self.smooth {
+            Some(run) => crate::smooth_probe::probed(window, &run.drawn),
+            None => window,
+        }
     }
 
     /// The menu of a tab or of a group over the whole window, below the row and where its tab

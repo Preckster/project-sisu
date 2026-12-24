@@ -1633,6 +1633,14 @@ impl Engine {
         self.view().webview.set_focused(has);
     }
 
+    /// The name that OpenGL gives of what the pages are drawn with, for `--check-smooth`.
+    pub fn renderer_name(&self) -> Option<String> {
+        const GL_RENDERER: u32 = 0x1F01;
+        self.context.make_current().ok()?;
+        let name = self.context.gleam_gl_api().get_string(GL_RENDERER);
+        (!name.is_empty()).then_some(name)
+    }
+
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
         if !self.view().shared.frame_ready.replace(false) {

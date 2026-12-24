@@ -126,6 +126,7 @@ mod reveal;
 mod settings_page;
 mod sidebar;
 mod site_panel;
+mod smooth;
 mod startup;
 mod tab_menu;
 mod tabs;
@@ -443,6 +444,8 @@ enum Message {
     LoadStep,
     /// Time passes, while the self-check runs.
     Tick,
+    /// What happens in a run of `--check-smooth` (`app/smooth.rs`).
+    Smooth(smooth::SmoothEvent),
     AddressEdited(String),
     /// A button, a key or the self-check asks for a command.
     Command(Command),
@@ -711,6 +714,8 @@ struct App {
     /// The colours the window is drawn in, from `system` and `--colours`.
     paint: Paint,
     script: Option<Script>,
+    /// The run of `--check-smooth`, while it lasts.
+    smooth: Option<Box<smooth::Run>>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
     bench: Option<Bench>,
@@ -1029,6 +1034,7 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Smooth(event) => self.smooth_event(event),
             Message::Tick => {
                 self.redraws += 1;
                 self.pump()
@@ -1473,6 +1479,18 @@ fn write_test_pages() -> std::io::Result<(TempDir, Url, Url)> {
     let one = write("one.html", PAGE_ONE)?;
     let two = write("two.html", PAGE_TWO)?;
     Ok((directory, one, two))
+}
+
+/// Writes the page that `--check-smooth` scrolls to a new temporary directory.
+fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
+    let directory = tempfile::Builder::new()
+        .prefix("preck-shell-smooth")
+        .tempdir()?;
+    let path = directory.path().join("smooth.html");
+    std::fs::write(&path, crate::smooth::page())?;
+    let url = Url::from_file_path(&path)
+        .map_err(|()| std::io::Error::other("no file address for the path"))?;
+    Ok((directory, url))
 }
 
 fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {

@@ -100,6 +100,9 @@ Options:
   --lists FILE         Put every request of a page to the content blocker, with the lists file
                        FILE (the form of docs/design/blocker-lists.md). Without it nothing is
                        blocked: no lists file is shipped with the program yet.
+  --check-smooth       Scroll a page for ten seconds with the wheel's steps (the page at
+                       ADDRESS, or one of the program's own), open and close a tab and the
+                       menu, print how smooth it was, and exit. The report holds no address.
   --profile DIR        Keep bookmarks, history, settings, the open tabs and what websites store
                        in the folder DIR instead of the account's own folder
                        (%LOCALAPPDATA%\\web-browser on Windows, ~/.local/share/web-browser or
@@ -207,6 +210,9 @@ pub struct Options {
     pub check_system_location: bool,
     /// Run the page test of the place in Settings in the window (`check_place.rs`).
     pub check_place: bool,
+    /// Scroll a page, open and close a tab and the menu, and print how smooth it was
+    /// (`smooth.rs`).
+    pub check_smooth: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
@@ -249,6 +255,7 @@ impl Default for Options {
             check_location: false,
             check_system_location: false,
             check_place: false,
+            check_smooth: false,
             check_stop: false,
             multiprocess: false,
             software: false,
@@ -270,6 +277,7 @@ impl Options {
             self.check_typing ||
             self.check_downloads ||
             self.check_place ||
+            self.check_smooth ||
             self.check_stop
     }
 }
@@ -308,6 +316,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-location" => options.check_location = true,
             "--check-system-location" => options.check_system_location = true,
             "--check-place" => options.check_place = true,
+            "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
             "--downloads-folder" => {
                 let path = args
@@ -562,6 +571,27 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err(
                 "--check-system-location starts the engine with no window and runs alone: leave \
                  every option but --multiprocess and the address out"
+                    .to_string(),
+            );
+        }
+    }
+    if options.check_smooth {
+        let alone = Options {
+            check_smooth: true,
+            address: options.address.clone(),
+            size: options.size,
+            lists: options.lists.clone(),
+            system_title_bar: options.system_title_bar,
+            colours: options.colours,
+            palette: options.palette,
+            multiprocess: options.multiprocess,
+            software: options.software,
+            ..Options::default()
+        };
+        if options != alone {
+            return Err(
+                "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
+                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
                     .to_string(),
             );
         }
@@ -840,6 +870,31 @@ mod tests {
         }
         // A person's own start is never ended by the limit.
         assert!(!Options::default().has_time_limit());
+    }
+
+    #[test]
+    fn the_smoothness_check_takes_an_address_and_a_size_and_nothing_that_keeps() {
+        let Ok(Command::Run(options)) =
+            parse_all(&["--check-smooth", "example.org", "--size", "1920x1080"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.check_smooth && options.has_time_limit());
+        assert_eq!(options.address.as_deref(), Some("example.org"));
+        assert!(parse_all(&["--check-smooth"]).is_ok());
+        // To compare the two renderers on one computer.
+        assert!(parse_all(&["--check-smooth", "--software"]).is_ok());
+        for other in [
+            &["--check"][..],
+            &["--welcome"],
+            &["--profile", "folder"],
+            &["--screenshot", "a.png"],
+            &["--stats"],
+        ] {
+            let mut all = vec!["--check-smooth"];
+            all.extend_from_slice(other);
+            assert!(parse_all(&all).is_err(), "{other:?}");
+        }
     }
 
     #[test]

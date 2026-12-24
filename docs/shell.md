@@ -308,6 +308,52 @@ The check sends the same commands that the address bar's Enter key, the three bu
 
 The automated checks run it, in the Linux job in a virtual display.
 
+### How smooth it is (issue #1220)
+
+On your own computer, from the folder of a download or build, run `.\preck-shell.exe --check-smooth` (on Linux `preck-shell --check-smooth`; an address after it scrolls that page instead) and leave the window in front for half a minute.
+It scrolls a page for ten seconds with the wheel's steps, opens and closes a tab and the menu twenty times each, prints a report and ends.
+Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws, the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
+
+What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
+
+First figures, from a release build on a GitHub Linux runner (4 cores, no graphics card: the processor draws both the page and the window). They were measured before wheel steps glided (issue #1222) and before the window was drawn with `wgpu` (#1283). Times are in milliseconds, median / slowest 1%.
+
+| Linux, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| pictures shown a second | 43.4 | 24.9 | 6.2 |
+| between two pictures | 21.1 / 40.6 | 39.7 / 58.1 | 151.3 / 253.0 |
+| input to picture | 33.2 / 60.2 | 75.9 / 121.1 | 308.5 / 487.8 |
+| engine's drawing (median) | 7.6 | 10.4 | 39.1 |
+| copy (median) | 0.7 | 2.2 | 4.0 |
+| window's drawing (median) | 11.1 | 27.1 | 105.4 |
+
+| Linux, pictures a second / input to picture (median) | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| opening and closing a tab | 55.2 / 30.8 | 30.8 / 61.9 | 7.9 / 248.6 |
+| opening and closing the menu | 61.5 / 11.4 | 41.4 / 40.0 | 10.7 / 180.4 |
+
+What cost most was the window's own drawing with `tiny-skia`, at every size; it grew with the number of pixels. The copy was small.
+
+The same on a GitHub Windows runner (4 cores, no graphics card: Microsoft Basic Render Driver; screen 64 Hz). Wheel steps glided already, the window was still drawn by the processor, before `wgpu`, and the wheel steps at the end of the page were still timed ([run](https://github.com/preck-dev/project-sisu/actions/runs/51641157009)).
+
+| Windows, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| pictures shown a second | 28.3 | 23.6 | 7.1 |
+| between two pictures | 24.3 / 55.2 | 41.7 / 65.1 | 141.3 / 239.7 |
+| input to picture | 33.1 / 71.1 | 77.6 / 147.7 | 284.9 / 419.6 |
+| engine's drawing (median) | 0.8 | 0.8 | 1.7 |
+| copy (median) | 7.4 | 11.0 | 35.1 |
+| window's drawing (median) | 11.5 | 27.8 | 106.6 |
+
+| Windows, pictures a second / input to picture (median) | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| opening and closing a tab | 48.9 / 41.4 | 30.1 / 67.5 | 9.6 / 229.5 |
+| opening and closing the menu | 64.0 / 12.4 | 37.7 / 45.5 | 10.3 / 190.1 |
+
+Here too the window's own drawing cost most at every size. The copy came second and was not small: 35 ms at 3840x2160.
+
+With `wgpu`, "the window's drawing" is the time until the picture is handed over: it can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step of the wheel that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers.
+
 ### The content blocker (issue #248)
 
 ```sh
