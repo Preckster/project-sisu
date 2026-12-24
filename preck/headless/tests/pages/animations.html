@@ -216,6 +216,24 @@
     box.remove();
   })();
 
+  // The `remove` events come in the order in which the animations were made, whichever element
+  // each is on.
+  (async () => {
+    const boxes = [made(), made()];
+    const order = [];
+    [..."abcdef"].forEach((name, index) => {
+      const animation = boxes[index % 2].animate({ width: "10px" }, { duration: 1000, fill: "forwards" });
+      animation.addEventListener("remove", () => order.push(name));
+      animation.finish();
+    });
+    for (const box of boxes) {
+      box.animate({ width: "20px" }, { duration: 1000, fill: "forwards" }).finish();
+    }
+    await frames();
+    say("replaced order", order.join(""));
+    boxes.forEach((box) => box.remove());
+  })();
+
   // An element that is taken out keeps its animations, and has their values when it is back.
   (async () => {
     const box = made();

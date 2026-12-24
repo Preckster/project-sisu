@@ -280,7 +280,7 @@ impl ScriptAnimations {
                     .push(DomRoot::from_ref(&**animation));
             }
         }
-        let mut removed = false;
+        let mut replaced: Vec<DomRoot<Animation>> = vec![];
         for (element, mut own) in elements.into_values() {
             // Those that the element holds count as well.
             own.extend(
@@ -307,9 +307,8 @@ impl ScriptAnimations {
                     properties.iter().all(|property| covered.contains(property))
                 {
                     animation.replace();
-                    animation.queue_event(Atom::from("remove"), animation.current_time());
                     animation.unpark();
-                    removed = true;
+                    replaced.push(animation);
                     continue;
                 }
                 for property in properties {
@@ -319,7 +318,12 @@ impl ScriptAnimations {
                 }
             }
         }
-        if removed {
+        // The elements come in no order, and the events are told in that of the animations.
+        replaced.sort_by_key(|animation| animation.sequence());
+        for animation in &replaced {
+            animation.queue_event(Atom::from("remove"), animation.current_time());
+        }
+        if !replaced.is_empty() {
             self.tracked
                 .borrow_mut()
                 .retain(|animation| !animation.is_removed());
