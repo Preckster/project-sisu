@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     A name that is read through the window's prototypes after something was deleted from them (issue #1040): the
+     engine's cache must not keep the place that the name had before. run.py loads this page.
+     Every line "W1040 ..." that it logs must say PASS, and the last one DONE. -->
+<meta charset="utf-8">
+<title>caches</title>
+<script>
+function say(name, ok) { console.log("W1040 " + (ok ? "PASS " : "FAIL ") + name); }
+
+// The same two functions, so the same caches, for the name on each of three objects in turn.
+const holders = [["Object.prototype", Object.prototype], ["Window.prototype", Window.prototype], ["window", window]];
+for (const [where, o] of holders) {
+  Object.defineProperty(o, "cachedStrict", { configurable: true, get() { "use strict"; return this; }, set(v) {} });
+  Object.defineProperty(o, "cachedSloppy", { configurable: true, get() { return this; }, set(v) {} });
+  const strict = () => cachedStrict, sloppy = () => cachedSloppy;
+  say("a getter on " + where, strict() === window && sloppy() === window && strict() === window);
+  delete o.cachedStrict;
+  delete o.cachedSloppy;
+}
+
+// A property in front of the one that is read is deleted: the one that is read moves.
+Window.prototype.cachedFirst = 1;
+Window.prototype.cachedSecond = 2;
+const second = () => cachedSecond;
+say("before a delete in front", second() === 2 && second() === 2);
+delete Window.prototype.cachedFirst;
+say("after a delete in front", second() === 2);
+
+// The property that is read is deleted.
+Window.prototype.cachedOnce = 1;
+const once = () => cachedOnce;
+say("before its delete", once() === 1 && once() === 1);
+delete Window.prototype.cachedOnce;
+let thrown = "nothing";
+try { once(); } catch (e) { thrown = e.name; }
+say("after its delete", thrown === "ReferenceError");
+console.log("W1040 DONE");
+</script>
