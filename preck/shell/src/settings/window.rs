@@ -364,6 +364,11 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether the new tab page counts what was blocked (rule EG5).
+pub fn counts_blocked(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "new_tab.blocked_count") != "off"
+}
+
 /// Whether the browser adds the pages that are visited to the history (the switch
 /// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
 pub fn keeps_history(profile: &Profile, context: &Context) -> bool {

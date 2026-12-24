@@ -197,20 +197,18 @@ impl WebGLShader {
             WebGLVersion::WebGL2 => {
                 let output_format = if api_type == GlType::Gles {
                     Output::Essl
+                } else if glsl_version >=
+                    (WebGLSLVersion {
+                        major: 3,
+                        minor: 30,
+                    })
+                {
+                    // The oldest version that has all of GLSL ES 3.00. The WebGL thread takes no
+                    // newer one, whatever the driver has (`components/webgl/shaders.rs`).
+                    Output::Glsl330Core
                 } else {
-                    match (glsl_version.major, glsl_version.minor) {
-                        (1, 30) => Output::Glsl130,
-                        (1, 40) => Output::Glsl140,
-                        (1, 50) => Output::Glsl150Core,
-                        (3, 30) => Output::Glsl330Core,
-                        (4, 0) => Output::Glsl400Core,
-                        (4, 10) => Output::Glsl410Core,
-                        (4, 20) => Output::Glsl420Core,
-                        (4, 30) => Output::Glsl430Core,
-                        (4, 40) => Output::Glsl440Core,
-                        (4, _) => Output::Glsl450Core,
-                        _ => Output::Glsl140,
-                    }
+                    // A WebGL 2 context is one of OpenGL 3.2 or later.
+                    Output::Glsl150Core
                 };
                 ShaderValidator::for_webgl2(self.gl_type, output_format, &params).unwrap()
             },
@@ -228,6 +226,12 @@ impl WebGLShader {
 
         options.set_limitExpressionComplexity(1);
         options.set_limitCallStackDepth(1);
+
+        if api_type != GlType::Gles {
+            // GLSL ES 3.00 allows `invariant` in the vertex shader only. Desktop GL before 4.20,
+            // and so the output chosen above, links only if both shaders have it.
+            options.set_removeInvariantAndCentroidForESSL3(1);
+        }
 
         if cfg!(target_os = "macos") {
             options.set_removeInvariantAndCentroidForESSL3(1);

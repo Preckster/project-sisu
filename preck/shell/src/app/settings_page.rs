@@ -435,6 +435,8 @@ impl App {
                 .or_else(|| settings_window::downloads_folder(profile, &self.context)),
         );
         self.apply_history_setting();
+        self.blocked_days
+            .switch(settings_window::counts_blocked(profile, &self.context));
         self.apply_blocking();
         self.apply_zoom();
         self.apply_less_motion();
