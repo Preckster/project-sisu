@@ -571,7 +571,7 @@ jobs:
       # tabs are opened on three pages with the keys that Firefox and Chrome share, switched,
       # one is closed and opened again in its place, and one is moved; the program is then started
       # again on the same profile folder, with "the tabs from last time" on, and must find all
-      # three, in the order they were left. The two pictures are kept with the others.
+      # three, in the order they were left. The pictures are kept by the step after this one.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
         timeout-minutes: 10
@@ -585,6 +585,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-again failed' }
           target\debug\preck-shell.exe --check-tabs-restarted --profile $profile --screenshot "$env:RUNNER_TEMP\preck-shell-check-tabs-restarted.png"
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
+
+      - name: Keep the pictures of the page test of the tabs (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-tabs-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-tabs*.png
+          retention-days: 14
+          if-no-files-found: warn
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes

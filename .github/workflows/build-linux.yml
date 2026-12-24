@@ -413,6 +413,11 @@ jobs:
           test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
+          # The same folder as the account's: the tabs come back without --profile (issue #1126).
+          export XDG_DATA_HOME="$RUNNER_TEMP/preck-account"
+          mkdir -p "$XDG_DATA_HOME"
+          cp -r "$profile" "$XDG_DATA_HOME/web-browser"
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash etc/ci/check-tabs-without-profile.sh target/debug/preck-shell
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
