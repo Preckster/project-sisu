@@ -18,6 +18,10 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+#[cfg(feature = "multiprocess")]
+use preck_broker::trail::Step;
+#[cfg(feature = "multiprocess")]
+use script_traits::DocumentActivity;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
@@ -30,6 +34,8 @@ use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
+#[cfg(feature = "multiprocess")]
+use crate::media_processes::MediaProcessInfo;
 #[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
 
@@ -352,6 +358,18 @@ impl EventLoop {
                 opts: opts::get().for_content_process(),
                 prefs,
                 broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+                // Only a process that a gate watches can be given a media process (check 19).
+                media: constellation
+                    .media_process
+                    .as_ref()
+                    .zip(process_record.as_ref())
+                    .map(|(setup, record)| MediaProcessInfo {
+                        requests: preck_broker::admit_media_process(
+                            record,
+                            constellation.media_ipc_sender.clone(),
+                        ),
+                        types: setup.types.clone(),
+                    }),
             }),
         )?;
         // The process may speak for its own system memory reporter, by the number that the system
@@ -670,10 +688,33 @@ impl EventLoop {
     /// too: the process never gets a message that came after one that was dropped.
     pub fn send(&self, msg: ScriptThreadMessage) -> Result<(), SendError> {
         #[cfg(feature = "multiprocess")]
+        self.note_what_lets_a_page_act(&msg);
+        #[cfg(feature = "multiprocess")]
         if let Some(queued) = &self.queued_script_sender {
             return queued.send(msg);
         }
         self.script_chan.send(msg)
+    }
+
+    /// A test of the whole engine sees from this what the process's record said of a page at the
+    /// moment that the page could begin to act on it (`preck_broker::trail`).
+    #[cfg(feature = "multiprocess")]
+    fn note_what_lets_a_page_act(&self, msg: &ScriptThreadMessage) {
+        let Some(record) = &self.process_record else {
+            return;
+        };
+        match msg {
+            ScriptThreadMessage::SpawnPipeline(info) => {
+                record.note_step(info.new_pipeline_id, Step::SentToProcess);
+            },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
+                record.note_step(*pipeline, Step::Woken);
+            },
+            ScriptThreadMessage::SetDocumentActivity(pipeline, _) => {
+                record.note_step(*pipeline, Step::ToldNotActive);
+            },
+            _ => {},
+        }
     }
 
     /// If this is [`EventLoop`] is in another process, send a message to its `BackgroundHangMonitor`,
@@ -710,6 +751,8 @@ pub struct NewScriptEventLoopProcessInfo {
     pub prefs: Box<Preferences>,
     /// The broken image icon data that is used to create an image to show in place of broken images.
     pub broken_image_icon_data: ResourceBytes,
+    /// With it, the process plays media in a media process of its own (issue #460).
+    pub media: Option<MediaProcessInfo>,
 }
 
 /// What the constellation sends to a content process must never make its own thread wait (F31, the

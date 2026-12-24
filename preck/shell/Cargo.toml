@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.3.1"
+version = "0.4.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -164,6 +164,11 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 [lints]
 workspace = true
 
+# The page test of the setting that asks websites for less motion (issue #852).
+[[test]]
+name = "less_motion_page"
+required-features = ["window"]
+
 # The page test of what script animations cost (issue #663): a page where nothing moves asks for
 # no rendering updates, and removed elements are let go.
 [[test]]
@@ -180,6 +185,12 @@ required-features = ["window"]
 # pictures of a notification and the requests of workers, also after their tab has been closed.
 [[test]]
 name = "blocker_no_tab"
+required-features = ["window"]
+
+# The page test of a lost content process (issue #934): the process of one tab is ended, the tab
+# shows that it crashed, the other goes on, and "reload" brings the page back.
+[[test]]
+name = "crash_page"
 required-features = ["window"]
 
 # The page test of the site button (issue #278): the count of what was stopped, the switch that

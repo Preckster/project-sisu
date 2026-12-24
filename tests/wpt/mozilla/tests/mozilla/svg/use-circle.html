@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Of symbols that use each other, only the use element that closes the circle shows nothing</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .green { fill: #00aa00; }
+</style>
+<svg class="sprite">
+  <symbol id="left" viewBox="0 0 10 10"><rect class="green" width="5" height="10"/><use href="#right"/></symbol>
+  <symbol id="itself" viewBox="0 0 10 10"><rect class="green" width="10" height="10"/><use href="#itself" x="2"/></symbol>
+</svg>
+<svg class="sprite">
+  <symbol id="right" viewBox="0 0 10 10"><rect class="green" x="5" width="5" height="10"/><use href="#left"/></symbol>
+</svg>
+
+<!-- Two symbols, each half of the square, from both sides. -->
+<svg viewBox="0 0 10 10"><use href="#left"/></svg>
+<svg viewBox="0 0 10 10"><use href="#right"/></svg>
+<!-- Both in one drawing: the first is covered by red, so the second has to show both halves too. -->
+<svg viewBox="0 0 10 10"><use href="#left"/><rect width="10" height="10" fill="red"/><use href="#right"/></svg>
+<!-- Three in the drawing itself, which has a shape of its own. -->
+<svg viewBox="0 0 10 10">
+  <defs>
+    <g id="one"><rect class="green" width="3" height="10"/><use href="#two"/></g>
+    <g id="two"><rect class="green" x="3" width="3" height="10"/><use xlink:href="#three"/></g>
+    <g id="three"><rect class="green" x="6" width="2" height="10"/><use href="#one"/></g>
+  </defs>
+  <rect class="green" x="8" width="2" height="10"/><use href="#two"/>
+</svg>
+<!-- One that uses itself. -->
+<svg viewBox="0 0 10 10"><use href="#itself"/></svg>
+<!-- Two in other files. -->
+<svg viewBox="0 0 10 10"><use href="resources/circle-left.svg#left"/></svg>

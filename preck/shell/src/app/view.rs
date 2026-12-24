@@ -11,8 +11,8 @@ use iced::widget::{center, column};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
-use crate::resting;
 use crate::resting_view::RestingText;
+use crate::{group_row, resting};
 
 impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
@@ -48,6 +48,8 @@ impl App {
         // The row of tabs. It is its own part of the layout, so that moving it into the title bar
         // later is a change to this one row.
         let focus = state.focus;
+        // Made now: what the page shows takes parts of the state with it.
+        let tab_menu = self.tab_menu_layer(&state);
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
         // state when the question appears.
@@ -72,6 +74,7 @@ impl App {
                     scale: self.pixel_scale(),
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
+                    hints: tab_menu.is_none(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),
@@ -89,6 +92,7 @@ impl App {
                     scrolled: Message::TabsScrolled,
                     open: Message::Pressed(Command::NewTab),
                     context: Message::Chrome(ChromeMessage::RightPressOnControl),
+                    tab_context: Message::TabsContext,
                 },
             ),
             outside.clone(),
@@ -295,7 +299,7 @@ impl App {
             // reaches it: its button "Allow certificate temporarily" cannot be pressed.
             Content::Web => match &state.ours {
                 Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
-                None => PageView::new(self.frame.as_ref(), Message::Page)
+                None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
                     .into(),
             },
@@ -399,7 +403,18 @@ impl App {
             ),
             _ => content,
         };
-        let mut page = Stack::new().push(content).width(Fill).height(Fill);
+        // A page of the web goes to the window's edges; the window's own pages, among them the
+        // one for a load that failed, keep their room, and so does what hangs over the page.
+        let find_bar = self.find_row(&state);
+        let inset = page_area::inset(state.line.is_some() || find_bar.is_some());
+        let room = page_area::room(tab.content, state.ours.is_some(), inset);
+        let ringed = focus == Focus::Page &&
+            state.page_stops == 0 &&
+            !matches!(
+                tab.content,
+                Content::Settings | Content::Bookmarks | Content::History
+            );
+        let mut page = page_area::page_area(paint, content, room, ringed);
         if let Some(screen) = state.downloads.as_ref().and_then(|bar| bar.panel.as_ref()) {
             // A click outside the panel closes it and does nothing else; the panel hangs below
             // the toolbar, at the right, under the button that opened it (rule DL6).
@@ -407,7 +422,7 @@ impl App {
                 mouse_area(container(Space::new()).width(Fill).height(Fill))
                     .on_press(Message::CloseDownloads),
             );
-            page = page.push(
+            page = page.push(page_area::hung(
                 container(download_view::panel(
                     paint,
                     screen,
@@ -420,7 +435,8 @@ impl App {
                 .padding(look::GAP)
                 .align_right(Fill)
                 .align_top(Fill),
-            );
+                inset,
+            ));
         }
         if let Some(panel) = &self.suggestions {
             // The panel hangs under the address field and does not stop the page (rules G3 and
@@ -433,7 +449,7 @@ impl App {
                     self.tabs.get(place)?.site_icon().cloned()
                 })
                 .collect();
-            page = page.push(
+            page = page.push(page_area::hung(
                 container(suggest_view::panel(
                     paint,
                     panel,
@@ -447,7 +463,8 @@ impl App {
                     Message::SuggestionsHeld,
                 ))
                 .align_top(Fill),
-            );
+                inset,
+            ));
         }
         if let Some(open) = &state.panel {
             // A click outside the panel closes it and is passed on to nothing (section 9.3); the
@@ -456,17 +473,18 @@ impl App {
                 mouse_area(container(Space::new()).width(Fill).height(Fill))
                     .on_press(Message::ClosePanel),
             );
-            page = page.push(
+            page = page.push(page_area::hung(
                 container(site_view::panel(paint, open, focus, Message::PanelPressed))
                     .padding(look::GAP)
                     .align_left(Fill)
                     .align_top(Fill),
-            );
+                inset,
+            ));
         }
         if let Some(question) = &state.question {
             // The question hangs from the site button, under the toolbar, and does not stop the
             // page: a click outside it reaches the page (rule PK9).
-            page = page.push(
+            page = page.push(page_area::hung(
                 container(question_view::card(
                     paint,
                     question,
@@ -476,9 +494,9 @@ impl App {
                 .padding(look::GAP)
                 .align_left(Fill)
                 .align_top(Fill),
-            );
+                inset,
+            ));
         }
-        let find_bar = self.find_row(&state);
         if let Some(status) = state.status {
             // The refusal of an address that was typed stands under the address field, where
             // the person is looking; every other message stands at the lower left corner (issue
@@ -488,7 +506,7 @@ impl App {
                 .padding(look::PANEL_PADDING)
                 .style(paint.panel())
                 .id(widget::Id::new(STATUS_ID));
-            page = page.push(if at_field {
+            let placed = if at_field {
                 container(panel)
                     .padding(iced::Padding {
                         left: look::ADDRESS_FIELD_LEFT,
@@ -501,12 +519,13 @@ impl App {
                     .padding(look::GAP)
                     .align_left(Fill)
                     .align_bottom(Fill)
-            });
+            };
+            page = page.push(page_area::hung(placed, inset));
         }
         if let Some(shown) = &state.notification {
             // The card that shows a notification stands over the lower right corner of the page,
             // and does not stop the page: a click outside it reaches the page.
-            page = page.push(
+            page = page.push(page_area::hung(
                 container(notification_view::card(
                     paint,
                     shown,
@@ -516,7 +535,8 @@ impl App {
                 .padding(look::GAP)
                 .align_right(Fill)
                 .align_bottom(Fill),
-            );
+                inset,
+            ));
         }
         if let Some(menu) = &state.menu {
             // The menu hangs from its button at the right, below the toolbar, over the page and
@@ -526,10 +546,10 @@ impl App {
                 mouse_area(container(Space::new()).width(Fill).height(Fill))
                     .on_press(Message::CloseMenu),
             );
-            // The page is already in from the window's edge, by the gap and the room of its ring.
-            let margin = look::GAP + look::RING_WIDTH + look::RING_GAP;
-            let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
-            page = page.push(
+            // What hangs over the page is in from the window's edge.
+            let width =
+                crate::menu::width(look::MENU_WIDTH, self.window_width, page_area::PAGE_INSET);
+            page = page.push(page_area::hung(
                 container(menu_view::menu(
                     paint,
                     menu,
@@ -544,23 +564,13 @@ impl App {
                 ))
                 .align_right(Fill)
                 .align_top(Fill),
-            );
+                inset,
+            ));
         }
-        let page = ring(
-            paint,
-            container(page)
-                .id(widget::Id::new(PAGE_ID))
-                .width(Fill)
-                .height(Fill),
-            focus == Focus::Page &&
-                state.page_stops == 0 &&
-                !matches!(
-                    tab.content,
-                    Content::Settings | Content::Bookmarks | Content::History
-                ),
-        )
-        .width(Fill)
-        .height(Fill);
+        let page = container(page)
+            .id(widget::Id::new(PAGE_ID))
+            .width(Fill)
+            .height(Fill);
 
         // The band of the row. While the window draws its own title bar the three buttons stand
         // at its right end, and its empty part drags the window.
@@ -605,11 +615,11 @@ impl App {
         } else {
             strip.into()
         };
-        let mut layout = column![];
+        let mut rows = Vec::new();
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            layout = layout.push(watch(
+            rows.push(watch(
                 notice_view::line(
                     paint,
                     shown,
@@ -625,14 +635,9 @@ impl App {
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
         if let Some(bar) = find_bar {
-            layout = layout.push(watch(bar, close_menu));
+            rows.push(watch(bar, close_menu));
         }
-        let below = layout
-            .push(page)
-            .spacing(look::GAP)
-            .padding(look::GAP)
-            .width(Fill)
-            .height(Fill);
+        let below = page_area::below(rows, page.into());
         let rule = container(Space::new())
             .width(Fill)
             .height(look::EDGE_WIDTH)
@@ -647,7 +652,60 @@ impl App {
         } else {
             window
         };
-        self.with_edges(window)
+        let mut layers = Stack::new().push(window).width(Fill).height(Fill);
+        if let Some(menu) = tab_menu {
+            layers = layers.push(menu);
+        }
+        self.with_edges(layers.into())
+    }
+
+    /// The menu of a tab over the whole window, below the row and where its tab is. A click
+    /// outside it closes it and does nothing else. The window is in a stack also while no menu
+    /// is open, so that its widgets keep their state when one opens.
+    fn tab_menu_layer<'a>(&self, state: &access::State) -> Option<Element<'a, Message>> {
+        let menu = state.tab_menu.as_ref()?;
+        let edge = self.window_edge();
+        let margin = look::GAP + edge;
+        let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
+        let place = self.tabs.place_of(menu.tab)?;
+        let left = self
+            .strip_now()
+            .items
+            .iter()
+            .find(|placed| {
+                matches!(placed.entry, group_row::Entry::Tab { index, .. } if index == place)
+            })
+            .map_or(0.0, |placed| placed.x - self.tab_scroll);
+        let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
+        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
+            .on_press(Message::CloseTabMenu)
+            .on_right_press(Message::CloseTabMenu);
+        let card = container(crate::tab_menu_view::menu(
+            self.paint,
+            menu,
+            match state.focus {
+                Focus::TabMenu(stop) => stop,
+                _ => None,
+            },
+            width,
+            Message::TabMenuPressed,
+            Message::InMenu,
+        ))
+        .padding(iced::Padding {
+            top: below,
+            left,
+            bottom: margin,
+            right: 0.0,
+        });
+        Some(
+            Stack::new()
+                .push(outside)
+                .push(card)
+                .width(Fill)
+                .height(Fill)
+                .into(),
+        )
     }
 }
 
@@ -738,8 +796,8 @@ mod tests {
     use crate::look::{Colours, Scheme, System, Variant};
     use crate::paint::LIT;
 
-    /// The ring round the page, a button of the toolbar and every other control of the window
-    /// that is no text field (issue #730). The address field keeps its own.
+    /// The ring of a button of the toolbar and of every other control of the window that is no
+    /// text field (issue #730). The address field keeps its own.
     #[test]
     fn the_ring_of_a_control_is_for_the_keyboard_and_that_of_a_field_is_not() {
         let colours = Colours::new(Scheme::Fjord, Variant::Light, &System::default());

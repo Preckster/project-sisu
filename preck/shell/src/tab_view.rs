@@ -76,6 +76,9 @@ pub struct Handlers<M> {
     /// here: the row behind would take it for a press on the title bar. A menu of a tab can be
     /// opened from this.
     pub context: M,
+    /// The right button was pressed on the tabs themselves: on a tab, its menu opens. The
+    /// window knows where the pointer is.
+    pub tab_context: M,
 }
 
 /// What stands on a tab beside its words.
@@ -105,6 +108,9 @@ pub struct Tabs<'a> {
     pub groups: &'a [group_view::Label],
     /// The label that has the keyboard, if one has.
     pub label_keyboard: Option<GroupId>,
+    /// Whether a title that is cut shows its tooltip: not while the menu of a tab is open, as the
+    /// tooltip would lie over its entries.
+    pub hints: bool,
 }
 
 /// A ring round a control, drawn when it has the keyboard. The room for it is there all the
@@ -247,7 +253,7 @@ fn tab<'a, M: Clone + 'a>(
     .clip(true)
     .style(paint.tab(shown, pointed));
     // A title that is cut is whole in the tooltip.
-    let face: Element<'a, M> = if is_cut {
+    let face: Element<'a, M> = if is_cut && tabs.hints {
         tooltip(
             face,
             container(text(label.clone()).size(look::SMALL_TEXT))
@@ -357,7 +363,7 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .on_press(handlers.pressed.clone())
         .on_release(handlers.released.clone())
         .on_middle_release(handlers.middle.clone())
-        .on_right_press(handlers.context.clone());
+        .on_right_press(handlers.tab_context.clone());
     let open = ring(
         paint,
         container(tooltip(
@@ -387,4 +393,49 @@ pub fn tab_row<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .align_y(iced::Center)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::{Tree, tree};
+
+    use super::*;
+    use crate::look::{Colours, Scheme, System, Variant};
+
+    /// What kind of widget the one tab of a row is, with this title.
+    fn kind(title: &str, hints: bool) -> tree::Tag {
+        let paint = Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let labels = [title.to_owned()];
+        let marks = [Mark {
+            icon: Icon::NewTab,
+            site: None,
+            camera: false,
+        }];
+        let tabs = Tabs {
+            labels: &labels,
+            shown: 0,
+            keyboard: None,
+            button_keyboard: false,
+            scale: 1.0,
+            marks: &marks,
+            pointed: Some(0),
+            groups: &[],
+            label_keyboard: None,
+            hints,
+        };
+        let close: fn(usize) = |_| ();
+        let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &close);
+        Tree::new(&element).tag
+    }
+
+    #[test]
+    fn a_cut_title_has_no_tooltip_over_an_open_menu() {
+        let long = "A title that is far too long for a narrow tab ".repeat(4);
+        assert_ne!(kind(&long, true), kind("a", true), "a tooltip");
+        assert_eq!(kind(&long, false), kind("a", false), "none");
+    }
 }
