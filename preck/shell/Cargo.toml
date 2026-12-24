@@ -232,6 +232,11 @@ required-features = ["window"]
 name = "typing_page"
 required-features = ["window"]
 
+# The test that the program exports none of zlib's names (issue #1251).
+[[test]]
+name = "zlib_names"
+required-features = ["window"]
+
 # The page test of the tabs (issue #344): three tabs on three pages, each a page of its own in the
 # engine, switched, one closed and opened again, and the tabs written for the next start.
 [[test]]
