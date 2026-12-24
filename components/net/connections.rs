@@ -23,7 +23,7 @@
 //! idle is followed here: [`track`] marks the one that a request is put on until the body of the
 //! response has been read or dropped.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io::{self, IoSlice};
 use std::net::IpAddr;
@@ -307,7 +307,11 @@ impl State {
             if let Some(first) = held.ready.keys().next() {
                 self.ready.remove(first);
             }
-            if let Some(first) = site.waiting.get(share).and_then(|queue| queue.keys().next()) {
+            if let Some(first) = site
+                .waiting
+                .get(share)
+                .and_then(|queue| queue.keys().next())
+            {
                 held.ready.remove(first);
             }
         }
@@ -316,7 +320,10 @@ impl State {
         for share in affected {
             let held = self.shares.entry(share.clone()).or_default();
             if site.open < per_site &&
-                let Some(&first) = site.waiting.get(&share).and_then(|queue| queue.keys().next())
+                let Some(&first) = site
+                    .waiting
+                    .get(&share)
+                    .and_then(|queue| queue.keys().next())
             {
                 held.ready.insert(first, name.clone());
             }
@@ -456,16 +463,22 @@ impl ConnectionLimits {
         admitted: Option<oneshot::Sender<()>>,
     ) {
         let mut admitted = admitted;
-        state.change(&name, &share, self.per_site, self.per_share, |site, held| {
-            if !for_page {
-                admitted = site
-                    .waiting
-                    .get_mut(&share)
-                    .and_then(|queue| queue.remove(&id));
-            }
-            site.open += 1;
-            held.open += 1;
-        });
+        state.change(
+            &name,
+            &share,
+            self.per_site,
+            self.per_share,
+            |site, held| {
+                if !for_page {
+                    admitted = site
+                        .waiting
+                        .get_mut(&share)
+                        .and_then(|queue| queue.remove(&id));
+                }
+                site.open += 1;
+                held.open += 1;
+            },
+        );
         state.open.insert(
             id,
             Open {
@@ -623,9 +636,7 @@ impl ConnectionLimits {
             let victim = if !plan.spare.is_empty() {
                 Some(plan.spare.remove(0))
             } else if state.open.values().any(|open| {
-                !open.closer.is_closing() &&
-                    open.requests.is_empty() &&
-                    open.idle_since.is_some()
+                !open.closer.is_closing() && open.requests.is_empty() && open.idle_since.is_some()
             }) {
                 // One has only just become idle, and can be closed in a moment.
                 None
@@ -1277,11 +1288,7 @@ mod tests {
         }
     }
 
-    async fn place_of(
-        limits: &Arc<ConnectionLimits>,
-        site: &str,
-        asker: Asker,
-    ) -> Option<Place> {
+    async fn place_of(limits: &Arc<ConnectionLimits>, site: &str, asker: Asker) -> Option<Place> {
         let wait = limits.clone().place_for(site.into(), asker);
         tokio::time::timeout(Duration::from_millis(600), wait)
             .await
@@ -1392,7 +1399,11 @@ mod tests {
                 gone.handle().begin_request(of_the_page),
             ];
             limits.page_gone(pipeline);
-            limits.state.lock().gone.insert(pipeline, Instant::now() - GONE_GRACE);
+            limits
+                .state
+                .lock()
+                .gone
+                .insert(pipeline, Instant::now() - GONE_GRACE);
             tokio::time::sleep(LEAST_IDLE).await;
             let waiting = tokio::spawn(limits.clone().place("d".into()));
             tokio::task::yield_now().await;

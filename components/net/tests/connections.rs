@@ -19,13 +19,12 @@ use net::connections::ConnectionLimits;
 use net::connector::{CACertificates, Road, verifier_for};
 use net::door::ProxyConfig;
 use net::fetch::methods::{CancellationListener, WebSocketChannel};
-use net_traits::NetworkError;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     BodySource, Destination, Referrer, RequestBody, RequestBuilder, RequestMode,
 };
 use net_traits::response::{Response, ResponseBody};
-use net_traits::{CoreResourceMsg, WebSocketDomAction, WebSocketNetworkEvent};
+use net_traits::{CoreResourceMsg, NetworkError, WebSocketDomAction, WebSocketNetworkEvent};
 use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback;
 use servo_base::generic_channel::lazy_callback;
@@ -743,7 +742,8 @@ fn test_ten_domains_that_never_answer_leave_room_for_another_tab() {
     let servers = servers(1);
     let (_, response) = fetch_for(&client, &servers.urls[0], second_tab, false, None);
     assert_answered(&response);
-    held.iter().for_each(|(cancellation, _)| cancellation.cancel());
+    held.iter()
+        .for_each(|(cancellation, _)| cancellation.cancel());
 }
 
 #[test]
