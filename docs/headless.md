@@ -148,7 +148,7 @@ A published build has to carry the licences of its parts and say where its sourc
 **How it is done**, in `preck/headless/src/shell.rs`:
 
 - one new servoshell process per run, with `--temporary-storage`, which tells it to keep no storage or cache on disk;
-- `--config-dir` points inside the run's profile, so servoshell reads no preferences of the user's. One engine preference is switched on, as in the browser window: `dom_intersection_observer_enabled`, without which some sites stay empty (issue #656). A page learns from it what it could already work out from where its elements are and how large its view is. A frame of another origin does learn one thing that it could not measure itself, as in other browsers: how much of its own elements is in the view. It gets no `rootBounds`, and its `rootMargin` and `scrollMargin` do not count, so it cannot find out the size of the window or where it is in the page. A frame that runs apart from its page (one of another site, or sandboxed) is told by the page that embeds it which part of the frame's own viewport can be seen, and nothing else (check 41 of [the broker](design/process-broker.md)); until it has been told, nothing in it is in view;
+- `--config-dir` points inside the run's profile, so servoshell reads no preferences of the user's. Two engine preferences are switched on, as in the browser window. The first is `dom_intersection_observer_enabled`, without which some sites stay empty (issue #656). A page learns from it what it could already work out from where its elements are and how large its view is. A frame of another origin does learn one thing that it could not measure itself, as in other browsers: how much of its own elements is in the view. It gets no `rootBounds`, and its `rootMargin` and `scrollMargin` do not count, so it cannot find out the size of the window or where it is in the page. A frame that runs apart from its page (one of another site, or sandboxed) is told by the page that embeds it which part of the frame's own viewport can be seen, and nothing else (check 41 of [the broker](design/process-broker.md)); until it has been told, nothing in it is in view. `dom_web_animations_enabled` is on too, for `Element.animate` and `getAnimations`, without which some sites show no dialogue or menu (issue #663);
 - `HOME` and the XDG (and Windows) directory variables point inside the profile too, so that nothing falls back to a default location outside it. The files that other libraries keep there (font and graphics-driver caches) land in the profile as well and are deleted with it;
 - the profile is deleted when the run ends.
 
@@ -183,16 +183,16 @@ target/debug/preck-headless smoke
 ```
 
 ```console
-ok    fetch.html
-ok    hello.html
-ok    layout.html
-ok    text.html
-ok    a page that cannot be loaded is reported as an error
-ok    isolation: a second run shares no cookies, storage or cache
+ok    fetch.html (1.4 s)
+ok    hello.html (1.1 s)
+ok    layout.html (1.1 s)
+ok    text.html (1.1 s)
+ok    a page that cannot be loaded is reported as an error (0.6 s)
+ok    isolation: a second run shares no cookies, storage or cache (2.0 s)
 smoke: 6 passed, 0 failed
 ```
 
-Exit code **0**: every check passed. **1**: a check failed (the lines above say which and why). **2**: the test could not run (no servoshell, no pages, a mistake in the command). The run takes a few seconds.
+The time at the end of a line is what that check took, so a check that has become slower shows in the log. Exit code **0**: every check passed. **1**: a check failed (the lines above say which and why). **2**: the test could not run (no servoshell, no pages, a mistake in the command). The run takes a few seconds.
 
 `smoke` starts a local web server for the pages in `preck/headless/tests/pages/` and loads each `name.html` in a new engine. Each page has a `name.expect` file next to it with the rules for its text and screenshot:
 

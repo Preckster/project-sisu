@@ -98,6 +98,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::audio::baseaudiocontext::BaseAudioContext;
@@ -155,6 +156,7 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
 use crate::dom::document_embedder_controls::DocumentEmbedderControls;
@@ -658,6 +660,8 @@ pub(crate) struct Document {
     timeline: Dom<DocumentTimeline>,
     /// Animations for this Document
     animation_manager: AnimationManager,
+    /// The animations that script knows about.
+    script_animations: ScriptAnimations,
     /// The nearest inclusive ancestors to all the nodes that require a restyle.
     dirty_root: MutNullableDom<Element>,
     /// <https://html.spec.whatwg.org/multipage/#will-declaratively-refresh>
@@ -4665,6 +4669,7 @@ impl Document {
             selection: MutNullableDom::new(None),
             timeline: Dom::from_ref(timeline),
             animation_manager: AnimationManager::new(),
+            script_animations: Default::default(),
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
@@ -5605,6 +5610,7 @@ impl Document {
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        self.script_animations.update(cx, self);
 
         // > 3. Perform a microtask checkpoint.
         self.window().perform_a_microtask_checkpoint(cx);
@@ -5612,6 +5618,30 @@ impl Document {
         // Steps 4 through 7 occur inside `send_pending_events().`
         self.animation_manager()
             .send_pending_events(self.window(), cx);
+        self.script_animations.send_events(cx, self);
+    }
+
+    pub(crate) fn script_animations(&self) -> &ScriptAnimations {
+        &self.script_animations
+    }
+
+    pub(crate) fn timeline(&self) -> &DocumentTimeline {
+        &self.timeline
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    pub(crate) fn animations_in_tree(
+        &self,
+        cx: &mut JSContext,
+        root: &Node,
+    ) -> Vec<DomRoot<Animation>> {
+        let filter = |node: &Node, _: bool| {
+            node.inclusive_ancestors(ShadowIncluding::No)
+                .last()
+                .is_some_and(|top| &*top == root)
+        };
+        self.script_animations
+            .get_animations(cx, self, filter, vec![])
     }
 
     pub(crate) fn set_has_pending_animated_image_update(&self) {
@@ -6246,6 +6276,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     /// <https://html.spec.whatwg.org/multipage/#dom-document-activeelement>
     fn GetActiveElement(&self) -> Option<DomRoot<Element>> {
         self.document_or_shadow_root.active_element(self.upcast())
+    }
+
+    fn GetAnimations(&self, cx: &mut JSContext) -> Vec<DomRoot<Animation>> {
+        self.animations_in_tree(cx, self.upcast())
     }
 
     /// <https://dom.spec.whatwg.org/#dom-documentorshadowroot-customelementregistry>
