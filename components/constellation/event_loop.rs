@@ -360,12 +360,13 @@ impl EventLoop {
             record.set_process_id(process.pid());
         }
 
-        let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation.process_manager.add(
-            crossbeam_receiver,
+            lifeline_receiver,
             process,
             ProcessOwner::ScriptEventLoop(id),
-            process_record.clone(),
+            process_record
+                .clone()
+                .expect("a content process has a record"),
         );
 
         Ok(Self::for_process(
